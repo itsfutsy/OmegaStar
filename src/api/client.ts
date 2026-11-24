@@ -8,7 +8,7 @@ export type Transport = {
   listen<E extends EventName>(name: E, handler: (payload: Events[E]) => void): Promise<() => void>;
 };
 
-const inTauri = "__TAURI_INTERNALS__" in window;
+export const inTauri = "__TAURI_INTERNALS__" in window;
 
 const tauriTransport: Transport = {
   invoke,

@@ -654,6 +654,7 @@ export function previewTransport(): Transport {
       emitRun(r);
       return null;
     },
+    hide_quick_ask: () => null,
     start_task: ({ employeeId, text, attachments }) => {
       const label = text.split("\n")[0].slice(0, 60);
       const r = respond(newRun(employeeId, { type: "task", label, from: null, context: "" }, text, { attachments: attachments.map((a) => a.name) }));

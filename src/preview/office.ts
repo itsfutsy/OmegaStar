@@ -121,6 +121,7 @@ const SETTINGS: AppSettings = {
   transcriptDays: 90,
   notifications: { mode: "batched", quiet: { startMinute: 22 * 60, endMinute: 7 * 60 } },
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  quickAsk: false,
 };
 
 const CATALOG: SkillInfo[] = [
