@@ -1,6 +1,7 @@
 //! Office backups: one zip of the office folder per backup, with a consistent database snapshot in
-//! place of the live `office.db`, pruned to the newest few. What can be rebuilt (dependencies,
-//! builds and app installers) is left out. File work only; the Office decides when.
+//! place of the live `office.db`, read back whole before it is kept, and pruned to the newest
+//! few. What can be rebuilt (dependencies, builds and app installers) is left out. File work
+//! only; the Office decides when.
 
 use crate::model::*;
 use crate::office::RUNNING_MARKER;
@@ -24,6 +25,8 @@ const STAMP: &str = "%Y%m%d-%H%M%S";
 pub const PARTIAL: &str = ".partial";
 /// The live database and its journals. The snapshot goes in as `office.db` instead.
 const DB_FILES: [&str; 4] = ["office.db", "office.db-wal", "office.db-shm", "office.db-journal"];
+/// Each employee's folder (skills, notes, workspace), which every restorable backup holds.
+const EMPLOYEES: &str = "employees";
 /// Backed up, but it changes on its own every session, so the fingerprint ignores it.
 const LOG: &str = "omega.log";
 /// App installers, by extension: they can be downloaded or built again.
@@ -323,6 +326,32 @@ pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manif
     file.sync_all()?;
     s.bytes = file.metadata()?.len();
     Ok(s)
+}
+
+/// Checks a just-written backup restores: the zip opens, every entry reads back whole (each entry's checksum is checked
+/// as it is read), its `office.db` is a SQLite database, and it holds `employees/` when the office has that folder (a
+/// linked one is left out of backups, so it is not looked for).
+pub fn check_archive(zip_path: &Path, data_dir: &Path) -> Result<()> {
+    let bad = |why: &str| AppError::internal(format!("The new backup didn't check out ({why}), so it was not kept."));
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(zip_path)?)).map_err(|e| bad(&format!("it would not open: {e}")))?;
+    {
+        let mut db = zip.by_name(DB_FILE).map_err(|_| bad("it has no office.db"))?;
+        let mut head = [0u8; 16];
+        if db.read_exact(&mut head).is_err() || &head != b"SQLite format 3\0" {
+            return Err(bad("its office.db is not a database"));
+        }
+    }
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| bad(&format!("an entry would not open: {e}")))?;
+        let name = entry.name().map_or_else(|_| format!("entry {i}"), |n| n.into_owned());
+        std::io::copy(&mut entry, &mut std::io::sink()).map_err(|e| bad(&format!("{name} did not read back: {e}")))?;
+    }
+    let staff = data_dir.join(EMPLOYEES);
+    let prefix = format!("{EMPLOYEES}/");
+    if staff.is_dir() && !own_skills::is_link(&staff) && !zip.file_names().any(|n| n.is_ok_and(|n| n.starts_with(&prefix))) {
+        return Err(bad("it has no employees folder"));
+    }
+    Ok(())
 }
 
 /// Deletes all but the newest `keep` backups in `dir`, and any half-written ones. Files that aren't
@@ -643,5 +672,59 @@ mod tests {
     fn storage_names_agree_with_the_store() {
         assert_eq!(DB_FILES[0], DB_FILE);
         assert!(DB_FILES.iter().all(|f| f.starts_with(DB_FILE)));
+    }
+
+    #[test]
+    fn a_new_backup_is_checked_before_it_is_kept() {
+        let office = temp_office("check");
+        put(&office.join("employees/e1/notes.md"), "keep me");
+        let out = temp_office("check-out");
+        let snapshot = out.join("snapshot.db");
+        Connection::open(&snapshot).unwrap().execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);").unwrap();
+        let zip_of = |name: &str, office: &Path, snapshot: &Path| {
+            let dest = out.join(name);
+            write_archive(office, snapshot, &dest, serde_json::json!({})).unwrap();
+            dest
+        };
+
+        let good = zip_of("good.zip", &office, &snapshot);
+        check_archive(&good, &office).unwrap();
+
+        let text = out.join("text.db");
+        put(&text, "not sqlite at all");
+        let err = check_archive(&zip_of("text.zip", &office, &text), &office).unwrap_err();
+        assert!(err.message.contains("its office.db is not a database"), "{}", err.message);
+
+        let empty = temp_office("check-empty");
+        let no_staff = zip_of("no-staff.zip", &empty, &snapshot);
+        check_archive(&no_staff, &empty).unwrap();
+        let err = check_archive(&no_staff, &office).unwrap_err();
+        assert!(err.message.contains("it has no employees folder"), "{}", err.message);
+
+        let cut = out.join("cut.zip");
+        let bytes = fs::read(&good).unwrap();
+        fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        let err = check_archive(&cut, &office).unwrap_err();
+        assert!(err.message.starts_with("The new backup didn't check out (it would not open"), "{}", err.message);
+
+        // A flipped byte inside an entry opens fine but fails its checksum on the way out.
+        let flipped = out.join("flipped.zip");
+        let mut zip = ZipWriter::new(File::create(&flipped).unwrap());
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        zip.start_file(DB_FILE, stored).unwrap();
+        zip.write_all(b"SQLite format 3\0").unwrap();
+        zip.start_file("notes.md", stored).unwrap();
+        zip.write_all(b"keep me safe").unwrap();
+        zip.finish().unwrap();
+        let mut bytes = fs::read(&flipped).unwrap();
+        let at = bytes.windows(12).position(|w| w == b"keep me safe").unwrap();
+        bytes[at] ^= 1;
+        fs::write(&flipped, &bytes).unwrap();
+        let err = check_archive(&flipped, &empty).unwrap_err();
+        assert!(err.message.contains("notes.md did not read back"), "{}", err.message);
+
+        for d in [office, out, empty] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 }
