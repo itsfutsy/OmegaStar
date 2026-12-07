@@ -187,14 +187,15 @@ export function threadTitle(root: Run, names: { manager?: string; person?: strin
   return asked ? taskLabel(root.prompt, root.attachments) : runKindLabel(root.kind, names);
 }
 
-const WORD_CHAR = /[\p{L}\p{N}]/u;
+const WORD_CHAR = /[\p{Alphabetic}\p{N}]/u;
 
-/** Text without markdown's emphasis and code marks: every backtick goes, and a run of `*` or `_`, or of two or more `~`,
- *  goes unless it sits between two letters or digits, so "hello_world" and "propose_hire" keep theirs. Mirrors Rust
+/** Text without markdown's emphasis and code marks: every backtick goes, and so does every run of two or more `*`, `_`
+ *  or `~`; a single `*` or `_` goes unless it sits between two letters or digits, so "hello_world", "propose_hire" and
+ *  "2*3" keep theirs, and a single `~` stays ("~/notes"). Neighbours are read by code point. Mirrors Rust
  *  `threads::unmark`. */
 export function unmark(text: string): string {
   return text.replace(/`/g, "").replace(/[*_]+|~{2,}/g, (run: string, at: number, s: string) =>
-    WORD_CHAR.test(s[at - 1] ?? "") && WORD_CHAR.test(s[at + run.length] ?? "") ? run : "");
+    run.length === 1 && WORD_CHAR.test([...s.slice(Math.max(0, at - 2), at)].pop() ?? "") && WORD_CHAR.test([...s.slice(at + 1, at + 3)][0] ?? "") ? run : "");
 }
 
 // Long enough for a whole sentence: the screens cut a name to fit, with the rest in a tooltip.
