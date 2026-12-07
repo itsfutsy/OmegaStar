@@ -89,6 +89,7 @@ function renderMarkdown(src: string, breaks: boolean): string {
   const html = md.parse(src, { breaks }) as string;
   // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`).
   const doc = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ["video", "audio"], RETURN_DOM_FRAGMENT: true });
+  if (!doc) return "";
   galleries(doc);
   letters(doc);
   wholeIds(doc);
