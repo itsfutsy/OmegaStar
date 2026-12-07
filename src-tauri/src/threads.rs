@@ -412,12 +412,41 @@ pub fn reply_label(root: &Run) -> (String, bool) {
     (label, chat || matches!(root.kind, RunKind::Task { .. }))
 }
 
+/// Text without markdown's emphasis and code marks, read the way CommonMark does: every backtick goes; a run of `_` goes
+/// unless it sits between two letters or digits ("hello_world", "mcp__notes__read"); a run of `*` goes unless it is a
+/// single `*` between two letters or digits ("2*3"), so "un**believ**able" loses its marks; a run of two or more `~`
+/// goes and a single `~` stays ("~/notes"). Mirrors the frontend's `unmark`. Pure.
+pub fn unmark(s: &str) -> String {
+    let chars: Vec<char> = s.chars().filter(|&c| c != '`').collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !matches!(c, '*' | '_' | '~') {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let end = (i..chars.len()).find(|&j| chars[j] != c).unwrap_or(chars.len());
+        let inside = i > 0 && chars[i - 1].is_alphanumeric() && chars.get(end).is_some_and(|d| d.is_alphanumeric());
+        let keep = match c {
+            '_' => inside,
+            '*' => inside && end - i == 1,
+            _ => end - i == 1,
+        };
+        if keep {
+            out.extend(&chars[i..end]);
+        }
+        i = end;
+    }
+    out
+}
+
 /// The first line of a report with markdown marks stripped, so an excerpt reads as plain text.
 fn first_line(s: &str) -> String {
     let marks: &[char] = &['#', '>', '-', '*', ' '];
-    let emphasis: &[char] = &['*', '_', '`'];
     s.lines()
-        .map(|l| l.trim().trim_start_matches(marks).replace(emphasis, ""))
+        .map(|l| unmark(l.trim().trim_start_matches(marks)))
         .find(|l| !l.is_empty())
         .unwrap_or_default()
 }
@@ -696,6 +725,19 @@ mod tests {
         let sentence = "Can you check whether the Eastlake booking reminders went out on Saturday morning for every member";
         assert_eq!(task_label(sentence, &[]), "Check whether the Eastlake booking reminders went out on Saturday morning for every member");
         assert_eq!(task_label("hey, draft the Acme reply? Keep it short.", &[]), "Draft the Acme reply");
+    }
+
+    #[test]
+    fn a_task_name_keeps_marks_inside_words_and_drops_markdown() {
+        assert_eq!(task_label("Say hello_world back", &[]), "Say hello_world back");
+        assert_eq!(task_label("Why did **propose_hire** fail?", &[]), "Why did propose_hire fail");
+        assert_eq!(task_label("Read `notes_v2.md` and _summarise_ it, __now__", &[]), "Read notes_v2.md and summarise it, now");
+        assert_eq!(task_label("Bump ~~v1~~ to 2*3 in ~/notes", &[]), "Bump v1 to 2*3 in ~/notes");
+        assert_eq!(task_label("Call mcp__newsletter__create_campaign on snake__case", &[]), "Call mcp__newsletter__create_campaign on snake__case");
+        assert_eq!(task_label("Rename __init__ to **bold**", &[]), "Rename init to bold");
+        assert_eq!(task_label("这是**重要**的任务", &[]), "这是重要的任务");
+        assert_eq!(task_label("That was un**believ**able", &[]), "That was unbelievable");
+        assert_eq!(task_label("Read 𝐀_𝐁 and हिंदी_पाठ", &[]), "Read 𝐀_𝐁 and हिंदी_पाठ");
     }
 
     #[test]

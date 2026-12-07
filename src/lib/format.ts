@@ -187,6 +187,20 @@ export function threadTitle(root: Run, names: { manager?: string; person?: strin
   return asked ? taskLabel(root.prompt, root.attachments) : runKindLabel(root.kind, names);
 }
 
+const WORD_CHAR = /[\p{Alphabetic}\p{N}]/u;
+
+/** Text without markdown's emphasis and code marks, read the way CommonMark does: every backtick goes; a run of `_` goes
+ *  unless it sits between two letters or digits ("hello_world", "mcp__notes__read"); a run of `*` goes unless it is a
+ *  single `*` between two letters or digits ("2*3"), so "un**believ**able" loses its marks; a run of two or more `~`
+ *  goes and a single `~` stays ("~/notes"). Neighbours are read by code point. Mirrors Rust `threads::unmark`. */
+export function unmark(text: string): string {
+  return text.replace(/`/g, "").replace(/_+|\*+|~+/g, (run: string, at: number, s: string) => {
+    const inside = WORD_CHAR.test([...s.slice(Math.max(0, at - 2), at)].pop() ?? "") && WORD_CHAR.test([...s.slice(at + run.length, at + run.length + 2)][0] ?? "");
+    const keep = run[0] === "_" ? inside : run[0] === "*" ? inside && run.length === 1 : run.length === 1;
+    return keep ? run : "";
+  });
+}
+
 // Long enough for a whole sentence: the screens cut a name to fit, with the rest in a tooltip.
 const TASK_LABEL_CHARS = 120;
 const OPENERS = ["also", "and", "hey", "ok", "please", "can you", "could you", "would you", "i need you to"];
@@ -195,7 +209,7 @@ const LABEL_ENDS = /[?.!,:;]+$/;
 /** A conversation's name from your first message: its first sentence without the words that open a request.
  *  `files` name a message that is only attachments. Mirrors Rust `threads::task_label`. */
 export function taskLabel(text: string, files: string[]): string {
-  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "").replace(/[*_`]/g, "")).find((l) => l) ?? "";
+  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "")).map(unmark).find((l) => l) ?? "";
   let s = line;
   strip: for (;;) {
     s = s.replace(/^[,: ]+/, "");

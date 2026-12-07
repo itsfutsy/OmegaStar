@@ -1699,7 +1699,10 @@ fn final_state(cancelled: bool, ended: &Result<Ended>) -> (RunState, Option<Stri
         Some(o) => state_of(o, stderr_tail(&e.stderr)),
         None => (
             RunState::Failed,
-            Some(stderr_tail(&e.stderr).unwrap_or_else(|| format!("{NO_RESULT} (exit code {:?}).", e.exit))),
+            Some(stderr_tail(&e.stderr).unwrap_or_else(|| match e.exit {
+                Some(code) => format!("{NO_RESULT} (exit code {code})."),
+                None => format!("{NO_RESULT}."),
+            })),
         ),
     }
 }
@@ -2548,7 +2551,7 @@ mod tests {
         assert_eq!(error_class(&failed("io: No space left on device (os error 28)"), None), "disk full");
         assert_eq!(error_class(&failed("Stopped: the run reached its turn limit."), None), "turn limit");
         assert_eq!(error_class(&failed("could not start Claude Code: no such file"), None), "could not start");
-        assert_eq!(error_class(&failed("Claude Code exited without a result (exit code Some(1))."), None), "no result");
+        assert_eq!(error_class(&failed("Claude Code exited without a result (exit code 1)."), None), "no result");
         assert_eq!(error_class(&Run { state: RunState::Lost, ..failed("OmegaStar stopped while this run was in progress.") }, None), "lost when OmegaStar stopped");
         assert_eq!(error_class(&failed("Something broke."), None), "error");
     }
@@ -2954,6 +2957,13 @@ mod tests {
             assert_eq!(state_of(&o, stderr_tail(stderr)), want);
             assert_eq!(final_state(false, &ended(Some(o), stderr)), want);
         }
+    }
+
+    #[test]
+    fn a_run_with_no_result_says_its_exit_code_plainly() {
+        let no_result = |exit| final_state(false, &Ok(Ended { exit, ..ended(None, "").unwrap() })).1;
+        assert_eq!(no_result(Some(143)).as_deref(), Some("Claude Code exited without a result (exit code 143)."));
+        assert_eq!(no_result(None).as_deref(), Some("Claude Code exited without a result."));
     }
 
     const CUT_OFF: &str = "Background tasks still running 10m after the last turn (subagent \"Check the totals\", shell \"npm test\"); stopping them.";

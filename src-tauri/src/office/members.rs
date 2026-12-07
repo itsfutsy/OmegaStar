@@ -445,7 +445,7 @@ fn headline(report: &str) -> Option<String> {
     let marks: &[char] = &['#', '>', '-', '*', '|', ' '];
     report
         .lines()
-        .map(|l| l.trim().trim_start_matches(marks).replace(['*', '_', '`'], ""))
+        .map(|l| threads::unmark(l.trim().trim_start_matches(marks)))
         .find(|l| l.chars().any(char::is_alphanumeric))
         .map(|l| claude::clip(&l, 160))
 }
