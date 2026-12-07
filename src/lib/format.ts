@@ -189,13 +189,16 @@ export function threadTitle(root: Run, names: { manager?: string; person?: strin
 
 const WORD_CHAR = /[\p{Alphabetic}\p{N}]/u;
 
-/** Text without markdown's emphasis and code marks: every backtick goes, and so does every run of two or more `*`, `_`
- *  or `~`; a single `*` or `_` goes unless it sits between two letters or digits, so "hello_world", "propose_hire" and
- *  "2*3" keep theirs, and a single `~` stays ("~/notes"). Neighbours are read by code point. Mirrors Rust
- *  `threads::unmark`. */
+/** Text without markdown's emphasis and code marks, read the way CommonMark does: every backtick goes; a run of `_` goes
+ *  unless it sits between two letters or digits ("hello_world", "mcp__notes__read"); a run of `*` goes unless it is a
+ *  single `*` between two letters or digits ("2*3"), so "un**believ**able" loses its marks; a run of two or more `~`
+ *  goes and a single `~` stays ("~/notes"). Neighbours are read by code point. Mirrors Rust `threads::unmark`. */
 export function unmark(text: string): string {
-  return text.replace(/`/g, "").replace(/[*_]+|~{2,}/g, (run: string, at: number, s: string) =>
-    run.length === 1 && WORD_CHAR.test([...s.slice(Math.max(0, at - 2), at)].pop() ?? "") && WORD_CHAR.test([...s.slice(at + 1, at + 3)][0] ?? "") ? run : "");
+  return text.replace(/`/g, "").replace(/_+|\*+|~+/g, (run: string, at: number, s: string) => {
+    const inside = WORD_CHAR.test([...s.slice(Math.max(0, at - 2), at)].pop() ?? "") && WORD_CHAR.test([...s.slice(at + run.length, at + run.length + 2)][0] ?? "");
+    const keep = run[0] === "_" ? inside : run[0] === "*" ? inside && run.length === 1 : run.length === 1;
+    return keep ? run : "";
+  });
 }
 
 // Long enough for a whole sentence: the screens cut a name to fit, with the rest in a tooltip.

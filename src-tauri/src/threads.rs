@@ -412,9 +412,10 @@ pub fn reply_label(root: &Run) -> (String, bool) {
     (label, chat || matches!(root.kind, RunKind::Task { .. }))
 }
 
-/// Text without markdown's emphasis and code marks: every backtick goes, and a run of `*` or `_`, or of two or more `~`,
-/// goes unless it sits between two letters or digits, so "hello_world" and "propose_hire" keep theirs. Mirrors the
-/// frontend's `unmark`. Pure.
+/// Text without markdown's emphasis and code marks, read the way CommonMark does: every backtick goes; a run of `_` goes
+/// unless it sits between two letters or digits ("hello_world", "mcp__notes__read"); a run of `*` goes unless it is a
+/// single `*` between two letters or digits ("2*3"), so "un**believ**able" loses its marks; a run of two or more `~`
+/// goes and a single `~` stays ("~/notes"). Mirrors the frontend's `unmark`. Pure.
 pub fn unmark(s: &str) -> String {
     let chars: Vec<char> = s.chars().filter(|&c| c != '`').collect();
     let mut out = String::with_capacity(s.len());
@@ -426,10 +427,14 @@ pub fn unmark(s: &str) -> String {
             i += 1;
             continue;
         }
-        let same = |d: char| if c == '~' { d == '~' } else { matches!(d, '*' | '_') };
-        let end = (i..chars.len()).find(|&j| !same(chars[j])).unwrap_or(chars.len());
+        let end = (i..chars.len()).find(|&j| chars[j] != c).unwrap_or(chars.len());
         let inside = i > 0 && chars[i - 1].is_alphanumeric() && chars.get(end).is_some_and(|d| d.is_alphanumeric());
-        if inside || (c == '~' && end - i < 2) {
+        let keep = match c {
+            '_' => inside,
+            '*' => inside && end - i == 1,
+            _ => end - i == 1,
+        };
+        if keep {
             out.extend(&chars[i..end]);
         }
         i = end;
@@ -728,6 +733,11 @@ mod tests {
         assert_eq!(task_label("Why did **propose_hire** fail?", &[]), "Why did propose_hire fail");
         assert_eq!(task_label("Read `notes_v2.md` and _summarise_ it, __now__", &[]), "Read notes_v2.md and summarise it, now");
         assert_eq!(task_label("Bump ~~v1~~ to 2*3 in ~/notes", &[]), "Bump v1 to 2*3 in ~/notes");
+        assert_eq!(task_label("Call mcp__newsletter__create_campaign on snake__case", &[]), "Call mcp__newsletter__create_campaign on snake__case");
+        assert_eq!(task_label("Rename __init__ to **bold**", &[]), "Rename init to bold");
+        assert_eq!(task_label("这是**重要**的任务", &[]), "这是重要的任务");
+        assert_eq!(task_label("That was un**believ**able", &[]), "That was unbelievable");
+        assert_eq!(task_label("Read 𝐀_𝐁 and हिंदी_पाठ", &[]), "Read 𝐀_𝐁 and हिंदी_पाठ");
     }
 
     #[test]
