@@ -187,6 +187,16 @@ export function threadTitle(root: Run, names: { manager?: string; person?: strin
   return asked ? taskLabel(root.prompt, root.attachments) : runKindLabel(root.kind, names);
 }
 
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** Text without markdown's emphasis and code marks: every backtick goes, and a run of `*` or `_`, or of two or more `~`,
+ *  goes unless it sits between two letters or digits, so "hello_world" and "propose_hire" keep theirs. Mirrors Rust
+ *  `threads::unmark`. */
+export function unmark(text: string): string {
+  return text.replace(/`/g, "").replace(/[*_]+|~{2,}/g, (run: string, at: number, s: string) =>
+    WORD_CHAR.test(s[at - 1] ?? "") && WORD_CHAR.test(s[at + run.length] ?? "") ? run : "");
+}
+
 // Long enough for a whole sentence: the screens cut a name to fit, with the rest in a tooltip.
 const TASK_LABEL_CHARS = 120;
 const OPENERS = ["also", "and", "hey", "ok", "please", "can you", "could you", "would you", "i need you to"];
@@ -195,7 +205,7 @@ const LABEL_ENDS = /[?.!,:;]+$/;
 /** A conversation's name from your first message: its first sentence without the words that open a request.
  *  `files` name a message that is only attachments. Mirrors Rust `threads::task_label`. */
 export function taskLabel(text: string, files: string[]): string {
-  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "").replace(/[*_`]/g, "")).find((l) => l) ?? "";
+  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "")).map(unmark).find((l) => l) ?? "";
   let s = line;
   strip: for (;;) {
     s = s.replace(/^[,: ]+/, "");
