@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, HireProposal, Run, Thread } from "../api/types";
-import { answerCard, answering, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
+import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdit } from "../lib/cardEdits";
 import { decisions, inboxLists, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
@@ -318,10 +318,11 @@ export function InboxScreen() {
         });
       },
       // A run asking several things stays until its last card is answered; an answer still on its way counts, and
-      // news asks nothing. Another's card under the same question answers that one only, so the entry stays.
+      // news asks nothing. Another's card under the same question answers that one only, so the entry stays. A question
+      // in your own words, on this card or an earlier one, keeps it too, for the reply.
       answer: async (run, index, reply) => {
         const last = (run === d.run || (d.type === "card" && d.cards.length === 1))
-          && !run.cards.some((c, i) => i !== index && isOpen(c) && !answering(run.id, i));
+          && !run.cards.some((c, i) => i !== index && isOpen(c) && !answering(run.id, i)) && !asksBack(reply) && !askedBack(run);
         if (!last) {
           await answerCard(run, index, reply, name(run));
           return;

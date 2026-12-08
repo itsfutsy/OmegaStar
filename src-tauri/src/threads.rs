@@ -320,7 +320,7 @@ fn is_open(m: &(Thread, bool)) -> bool {
 }
 
 /// The row needs you: an open thread in it asks you something, broke where breakage needs you, or is a run you
-/// wrote into (`Run::steered`), whose report waits for you like a reply until you mark it done. A schedule's
+/// wrote into or asked a question on (`Run::steered`), whose report waits for you like a reply until you mark it done. A schedule's
 /// failures need you once `STREAK` of them are in a row; anything else that breaks, at once.
 fn needs_you(row: &Row) -> bool {
     let open = || row.members.iter().filter(|m| is_open(m)).map(|(t, _)| t);
