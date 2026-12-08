@@ -726,6 +726,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                     workspaces: vec![],
                     hue,
                     image: None,
+                    project: None,
                 },
                 missing_skills: missing,
                 state: ProposalState::Open,

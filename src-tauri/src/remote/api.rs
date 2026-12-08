@@ -581,6 +581,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_gives_each_employee_their_own_project_else_their_nearest_managers() {
+        use crate::fixtures::employee_named;
+        use crate::model::Employee;
+        let f = Fixture::new("remote-api-team-projects").await;
+        let bo = Employee { project: Some("Redwood".into()), ..employee_named("Bo") };
+        let cy = Employee { manager_id: Some(bo.id.clone()), ..employee_named("Cy") };
+        let mut eve = employee_named("Eve");
+        let fay = Employee { manager_id: Some(eve.id.clone()), ..employee_named("Fay") };
+        eve.manager_id = Some(fay.id.clone());
+        let db = Store::open(&f.dir.join("office.db")).unwrap();
+        for e in [&bo, &cy, &eve, &fay] {
+            db.save_employee(e).unwrap();
+        }
+        let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
+        let project = |id: &str| team.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["project"].clone();
+        assert_eq!(project(&bo.id), json!("Redwood"));
+        assert_eq!(project(&cy.id), json!("Redwood"), "no project of their own: their manager's");
+        assert_eq!(project(&f.ada), Value::Null, "nobody up the chain has one");
+        assert_eq!((project(&eve.id), project(&fay.id)), (Value::Null, Value::Null), "managers of each other, neither with one");
+        let others: Vec<_> = team.as_array().unwrap().iter().filter(|m| m["id"] == "you" || m["name"] == "Sam").map(|m| &m["project"]).collect();
+        assert_eq!(others, [&Value::Null, &Value::Null], "you and the people you added have none");
+    }
+
+    #[tokio::test]
     async fn team_stays_small_after_a_conversation_started_with_a_huge_message() {
         let f = Fixture::new("remote-api-team-huge").await;
         let mut ops = Ops::default();

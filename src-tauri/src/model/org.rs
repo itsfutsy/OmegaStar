@@ -95,6 +95,9 @@ pub struct EmployeeDraft {
     /// Their display image (see `check_image`).
     #[serde(default)]
     pub image: Option<String>,
+    /// The project their cards are grouped under in the Inbox (see `Employee::project`).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Driving your Chrome is on unless you turn it off, including for employees saved before the switch existed.
@@ -132,6 +135,9 @@ pub struct Employee {
     /// Their display image, shown in place of their initials (see `check_image`). None: their initials on their colour.
     #[serde(default)]
     pub image: Option<String>,
+    /// The project their cards are grouped under in the Inbox, e.g. "Redwood". None: their manager's project.
+    #[serde(default)]
+    pub project: Option<String>,
     /// The session of the one long chat older builds kept. Nothing reads it now, but a hire still gets one of
     /// its own, so an older build reading this employee never shares a session with another.
     pub chat_session: String,
@@ -197,6 +203,7 @@ impl EmployeeDraft {
             workspaces: self.workspaces,
             hue: self.hue,
             image: self.image,
+            project: self.project.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
             chat_session,
             hired_at,
         }
@@ -225,6 +232,7 @@ impl Employee {
             workspaces: self.workspaces.clone(),
             hue: self.hue,
             image: self.image.clone(),
+            project: self.project.clone(),
         }
     }
 }
@@ -489,6 +497,7 @@ mod tests {
             workspaces: vec![],
             hue: 0,
             image: None,
+            project: None,
         }
     }
 
@@ -547,6 +556,16 @@ mod tests {
         employee.as_object_mut().unwrap().remove("browser");
         assert!(serde_json::from_value::<EmployeeDraft>(draft).unwrap().browser, "a new hire's draft");
         assert!(serde_json::from_value::<Employee>(employee).unwrap().browser, "an employee saved before the switch existed");
+    }
+
+    #[test]
+    fn a_project_is_kept_trimmed_and_a_blank_one_means_their_managers() {
+        let hire = |project: &str| EmployeeDraft { project: Some(project.into()), ..ada_draft() }.into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now()).project;
+        assert_eq!(hire("  Redwood "), Some("Redwood".into()));
+        assert_eq!(hire("   "), None);
+        let mut saved = serde_json::to_value(fixtures::employee()).unwrap();
+        saved.as_object_mut().unwrap().remove("project");
+        assert_eq!(serde_json::from_value::<Employee>(saved).unwrap().project, None, "an employee saved before projects existed");
     }
 
     #[test]

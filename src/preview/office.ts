@@ -271,13 +271,13 @@ export function fullOffice(): World {
 
   // ---- employees
   w.employees = [
-    employee("juniper", "Juniper Hale", "Chief of Staff", {
+    employee("juniper", "Juniper Hale", "Chief of Staff", { project: "Operations",
       description: "Keeps the week on track: plans, follow-ups and the Monday report.",
       objective: "Make sure nothing important slips: every open loop has an owner, a date and a next step.",
       skills: { builtins: true, keys: ["user:meeting-notes", "user:brand-voice"] }, hue: 212,
       allowRules: ["Read(~/Fernbrook/**)", "Bash(git log:*)"], workspaces: ["~/Fernbrook/ops"], hiredAt: onDay(-58, 10),
     }),
-    employee("otto", "Otto Lindqvist", "Cloud Engineer", {
+    employee("otto", "Otto Lindqvist", "Cloud Engineer", { project: "Booking app",
       description: "Runs the servers, the database and the deploys.",
       objective: "Keep Fernbrook up, fast and cheap to run, and say so before anything expires.",
       managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high",
@@ -295,13 +295,13 @@ export function fullOffice(): World {
       managerId: "juniper", skills: { builtins: true, keys: ["user:brand-voice", "synced:spreadsheets"] }, hue: 335, browser: true,
       allowRules: ["Edit(~/Fernbrook/help-centre/**)"], workspaces: ["~/Fernbrook/help-centre"], hiredAt: onDay(-45, 9),
     }),
-    employee("theo", "Theo Marchetti", "Growth Marketer", {
+    employee("theo", "Theo Marchetti", "Growth Marketer", { project: "Growth",
       description: "Writes the newsletter, runs the blog and watches trial signups.",
       objective: "Grow trial signups from studios without discounting.",
       skills: { builtins: true, keys: ["user:brand-voice", "plugin:chart-kit"] }, hue: 46,
       workspaces: ["~/Fernbrook/marketing"], hiredAt: onDay(-38, 9),
     }),
-    employee("ines", "Ines Duarte", "Bookkeeper", {
+    employee("ines", "Ines Duarte", "Bookkeeper", { project: "Finance",
       description: "Reconciles payouts, chases receipts and keeps the books ready for Lena.",
       objective: "Close every month within five working days, with nothing for Lena to chase.",
       managerId: "juniper", skills: { builtins: true, keys: ["synced:spreadsheets"] }, hue: 282, effort: "medium",

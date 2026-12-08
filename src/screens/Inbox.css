@@ -59,7 +59,7 @@
 /* Hairlines between rows, inset to the words, gone beside the open row and a hovered one. They keep their pixel so
    nothing shifts when they go. */
 .irow-w + .irow-w > div::before { content: ""; display: block; height: 1px; margin: 0 12px; background: var(--line); }
-.irow-w-on > div::before, .irow-w-on + .irow-w > div::before, .irow-w:has(.irow-day) > div::before,
+.irow-w-on > div::before, .irow-w-on + .irow-w > div::before, .irow-w:has(.irow-head) > div::before,
 .irow-w:has(> div > .irow:not(.irow-held, .irow-skel):hover) > div::before,
 .irow-w:has(> div > .irow:not(.irow-held, .irow-skel):hover) + .irow-w > div::before { background: transparent; }
 /* A hovered row takes only a faint step, so the open row is the one grey row in the list. */
@@ -78,8 +78,11 @@
 @media (prefers-reduced-motion: reduce) {
   .irows .irow-w.collapse[data-open="false"] { transition: opacity var(--d-fade) linear, grid-template-rows 1ms linear var(--d-fade); }
 }
-.irow-day { padding: 16px 12px 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
-.irow-w:first-child .irow-day { padding-top: 8px; }
+.irow-head { padding: 16px 12px 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+.irow-w:first-child .irow-head { padding-top: 8px; }
+.irow-head-n { color: var(--faint); font-weight: 600; }
+/* The counts per project over a grouped Inbox: one line, cut with an ellipsis rather than wrapping. */
+.ilist-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .irow-skel .irow-t, .irow-skel .irow-m { display: flex; align-items: center; height: 18px; }
 
 /* ------------------------------------------------ the open item */

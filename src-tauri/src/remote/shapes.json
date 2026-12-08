@@ -125,6 +125,7 @@
     "model": "null",
     "name": "string",
     "objective": "string",
+    "project": "null",
     "skills": {
       "builtins": "boolean",
       "keys": []
@@ -216,6 +217,7 @@
       "model": "null",
       "name": "string",
       "objective": "string",
+      "project": "null",
       "skills": {
         "builtins": "boolean",
         "keys": []
@@ -362,6 +364,7 @@
         "model": "null",
         "name": "string",
         "objective": "string",
+        "project": "null",
         "skills": {
           "builtins": "boolean",
           "keys": []
@@ -554,6 +557,7 @@
       "hue": "number",
       "id": "string",
       "name": "string",
+      "project": "null",
       "title": "string"
     }
   ],
