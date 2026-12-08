@@ -5,8 +5,9 @@ use crate::cards;
 
 const EVENT_BATCH: Duration = Duration::from_millis(100);
 /// How long a run that replied waits for its helpers (sub-agents, monitors, shells) still working before they are
-/// stopped: as long as Claude Code waits for them by itself. Your messages go into the run till then.
-const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 600 });
+/// stopped. An hour, since helpers left working past a turn mostly finish within one: stopping them sooner cut off
+/// work an employee then redid or dropped. Your messages go into the run till then.
+const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 3600 });
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
