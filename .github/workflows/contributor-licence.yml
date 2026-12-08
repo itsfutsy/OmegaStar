@@ -1,10 +1,12 @@
 name: Contributor licence
 
 # Fails a pull request whose description does not agree to the contributor licence in CONTRIBUTING.md.
-# It runs from the default branch's copy of this file and never checks out or runs the pull request's code,
-# so a pull request cannot change its own result.
+# It never checks out or runs the pull request's code. It runs on pull_request because GitHub blocks
+# pull_request_target on public repositories from 2 Dec 2026. A run uses the pull request's own copy of this
+# file, so a pull request could change its own result: runs from forks wait for the owner's approval, and any
+# change to this file is read before approving one.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions: {}
