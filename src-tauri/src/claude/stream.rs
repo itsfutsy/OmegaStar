@@ -1054,10 +1054,10 @@ mod tests {
         assert_eq!(unheard(&transcript), vec![("m2".to_string(), "Skip the archive.".to_string())]);
     }
 
-    /// A Bash denial of kind `mode`, optionally followed by a Bash call that worked.
-    fn mode_denial(later_ok: bool) -> String {
+    /// A Bash denial of `command`, of kind `mode`, optionally followed by a Bash call that worked.
+    fn mode_denial(command: &str, later_ok: bool) -> String {
         let mut lines = vec![
-            call("toolu_git1", "Bash", json!({ "command": "git push origin main" })),
+            call("toolu_git1", "Bash", json!({ "command": command })),
             r#"{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"toolu_git1","decision_reason_type":"mode","decision_reason":"Not allowed without asking"}"#.to_string(),
             answer("toolu_git1", true, "Permission denied."),
         ];
@@ -1065,7 +1065,8 @@ mod tests {
             lines.push(call("toolu_ls1", "Bash", json!({ "command": "ls" })));
             lines.push(answer("toolu_ls1", false, "notes.md"));
         }
-        lines.push(r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":700,"result":"Done.","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_git1","tool_input":{"command":"git push origin main"}}]}"#.to_string());
+        let denied = json!([{ "tool_name": "Bash", "tool_use_id": "toolu_git1", "tool_input": { "command": command } }]);
+        lines.push(json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 700, "result": "Done.", "permission_denials": denied }).to_string());
         lines.join("\n")
     }
 
@@ -1088,12 +1089,65 @@ mod tests {
 
     #[test]
     fn a_mode_denial_is_a_block_until_got_past_or_covered() {
-        let (blocks, notes) = sort(&mode_denial(false), false, true);
+        let push = "git push origin main";
+        let (blocks, notes) = sort(&mode_denial(push, false), false, true);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].suggested_rule, "Bash(git:*)");
         assert!(notes.is_empty());
-        assert!(sort(&mode_denial(true), false, true).0.is_empty());
-        assert!(sort(&mode_denial(false), true, true).0.is_empty());
+        assert!(sort(&mode_denial(push, true), false, true).0.is_empty());
+        assert!(sort(&mode_denial(push, false), true, true).0.is_empty());
+    }
+
+    /// The rule and brief of each denial in a run whose one Bash call of `command` was denied.
+    fn bash_denials(command: &str) -> Vec<(String, String)> {
+        let o = last_outcome(&mode_denial(command, false));
+        assert!(o.denials.iter().all(|d| d.tool_use_id == "toolu_git1"));
+        o.denials.into_iter().map(|d| (d.denial.suggested_rule, d.denial.brief)).collect()
+    }
+
+    /// `want` as owned (rule, brief) pairs, to compare with `bash_denials`.
+    fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        want.iter().map(|(rule, brief)| (rule.to_string(), brief.to_string())).collect()
+    }
+
+    #[test]
+    fn a_bash_line_of_several_programs_is_a_denial_per_program() {
+        assert_eq!(bash_denials("cd garden && npm test"), pairs(&[("Bash(cd:*)", "cd garden"), ("Bash(npm:*)", "npm test")]));
+        assert_eq!(
+            bash_denials("make seeds 2>&1 | tee seeds.log; ls\nwc -l seeds.log || echo none"),
+            pairs(&[("Bash(make:*)", "make seeds 2>&1"), ("Bash(tee:*)", "tee seeds.log"), ("Bash(ls:*)", "ls"), ("Bash(wc:*)", "wc -l seeds.log"), ("Bash(echo:*)", "echo none")]),
+        );
+    }
+
+    #[test]
+    fn a_bash_line_splits_only_outside_quotes_and_escapes() {
+        assert_eq!(bash_denials(r#"echo "sow; water && wait" | wc -c"#), pairs(&[("Bash(echo:*)", r#"echo "sow; water && wait""#), ("Bash(wc:*)", "wc -c")]));
+        assert_eq!(bash_denials(r#"echo "say \"hi; there\"" && date"#), pairs(&[("Bash(echo:*)", r#"echo "say \"hi; there\"""#), ("Bash(date:*)", "date")]));
+        assert_eq!(bash_denials(r"printf 'tray\' | wc -l"), pairs(&[("Bash(printf:*)", r"printf 'tray\'"), ("Bash(wc:*)", "wc -l")]));
+        assert_eq!(bash_denials(r"find . -name '*.log' -exec ls {} \; | wc -l"), pairs(&[("Bash(find:*)", r"find . -name '*.log' -exec ls {} \;"), ("Bash(wc:*)", "wc -l")]));
+    }
+
+    #[test]
+    fn a_bash_line_with_non_ascii_text_splits_without_panicking() {
+        assert_eq!(bash_denials(r#"echo "café → ok" && npm test"#), pairs(&[("Bash(echo:*)", r#"echo "café → ok""#), ("Bash(npm:*)", "npm test")]));
+        assert_eq!(bash_denials("echo café→;ls"), pairs(&[("Bash(echo:*)", "echo café→"), ("Bash(ls:*)", "ls")]));
+        assert_eq!(bash_denials(r"echo \é && ls"), pairs(&[("Bash(echo:*)", r"echo \é"), ("Bash(ls:*)", "ls")]));
+        assert_eq!(bash_denials("echo \"日本 && ls"), pairs(&[("Bash(echo:*)", "echo \"日本 && ls")]));
+        assert_eq!(bash_denials(r"echo é\"), pairs(&[("Bash(echo:*)", r"echo é\")]));
+    }
+
+    #[test]
+    fn a_bash_line_of_one_program_stays_one_denial() {
+        let commit = r#"git add . && git commit -m "Plant the beds""#;
+        assert_eq!(bash_denials(commit), pairs(&[("Bash(git:*)", commit)]));
+        assert_eq!(bash_denials("npm test;"), pairs(&[("Bash(npm:*)", "npm test;")]));
+    }
+
+    #[test]
+    fn a_part_already_allowed_is_not_asked_again() {
+        let t = mode_denial("cd garden && npm test", false);
+        let (blocks, _) = signals(&t).sort_denials(last_outcome(&t).denials, |d| d.suggested_rule == "Bash(cd:*)", true);
+        assert_eq!(blocks.iter().map(|d| d.suggested_rule.as_str()).collect::<Vec<_>>(), ["Bash(npm:*)"]);
     }
 
     /// How many times Chrome is told down over `lines`, each read `secs` seconds into the run.
