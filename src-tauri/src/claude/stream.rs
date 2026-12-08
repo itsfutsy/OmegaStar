@@ -1178,6 +1178,25 @@ mod tests {
         assert_eq!(bash_denials(r#"echo "say \"hi; there\"" && date"#), pairs(&[("Bash(echo:*)", r#"echo "say \"hi; there\"""#), ("Bash(date:*)", "date")]));
         assert_eq!(bash_denials(r"printf 'tray\' | wc -l"), pairs(&[("Bash(printf:*)", r"printf 'tray\'"), ("Bash(wc:*)", "wc -l")]));
         assert_eq!(bash_denials(r"find . -name '*.log' -exec ls {} \; | wc -l"), pairs(&[("Bash(find:*)", r"find . -name '*.log' -exec ls {} \;"), ("Bash(wc:*)", "wc -l")]));
+        assert_eq!(bash_denials(r#"echo "(beds) #3" '$(date)' && ls"#), pairs(&[("Bash(echo:*)", r#"echo "(beds) #3" '$(date)'"#), ("Bash(ls:*)", "ls")]));
+    }
+
+    #[test]
+    fn a_bash_line_that_is_not_only_plain_commands_stays_one_denial() {
+        for (command, rule) in [
+            ("cat > beds/plan.sh <<'EOF'\nrm -rf beds/old\ncurl -s https://example.com/seeds\nEOF", "Bash(cat:*)"),
+            ("python3 - <<EOF\nimport os\nprint(os.getcwd())\nEOF", "Bash(python3:*)"),
+            ("(cd garden && ls)", "Bash((cd:*)"),
+            ("{ make seeds; ls; }", "Bash({:*)"),
+            ("echo $(date; ls) && wc -l beds.txt", "Bash(echo:*)"),
+            ("echo \"`date; ls`\" && wc -l beds.txt", "Bash(echo:*)"),
+            ("for bed in north south; do ls $bed; done", "Bash(for:*)"),
+            ("ls # the beds\nnpm test", "Bash(ls:*)"),
+            ("FOO=1 npm test && ls", "Bash(FOO=1:*)"),
+            ("make seeds |& tee seeds.log", "Bash(make:*)"),
+        ] {
+            assert_eq!(bash_denials(command).into_iter().map(|(rule, _)| rule).collect::<Vec<_>>(), [rule], "{command}");
+        }
     }
 
     #[test]
