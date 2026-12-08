@@ -1217,6 +1217,9 @@ mod tests {
             ("ls # the beds\nnpm test", "Bash(ls:*)"),
             ("FOO=1 npm test && ls", "Bash(FOO=1:*)"),
             ("make seeds |& tee seeds.log", "Bash(make:*)"),
+            (r"echo $'Don\'t sow; reap now\n' && water", "Bash(echo:*)"),
+            ("echo hi >| beds.txt && water", "Bash(echo:*)"),
+            ("echo seeds \\\n#sow; reap", "Bash(echo:*)"),
         ] {
             assert_eq!(bash_denials(command).into_iter().map(|(rule, _)| rule).collect::<Vec<_>>(), [rule], "{command}");
         }
