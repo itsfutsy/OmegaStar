@@ -21,12 +21,17 @@ fn failure(message: impl Into<String>) -> Failure {
     Failure { message: message.into(), refused: false }
 }
 
-/// An HTTP client. reqwest's TLS comes with no crypto provider of its own (the updater's features
-/// choose it), so one is installed first, as the updater does: without it, building a client panics.
+/// Makes aws-lc-rs every TLS connection's crypto, offering post-quantum key exchange (X25519MLKEM768) first.
+/// The first provider installed stays, and the updater installs ring when none is, so this runs before anything
+/// can connect.
+pub(crate) fn install_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// An HTTP client. reqwest's TLS comes with no crypto provider of its own, so one is installed first:
+/// without it, building a client panics.
 pub(crate) fn client() -> reqwest::Client {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
+    install_tls_provider();
     reqwest::Client::new()
 }
 
@@ -219,5 +224,12 @@ mod tests {
         assert!(!away.refused, "a proxy that is down is asked again later");
         let keyless = usage(&proxy(&url, "")).await.unwrap_err();
         assert_eq!((keyless.message.as_str(), keyless.refused), (NO_MANAGEMENT_KEY, false), "no key says how to show the limits");
+    }
+
+    #[test]
+    fn clients_offer_post_quantum_key_exchange_first() {
+        let _ = client();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("a client installs a provider");
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
     }
 }
