@@ -526,9 +526,15 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
+        }
+        // You asked it something on a card as it worked: the note it heard says its thread waits in the Inbox for the answer.
+        if asked {
+            if let Err(e) = super::inbox::wait_for_reply(&self.db(), &mut run) {
+                log!("run {}: could not keep its thread in the Inbox for your question: {e}", run.id);
+            }
         }
         run.needs_you.extend(needs_you);
         // Before the limit requeue, so cards raised before the limit stopped the run survive it. The live run
@@ -1869,6 +1875,7 @@ mod tests {
             superseded: vec![],
             verdict: false,
             title: None,
+            asked: false,
             transcript: Some(transcript),
             input: open.then_some(input),
             waiting: vec![],
@@ -2491,6 +2498,30 @@ mod tests {
         assert_eq!(office.run(&run.id).unwrap().state, RunState::Queued, "it goes back to the queue");
         let held = office.usage_limits().held_until.map(|t| (t - now()).num_seconds());
         assert!(held.is_some_and(|s| (12 * 60..=12 * 60 + 30).contains(&s)), "held {held:?} seconds, not the 12m30s the result states");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_question_on_its_card_as_it_worked_keeps_its_report_in_the_inbox() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path("asked-as-it-worked");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        lock(&office.0.active).get_mut(&run.id).unwrap().asked = true;
+        office.clone().execute(started[0].clone()).await;
+        let ended = office.run(&run.id).unwrap();
+        assert_eq!(ended.state, RunState::Succeeded);
+        assert!(ended.steered, "its report waits for your answer");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

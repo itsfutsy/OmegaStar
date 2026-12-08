@@ -440,7 +440,9 @@ impl Office {
                 let told = answer.text.is_empty() || a.input.as_ref().is_some_and(|input| input.send(claude::user_line(&card_reply_text(&c, &answer, &ceo))).is_ok());
                 if told {
                     // Answered, so it no longer needs you for it: the run ends unflagged unless something else does.
+                    // A question in your own words keeps its thread in the Inbox when it ends, as the note told it.
                     a.needs_you.retain(|m| *m != c.message);
+                    a.asked |= asks_back(&answer);
                     a.cards[i] = c;
                 }
             }
@@ -890,7 +892,7 @@ fn asks_back(answer: &CardAnswer) -> bool {
 
 /// Marks `run`'s thread `Run::steered`, so its row waits for you in the Inbox like a reply you wrote and the employee's
 /// answer to your question lands there. Save `run` after.
-fn wait_for_reply(db: &Store, run: &mut Run) -> Result<()> {
+pub(super) fn wait_for_reply(db: &Store, run: &mut Run) -> Result<()> {
     let Some(root) = run.reply_to() else {
         run.steered = true;
         return Ok(());
@@ -1768,9 +1770,15 @@ mod tests {
         turn.kind = RunKind::Reply { to_run_id: root.id.clone(), label: "Manual run".into(), task: false, card: false };
         turn.cards[0].key = Some("ask:turn".into());
         let office = held_office(&dir, &e, &[&asked, &told, &root, &turn]).await;
+        // A run still working on the same card hears the question as it works, and waits for the answer when it ends.
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let live = Run { state: RunState::Running, ..carded(&e) };
+        lock(&office.0.active).insert(live.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), cards: live.cards.clone(), input: Some(input), ..Default::default() });
         let stored = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run;
         let replies = office.answer_card(&asked.id, 0, CardReply::Text { text: " What did the last boost get us? ".into() }).unwrap();
         let note = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
+        assert!(heard.try_recv().unwrap().contains(note));
+        assert!(lock(&office.0.active)[&live.id].asked);
         assert!(replies[0].prompt.ends_with(&format!("Your card: \"Boost the post?\"\nAnswered: \"What did the last boost get us?\"\n{note}")), "{}", replies[0].prompt);
         let s = stored(&asked);
         assert!(!s.cards[0].is_open() && s.archived_at.is_none() && s.steered, "answered, and it waits for the reply like one you wrote");
