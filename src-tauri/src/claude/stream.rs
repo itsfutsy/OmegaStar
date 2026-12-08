@@ -157,6 +157,60 @@ fn suggested_rule(tool: &str, input: &Value) -> String {
     }
 }
 
+/// The commands a Bash line runs, split where Claude Code checks each one on its own: at `&&`, `||`, `;`, `|` and line
+/// breaks outside quotes. A lone `&`, as in `2>&1`, does not split.
+fn command_parts(command: &str) -> Vec<&str> {
+    let mut chars = command.char_indices().peekable();
+    let (mut parts, mut start, mut quote) = (vec![], 0, None);
+    while let Some((i, c)) = chars.next() {
+        let splits = match (quote, c) {
+            (Some(q), _) if c == q => {
+                quote = None;
+                false
+            }
+            (Some('"') | None, '\\') => {
+                chars.next();
+                false
+            }
+            (Some(_), _) => false,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                false
+            }
+            (None, '&' | '|') if chars.peek().is_some_and(|&(_, next)| next == c) => {
+                chars.next();
+                true
+            }
+            (None, ';' | '\n' | '|') => true,
+            _ => false,
+        };
+        if splits {
+            parts.push(&command[start..i]);
+            start = chars.peek().map_or(command.len(), |&(next, _)| next);
+        }
+    }
+    parts.push(&command[start..]);
+    parts.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
+/// What a denied call asks to allow. Claude Code checks each command of a Bash line on its own, so a line that runs
+/// several programs (`cd app && npm test`) is one denial per program, each with its own rule. Anything else is one.
+fn denials_of(tool: String, input: &Value, home: &Path) -> Vec<Denial> {
+    let mut parts: Vec<(String, &str)> = vec![];
+    if tool == "Bash" {
+        for part in input["command"].as_str().map(command_parts).unwrap_or_default() {
+            let rule = format!("Bash({}:*)", part.split_whitespace().next().unwrap_or(part));
+            if !parts.iter().any(|(r, _)| *r == rule) {
+                parts.push((rule, part));
+            }
+        }
+    }
+    if parts.len() < 2 {
+        return vec![Denial { brief: tool_brief(input, home), suggested_rule: suggested_rule(&tool, input), tool }];
+    }
+    parts.into_iter().map(|(suggested_rule, part)| Denial { tool: tool.clone(), brief: clip(&one_line(part), 160), suggested_rule }).collect()
+}
+
 /// The rule that allows every tool of an MCP server: `mcp__claude-in-chrome__*` for
 /// `mcp__claude-in-chrome__javascript_tool`. `None` for a tool that is not an MCP tool.
 pub fn mcp_server_rule(tool: &str) -> Option<String> {
@@ -361,10 +415,9 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|d| {
-                        let tool = str_at(d, "tool_name");
-                        let denial = Denial { brief: tool_brief(&d["tool_input"], home), suggested_rule: suggested_rule(&tool, &d["tool_input"]), tool };
-                        Denied { tool_use_id: str_at(d, "tool_use_id"), denial }
+                    .flat_map(|d| {
+                        let tool_use_id = str_at(d, "tool_use_id");
+                        denials_of(str_at(d, "tool_name"), &d["tool_input"], home).into_iter().map(move |denial| Denied { tool_use_id: tool_use_id.clone(), denial })
                     })
                     .collect(),
                 limit: limit_of(&v, ok),
