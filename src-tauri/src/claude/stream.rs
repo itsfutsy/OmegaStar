@@ -158,8 +158,9 @@ fn suggested_rule(tool: &str, input: &Value) -> String {
 }
 
 /// The commands a Bash line runs, split where Claude Code checks each one on its own: at `&&`, `||`, `;`, `|` and line
-/// breaks outside quotes. A lone `&`, as in `2>&1`, does not split. `None` when a line break or `;` may not end a
-/// command: a heredoc (`<<`), a subshell (`(`), command substitution (`$(`, a backtick) or a comment.
+/// breaks outside quotes. A lone `&`, as in `2>&1`, does not split. `None` when a line break, `;` or `|` may not end a
+/// command: a heredoc (`<<`), a subshell (`(`), command substitution (`$(`, a backtick), a comment, `$'...'` (which
+/// escapes quotes) or `>|`.
 fn command_parts(command: &str) -> Option<Vec<&str>> {
     let mut chars = command.char_indices().peekable();
     let (mut parts, mut start, mut quote, mut word_start) = (vec![], 0, None, true);
@@ -172,14 +173,18 @@ fn command_parts(command: &str) -> Option<Vec<&str>> {
             }
             (Some('\''), _) => false,
             (_, '\\') => {
-                chars.next();
+                if chars.next().is_some_and(|(_, escaped)| escaped == '\n') {
+                    continue;
+                }
                 false
             }
             (_, '`') => return None,
             (_, '$') if next == Some('(') => return None,
             (Some(_), _) => false,
             (None, '(' | ')') => return None,
+            (None, '$') if next == Some('\'') => return None,
             (None, '<') if next == Some('<') => return None,
+            (None, '>') if next == Some('|') => return None,
             (None, '#') if word_start => return None,
             (None, '\'' | '"') => {
                 quote = Some(c);
