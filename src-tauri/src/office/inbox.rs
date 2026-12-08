@@ -440,7 +440,9 @@ impl Office {
                 let told = answer.text.is_empty() || a.input.as_ref().is_some_and(|input| input.send(claude::user_line(&card_reply_text(&c, &answer, &ceo))).is_ok());
                 if told {
                     // Answered, so it no longer needs you for it: the run ends unflagged unless something else does.
+                    // A question in your own words keeps its thread in the Inbox when it ends, as the note told it.
                     a.needs_you.retain(|m| *m != c.message);
+                    a.asked |= asks_back(&answer);
                     a.cards[i] = c;
                 }
             }
@@ -730,7 +732,8 @@ fn see_news(r: &mut Run, seen: bool, at: Ts) -> bool {
 }
 
 /// A conversation you are in: one you started (an older build's chat message an answer came back into too), a
-/// report you typed into (`threads::talking`), or a run you wrote into as it worked (`Run::steered`).
+/// report you typed into (`threads::talking`), or a run you wrote into as it worked or asked a question on its card
+/// (`Run::steered`).
 pub(super) fn yours(t: &Thread) -> bool {
     matches!(t.root.kind, RunKind::Task { .. } | RunKind::Chat) || threads::talking(t) || t.root.steered
 }
@@ -806,14 +809,16 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 
 /// Puts your `reply` on `card`, card `index` of the first run, and on every other card about the same thing still waiting
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
-/// (`cards::answer`), and saves them. A finished run still asking something else holds it back. Returns, in the runs'
-/// order, what each now sends (`take_held`). Call inside a transaction.
+/// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
+/// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
+/// sends (`take_held`). Call inside a transaction.
 fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<Vec<Option<String>>> {
     let topic = card.topic();
     let mut said = vec![];
     for (n, r) in runs.iter_mut().enumerate() {
         // A run back in the queue after the usage limit is never sent it: its retry carries on anyway.
         let finished = r.state.is_finished();
+        let mut asked = false;
         for (i, c) in r.cards.iter_mut().enumerate() {
             if n == 0 && Some(i) == index {
                 cards::answer(c, reply, ceo, at)?;
@@ -827,7 +832,11 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
             }
             if let Some(a) = c.answer.as_mut() {
                 a.held = finished && !a.text.is_empty();
+                asked |= asks_back(a);
             }
+        }
+        if asked {
+            wait_for_reply(db, r)?;
         }
         said.push(take_held(r, ceo));
         db.save_run(r)?;
@@ -855,10 +864,11 @@ pub(super) fn take_held(run: &mut Run, ceo: &str) -> Option<String> {
 
 /// What your answer on `card` says to the run that raised it: a chore's Done as it is, anything else under the
 /// question it answers. Your own words are quoted, and since they close the card even when they decide nothing ("I'll
-/// look later"), the employee hears that it has left your Inbox.
+/// look later"), the employee hears that it has left your Inbox, or after a question, that the thread waits there.
 fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     let typed = answer.how == AnswerHow::Typed;
-    let mut said = if typed { format!("Answered: \"{}\"\n{TYPED_CLOSES}", answer.text) } else { answer.text.clone() };
+    let note = if asks_back(answer) { TYPED_ASKS } else { TYPED_CLOSES };
+    let mut said = if typed { format!("Answered: \"{}\"\n{note}", answer.text) } else { answer.text.clone() };
     if let Some(edited) = cards::edited_text(card, answer, ceo) {
         said = format!("{said} {edited}");
     }
@@ -870,6 +880,29 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
 
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
 const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
+
+/// What follows your own words on a card when they end in a question: they closed it, but its thread waits in the
+/// Inbox for the reply (`wait_for_reply`), so the answer and the decision go there instead of on a new card.
+const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
+
+/// Your own words on a card that end in a question: they still close it, but you wait for the answer.
+fn asks_back(answer: &CardAnswer) -> bool {
+    answer.how == AnswerHow::Typed && answer.text.ends_with('?')
+}
+
+/// Marks `run`'s thread `Run::steered`, so its row waits for you in the Inbox like a reply you wrote and the employee's
+/// answer to your question lands there. Save `run` after.
+pub(super) fn wait_for_reply(db: &Store, run: &mut Run) -> Result<()> {
+    let Some(root) = run.reply_to() else {
+        run.steered = true;
+        return Ok(());
+    };
+    if let Some(mut root) = db.run(root)?.map(|r| r.run) {
+        root.steered = true;
+        db.save_run(&root)?;
+    }
+    Ok(())
+}
 
 /// Your question about `cards` (one or more of a run's), as its run reads it: a line naming each card and saying it
 /// stays open, then your words. The Inbox reads your words back out after that line to show them under the cards
@@ -1725,6 +1758,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_in_your_own_words_closes_the_card_and_waits_in_the_inbox_for_the_answer() {
+        let dir = temp_dir("card-question");
+        let e = employee_named("Cy");
+        let asked = carded(&e);
+        let mut told = carded(&e);
+        told.cards[0].key = None;
+        // A card a later turn raised: the whole thread waits.
+        let root = Run { needs_you: vec![], cards: vec![], ..carded(&e) };
+        let mut turn = carded(&e);
+        turn.kind = RunKind::Reply { to_run_id: root.id.clone(), label: "Manual run".into(), task: false, card: false };
+        turn.cards[0].key = Some("ask:turn".into());
+        let office = held_office(&dir, &e, &[&asked, &told, &root, &turn]).await;
+        // A run still working on the same card hears the question as it works, and waits for the answer when it ends.
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let live = Run { state: RunState::Running, ..carded(&e) };
+        lock(&office.0.active).insert(live.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), cards: live.cards.clone(), input: Some(input), ..Default::default() });
+        let stored = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run;
+        let replies = office.answer_card(&asked.id, 0, CardReply::Text { text: " What did the last boost get us? ".into() }).unwrap();
+        let note = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
+        assert!(heard.try_recv().unwrap().contains(note));
+        assert!(lock(&office.0.active)[&live.id].asked);
+        assert!(replies[0].prompt.ends_with(&format!("Your card: \"Boost the post?\"\nAnswered: \"What did the last boost get us?\"\n{note}")), "{}", replies[0].prompt);
+        let s = stored(&asked);
+        assert!(!s.cards[0].is_open() && s.archived_at.is_none() && s.steered, "answered, and it waits for the reply like one you wrote");
+        office.answer_card(&told.id, 0, CardReply::Text { text: "Not this week.".into() }).unwrap();
+        assert!(stored(&told).archived_at.is_some(), "words that ask nothing leave the Inbox like a tap");
+        office.answer_card(&turn.id, 0, CardReply::Text { text: "Why now?".into() }).unwrap();
+        assert!(stored(&root).steered && stored(&root).archived_at.is_none());
+        let mut inbox: Vec<String> = Office::rows(&office.db(), View::Inbox).unwrap().into_iter().map(|t| t.root.id).collect();
+        inbox.sort();
+        let mut want = vec![asked.id.clone(), root.id.clone()];
+        want.sort();
+        assert_eq!(inbox, want);
+        office.set_archived(&asked.id, true).unwrap();
+        assert!(stored(&asked).archived_at.is_some(), "Done files it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn your_own_words_on_a_card_answer_it_and_wait_for_the_rest_like_a_tap() {
         let dir = temp_dir("card-text");
         let e = employee_named("Cy");
@@ -2032,8 +2105,8 @@ mod tests {
         let e = employee_named("Cy");
         let report = with_news(&e, false);
         let office = held_office(&dir, &e, &[&report]).await;
-        let told = office.answer_card(&report.id, 0, CardReply::Text { text: " Does it cover the outlet store? ".into() }).unwrap();
-        assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Does it cover the outlet store?\"\nThis answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.")), "{told:?}");
+        let told = office.answer_card(&report.id, 0, CardReply::Text { text: " Send me the numbers on Friday. ".into() }).unwrap();
+        assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Send me the numbers on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.")), "{told:?}");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "it counts as seen");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
