@@ -33,7 +33,7 @@ impl Store {
             ],
         )?;
         if n == 1 && run.kind.is_conversation() && !run.omega_wrote {
-            self.count_star_ask()?;
+            self.count_asks()?;
         }
         Ok(n == 1)
     }
