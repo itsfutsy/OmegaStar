@@ -106,6 +106,8 @@ const SHOTS = [
   S("shell", "usage", "usage-limit", "#/inbox"),
   S("shell", "usage", "rate-limit", "#/inbox"),
   S("shell", "usage", "api-key", "#/inbox"),
+  S("shell", "phone-ask", "phone-ask", "#/org", { query: "sidebar=expanded" }),
+  S("shell", "phone-ask-rail", "phone-ask", "#/org", { query: "sidebar=collapsed" }),
   S("shell", "star-ask", "star-ask", "#/org", { query: "sidebar=expanded" }),
   S("shell", "star-ask-rail", "star-ask", "#/org", { query: "sidebar=collapsed" }),
 
