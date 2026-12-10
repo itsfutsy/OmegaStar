@@ -1,0 +1,24 @@
+/* The sidebar's one-time ask: the update card's surface and type (.update, .update-title, .update-sub,
+   .update-btn), its title and line wrapping above the button, and a close in the corner. */
+.update.ask-card { position: relative; padding: 10px 12px 12px; }
+.ask-card .update-title { padding-right: 22px; white-space: normal; text-wrap: balance; }
+.ask-card .update-sub { margin-top: 3px; white-space: normal; line-height: 1.4; text-wrap: balance; }
+.side .ask-btn { margin-top: 10px; gap: 6px; }
+.ask-star .ask-btn svg { fill: currentColor; }
+.ask-x {
+  position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; display: inline-grid; place-items: center;
+  border-radius: var(--r-inner); color: var(--side-fill-muted); transition: background var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
+}
+.ask-x:hover { background: color-mix(in oklab, var(--side-fill) 55%, var(--side)); color: var(--side-ink); }
+
+/* The rail: the ask's icon alone, with no dot, since nothing waits on you. */
+.shell-collapsed .ask-mini::before { display: none; }
+
+/* A short window (the sidebar's own 760px step): the ask is its button and close alone, no taller than the update
+   card, so the team rows and both usage limits keep their room. */
+@media (max-height: 760px) {
+  .ask-card .update-title, .ask-card .update-sub { display: none; }
+  .update.ask-card { padding: 6px 12px; }
+  .side .ask-btn { margin-top: 0; }
+  .ask-x { top: 6px; }
+}

@@ -112,8 +112,11 @@ export type HireProposal = {
   createdAt: string; resolvedAt: string | null;
 };
 
-/** `starAsk`: the sidebar asks you, once, to star OmegaStar on GitHub (after enough messages of your own, until you answer). */
-export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; starAsk: boolean };
+/** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
+ *  it shows them. */
+export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; asks: SidebarAsk[] };
+/** A one-time ask in the sidebar: get the OmegaStar phone app, or star OmegaStar on GitHub. */
+export type SidebarAsk = "phone" | "star";
 
 export type SkillSource = "user" | "synced" | "plugin";
 export type SkillInfo = {
@@ -449,8 +452,8 @@ export type Commands = {
   /** Claude Code's own model list for the signed-in account. */
   models: { args: Record<string, never>; ret: ModelOption[] };
   org: { args: Record<string, never>; ret: OrgSnapshot };
-  /** You starred OmegaStar or said no thanks: the sidebar's ask never comes back. */
-  answer_star_ask: { args: Record<string, never>; ret: null };
+  /** You took the sidebar's ask up or said no thanks: it never comes back. */
+  answer_ask: { args: { ask: SidebarAsk }; ret: null };
   skill_catalog: { args: Record<string, never>; ret: SkillInfo[] };
   skill_sources: { args: Record<string, never>; ret: SkillSources };
   hire: { args: { draft: EmployeeDraft; imports: string[] }; ret: Employee };

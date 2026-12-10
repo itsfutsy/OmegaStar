@@ -103,12 +103,12 @@ impl Office {
             .into_iter()
             .map(|p| PersonView { open_requests: open.iter().filter(|r| r.person_id == p.id).count() as u32, person: p })
             .collect();
-        Ok(OrgSnapshot { company, employees, people, star_ask: db.star_ask_due()? })
+        Ok(OrgSnapshot { company, employees, people, asks: db.due_asks()? })
     }
 
-    /// You starred OmegaStar on GitHub or said no thanks: the sidebar's ask goes for good.
-    pub fn answer_star_ask(&self) -> Result<()> {
-        self.db().answer_star_ask()?;
+    /// You took the sidebar's `ask` up or said no thanks: it goes for good.
+    pub fn answer_ask(&self, ask: SidebarAsk) -> Result<()> {
+        self.db().answer_ask(ask)?;
         self.sink().org_changed();
         Ok(())
     }

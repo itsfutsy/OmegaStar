@@ -62,7 +62,8 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `phone-paired` | `full` with a phone paired and connected (Maren's iPhone). In every other state no phone is paired, and Settings' pairing card shows a code once you click it |
 | `phone-error` | `full`; clicking the pairing code in Settings fails: the relay can't be reached |
 | `claude-missing` | `full`, but Claude Code is not found: Settings' Claude Code line says Not found |
-| `star-ask` | `full` with no update waiting and the one-time ask for a GitHub star due: the sidebar's star card (a star button on the rail); either of its buttons answers it, and it goes |
+| `phone-ask` | `full` with no update waiting and both one-time asks due: the sidebar's card for the phone app (a phone button on the rail); either of its buttons answers it, and it goes (the star card waits for the app's next start, one ask a session) |
+| `star-ask` | `full` with no update waiting and only the one-time ask for a GitHub star due: the sidebar's star card (a star button on the rail); either of its buttons answers it, and it goes |
 | `review-cards` | `full` plus Theo's cards to review in place: a video to approve (`video-1`), two cuts side by side (`cut-1`), three clips to tick, each with its own video (`clips-1`), and three voiceovers to step through (`voice-1`). The clips are tiny test patterns in `clips/` |
 
 ### Routes
