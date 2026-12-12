@@ -1012,6 +1012,7 @@ fn the_latest_number_and_report_are_found() {
         effort: None,
         review,
         active_hours: false,
+        condition: None,
         next_fire: None,
     };
     db.save_schedule(&schedule("r1", true), t).unwrap();

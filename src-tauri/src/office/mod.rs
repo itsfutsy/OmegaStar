@@ -1,6 +1,7 @@
 //! The Office: the single writer. Owns the store, the run queue and lanes, the scheduler tick,
 //! conversations, delegation and people requests. It talks to the UI only through an `EventSink`.
 
+mod conditions;
 mod conversations;
 mod guarded;
 #[cfg(test)]
@@ -196,6 +197,8 @@ struct Inner {
     old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
+    /// The routines whose condition is running, each with its process id once it has started.
+    polling: Mutex<HashMap<String, Option<u32>>>,
 }
 
 #[derive(Clone)]
@@ -325,6 +328,7 @@ impl Office {
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             sandbox,
+            polling: Mutex::new(HashMap::new()),
         }));
         office.adopt_chat_turns()?;
         for mut run in office.recover()? {

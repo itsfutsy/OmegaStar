@@ -199,7 +199,8 @@ remote-trigger and push-notification tools are not available to you: they would 
 creates one or changes one by id, `unschedule(id)` removes one. Cron is five fields in the office's time zone, {zone}. \
 Schedules are for work that repeats: one-off work is a `check_later`, never a recurring schedule that deletes itself. A \
 frequent, simple check can run lighter (`model: \"haiku\"`, `effort: \"low\"`); work that needs judgement or research \
-keeps your usual model and effort.\n\
+keeps your usual model and effort. A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts \
+only when it prints something.\n\
 - `notify` puts one thing in front of {ceo} as a card in their Inbox, with the answer built in, and sends a desktop \
 notification. Give `choices` (1 to 4 ways to go ahead; mark the one you recommend), `items` for a list they approve one by one, \
 `chore` to reconnect Chrome or sign in to a site (its page in `url`), `task` for a to-do only they can do (`steps` and a `url`), \
@@ -423,6 +424,7 @@ you chase it or drop it."), "{h}");
         let page = std::path::Path::new("/office/employees").join("CLAUDE.md");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
+        assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something."), "{h}");
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
@@ -531,6 +533,7 @@ it in your report.\n";
             effort: Some(Effort::Low),
             review: false,
             active_hours: false,
+            condition: None,
             next_fire: None,
         };
         let mut review = schedule("Weekly review");

@@ -48,6 +48,7 @@ impl Office {
                 effort: d.effort,
                 review,
                 active_hours: d.active_hours,
+                condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 next_fire: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
@@ -120,6 +121,7 @@ impl Office {
             effort: None,
             review: true,
             active_hours: false,
+            condition: None,
             next_fire: None,
         };
         db.save_schedule(&s, now())
@@ -131,19 +133,21 @@ impl Office {
 
     /// One scheduler pass at `now`: cards you said Later to whose day has come (paused or not: no run starts for
     /// them), then due schedule slots and due checks. Inserting the run row is the claim, so a slot or a check's due
-    /// date fires once however often this runs.
+    /// date fires once however often this runs. A slot whose routine has a condition is spent here and its run waits
+    /// for the condition, which runs once the store is free (`poll`). OmegaStar runs one only for an autonomous
+    /// employee outside a sandbox, and never once Quit has begun: otherwise the run starts as if it had none.
     pub fn tick(&self, now: Ts) -> Result<()> {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
         }
-        let created = {
+        let (created, held) = {
             let db = self.db();
             let settings = db.settings()?.unwrap_or_default();
             if settings.paused {
                 return Ok(());
             }
             let tz = settings.zone();
-            let mut created = vec![];
+            let (mut created, mut held) = (vec![], vec![]);
             for (s, last) in db.all_schedules()? {
                 if !s.enabled {
                     continue;
@@ -155,15 +159,21 @@ impl Office {
                 if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &tz) {
                     continue;
                 }
-                if db.schedule_has_queued_run(&s.id)? {
+                if db.schedule_has_queued_run(&s.id)? || lock(&self.0.polling).contains_key(&s.id) {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
-                if db.insert_run(&run, &run.id)? {
-                    created.push(run);
+                let may_poll = e.clearance == Clearance::Autonomous && !self.0.sandbox && !self.0.closing.load(Ordering::SeqCst);
+                match s.condition.filter(|_| may_poll) {
+                    Some(condition) => {
+                        lock(&self.0.polling).insert(s.id.clone(), None);
+                        held.push(conditions::Held { schedule_id: s.id, run, condition, home: self.employee_dir(&e.id) });
+                    }
+                    None if db.insert_run(&run, &run.id)? => created.push(run),
+                    None => {}
                 }
             }
             // A check set in a conversation you are in, and not archived, comes back into it as its next turn.
@@ -203,8 +213,9 @@ impl Office {
                     created.push(run);
                 }
             }
-            created
+            (created, held)
         };
+        self.poll(held);
         for r in &created {
             self.sink().run_updated(r);
         }
@@ -1110,6 +1121,7 @@ mod tests {
             effort: None,
             review: true,
             active_hours: false,
+            condition: None,
             next_fire: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
@@ -1149,6 +1161,7 @@ mod tests {
             effort: None,
             review: false,
             active_hours: false,
+            condition: None,
             next_fire: None,
         }
     }
@@ -1177,6 +1190,7 @@ mod tests {
             model: None,
             effort: None,
             active_hours: false,
+            condition: None,
         };
         assert!(office.save_schedule(draft).unwrap().review);
 
@@ -1575,6 +1589,126 @@ mod tests {
         office.db().save_schedule(&Schedule { id: "s2".into(), active_hours: false, ..s.clone() }, slot(9, 22)).unwrap();
         tick(9, 23);
         assert_eq!(runs().len(), 2, "only the routine kept to business hours skips 11 pm");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 9 am UTC on 30 November, the slot `watch` sets its routine up for.
+    fn nine() -> Ts {
+        "2026-11-30T09:00:00Z".parse().unwrap()
+    }
+
+    /// An office in UTC where Ada, with full access, has only a 9 am routine guarded by `condition`, last fired an
+    /// hour before `nine`.
+    async fn watch(condition: &str) -> (Office, PathBuf, Employee) {
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee_named("ada") };
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "UTC");
+        let review = office.schedules(&ada.id).unwrap().into_iter().find(|s| s.review).unwrap();
+        office.delete_schedule(&review.id).unwrap();
+        let s = Schedule { condition: Some(condition.into()), ..routine(&ada.id, "0 9 * * *") };
+        office.db().save_schedule(&s, nine() - chrono::Duration::hours(1)).unwrap();
+        fs::create_dir_all(office.employee_dir(&ada.id)).unwrap();
+        (office, dir, ada)
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_nothing_starts_no_run_and_spends_its_slot() {
+        let (office, dir, ada) = watch("echo ran >> polls.txt; printf ' \\n\\t\\n'").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "nothing new, so no run");
+        assert_eq!(office.db().schedule("s1").unwrap().unwrap().1, nine(), "the slot is spent");
+        office.tick(nine() + chrono::Duration::minutes(1)).unwrap();
+        office.polled().await;
+        let polls = fs::read_to_string(office.employee_dir(&ada.id).join("polls.txt")).unwrap();
+        assert_eq!(polls.lines().count(), 1, "the condition runs once for its slot, in the employee's folder");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_starts_a_run_holding_its_output() {
+        let (office, dir, ada) = watch("printf 'New message from Zoë: 你好 👋\\n'").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(&runs[0].kind, RunKind::Scheduled { schedule_id, slot, .. } if schedule_id == "s1" && *slot == nine()));
+        assert!(runs[0].prompt.starts_with("Sweep the inbox."), "{}", runs[0].prompt);
+        assert!(runs[0].prompt.ends_with("New message from Zoë: 你好 👋"), "{}", runs[0].prompt);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_past_the_cap_is_cut_on_a_character() {
+        let e_acute = "\\303\\251".repeat(10);
+        let (office, dir, ada) = watch(&format!("i=0; while [ $i -lt 2000 ]; do printf '{e_acute}'; i=$((i+1)); done")).await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let prompt = office.db().recent_runs(Some(&ada.id), 10).unwrap()[0].prompt.clone();
+        assert_eq!(prompt.matches('é').count(), conditions::OUTPUT_CAP, "{}", prompt.len());
+        assert!(prompt.ends_with("[Cut here: it printed more than 16000 characters.]"), "the run is told it has only the start");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_fails_or_hangs_starts_a_run_saying_why() {
+        let (office, dir, ada) = watch("echo 'no such file: ünïcode.txt' >&2; exit 3").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let prompt = office.db().recent_runs(Some(&ada.id), 10).unwrap()[0].prompt.clone();
+        assert!(prompt.contains("exit code 3") && prompt.contains("no such file: ünïcode.txt"), "{prompt}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+
+        let (office, dir, ada) = watch("sleep 30").await;
+        let started = std::time::Instant::now();
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "stopped at its time limit");
+        let prompt = office.db().recent_runs(Some(&ada.id), 10).unwrap()[0].prompt.clone();
+        assert!(prompt.contains("did not finish"), "{prompt}");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_slow_condition_holds_up_no_other_routine() {
+        let (office, dir, ada) = watch("sleep 1; echo done").await;
+        office.db().save_schedule(&Schedule { id: "s2".into(), ..routine(&ada.id, "5 9 * * *") }, nine()).unwrap();
+        office.tick(nine()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let started = std::time::Instant::now();
+        office.tick(nine() + chrono::Duration::minutes(5)).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "the tick does not wait for the condition");
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1, "the routine without a condition is queued while the other's still runs");
+        assert!(runs[0].prompt == "Sweep the inbox.");
+        office.polled().await;
+        assert_eq!(office.db().recent_runs(Some(&ada.id), 10).unwrap().len(), 2);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_supervised_employees_routine_ignores_its_condition() {
+        let (office, dir, ada) = watch("echo ran >> polls.txt").await;
+        office.db().save_employee(&Employee { clearance: Clearance::Supervised, ..ada.clone() }).unwrap();
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1, "it runs as it would without one");
+        assert_eq!(runs[0].prompt, "Sweep the inbox.");
+        assert!(!office.employee_dir(&ada.id).join("polls.txt").exists(), "OmegaStar never runs a command their runs could not");
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
