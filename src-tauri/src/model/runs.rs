@@ -374,6 +374,10 @@ pub struct Run {
     /// For an answered run: times it was queued again because an earlier attempt failed.
     #[serde(default)]
     pub redelivered: u32,
+    /// For a delegated or asked run: what the work is about, as the asker named it (`handoffs::handoff_key`). A repeat
+    /// hand-off with the same key joins this run while it is queued or running.
+    #[serde(default)]
+    pub key: Option<String>,
     /// It succeeded, but Claude Code stopped helpers of it (sub-agents, monitors, shells) that were still working, so
     /// it finished with loose ends: their names as Claude Code gave them, empty when it named none. None when it
     /// stopped none.
@@ -428,6 +432,7 @@ impl Run {
             reports: vec![],
             noted_in: None,
             redelivered: 0,
+            key: None,
             loose_ends: None,
         }
     }

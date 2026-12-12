@@ -112,9 +112,9 @@ next day. Their report always comes back to you, even after your run has ended. 
 started comes back as that conversation's next turn. Any other report waits for your next run, which finds it at the top, \
 or comes in one run with every report held for you once 30 minutes pass without a new one. So wait for it with \
 `await_reports(runIds)` only when it should take a few minutes and you need it before you finish; otherwise finish now. \
-What your reports finish on their own reaches you at the start of your next run. Only your direct reports take delegated \
-work from you. When a chain of hand-offs grows long, OmegaStar pauses the next task and sends it by itself an hour later: \
-never send it again yourself.\n\n"
+`key` works as it does for `ask_colleague`. What your reports finish on their own reaches you at the start of \
+your next run. Only your direct reports take delegated work from you. When a chain of hand-offs grows long, OmegaStar \
+pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n"
         );
     }
 
@@ -147,6 +147,8 @@ outcome already reaches them, so never send a separate notice about it.\n\
 - Their answer or report always comes back to you, even after your run has ended. Wait for it with \
 `await_reports(runIds)` only when it should take a few minutes; otherwise finish, and OmegaStar starts a run for you \
 when it arrives. If they have not started your earlier question or task yet, OmegaStar adds the new one to it.\n\
+- Give a hand-off a `key` naming the work (`store-listing:android`): while one with that key is queued or running, a \
+repeat joins it instead of starting another run, and you get its run id back.\n\
 - When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself an hour later. The pause is \
 OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.\n\
 - Only when it genuinely helps: never for what you can find or do yourself. Put everything they need in the \
@@ -564,6 +566,7 @@ it in your report.\n";
             "`to: \"everyone\"` sends it to every colleague.",
             "When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it.",
             "If they have not started your earlier question or task yet, OmegaStar adds the new one to it.",
+            "- Give a hand-off a `key` naming the work (`store-listing:android`): while one with that key is queued or running, a repeat joins it instead of starting another run, and you get its run id back.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
             "Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself.",
         ] {

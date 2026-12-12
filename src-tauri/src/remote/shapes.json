@@ -21,6 +21,7 @@
       "endedAt": "null",
       "error": "null",
       "id": "string",
+      "key": "null",
       "kind": {
         "card": "boolean",
         "label": "string",
@@ -77,6 +78,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -155,6 +157,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "plan": "string",
       "reason": "string",
@@ -308,6 +311,7 @@
           "endedAt": "string",
           "error": "null|string",
           "id": "string",
+          "key": "null",
           "kind": {
             "context": "string",
             "from": "null",
@@ -404,6 +408,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -457,6 +462,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -514,6 +520,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "context": "string",
       "from": "null",
@@ -618,6 +625,7 @@
       "endedAt": "string",
       "error": "null",
       "id": "string",
+      "key": "null",
       "kind": {
         "type": "string"
       },

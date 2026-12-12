@@ -20,6 +20,7 @@ mod tidying;
 mod tools;
 mod visuals;
 
+pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
 use visuals::read_file;
 

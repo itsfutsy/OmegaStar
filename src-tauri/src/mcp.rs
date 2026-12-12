@@ -3,7 +3,7 @@
 
 use crate::log::log;
 use crate::model::AppError;
-use crate::office::Office;
+use crate::office::{Handoff, Office};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -58,15 +58,23 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
     })
 }
 
+/// The `key` argument of `delegate` and `ask_colleague`.
+const KEY_ARG: &str = "Optional. A few words naming the work, e.g. 'store-listing:android'. While a hand-off of yours to them with the same key is queued or running, this joins it: no second run, and you get its run id back.";
+
+/// The `key` a hand-off tool was called with.
+fn handoff(args: &Value) -> Handoff<'_> {
+    Handoff { key: args.get("key").and_then(Value::as_str).unwrap_or("") }
+}
+
 async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<Value, AppError> {
     let (run_id, me) = office.caller(token).ok_or_else(|| AppError::invalid("this run has ended; its office tools are closed"))?;
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
     office.refuse_in_look(&run_id, name)?;
     match name {
         "team" => office.team(&me),
-        "delegate" => office.delegate(&run_id, &me, s("to"), s("task")),
+        "delegate" => office.delegate(&run_id, &me, s("to"), s("task"), handoff(args)),
         "colleagues" => office.colleagues(&me),
-        "ask_colleague" => office.ask_colleague(&run_id, &me, s("to"), s("question"), s("kind")),
+        "ask_colleague" => office.ask_colleague(&run_id, &me, s("to"), s("question"), s("kind"), handoff(args)),
         "await_reports" => {
             let ids: Vec<String> = args
                 .get("runIds")
@@ -374,10 +382,11 @@ fn tools() -> Value {
         },
         {
             "name": "delegate",
-            "description": "Hand one direct report a self-contained task, at most 4 a day to each. Returns {runId} immediately. Their report always comes back to you: wait with await_reports only if it should take a few minutes; otherwise finish. Handed over in a conversation the person you work for started, it comes back as its next turn; any other report waits for your next run, or comes with your team's other reports in one run once 30 minutes pass without a new one. When a chain of hand-offs grows long, OmegaStar pauses the task and sends it by itself later: never send it again.",
+            "description": "Hand one direct report a self-contained task, at most 4 a day to each. Returns {runId} immediately. Their report always comes back to you: wait with await_reports only if it should take a few minutes; otherwise finish. Handed over in a conversation the person you work for started, it comes back as its next turn; any other report waits for your next run, or comes with your team's other reports in one run once 30 minutes pass without a new one. When a chain of hand-offs grows long, OmegaStar pauses the task and sends it by itself later: never send it again. A repeat with the same key joins the task still queued or running instead of starting another.",
             "inputSchema": obj(json!({
                 "to": { "type": "string", "description": "The report's name, slug or id." },
-                "task": { "type": "string", "description": "What to do, why, and what done looks like." }
+                "task": { "type": "string", "description": "What to do, why, and what done looks like." },
+                "key": { "type": "string", "description": KEY_ARG }
             }), &["to", "task"]),
         },
         {
@@ -387,11 +396,12 @@ fn tools() -> Value {
         },
         {
             "name": "ask_colleague",
-            "description": "Ask another agent a question, or hand them a task, that falls in their area, not yours. They work on it in a run of their own. Returns {runId} immediately. The answer or report always comes back to you: wait with await_reports only if it should take a few minutes and you need it now; otherwise finish without it, and a new run brings it to you. If they have not started your earlier question or task yet, this one is added to it. With kind info, it leaves them news instead: no run, nothing comes back, and they read it at the top of their next run. When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself later: never send it again. Only when it genuinely helps: never for what you can find or do yourself.",
+            "description": "Ask another agent a question, or hand them a task, that falls in their area, not yours. They work on it in a run of their own. Returns {runId} immediately. The answer or report always comes back to you: wait with await_reports only if it should take a few minutes and you need it now; otherwise finish without it, and a new run brings it to you. If they have not started your earlier question or task yet, this one is added to it, and a repeat with the same key joins the one still queued or running instead of starting another. With kind info, it leaves them news instead: no run, nothing comes back, and they read it at the top of their next run. When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself later: never send it again. Only when it genuinely helps: never for what you can find or do yourself.",
             "inputSchema": obj(json!({
                 "to": { "type": "string", "description": "The colleague's name, slug or id, or 'everyone' with kind info to tell every colleague." },
                 "kind": { "type": "string", "enum": ["question", "task", "info"], "description": "question (default): they answer and change nothing. task: they do the work, e.g. set something up once it is approved, or act on news you pass on. info: news that needs no answer and no work; it starts no run. When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it." },
-                "question": { "type": "string", "description": "The question, task or news, self-contained: they see nothing of your run. For a task, what done looks like and who approved it." }
+                "question": { "type": "string", "description": "The question, task or news, self-contained: they see nothing of your run. For a task, what done looks like and who approved it." },
+                "key": { "type": "string", "description": KEY_ARG }
             }), &["to", "question"]),
         },
         {
