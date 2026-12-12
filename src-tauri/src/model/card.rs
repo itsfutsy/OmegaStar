@@ -365,9 +365,12 @@ pub struct News {
     /// that sent it (`sent_in`) when it came inside that run's report instead.
     #[serde(default)]
     pub read_in: Option<String>,
-    /// The run that sent it. None for news an older build saved.
+    /// The run that sent it. None for a quiet report and for news an older build saved.
     #[serde(default)]
     pub sent_in: Option<String>,
+    /// For the report of a quiet hand-off, which comes as news: the task it reports on.
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 #[cfg(test)]

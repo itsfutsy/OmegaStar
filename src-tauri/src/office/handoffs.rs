@@ -33,10 +33,11 @@ const SOURCE_HOPS: usize = 12;
 const EVERYONE: &str = "everyone";
 
 /// How a hand-off goes beyond who and what: `key` names the work, so a repeat with the same key joins the one still
-/// queued or running instead of starting another.
+/// queued or running instead of starting another; with `quiet` its report waits for the asker's next run.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Handoff<'a> {
     pub key: &'a str,
+    pub quiet: bool,
 }
 
 impl Office {
@@ -73,7 +74,7 @@ impl Office {
                         )));
                     }
                     let mut run = Run::new(&report.id, RunKind::Delegated { parent_run_id: caller_run.to_string() }, task.trim().to_string(), at);
-                    run.key = key;
+                    (run.key, run.quiet) = (key, how.quiet);
                     guard(&db, &mut run, chain, caller, &report)?;
                     (run, None)
                 }
@@ -81,7 +82,7 @@ impl Office {
             let ahead = queue_ahead(&db, &run, at)?;
             (report, run, joined, ahead, conversation)
         };
-        let back = handoff_note(&report.name, "Their report", ahead, conversation, !conversation);
+        let back = handoff_note(&report.name, "Their report", ahead, conversation, !conversation, run.quiet);
         let (run, note) = match joined {
             Some(added) => {
                 let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &report.name, task.trim()));
@@ -151,7 +152,7 @@ impl Office {
                 None => {
                     let kind = RunKind::Asked { parent_run_id: caller_run.to_string(), asked_by: caller.id.clone(), task };
                     let mut run = Run::new(&colleague.id, kind, question.trim().to_string(), at);
-                    run.key = key;
+                    (run.key, run.quiet) = (key, how.quiet);
                     guard(&db, &mut run, chain, caller, &colleague)?;
                     (run, None)
                 }
@@ -159,7 +160,7 @@ impl Office {
             let ahead = queue_ahead(&db, &run, at)?;
             (colleague, run, joined, ahead, here.is_some())
         };
-        let back = handoff_note(&colleague.name, what, ahead, conversation, false);
+        let back = handoff_note(&colleague.name, what, ahead, conversation, false, run.quiet);
         let (run, note) = match joined {
             Some(added) => {
                 let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &colleague.name, question.trim()));
@@ -196,7 +197,7 @@ impl Office {
             let at = now();
             db.tx(|| {
                 for e in &to {
-                    let news = News { id: uuid::Uuid::new_v4().to_string(), employee_id: e.id.clone(), from: caller.id.clone(), text: text.to_string(), created_at: at, read_at: None, read_in: None, sent_in: Some(caller_run.to_string()) };
+                    let news = News { id: uuid::Uuid::new_v4().to_string(), employee_id: e.id.clone(), from: caller.id.clone(), text: text.to_string(), created_at: at, read_at: None, read_in: None, sent_in: Some(caller_run.to_string()), task: None };
                     db.save_news(&news)?;
                 }
                 Ok(())
@@ -333,13 +334,16 @@ fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool) -> Res
 /// The note `delegate` and `ask_colleague` return: the hand-off comes back either way, so wait only for a quick
 /// one. `ahead`: the runs ahead of it while its colleague is busy (`queue_ahead`). `conversation`: it was handed
 /// over in a conversation you started, so it comes back there. `held`: a report held for your next run (`hold`).
-fn handoff_note(name: &str, what: &str, ahead: usize, conversation: bool, held: bool) -> String {
+/// `quiet`: it waits for your next run and starts none (`leave_report`).
+fn handoff_note(name: &str, what: &str, ahead: usize, conversation: bool, held: bool, quiet: bool) -> String {
     let wait = match ahead {
         0 => String::new(),
         1 => format!("{name} is busy with other work: 1 run is ahead of this one, so this starts when that finishes. "),
         n => format!("{name} is busy with other work: {n} runs are ahead of this one, so this starts when those finish. "),
     };
-    let back = if held {
+    let back = if quiet {
+        "it waits at the top of your next run and starts no run, unless their run fails".to_string()
+    } else if held {
         format!(
             "OmegaStar keeps it for your next run, or brings it with any other reports from your team in one run once {} minutes pass without a new one",
             HOLD.num_minutes()
@@ -461,9 +465,9 @@ fn own_work(kind: &RunKind) -> bool {
 }
 
 /// What came in for the employee since their last run, for this run's opening note: news from colleagues, now
-/// read in this run (`News::read_in`); when the run is their own work (`own_work`), the reports held for them, which
-/// it brings in place of their queued run (`Run::noted_in`); and their cards a newer card replaced. A tidy takes in
-/// none of it. A check or a routine also hears the news an earlier run read since `heard_since` (`news_seen`).
+/// read in this run (`News::read_in`), with the reports of quiet hand-offs (`leave_report`) among the held reports;
+/// when the run is their own work (`own_work`), the reports held for them, which it brings in place of their queued
+/// run (`Run::noted_in`); and their cards a newer card replaced. A tidy takes in none of it. A check or a routine also hears the news an earlier run read since `heard_since` (`news_seen`).
 pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut claude::Opening) -> Result<()> {
     if !catches_up(&run.kind) {
         return Ok(());
@@ -471,7 +475,10 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
     let name = |id: &str| employees.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| "A former colleague".into());
     db.tx(|| {
         for mut n in db.unread_news(&run.employee_id)? {
-            o.news.push((n.created_at, name(&n.from), n.text.clone()));
+            match &n.task {
+                Some(task) => o.held.push((name(&n.from), task.clone(), n.text.clone())),
+                None => o.news.push((n.created_at, name(&n.from), n.text.clone())),
+            }
             n.read_at = Some(o.now);
             n.read_in = Some(run.id.clone());
             db.save_news(&n)?;
@@ -526,8 +533,9 @@ fn heard_since(db: &Store, run: &Run) -> Result<Option<Ts>> {
 /// The answers and reports `ended` lets through: its finished Asked and Delegated children, and itself
 /// when it was one, whose asker's run has finished too, each with the session it runs in. Each is
 /// stamped delivered as it is found, so a second call finds nothing; a direct report's finished task is held
-/// for its manager instead (`hold`). When `ended` failed or was lost, an answer it brought goes again
-/// (`redeliver`); when it failed, was lost or you stopped it, the reports its opening note brought are held again.
+/// for its manager instead (`hold`), and a quiet one that succeeded is left for the asker's next run (`leave_report`).
+/// When `ended` failed or was lost, an answer it brought goes again (`redeliver`); when it failed, was lost or you
+/// stopped it, the reports its opening note brought are held or left again.
 pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>> {
     let ceo = ceo_of(db)?;
     let at = now();
@@ -569,7 +577,9 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
         if c.state == RunState::Cancelled {
             continue; // you stopped it
         }
-        if held(db, &c, &parent)? {
+        if c.quiet && c.state == RunState::Succeeded {
+            leave_report(db, &c, &parent.run.employee_id, at)?;
+        } else if held(db, &c, &parent)? {
             hold(db, &ceo, &c, &parent, at)?;
         } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
             due.push(d);
@@ -578,6 +588,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
     due.extend(redeliver(db, ended, at)?);
     // Taken in by a run that did not finish, they would reach nobody: the manager's next run brings them after all.
     if matches!(ended.state, RunState::Failed | RunState::Lost | RunState::Cancelled) {
+        db.unread_reports_of(&ended.id)?;
         for mut r in db.noted_in(&ended.id)? {
             r.noted_in = None;
             db.save_run(&r)?;
@@ -593,6 +604,13 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
 /// task, handed over outside any conversation you started. Questions and tasks between colleagues come back at once.
 fn held(db: &Store, handed: &Run, parent: &RunRecord) -> Result<bool> {
     Ok(matches!(handed.kind, RunKind::Delegated { .. }) && parent.run.kind.lane() == Lane::Work && super::conversation_of(db, &parent.run)?.is_none())
+}
+
+/// Leaves a quiet hand-off's report for its asker `to` as news (`News::task`): it tops their next run's opening note
+/// with the held reports and starts no run.
+fn leave_report(db: &Store, handed: &Run, to: &str, at: Ts) -> Result<()> {
+    let text = report_to(db, handed, to, at)?;
+    db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.to_string(), from: handed.employee_id.clone(), text, created_at: at, read_at: None, read_in: None, sent_in: None, task: Some(handed.prompt.clone()) })
 }
 
 /// Holds a direct report's finished task for its manager, in the one queued run that brings them every report
@@ -1115,33 +1133,35 @@ mod tests {
         let kind: RunKind = serde_json::from_value(json!({ "type": "answered", "askedRunId": "r1", "from": "e1", "task": true })).unwrap();
         assert_eq!(kind, RunKind::Answered { asked_run_id: "r1".into(), from: "e1".into(), task: true, chat: false, thread: None });
         let mut v = serde_json::to_value(Run::new("e1", RunKind::Manual, "go".into(), now())).unwrap();
-        for field in ["omegaWrote", "notBefore", "chain", "reports", "notedIn", "redelivered", "key"] {
+        for field in ["omegaWrote", "notBefore", "chain", "reports", "notedIn", "redelivered", "key", "quiet"] {
             v.as_object_mut().unwrap().remove(field);
         }
         let r: Run = serde_json::from_value(v).unwrap();
-        assert!(!r.omega_wrote);
+        assert!(!r.omega_wrote && !r.quiet);
         assert_eq!((r.not_before, r.chain, r.reports, r.noted_in, r.redelivered, r.key), (None, None, vec![], None, 0, None));
     }
 
     #[test]
     fn a_handoff_note_says_when_to_wait() {
-        let plain = handoff_note("Bo", "Their report", 0, false, false);
+        let plain = handoff_note("Bo", "Their report", 0, false, false, false);
         assert_eq!(
             plain,
             "Their report comes back to you either way. Wait for it with await_reports only if it should take a few minutes and you need it \
 before you finish. Otherwise finish now: OmegaStar starts a new run for you when it arrives."
         );
-        let both = handoff_note("Bo", "The answer", 1, true, false);
+        let both = handoff_note("Bo", "The answer", 1, true, false, false);
         assert!(both.starts_with("Bo is busy with other work: 1 run is ahead of this one, so this starts when that finishes. The answer comes back"), "{both}");
         assert!(both.ends_with("when it arrives, as your next turn in this conversation."));
-        let queue = handoff_note("Bo", "The answer", 3, false, false);
+        let queue = handoff_note("Bo", "The answer", 3, false, false, false);
         assert!(queue.starts_with("Bo is busy with other work: 3 runs are ahead of this one, so this starts when those finish. "), "{queue}");
-        let held = handoff_note("Bo", "Their report", 0, false, true);
+        let held = handoff_note("Bo", "Their report", 0, false, true, false);
         assert!(held.ends_with("Otherwise finish now: OmegaStar keeps it for your next run, or brings it with any other reports from your team in one run once 30 minutes pass without a new one."), "{held}");
+        let quiet = handoff_note("Bo", "Their report", 0, false, true, true);
+        assert!(quiet.ends_with("Otherwise finish now: it waits at the top of your next run and starts no run, unless their run fails."), "{quiet}");
         let paused = paused_note("Bo", "Their report", now(), &chrono_tz::UTC);
         assert!(paused.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Bo by itself at "), "{paused}");
         assert!(!paused.contains("declin") && !paused.contains("refus"), "nothing suggests Bo said no: {paused}");
-        for t in [&plain, &both, &queue, &held, &paused] {
+        for t in [&plain, &both, &queue, &held, &quiet, &paused] {
             assert!(!t.contains('\u{2014}'), "{t}");
         }
     }
@@ -1450,9 +1470,9 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         drop(office);
     }
 
-    /// A hand-off with `key`.
+    /// `key` with `quiet` off.
     fn keyed(key: &str) -> Handoff<'_> {
-        Handoff { key }
+        Handoff { key, quiet: false }
     }
 
     #[tokio::test]
@@ -1516,6 +1536,63 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         drop(office);
     }
 
+    /// Saves `r` as a quiet hand-off.
+    fn quietly(db: &Store, mut r: Run) -> Run {
+        r.quiet = true;
+        db.save_run(&r).unwrap();
+        r
+    }
+
+    #[test]
+    fn a_quiet_report_starts_no_run_and_tops_the_next_one() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let employees = vec![ada.clone(), bo.clone(), cy.clone()];
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
+        let asked_cy = quietly(&o.db, saved_run(&o.db, &cy, asked(&parent, true), "Count the tins.", RunState::Succeeded, 20, None));
+        let handed_bo = quietly(&o.db, saved_run(&o.db, &bo, delegated(&parent), "Count the jars.", RunState::Succeeded, 20, None));
+        assert!(due_answers(&o.db, &asked_cy).unwrap().is_empty());
+        assert!(due_answers(&o.db, &handed_bo).unwrap().is_empty());
+        assert!(delivered(&o.db, &asked_cy) && delivered(&o.db, &handed_bo));
+        assert!(o.db.active_runs_of(&ada.id).unwrap().is_empty(), "no run, and no held run either");
+
+        let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let opening = caught_up(&o.db, &employees, &next);
+        assert!(opening.news.is_empty(), "{:?}", opening.news);
+        let reports = vec![("Cy".to_string(), "Count the tins.".to_string(), "Cy did it.".to_string()), ("Bo".into(), "Count the jars.".into(), "Bo did it.".into())];
+        assert_eq!(opening.held, reports);
+        assert!(caught_up(&o.db, &employees, &Run::new(&ada.id, RunKind::Manual, "Go.".into(), now())).held.is_empty(), "shown once");
+
+        // The run that showed them failed, so they wait for the next one again.
+        let next = finish(&o.db, &next, RunState::Failed, "API error");
+        due_answers(&o.db, &next).unwrap();
+        assert_eq!(caught_up(&o.db, &employees, &Run::new(&ada.id, RunKind::Manual, "Go.".into(), now())).held, reports);
+
+        // A quiet task that failed still starts a run.
+        let failed = quietly(&o.db, saved_run(&o.db, &cy, asked(&parent, true), "Count the lids.", RunState::Failed, 10, None));
+        let due = due_answers(&o.db, &failed).unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(matches!(&due[0].0.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == failed.id));
+    }
+
+    #[tokio::test]
+    async fn await_reports_returns_a_quiet_report() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let cy = employee(&o.db, "Cy", None);
+        let waiting = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
+        let child = quietly(&o.db, saved_run(&o.db, &cy, asked(&waiting, false), "How many tins?", RunState::Succeeded, 20, None));
+        let office = held_office(&o).await;
+        let v = office.await_reports(&ada, std::slice::from_ref(&child.id)).await.unwrap();
+        assert_eq!(v["reports"][0]["summary"], "Cy did it.");
+        drop(office);
+        let waiting = finish(&o.db, &waiting, RunState::Succeeded, "Planned.");
+        assert!(due_answers(&o.db, &waiting).unwrap().is_empty());
+        assert!(o.db.unread_news(&ada.id).unwrap().is_empty(), "collected, so not left for the next run as well");
+    }
+
     #[tokio::test]
     async fn news_starts_no_run_and_tops_the_next_one() {
         let o = office();
@@ -1551,7 +1628,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
     /// News from `from` to `to`, sent `ago` minutes back.
     fn sent(db: &Store, from: &Employee, to: &Employee, text: &str, ago: i64) {
         let at = now() - chrono::Duration::minutes(ago);
-        db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.id.clone(), from: from.id.clone(), text: text.into(), created_at: at, read_at: None, read_in: None, sent_in: None }).unwrap();
+        db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.id.clone(), from: from.id.clone(), text: text.into(), created_at: at, read_at: None, read_in: None, sent_in: None, task: None }).unwrap();
     }
 
     /// The colleague news an opening lists as already seen in an earlier run: (who, what).

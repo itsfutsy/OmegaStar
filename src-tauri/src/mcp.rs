@@ -61,9 +61,12 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
 /// The `key` argument of `delegate` and `ask_colleague`.
 const KEY_ARG: &str = "Optional. A few words naming the work, e.g. 'store-listing:android'. While a hand-off of yours to them with the same key is queued or running, this joins it: no second run, and you get its run id back.";
 
-/// The `key` a hand-off tool was called with.
+/// The `quiet` argument of `delegate` and `ask_colleague`.
+const QUIET_ARG: &str = "Optional. true when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails. await_reports still returns it.";
+
+/// The `key` and `quiet` a hand-off tool was called with.
 fn handoff(args: &Value) -> Handoff<'_> {
-    Handoff { key: args.get("key").and_then(Value::as_str).unwrap_or("") }
+    Handoff { key: args.get("key").and_then(Value::as_str).unwrap_or(""), quiet: args.get("quiet").and_then(Value::as_bool).unwrap_or(false) }
 }
 
 async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<Value, AppError> {
@@ -382,11 +385,12 @@ fn tools() -> Value {
         },
         {
             "name": "delegate",
-            "description": "Hand one direct report a self-contained task, at most 4 a day to each. Returns {runId} immediately. Their report always comes back to you: wait with await_reports only if it should take a few minutes; otherwise finish. Handed over in a conversation the person you work for started, it comes back as its next turn; any other report waits for your next run, or comes with your team's other reports in one run once 30 minutes pass without a new one. When a chain of hand-offs grows long, OmegaStar pauses the task and sends it by itself later: never send it again. A repeat with the same key joins the task still queued or running instead of starting another.",
+            "description": "Hand one direct report a self-contained task, at most 4 a day to each. Returns {runId} immediately. Their report always comes back to you: wait with await_reports only if it should take a few minutes; otherwise finish. Handed over in a conversation the person you work for started, it comes back as its next turn; any other report waits for your next run, or comes with your team's other reports in one run once 30 minutes pass without a new one. When a chain of hand-offs grows long, OmegaStar pauses the task and sends it by itself later: never send it again. A repeat with the same key joins the task still queued or running instead of starting another; with quiet, the report waits for your next run and starts none.",
             "inputSchema": obj(json!({
                 "to": { "type": "string", "description": "The report's name, slug or id." },
                 "task": { "type": "string", "description": "What to do, why, and what done looks like." },
-                "key": { "type": "string", "description": KEY_ARG }
+                "key": { "type": "string", "description": KEY_ARG },
+                "quiet": { "type": "boolean", "description": QUIET_ARG }
             }), &["to", "task"]),
         },
         {
@@ -396,12 +400,13 @@ fn tools() -> Value {
         },
         {
             "name": "ask_colleague",
-            "description": "Ask another agent a question, or hand them a task, that falls in their area, not yours. They work on it in a run of their own. Returns {runId} immediately. The answer or report always comes back to you: wait with await_reports only if it should take a few minutes and you need it now; otherwise finish without it, and a new run brings it to you. If they have not started your earlier question or task yet, this one is added to it, and a repeat with the same key joins the one still queued or running instead of starting another. With kind info, it leaves them news instead: no run, nothing comes back, and they read it at the top of their next run. When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself later: never send it again. Only when it genuinely helps: never for what you can find or do yourself.",
+            "description": "Ask another agent a question, or hand them a task, that falls in their area, not yours. They work on it in a run of their own. Returns {runId} immediately. The answer or report always comes back to you: wait with await_reports only if it should take a few minutes and you need it now; otherwise finish without it, and a new run brings it to you. If they have not started your earlier question or task yet, this one is added to it, and a repeat with the same key joins the one still queued or running instead of starting another. With quiet, the report waits for your next run and starts none. With kind info, it leaves them news instead: no run, nothing comes back, and they read it at the top of their next run. When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself later: never send it again. Only when it genuinely helps: never for what you can find or do yourself.",
             "inputSchema": obj(json!({
                 "to": { "type": "string", "description": "The colleague's name, slug or id, or 'everyone' with kind info to tell every colleague." },
                 "kind": { "type": "string", "enum": ["question", "task", "info"], "description": "question (default): they answer and change nothing. task: they do the work, e.g. set something up once it is approved, or act on news you pass on. info: news that needs no answer and no work; it starts no run. When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it." },
                 "question": { "type": "string", "description": "The question, task or news, self-contained: they see nothing of your run. For a task, what done looks like and who approved it." },
-                "key": { "type": "string", "description": KEY_ARG }
+                "key": { "type": "string", "description": KEY_ARG },
+                "quiet": { "type": "boolean", "description": QUIET_ARG }
             }), &["to", "question"]),
         },
         {

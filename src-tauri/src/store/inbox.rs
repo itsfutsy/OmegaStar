@@ -288,6 +288,15 @@ impl Store {
         )?)
     }
 
+    /// Makes the quiet reports `run_id`'s opening note showed unread again, for a run that did not finish.
+    pub fn unread_reports_of(&self, run_id: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE news SET read_at = NULL, data = json_remove(data, '$.readAt', '$.readIn')
+             WHERE json_valid(data) AND json_extract(data, '$.readIn') = ? AND json_extract(data, '$.task') IS NOT NULL",
+            [run_id],
+        )?)
+    }
+
     /// The news `run_id` sent an employee, read or not, oldest first.
     pub fn news_sent_in(&self, employee_id: &str, run_id: &str) -> Result<Vec<News>> {
         let mut st = self.conn.prepare(
