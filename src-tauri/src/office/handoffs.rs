@@ -564,25 +564,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
     if ended.parent_run_id().is_some() {
         ids.push(ended.id.clone());
     }
-    let mut due = vec![];
-    // Your answer on the card of a colleague's ask or delegated work let them carry on: what came of it goes
-    // to whoever handed it over, who already had their first report. Not when you stopped the reply.
-    if let Some(RunKind::Reply { card: true, to_run_id, .. }) = (ended.state != RunState::Cancelled).then_some(&ended.kind) {
-        if let Some(root) = db.run(to_run_id)?.map(|r| r.run).filter(|r| r.state.is_finished()) {
-            let parent = match root.parent_run_id() {
-                Some(p) => db.run(p)?.filter(|p| p.run.state.is_finished()),
-                None => None,
-            };
-            if let Some(parent) = parent {
-                let from = colleague_name(db, &root.employee_id)?;
-                let answer = root.cards.iter().rev().find_map(|c| c.answer.as_ref()).map(|a| format!(" ({})", a.text)).unwrap_or_default();
-                let note = format!("{ceo} answered {from}'s card{answer} and {from} carried on.");
-                if let Some(d) = answered_run(db, &ceo, &root, &parent, &report_to(db, ended, &parent.run.employee_id, at)?, Some(&note))? {
-                    due.push(d);
-                }
-            }
-        }
-    }
+    let mut due: Vec<_> = follow_up(db, &ceo, ended, at)?.into_iter().collect();
     for id in ids {
         let Some(mut c) = db.run(&id)?.map(|d| d.run) else { continue };
         let Some(parent_run_id) = c.parent_run_id().map(String::from) else { continue };
@@ -699,6 +681,64 @@ fn redeliver(db: &Store, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
     again.redelivered = ended.redelivered + 1;
     again.not_before = Some(at + REDELIVER_AFTER);
     Ok(Some((again, rec.session)))
+}
+
+/// The run that brings what came of `ended` to whoever handed its work over, when `ended` carried on that work after
+/// its first report (`handed_origin`): a check, wait or pull request watch set in it came due, or you answered a card
+/// or replied. It says so above the report, and they get it once, as `ended` ends once. None for a run you stopped,
+/// a check's run that leaves its check or a new one open (it moved the date, and the run that closes the last one
+/// brings the result), and work nobody handed over.
+fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
+    if ended.state == RunState::Cancelled {
+        return Ok(None);
+    }
+    let Some(handed) = handed_origin(db, ended)?.filter(|r| r.state.is_finished()) else { return Ok(None) };
+    let Some(parent) = handed.parent_run_id().map(|p| db.run(p)).transpose()?.flatten().filter(|p| p.run.state.is_finished()) else { return Ok(None) };
+    let from = colleague_name(db, &ended.employee_id)?;
+    let what = match (ended.check_id(), &ended.kind) {
+        (Some(id), _) => {
+            let Some(c) = db.check(id)? else { return Ok(None) };
+            let open = db.checks(&ended.employee_id, Some(CheckState::Open))?;
+            if c.state == CheckState::Open || open.iter().any(|n| n.run_id.as_deref() == Some(ended.id.as_str())) {
+                return Ok(None);
+            }
+            format!("a check {from} set came due ({})", c.what)
+        }
+        (None, RunKind::Reply { to_run_id, card: true, .. }) => {
+            let cards = db.run(to_run_id)?.map(|r| r.run.cards).unwrap_or_default();
+            let answer = cards.iter().rev().find_map(|c| c.answer.as_ref()).map(|a| format!(" ({})", a.text)).unwrap_or_default();
+            format!("{ceo} answered {from}'s card{answer}")
+        }
+        _ => format!("{ceo} replied to {from} on it"),
+    };
+    let note = format!("This follows their earlier report: {what} and {from} carried on.");
+    answered_run(db, ceo, &handed, &parent, &report_to(db, ended, &parent.run.employee_id, at)?, Some(&note))
+}
+
+/// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
+/// the run that set the check and from a reply to the run it replies to. None for the hand-off itself, and when the
+/// walk reaches work nobody handed over.
+fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
+    let mut seen = HashSet::new();
+    let mut up = came_from(db, run)?;
+    for _ in 0..CHAIN_HOPS {
+        let Some(id) = up.take().filter(|id| seen.insert(id.clone())) else { break };
+        let Some(r) = db.run(&id)?.map(|r| r.run) else { break };
+        if r.parent_run_id().is_some() {
+            return Ok(Some(r));
+        }
+        up = came_from(db, &r)?;
+    }
+    Ok(None)
+}
+
+/// The run `run` carries on from: the one that set the check it does, or the one it replies to.
+fn came_from(db: &Store, run: &Run) -> Result<Option<String>> {
+    Ok(match (run.check_id(), &run.kind) {
+        (Some(id), _) => db.check(id)?.and_then(|c| c.run_id),
+        (None, RunKind::Reply { to_run_id, .. }) => Some(to_run_id.clone()),
+        _ => None,
+    })
 }
 
 /// What a finished run reports back: its summary, or why it did not finish.
@@ -1113,6 +1153,99 @@ mod tests {
         assert!(a.prompt.contains("Their report:\n\nThey did not finish (failed): no details"), "{}", a.prompt);
     }
 
+    /// Saves check `id`, set by `who` in `run`, in `state`.
+    fn check_in(db: &Store, who: &Employee, id: &str, run: &Run, state: CheckState) {
+        let c = Check {
+            id: id.into(),
+            employee_id: who.id.clone(),
+            pr: None,
+            wait: None,
+            what: "Try the café build on both phones".into(),
+            how: "Open it on each phone.".into(),
+            due_at: now(),
+            state,
+            created_at: now(),
+            run_id: Some(run.id.clone()),
+            closed_at: None,
+            result: None,
+        };
+        db.save_check(&c).unwrap();
+    }
+
+    /// The kind of the run check `id` starts when it comes due outside any conversation, `ago` minutes ago.
+    fn check_run(id: &str, ago: i64) -> RunKind {
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{id}"), slot: now() - chrono::Duration::minutes(ago), label: "Check: Try the café build".into(), quiet: true, model: None, effort: None, review: false }
+    }
+
+    #[test]
+    fn a_check_set_in_handed_work_reports_to_whoever_handed_it_once_it_closes() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
+        o.db.mark_inited(&parent.id).unwrap();
+        let child = saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None);
+        assert_eq!(due_answers(&o.db, &child).unwrap().len(), 1, "the first report, that it started");
+        check_in(&o.db, &bo, "c1", &child, CheckState::Open);
+
+        let moved = saved_run(&o.db, &bo, check_run("c1", 10), "Check.", RunState::Succeeded, 10, None);
+        assert!(due_answers(&o.db, &moved).unwrap().is_empty(), "a run that only moved the date");
+
+        check_in(&o.db, &bo, "c1", &child, CheckState::Done);
+        assert!(due_answers(&o.db, &saved_run(&o.db, &bo, check_run("c1", 6), "Check.", RunState::Cancelled, 6, None)).unwrap().is_empty(), "a run you stopped");
+        let done = saved_run(&o.db, &bo, check_run("c1", 5), "Check.", RunState::Succeeded, 5, None);
+        let due = due_answers(&o.db, &done).unwrap();
+        assert_eq!(due.len(), 1);
+        let (a, session) = &due[0];
+        assert_eq!(a.employee_id, ada.id);
+        assert_eq!(session, &parent.id);
+        assert_eq!(a.kind, RunKind::Answered { asked_run_id: child.id.clone(), from: bo.id.clone(), task: true, chat: false, thread: None });
+        assert!(
+            a.prompt.starts_with(
+                "Bo finished the task you handed them.\n\nThis follows their earlier report: a check Bo set came due (Try the café build on both phones) \
+and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it."
+            ),
+            "{}",
+            a.prompt
+        );
+    }
+
+    #[test]
+    fn a_follow_up_of_a_follow_up_still_reports_to_whoever_handed_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
+        let child = saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None);
+        due_answers(&o.db, &child).unwrap();
+        check_in(&o.db, &bo, "c1", &child, CheckState::Done);
+        let mut turn = saved_run(&o.db, &bo, RunKind::Reply { to_run_id: child.id.clone(), label: "Try the build.".into(), task: false, card: false }, "Check.", RunState::Succeeded, 10, None);
+        turn.check = Some("c1".into());
+        o.db.save_run(&turn).unwrap();
+        check_in(&o.db, &bo, "c2", &turn, CheckState::Open);
+        assert!(due_answers(&o.db, &turn).unwrap().is_empty(), "it closed its check but set the next one");
+
+        check_in(&o.db, &bo, "c2", &turn, CheckState::Done);
+        let second = saved_run(&o.db, &bo, check_run("c2", 5), "Check.", RunState::Succeeded, 5, None);
+        let due = due_answers(&o.db, &second).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0.kind, RunKind::Answered { asked_run_id: child.id.clone(), from: bo.id.clone(), task: true, chat: false, thread: None });
+        assert!(due[0].0.prompt.contains("a check Bo set came due"), "{}", due[0].0.prompt);
+    }
+
+    #[test]
+    fn a_follow_up_of_work_nobody_handed_over_reports_to_nobody() {
+        let o = office();
+        let bo = employee(&o.db, "Bo", None);
+        let own = saved_run(&o.db, &bo, task("Try the build."), "Try the build.", RunState::Succeeded, 20, None);
+        check_in(&o.db, &bo, "c1", &own, CheckState::Done);
+        assert!(due_answers(&o.db, &saved_run(&o.db, &bo, check_run("c1", 10), "Check.", RunState::Succeeded, 10, None)).unwrap().is_empty());
+        for card in [false, true] {
+            let reply = RunKind::Reply { to_run_id: own.id.clone(), label: "Try the build.".into(), task: true, card };
+            assert!(due_answers(&o.db, &saved_run(&o.db, &bo, reply, "Go on.", RunState::Succeeded, 5, None)).unwrap().is_empty());
+        }
+    }
+
     #[test]
     fn an_answered_card_on_handed_work_reports_to_whoever_handed_it() {
         let o = office();
@@ -1133,7 +1266,8 @@ mod tests {
             let kind = RunKind::Reply { to_run_id: child.id.clone(), label: "Delegated".into(), task: false, card };
             saved_run(&o.db, &bo, kind, "Your card: \"Boost it?\"\nChose: Not now.", state, 5, Some(&child.id))
         };
-        assert!(due_answers(&o.db, &reply(false, RunState::Succeeded)).unwrap().is_empty(), "a reply you typed stays with Bo");
+        let typed = due_answers(&o.db, &reply(false, RunState::Succeeded)).unwrap();
+        assert!(typed[0].0.prompt.contains("\n\nThis follows their earlier report: Pat replied to Bo on it and Bo carried on.\n\n"), "{}", typed[0].0.prompt);
         assert!(due_answers(&o.db, &reply(true, RunState::Cancelled)).unwrap().is_empty(), "a reply you stopped stays with Bo");
         let tapped = reply(true, RunState::Succeeded);
         let due = due_answers(&o.db, &tapped).unwrap();
@@ -1143,7 +1277,7 @@ mod tests {
         assert_eq!(session, &parent.id);
         assert_eq!(a.kind, RunKind::Answered { asked_run_id: child.id.clone(), from: bo.id.clone(), task: true, chat: false, thread: None });
         assert!(
-            a.prompt.starts_with("Bo finished the task you handed them.\n\nPat answered Bo's card (Chose: Not now.) and Bo carried on.\n\nYour task:\n\nBoost the post.\n\nTheir report:\n\nBo did it."),
+            a.prompt.starts_with("Bo finished the task you handed them.\n\nThis follows their earlier report: Pat answered Bo's card (Chose: Not now.) and Bo carried on.\n\nYour task:\n\nBoost the post.\n\nTheir report:\n\nBo did it."),
             "{}",
             a.prompt
         );
