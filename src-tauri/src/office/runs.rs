@@ -1047,8 +1047,9 @@ impl Office {
         let mut transcript_text: Option<String> = None;
         let mut recorded: Vec<(String, String)> = vec![];
         let mut put_back = false;
-        for (skill, file) in [(own_skills::COMPANY, own_skills::COMPANY_FILE), (own_skills::OWN, own_skills::OWN_FILE)] {
-            let key = (skill.to_string(), file.to_string());
+        let keys: std::collections::BTreeSet<(String, String)> = guarded_before.keys().chain(guarded_after.keys()).cloned().collect();
+        for key in keys {
+            let (skill, file) = (key.0.as_str(), key.1.as_str());
             let (was, is) = (guarded_before.get(&key), guarded_after.get(&key));
             let Ok(path) = own_skills::recorded_path(&snap.employee_dir, skill, file) else { continue };
             if was == is {
@@ -1069,7 +1070,7 @@ impl Office {
                     (true, true)
                 });
                 // Saving the page in You writes no revision, so it is asked about here.
-                let saved = skill == own_skills::COMPANY && self.company_saved_since(since);
+                let saved = file == own_skills::COMPANY_FILE && skill == own_skills::COMPANY && self.company_saved_since(since);
                 let action = guarded::guarded_action(wrote, talking, revised || saved);
                 let putting_back = action == guarded::GuardedAction::PutBack;
                 match self.put_back_guarded(run, &snap.employee, &key, was, is, action) {
