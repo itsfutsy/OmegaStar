@@ -379,8 +379,7 @@ pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Pat
 
 /// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call with "write"
 /// in it, or a command that edits, moves or removes files. Errs towards yes. Pure.
-#[cfg_attr(not(test), allow(dead_code))]
-fn shell_writes(command: &str) -> bool {
+pub(super) fn shell_writes(command: &str) -> bool {
     let redirect = command.match_indices('>').any(|(i, _)| {
         let arrow = command[..i].ends_with(['-', '=']);
         let to = command[i + 1..].trim_start_matches('>').trim_start();

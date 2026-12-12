@@ -371,7 +371,7 @@ pub fn page(text: &str) -> Vec<HealthFinding> {
     f
 }
 
-/// `used` holds when runs last used each skill, as counted since `counted_since`.
+/// `used` holds when runs last used each skill, as counted since `counted_since`: an older use counts as made then.
 pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, String, Ts)], used: &[(String, Ts)], counted_since: Ts, now: Ts) -> SkillHealth {
     let skills = load(skills_dir);
     let notes = load_notes(notes_dir);
@@ -503,7 +503,7 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
     // Every task starts with the role skill, so only the others can go unused.
     let month_ago = now - chrono::Duration::days(UNUSED_DAYS);
     for n in names.iter().copied().filter(|n| *n != slug) {
-        let last = used.iter().find(|(s, _)| s == n).map_or(counted_since, |(_, at)| *at);
+        let last = used.iter().find(|(s, _)| s == n).map_or(counted_since, |(_, at)| (*at).max(counted_since));
         let made = fs::metadata(skills_dir.join(n)).and_then(|m| m.created().or_else(|_| m.modified())).map(Ts::from);
         if last < month_ago && made.is_ok_and(|t| t < month_ago) {
             add(HealthKind::Unused, Some(n), None, format!("No run has used it in the last {UNUSED_DAYS} days. If none will, retire it (`retire_skill`)."));
@@ -568,6 +568,7 @@ mod tests {
         assert_eq!(unused(&[], made, day(40)), ["ada-invoices", "ada-payroll"], "never the role skill");
         assert_eq!(unused(&[("ada-invoices".into(), day(15))], made, day(40)), ["ada-payroll"]);
         assert!(unused(&[], day(-60), day(10)).is_empty(), "a skill gets its own month");
+        assert!(unused(&[("ada-invoices".into(), day(1))], day(20), day(40)).is_empty(), "a use from before counting began counts as made when it began");
         let f = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], made, day(40)).findings;
         let detail = &f.iter().find(|f| f.kind == HealthKind::Unused).unwrap().detail;
         assert!(detail.contains("retire_skill") && !detail.contains('\u{2014}'), "{detail}");

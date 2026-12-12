@@ -22,7 +22,7 @@ impl Store {
         let mut st = self.conn.prepare("SELECT skill, used_at FROM skill_use WHERE employee_id = ?")?;
         let rows = st.query_map([employee_id], |r| Ok((r.get(0)?, Ts::from_timestamp_millis(r.get(1)?).unwrap_or_default())))?;
         let used = rows.collect::<rusqlite::Result<_>>()?;
-        Ok((used, self.meta("skill_use_since")?.unwrap_or_else(chrono::Utc::now)))
+        Ok((used, self.meta("skill_use_counted_since")?.unwrap_or_else(chrono::Utc::now)))
     }
 
     // ---- skill revisions ----

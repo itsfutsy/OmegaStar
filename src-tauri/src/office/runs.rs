@@ -1113,7 +1113,7 @@ impl Office {
         if !matches!(run.kind, RunKind::Tidy { .. } | RunKind::Organize { .. }) {
             let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
             let own = own_skills::own_skill_names(&skills_dir);
-            let used: HashSet<String> = skills_used(text).into_iter().filter(|s| own.contains(s)).collect();
+            let used = skills_used(text, &own);
             if let Err(e) = self.db().record_skill_use(&run.employee_id, &used, now()) {
                 log!("run {}: could not record the skills it used: {e}", run.id);
             }
@@ -1235,30 +1235,40 @@ pub(super) fn moved_skills(transcript: &str) -> HashSet<String> {
     moves.chain(retires).filter_map(|n| n.as_str().map(String::from)).collect()
 }
 
-/// The skills a run used, its subagents included: invoked with the Skill tool, or a `SKILL.md` read in a skills folder.
-fn skills_used(transcript: &str) -> HashSet<String> {
+/// The skills of `own` a run used, its subagents included: invoked with the Skill tool, or its folder named as a path
+/// (`names_folder`) by a Read, Grep or Glob, or by a shell command that writes nothing (`skills::shell_writes`), so a
+/// run that only writes a skill is repairing it, not using it.
+fn skills_used(transcript: &str, own: &HashSet<String>) -> HashSet<String> {
     let mut used = HashSet::new();
     let lines = transcript.lines().filter(|l| l.contains("\"tool_use\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok());
     for v in lines.filter(|v| v["type"] == "assistant") {
         for call in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
-            used.extend(match call["name"].as_str() {
-                Some("Skill") => call["input"]["skill"].as_str().map(String::from),
-                Some("Read") => call["input"]["file_path"].as_str().and_then(skill_read),
-                _ => None,
-            });
+            let text = |key: &str| call["input"].get(key).and_then(Value::as_str);
+            let read: Vec<&str> = match call["name"].as_str() {
+                Some("Skill") => {
+                    used.extend(text("skill").filter(|s| own.contains(*s)).map(String::from));
+                    continue;
+                }
+                Some("Read") => text("file_path").into_iter().collect(),
+                Some("Grep") => text("path").into_iter().collect(),
+                Some("Glob") => [text("path"), text("pattern")].into_iter().flatten().collect(),
+                Some("Bash") => text("command").filter(|c| !skills::shell_writes(c)).into_iter().collect(),
+                _ => continue,
+            };
+            used.extend(own.iter().filter(|name| read.iter().any(|t| names_folder(t, name))).cloned());
         }
     }
     used
 }
 
-/// The skill whose `SKILL.md` is at `path`, when it is one in a skills folder.
-fn skill_read(path: &str) -> Option<String> {
-    let path = Path::new(path);
-    let skill = path.parent()?;
-    if path.file_name()? != "SKILL.md" || skill.parent()?.file_name()? != "skills" {
-        return None;
-    }
-    skill.file_name()?.to_str().map(String::from)
+/// `text` names the folder of the skill `name` as a path: the whole name, with a `/` just before or after it. So
+/// `../notes/SKILL.md` and `cd skills/notes` name the skill `notes`, and `grep notes log.md` does not.
+fn names_folder(text: &str, name: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_.".contains(c));
+    text.match_indices(name).any(|(i, _)| {
+        let (before, after) = (text[..i].chars().next_back(), text[i + name.len()..].chars().next());
+        !part(before) && !part(after) && (before == Some('/') || after == Some('/'))
+    })
 }
 
 /// The changes that are the run's own, as its report lists them.
@@ -2211,14 +2221,38 @@ mod tests {
             call("t1", "Skill", json!({ "skill": "ada" })),
             call("t2", "Read", json!({ "file_path": "/office/employees/e1/skills/ada-invoices/SKILL.md" })),
             call("t3", "Read", json!({ "file_path": "/office/employees/e1/.claude/skills/ada-payroll/SKILL.md" })),
-            call("t4", "Read", json!({ "file_path": "/office/employees/e1/skills/ada-close/facts.md" })),
+            call("t4", "Read", json!({ "file_path": "/office/employees/e1/skills/ada-close/references/checklist.md" })),
             call("t5", "Read", json!({ "file_path": "/office/employees/e1/workspace/SKILL.md" })),
             json!({ "type": "assistant", "parent_tool_use_id": "t0", "message": { "content": [{ "type": "tool_use", "id": "t6", "name": "Read", "input": { "file_path": "/office/employees/e1/skills/ada-voice/SKILL.md" } }] } }),
+            call("t7", "Grep", json!({ "pattern": "deadline", "path": "/office/employees/e1/skills/ada-tax" })),
+            call("t8", "Glob", json!({ "pattern": "/office/employees/e1/skills/ada-menüs/**/*.md" })),
+            call("t9", "Skill", json!({ "skill": "pdf" })),
         ]
         .map(|l| l.to_string())
         .join("\n");
-        let used = skills_used(&transcript);
-        assert_eq!(used, HashSet::from(["ada", "ada-invoices", "ada-payroll", "ada-voice"].map(String::from)), "a subagent's read counts too");
+        let own = HashSet::from(["ada", "ada-invoices", "ada-payroll", "ada-close", "ada-voice", "ada-tax", "ada-menüs", "ada-unused"].map(String::from));
+        let used = skills_used(&transcript, &own);
+        assert_eq!(used, HashSet::from(["ada", "ada-invoices", "ada-payroll", "ada-close", "ada-voice", "ada-tax", "ada-menüs"].map(String::from)), "any file in its folder, a subagent's read too");
+    }
+
+    #[test]
+    fn a_run_uses_the_skills_its_shell_commands_read() {
+        let used = |commands: &[&str]| {
+            let calls: Vec<String> = commands.iter().enumerate().map(|(i, c)| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": c } }] } }).to_string()).collect();
+            let own = HashSet::from(["ada-stock", "ada-stock-orders", "ada-replies", "ada-menüs", "ada-notes"].map(String::from));
+            let mut names: Vec<String> = skills_used(&calls.join("\n"), &own).into_iter().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(used(&["cat /office/employees/e1/skills/ada-stock-orders/SKILL.md"]), ["ada-stock-orders"], "never the shorter name inside it");
+        assert_eq!(used(&["cd \"/office/employees/e1/skills\" && sed -n 1,80p ada-stock-orders/SKILL.md"]), ["ada-stock-orders"]);
+        assert_eq!(used(&["cat ../ada-stock-orders/SKILL.md; head -40 policy.md"]), ["ada-stock-orders"], "a path from inside another skill");
+        assert_eq!(used(&["cd /office/employees/e1/skills/ada-replies; sed -n 140,364p policy.md"]), ["ada-replies"]);
+        assert_eq!(used(&["grep -n \"Café\" ../ada-stock-orders/*.md ../ada-replies/SKILL.md | head"]), ["ada-replies", "ada-stock-orders"], "two skills in one command");
+        assert_eq!(used(&["rg -n déjà /office/employees/e1/.claude/skills/ada-menüs/references/carte.md"]), ["ada-menüs"]);
+        assert!(used(&["sed -i '' 's/Fridays/Mondays/' /office/employees/e1/skills/ada-notes/SKILL.md"]).is_empty(), "a write only repairs it");
+        assert!(used(&["printf '%s\\n' '- Café → Mondays.' >> ../ada-notes/SKILL.md"]).is_empty());
+        assert!(used(&["grep -rn ada-stock-orders workspace/log.md", "ls ada-replies"]).is_empty(), "a name that is not a path to its folder");
     }
 
     #[test]
