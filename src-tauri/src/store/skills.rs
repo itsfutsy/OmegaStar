@@ -35,16 +35,25 @@ impl Store {
         Ok(())
     }
 
-    /// The newest revision since `since` of the same file with the same text before and after, if one is recorded.
-    pub fn same_revision(&self, employee_id: &str, c: &SkillChange, before: Option<&str>, after: Option<&str>, since: Ts) -> Result<Option<SkillRevision>> {
+    /// The newest revision of one file since `since`, if one is recorded.
+    pub fn latest_revision(&self, employee_id: &str, skill: &str, file: &str, since: Ts) -> Result<Option<SkillRevision>> {
         let mut st = self.conn.prepare(
             "SELECT data FROM skill_revisions WHERE employee_id = ?1 AND at >= ?2 AND json_valid(data)
                AND json_extract(data, '$.skill') = ?3 AND json_extract(data, '$.file') = ?4
-               AND json_extract(data, '$.before') IS ?5 AND json_extract(data, '$.after') IS ?6
              ORDER BY at DESC, rowid DESC LIMIT 1",
         )?;
-        let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since), c.skill, c.file, before, after], |r| from_row(r, 0))?)?;
+        let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since), skill, file], |r| from_row(r, 0))?)?;
         Ok(v.into_iter().next())
+    }
+
+    /// (skill, file) of every file a run's revisions since `since` changed.
+    pub fn run_files(&self, employee_id: &str, run_id: &str, since: Ts) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT json_extract(data, '$.skill'), json_extract(data, '$.file') FROM skill_revisions
+             WHERE employee_id = ?1 AND at >= ?2 AND run_id = ?3 AND json_valid(data)",
+        )?;
+        let rows = st.query_map(params![employee_id, ms(since), run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Credits a revision recorded with no run to the run that made it.

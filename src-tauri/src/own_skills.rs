@@ -349,24 +349,20 @@ pub struct FileChange {
     pub after: Option<String>,
 }
 
+/// The change from `before` to `after` of one file (`None` is a missing file), or `None` when they are the same.
+pub fn file_change(skill: &str, file: &str, before: Option<String>, after: Option<String>) -> Option<FileChange> {
+    let change = match (&before, &after) {
+        (None, Some(_)) => ChangeKind::Added,
+        (Some(_), None) => ChangeKind::Removed,
+        (Some(x), Some(y)) if x != y => ChangeKind::Modified,
+        _ => return None,
+    };
+    Some(FileChange { change: SkillChange { skill: skill.into(), file: file.into(), change }, before, after })
+}
+
 pub fn diff(before: &Snapshot, after: &Snapshot) -> Vec<FileChange> {
     let keys: std::collections::BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
-    keys.into_iter()
-        .filter_map(|k| {
-            let (b, a) = (before.get(k), after.get(k));
-            let change = match (b, a) {
-                (None, Some(_)) => ChangeKind::Added,
-                (Some(_), None) => ChangeKind::Removed,
-                (Some(x), Some(y)) if x != y => ChangeKind::Modified,
-                _ => return None,
-            };
-            Some(FileChange {
-                change: SkillChange { skill: k.0.clone(), file: k.1.clone(), change },
-                before: b.cloned(),
-                after: a.cloned(),
-            })
-        })
-        .collect()
+    keys.into_iter().filter_map(|k| file_change(&k.0, &k.1, before.get(k).cloned(), after.get(k).cloned())).collect()
 }
 
 pub fn revision(fc: FileChange, run_id: Option<String>, at: Ts) -> SkillRevision {

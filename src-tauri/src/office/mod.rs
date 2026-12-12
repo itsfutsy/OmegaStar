@@ -701,7 +701,7 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
         .into_iter()
         .map(|c| {
             let wrote = moved.contains(&c.change.skill)
-                || own_skills::recorded_path(left.home, &c.change.skill, &c.change.file).is_ok_and(|p| skills::made_change(left.transcript, &p, left.home, &c));
+                || own_skills::recorded_path(left.home, &c.change.skill, &c.change.file).is_ok_and(|p| skills::made_change(left.transcript, &p, left.home));
             runs::Seen { own: wrote, wrote, change: c }
         })
         .collect();

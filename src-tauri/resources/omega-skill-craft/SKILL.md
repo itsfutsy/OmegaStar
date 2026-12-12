@@ -13,9 +13,9 @@ undo any change, so a skill is never a log of what changed.
 ## Your skill family
 
 You own a family of skills in the `skills/` folder of your home directory (your handbook gives its
-full path). Claude Code loads them through `.claude/skills`, a read-only view: always edit them under
-`skills/`. The folder is flat (Claude Code loads skills exactly one level deep), so the hierarchy
-lives in names and pointers:
+full path). Claude Code loads them through `.claude/skills`, a read-only view: read them under
+`skills/`, and change or add a file only with the `omega` tool `edit_skill`. The folder is flat
+(Claude Code loads skills exactly one level deep), so the hierarchy lives in names and pointers:
 
 - `<slug>` is your **role skill**, the router. It states your objective and names every skill you
   reach for, yours and granted ones, with one line on when to use each. Start every task here.
