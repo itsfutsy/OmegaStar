@@ -34,7 +34,7 @@ const REPEATED_LINES: usize = 5;
 /// Edits to one file within a day before it counts as churn.
 const CHURN_EDITS: usize = 3;
 /// Every run of every employee reads the company page.
-const PAGE_CHARS: usize = 6_000;
+pub(crate) const PAGE_CHARS: usize = 6_000;
 /// Files larger than this are binaries or data, not notes.
 const TEXT_MAX_BYTES: u64 = 256 * 1024;
 /// A file in `workspace/` nobody has changed for this many days is old: work in progress is touched more often
