@@ -415,6 +415,25 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
         );
     }
 
+    if reason != TidyReason::Approved {
+        b += "## What changed on the company page since your last tidy\n\n";
+        match &brief.page_changes {
+            None => b += "OmegaStar has no copy of the page from your last tidy, so check against the whole page this time.\n\n",
+            Some(c) if c.gone.is_empty() && c.new.is_empty() => b += "Nothing changed.\n\n",
+            Some(c) => {
+                for (title, lines) in [("No longer on the page", &c.gone), ("New on the page", &c.new)] {
+                    if !lines.is_empty() {
+                        b += &format!("{title}:\n");
+                        for l in lines.iter() {
+                            b += &format!("- {}\n", clip(crate::cards::page_bullet(l).unwrap_or(l), 500));
+                        }
+                        b += "\n";
+                    }
+                }
+            }
+        }
+    }
+
     let page = match &brief.page {
         Some(findings) if reason != TidyReason::Approved => {
             let found = if findings.is_empty() { String::new() } else { format!("OmegaStar measured on the page:\n\n{}\n", finding_lines(findings)) };
@@ -459,8 +478,9 @@ from {ceo} is the current one. A stale line that is yours (a step, a fact, your 
 colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. A line under \
 `## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you rewrite or remove only when a newer \
 word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is. Where the company \
-page says it differently from your own copy, your copy becomes a pointer to the page. What you own and the company page \
-you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
+page says it differently from your own copy, your copy becomes a pointer to the page. For each line no longer on the page \
+(or each subject on it, when you check the whole page), search every file in your skills folder, sibling files included, for \
+the old fact, and make each copy a pointer to the page or correct it. What you own and the company page you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
 that disagree with no newer word between them, a newer word you cannot tell replaces an older line or is an exception to \
 it, and a clash in what you own. Quote both lines with their dates and where each is written, say which you take to be \
 current and what you would rewrite, and give several as one list. Done when, for every subject, one line says how it is \
@@ -644,6 +664,23 @@ mod tests {
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
         assert!(f.contains("then one line for each skill you leave getting long saying why"), "leaving it long is a decision with a reason: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
+    }
+
+    #[test]
+    fn a_tidy_hunts_down_old_copies_of_a_changed_page_line() {
+        let mut s = snap();
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        let changes = PageChanges { gone: vec!["- The app is in beta on Android (Pat, 2 Nov 2026).".into()], new: vec!["- The app is out on Android, so never say beta: café owners read it (Pat, 30 Nov 2026).".into()] };
+        s.tidy = Some(TidyBrief { page_changes: Some(changes), ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("## What changed on the company page since your last tidy\n\nNo longer on the page:\n- The app is in beta on Android (Pat, 2 Nov 2026).\n\nNew on the page:\n- The app is out on Android, so never say beta: café owners read it (Pat, 30 Nov 2026).\n\n"), "{f}");
+        assert!(f.contains("search every file in your skills folder, sibling files included, for the old fact, and make each copy a pointer to the page or correct it."), "{f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("What changed on the company page"), "an approved tidy makes only the approved changes");
+
+        s.tidy = Some(TidyBrief { page_changes: Some(PageChanges::default()), ..Default::default() });
+        assert!(frame(&s, &tidy(TidyReason::Auto)).contains("since your last tidy\n\nNothing changed.\n\n"));
+        s.tidy = Some(TidyBrief::default());
+        assert!(frame(&s, &tidy(TidyReason::Auto)).contains("no copy of the page from your last tidy, so check against the whole page this time."), "with no copy kept, the first tidy checks the whole page");
     }
 
     #[test]

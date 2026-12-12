@@ -208,11 +208,18 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
 /// headings, each joined with "; " and clipped to 500 characters. Pure.
 fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
-    fn lines(t: Option<&str>) -> Vec<&str> {
-        t.unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    let (added, removed) = changed_lines(before.unwrap_or_default(), now.unwrap_or_default());
+    (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
+}
+
+/// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
+/// headings, in page order. Pure.
+pub(super) fn changed_lines<'a>(before: &'a str, now: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+    fn lines(t: &str) -> Vec<&str> {
+        t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
     }
-    fn only(xs: &[&str], ys: &[&str]) -> String {
-        claude::clip(&xs.iter().filter(|x| !ys.contains(x)).copied().collect::<Vec<_>>().join("; "), 500)
+    fn only<'a>(xs: &[&'a str], ys: &[&str]) -> Vec<&'a str> {
+        xs.iter().filter(|x| !ys.contains(x)).copied().collect()
     }
     let (b, n) = (lines(before), lines(now));
     (only(&n, &b), only(&b, &n))
