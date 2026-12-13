@@ -68,6 +68,15 @@ pub(super) fn place_office_review(db: &Store) -> Result<()> {
     }
 }
 
+/// `items` joined as a list is said: "A", "A and B", "A, B and C". Pure.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// `lines` under `title`, at most SECTION_LINES of them and a count of the rest; `None` when there are none.
 fn section(title: &str, lines: Vec<String>) -> Option<String> {
     if lines.is_empty() {
@@ -129,7 +138,7 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
     let handoffs = pairs
         .iter()
         .map(|(from, to, p)| {
-            let said: Vec<String> = [(p.tasks, "task", "tasks"), (p.questions, "question", "questions"), (p.paused, "paused", "paused")]
+            let said: Vec<String> = [(p.tasks, "task", "tasks"), (p.questions, "question", "questions"), (p.paused, "of them paused", "of them paused")]
                 .into_iter()
                 .filter(|(n, ..)| *n > 0)
                 .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
@@ -151,8 +160,14 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
     for (e, snap) in &files {
         for ((skill, file), text) in snap {
             for line in text.lines() {
-                if let Some(into) = everyone.iter().find(|o| o.id != e.id && (line.contains(&format!("{}/", o.id)) || line.contains(&format!("{}\\", o.id)))) {
-                    pointers.push(format!("- {}'s {skill}/{file} points into {}'s folder: \"{}\"", e.name, into.name, quote(line)));
+                let into: Vec<String> = everyone
+                    .iter()
+                    .filter(|o| o.id != e.id && (line.contains(&format!("{}/", o.id)) || line.contains(&format!("{}\\", o.id))))
+                    .map(|o| format!("{}'s", o.name))
+                    .collect();
+                let folders = if into.len() == 1 { "folder" } else { "folders" };
+                if !into.is_empty() {
+                    pointers.push(format!("- {}'s {skill}/{file} points into {} {folders}: \"{}\"", e.name, and_list(&into), quote(line)));
                 }
             }
         }
@@ -389,7 +404,7 @@ mod tests {
         assert_eq!(
             section_of(&brief(&dir, &db), "Hand-offs between colleagues"),
             "Hand-offs between colleagues, busiest first. OmegaStar paused 1 hand-off whose chain ran long or went back and forth.\n\
-- Ada to Bo: 2 tasks, 1 question\n- Bo to Cy: 1 task, 1 paused"
+- Ada to Bo: 2 tasks, 1 question\n- Bo to Cy: 1 task, 1 of them paused"
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -405,7 +420,7 @@ mod tests {
         assert_eq!(
             section_of(&brief(&dir, &db), "Hand-offs between colleagues"),
             "Hand-offs between colleagues, busiest first. OmegaStar paused 1 hand-off whose chain ran long or went back and forth.\n\
-- Bo to Cy: 1 task, 1 paused",
+- Bo to Cy: 1 task, 1 of them paused",
             "Zoë has left, so her paused hand-off is in neither the list nor the count"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -413,16 +428,19 @@ mod tests {
 
     #[test]
     fn the_brief_quotes_skill_lines_that_point_into_a_colleagues_folder() {
-        let (dir, db, [ada, bo, cy, _]) = counted_office("office-brief-pointers");
+        let (dir, db, [ada, bo, cy, zoe]) = counted_office("office-brief-pointers");
         skill(&dir, &bo, "bo-orders", &format!("# Orders\n\nPrices live in /office/employees/{}/workspace/prices.md, read them first.\nMy notes: /office/employees/{}/workspace/notes.md\n", ada.id, bo.id));
-        skill(&dir, &cy, "cy", &format!("Café rota: C:\\office\\employees\\{}\\rota.md\n", ada.id));
+        skill(&dir, &cy, "cy", &format!("Café rota: C:\\office\\employees\\{}\\rota.md\nCompare {}/prices.md with {}/prices.md\n", ada.id, zoe.id, bo.id));
         assert_eq!(
             section_of(&brief(&dir, &db), "Skill lines that point"),
             format!(
                 "Skill lines that point into a colleague's folder, which is theirs to change:\n\
 - Bo's bo-orders/SKILL.md points into Ada's folder: \"Prices live in /office/employees/{0}/workspace/prices.md, read them first.\"\n\
-- Cy's cy/SKILL.md points into Ada's folder: \"Café rota: C:\\office\\employees\\{0}\\rota.md\"",
-                ada.id
+- Cy's cy/SKILL.md points into Ada's folder: \"Café rota: C:\\office\\employees\\{0}\\rota.md\"\n\
+- Cy's cy/SKILL.md points into Bo's and Zoë's folders: \"Compare {2}/prices.md with {1}/prices.md\"",
+                ada.id,
+                bo.id,
+                zoe.id
             ),
             "a line into your own folder is yours"
         );
