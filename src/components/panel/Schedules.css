@@ -3,7 +3,7 @@
 .sched { display: flex; align-items: center; gap: 12px; padding-right: 12px; border-bottom: 1px solid var(--line); }
 .sched-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; text-align: left; padding: 10px 12px; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease); }
 .sched-main:hover { background: var(--sunken); }
-/* The row a routine link landed on: a cobalt ring and a soft tint across the whole row, which fade after about two seconds.
+/* The row a routine link landed on: a cobalt ring and a pale grey fill across the whole row, which fade after about two seconds.
    With Reduce Motion on, the mark stays put instead of fading. */
 .sched.is-focus { position: relative; isolation: isolate; }
 .sched.is-focus::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--r-inner); pointer-events: none; animation: sched-land 2.6s var(--ease) both; }

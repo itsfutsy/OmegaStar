@@ -672,21 +672,11 @@ exactly that when they tap Use it. A later call for this responsibility changes 
     }
 
     /// `employee_id`'s responsibility cards still waiting on you (`Card::waiting`), newest run first, for their
-    /// Profile: the set `own_pending` reads, so a card put off with Later or parked stays, its run archived or not.
+    /// Profile: on runs that finished (or went back to the queue), so a card put off with Later or parked stays, its
+    /// run archived or not. A run still working holds its cards until it ends, and only then are they in the Inbox
+    /// for Review to open, so they show from then on: its end sends `run:updated`, which the Profile listens to.
     pub fn waiting_duties(&self, employee_id: &str) -> Result<Vec<WaitingDuty>> {
-        let live: Vec<(String, Vec<Card>)> =
-            lock(&self.0.active).iter().filter(|(_, a)| a.employee_id == employee_id).map(|(id, a)| (id.clone(), a.cards.clone())).collect();
-        let db = self.db();
-        let mut runs = db.open_duty_runs(employee_id)?;
-        for (id, cards) in live {
-            if runs.iter().any(|r| r.id == id) {
-                continue;
-            }
-            // A run still working holds its cards here until it ends.
-            if let Some(rec) = db.run(&id)? {
-                runs.push(Run { cards, ..rec.run });
-            }
-        }
+        let mut runs = self.db().open_duty_runs(employee_id)?;
         runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
         Ok(runs
             .iter()
@@ -1619,23 +1609,23 @@ mod tests {
         office.responsibility_tool(&working.id, &ada, &json!({ "name": "Payslips", "outcome": "Sent by Friday." })).unwrap();
         assert!(saved(&o.db, &working.id).cards.is_empty(), "the card is not stored until the run ends");
 
-        let got: Vec<_> = office
-            .waiting_duties(&ada.id)
-            .unwrap()
-            .into_iter()
-            .map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at))
-            .collect();
+        let got = || -> Vec<_> {
+            office.waiting_duties(&ada.id).unwrap().into_iter().map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at)).collect()
+        };
         let want = |r: &Run, thread: &Run, name: &str, wait, back_at| (r.id.clone(), thread.id.clone(), Some(name.to_string()), wait, back_at);
-        assert_eq!(
-            got,
-            vec![
-                want(&working, &open, "Payslips", DutyWait::Open, None),
-                want(&parked, &parked, "Invoices", DutyWait::Parked, None),
-                want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
-                want(&open, &open, "Payroll", DutyWait::Open, None),
-            ],
-            "newest first, the working run's card in the thread it replies in, and Refunds, answered, is gone"
-        );
+        let settled = vec![
+            want(&parked, &parked, "Invoices", DutyWait::Parked, None),
+            want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
+            want(&open, &open, "Payroll", DutyWait::Open, None),
+        ];
+        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the working run's card waits until it is in the Inbox");
+
+        // The run ends: its card is stored, so it is in the Inbox, and the Profile shows it in the thread it replies in.
+        let cards = lock(&office.0.active).remove(&working.id).unwrap().cards;
+        let mut ended = saved(&o.db, &working.id);
+        (ended.cards, ended.state) = (cards, RunState::Succeeded);
+        o.db.save_run(&ended).unwrap();
+        assert_eq!(got(), [vec![want(&working, &open, "Payslips", DutyWait::Open, None)], settled].concat());
         assert_eq!(office.waiting_duties(&bo.id).unwrap().len(), 1, "only their own");
         drop(office);
     }
