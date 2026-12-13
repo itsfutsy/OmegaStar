@@ -53,6 +53,7 @@ pub fn employee() -> Employee {
         project: None,
         chat_session: "chat-ada".into(),
         hired_at: chrono::Utc::now(),
+        responsibilities: vec![],
     }
 }
 

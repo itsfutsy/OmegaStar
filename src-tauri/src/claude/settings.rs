@@ -122,6 +122,7 @@ pub fn render_settings(grant: &SkillGrant, catalog: &[SkillInfo], own: &HashSet<
     allow.push(json!("mcp__omega__*"));
     json!({
         "autoCompactWindow": AUTO_COMPACT_WINDOW,
+        "env": { "DISABLE_TELEMETRY": "1" },
         "disableBundledSkills": !grant.builtins,
         "skillOverrides": overrides,
         "enabledPlugins": plugins,
@@ -166,6 +167,12 @@ mod tests {
     fn settings_set_the_auto_compact_window() {
         let s = render_settings(&SkillGrant::default(), &[], &HashSet::new(), &[], Path::new(OFFICE));
         assert_eq!(s["autoCompactWindow"], 200_000);
+    }
+
+    #[test]
+    fn settings_turn_off_claude_code_metrics() {
+        let s = render_settings(&SkillGrant::default(), &[], &HashSet::new(), &[], Path::new(OFFICE));
+        assert_eq!(s["env"], json!({ "DISABLE_TELEMETRY": "1" }));
     }
 
     #[test]
