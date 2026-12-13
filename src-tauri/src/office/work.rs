@@ -167,7 +167,7 @@ fn asked_at(t: &Thread) -> Ts {
 /// How piece of work `work` stands, from `runs`, its runs oldest first, `held`, the threads those runs are turns of
 /// with every turn in them, and `checks`, its open checks and waits soonest due first. A thread counts until you mark it
 /// done, which archives its first run, and only by its turns in this piece (`turns_in`).
-fn piece(work: Work, runs: &[&Run], held: &[&Thread], checks: &[&Check]) -> WorkPiece {
+fn work_piece(work: Work, runs: &[&Run], held: &[&Thread], checks: &[&Check]) -> WorkPiece {
     let done: HashSet<&str> = held.iter().filter(|t| t.root.archived_at.is_some()).map(|t| t.root.id.as_str()).collect();
     let mut parts: Vec<WorkPart> = vec![];
     for r in runs.iter().filter(|r| r.employee_id != work.owner) {
@@ -328,7 +328,7 @@ impl Office {
                 let mut seen = HashSet::new();
                 let ts: Vec<&Thread> = mine.iter().filter_map(|r| threads.get(&root_of(r))).filter(|t| seen.insert(t.root.id.as_str())).collect();
                 let due: Vec<&Check> = checks.iter().filter(|c| c.work.as_deref() == Some(w.id.as_str())).collect();
-                piece(w, &mine, &ts, &due)
+                work_piece(w, &mine, &ts, &due)
             })
             .collect();
         pieces.sort_by_key(|p| match p.stands {
@@ -910,7 +910,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
 
         let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the price change.", RunState::Running, 60, None);
-        let prices = text(&office.track_work_tool(&start.id, &ada, "", "Price change", "").unwrap(), "work");
+        let prices = text(&office.track_work_tool(&start.id, &ada, "", "Price change", "", &[], "").unwrap(), "work");
         let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Draft the email.", Handoff::default()).unwrap(), "runId");
         let p = stands("Price change");
         assert_eq!((p.stands, p.since), (Stands::Working, None));
@@ -937,7 +937,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(p.parts[0], WorkPart { employee_id: bo.id.clone(), run_id: again.id.clone(), state: PartState::Reported }, "a chip opens Bo's newest run");
 
         let other = saved_run(&o.db, &ada, RunKind::Manual, "Quote the Zürich studio.", RunState::Running, 0, None);
-        office.track_work_tool(&other.id, &ada, "", "Jahrespreis für Zoë", "").unwrap();
+        office.track_work_tool(&other.id, &ada, "", "Jahrespreis für Zoë", "", &[], "").unwrap();
         let what = format!("Antwort von Zoë über den Jahrespreis {}", "ü".repeat(200));
         office.wait_for_tool(&other.id, &ada, &json!({ "waitingFor": what, "how": "Look in the mail.", "inDays": 3 })).unwrap();
         finish(&o.db, &other.id, RunState::Succeeded, "Sent the quote.");
@@ -947,11 +947,11 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert!(p.since.is_some());
 
         let broken = saved_run(&o.db, &cy, RunKind::Manual, "Reconcile.", RunState::Running, 0, None);
-        office.track_work_tool(&broken.id, &cy, "", "Reconcile payouts", "").unwrap();
+        office.track_work_tool(&broken.id, &cy, "", "Reconcile payouts", "", &[], "").unwrap();
         finish(&o.db, &broken.id, RunState::Failed, "");
         for (title, days) in [("Waitlist launch", 0), ("Old launch", 14)] {
             let r = saved_run(&o.db, &ada, RunKind::Manual, "Launch.", RunState::Running, 0, None);
-            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "").unwrap(), "work");
+            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "", &[], "").unwrap(), "work");
             office.work_done_tool(&ada, &id, "Live.", false).unwrap();
             let mut w = o.db.work(&id).unwrap().unwrap();
             w.closed_at = Some(now() - chrono::Duration::days(days));
@@ -977,7 +977,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let go = || Card::new("Print the Sommer menu?", None, Some("ask:print".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Print".into()], recommended: 1, details: vec![] });
 
         let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the spring menu.", RunState::Running, 60, None);
-        let spring = text(&office.track_work_tool(&start.id, &ada, "", "Frühlingsmenü", "").unwrap(), "work");
+        let spring = text(&office.track_work_tool(&start.id, &ada, "", "Frühlingsmenü", "", &[], "").unwrap(), "work");
         finish(&o.db, &start.id, RunState::Succeeded, "The menu is live.");
         let mut flagged = saved(&o.db, &start.id);
         flagged.needs_you = vec!["Two dishes still lack a price.".into()];
@@ -988,7 +988,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let reply = RunKind::Reply { to_run_id: start.id.clone(), label: "Manual run".into(), task: false, card: false };
         let turn = saved_run(&o.db, &ada, reply, "Now plan the summer menu.", RunState::Running, 0, None);
         assert_eq!(turn.work, None, "a turn after its piece closed joins none by itself");
-        let summer = text(&office.track_work_tool(&turn.id, &ada, "", "Sommermenü", "").unwrap(), "work");
+        let summer = text(&office.track_work_tool(&turn.id, &ada, "", "Sommermenü", "", &[], "").unwrap(), "work");
         assert_eq!(saved(&o.db, &start.id).work.as_deref(), Some(spring.as_str()), "the first run stays in the closed piece");
         finish(&o.db, &turn.id, RunState::Succeeded, "Drafted it.");
         let mut carded = saved(&o.db, &turn.id);
@@ -1019,11 +1019,11 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         asked.cards = vec![Card::new("Pick the café sign?", None, Some("ask:sign".into()), CardAsk::Question)];
         o.db.save_run(&asked).unwrap();
         let first = reply(&asked, "Order the sign.");
-        let sign = text(&office.track_work_tool(&first.id, &ada, "", "Café sign", "").unwrap(), "work");
+        let sign = text(&office.track_work_tool(&first.id, &ada, "", "Café sign", "", &[], "").unwrap(), "work");
         finish(&o.db, &first.id, RunState::Succeeded, "Ordered it.");
         office.work_done_tool(&ada, &sign, "Ordered.", false).unwrap();
         let then = reply(&asked, "Now the awning.");
-        text(&office.track_work_tool(&then.id, &ada, "", "Markise für den Garten", "").unwrap(), "work");
+        text(&office.track_work_tool(&then.id, &ada, "", "Markise für den Garten", "", &[], "").unwrap(), "work");
         finish(&o.db, &then.id, RunState::Succeeded, "Measured it.");
         let mut asked = saved(&o.db, &asked.id);
         asked.work = None;
@@ -1042,10 +1042,10 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let office = held_office(&o).await;
         let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
         let start = saved_run(&o.db, &ada, RunKind::Manual, "Paint the terrace.", RunState::Running, 60, None);
-        let terrace = text(&office.track_work_tool(&start.id, &ada, "", "Terrace", "").unwrap(), "work");
+        let terrace = text(&office.track_work_tool(&start.id, &ada, "", "Terrace", "", &[], "").unwrap(), "work");
         finish(&o.db, &start.id, RunState::Succeeded, "Booked the painter.");
         let side = saved_run(&o.db, &ada, RunKind::Manual, "Fix the awning.", RunState::Running, 50, None);
-        let awning = text(&office.track_work_tool(&side.id, &ada, "", "Awning", "").unwrap(), "work");
+        let awning = text(&office.track_work_tool(&side.id, &ada, "", "Awning", "", &[], "").unwrap(), "work");
         finish(&o.db, &side.id, RunState::Succeeded, "Asked for a quote.");
         let turn = |prompt: &str, work: &str| {
             let kind = RunKind::Reply { to_run_id: start.id.clone(), label: "Manual run".into(), task: false, card: false };
@@ -1080,7 +1080,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         };
 
         let start = saved_run(&o.db, &ada, RunKind::Manual, "Open the café terrace.", RunState::Running, 60, None);
-        text(&office.track_work_tool(&start.id, &ada, "", "Café terrace", "").unwrap(), "work");
+        text(&office.track_work_tool(&start.id, &ada, "", "Café terrace", "", &[], "").unwrap(), "work");
         let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Book the permit.", Handoff::default()).unwrap(), "runId");
         let to_cy = text(&office.delegate(&start.id, &ada, "Cy", "Order the chairs.", Handoff::default()).unwrap(), "runId");
         finish(&o.db, &start.id, RunState::Succeeded, "Handed out the permit and the chairs.");
@@ -1097,7 +1097,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!((p.stands, p.parts[0].state), (Stands::Working, PartState::Reported), "marked done, the failure is no longer yours");
 
         let r = saved_run(&o.db, &ada, RunKind::Manual, "Renew the lease.", RunState::Running, 30, None);
-        let lease = text(&office.track_work_tool(&r.id, &ada, "", "Lease renewal", "").unwrap(), "work");
+        let lease = text(&office.track_work_tool(&r.id, &ada, "", "Lease renewal", "", &[], "").unwrap(), "work");
         let signing = text(&office.delegate(&r.id, &ada, "Bo", "Sign the lease.", Handoff::default()).unwrap(), "runId");
         finish(&o.db, &r.id, RunState::Succeeded, "Asked Bo to sign.");
         finish(&o.db, &signing, RunState::Succeeded, "The signing tool was refused.");
@@ -1122,7 +1122,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let go = || Card::new("Send the March prices?", None, Some("ask:prices".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Send".into()], recommended: 1, details: vec![] });
 
         let asking = saved_run(&o.db, &ada, RunKind::Manual, "Draft the price note.", RunState::Running, 60, None);
-        text(&office.track_work_tool(&asking.id, &ada, "", "Preise für Zoë", "").unwrap(), "work");
+        text(&office.track_work_tool(&asking.id, &ada, "", "Preise für Zoë", "", &[], "").unwrap(), "work");
         finish(&o.db, &asking.id, RunState::Succeeded, "The note is ready.");
         let mut carded = saved(&o.db, &asking.id);
         carded.cards = vec![go()];
@@ -1133,7 +1133,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(stands("Preise für Zoë").stands, Stands::Working, "the answer goes back and the piece moves on");
 
         let flagged = saved_run(&o.db, &ada, RunKind::Manual, "Tidy the files.", RunState::Running, 0, None);
-        text(&office.track_work_tool(&flagged.id, &ada, "", "Supplier files", "").unwrap(), "work");
+        text(&office.track_work_tool(&flagged.id, &ada, "", "Supplier files", "", &[], "").unwrap(), "work");
         finish(&o.db, &flagged.id, RunState::Succeeded, "Some files are unsorted.");
         let mut f = saved(&o.db, &flagged.id);
         f.needs_you = vec!["3 imported files are not sorted yet.".into()];
@@ -1142,7 +1142,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!((p.stands, p.since), (Stands::Asks, f.ended_at), "a flag with no card asks you too");
 
         let closing = saved_run(&o.db, &ada, RunKind::Manual, "Wrap up the launch.", RunState::Running, 0, None);
-        let launch = text(&office.track_work_tool(&closing.id, &ada, "", "Spring launch", "").unwrap(), "work");
+        let launch = text(&office.track_work_tool(&closing.id, &ada, "", "Spring launch", "", &[], "").unwrap(), "work");
         finish(&o.db, &closing.id, RunState::Succeeded, "Launched.");
         let mut c = saved(&o.db, &closing.id);
         c.cards = vec![go()];
@@ -1151,7 +1151,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(stands("Spring launch").stands, Stands::Asks, "a closed piece still asks while its card is open");
 
         let checking = saved_run(&o.db, &ada, RunKind::Manual, "Watch the sign-ups.", RunState::Running, 0, None);
-        text(&office.track_work_tool(&checking.id, &ada, "", "Sign-up watch", "").unwrap(), "work");
+        text(&office.track_work_tool(&checking.id, &ada, "", "Sign-up watch", "", &[], "").unwrap(), "work");
         let check = office.check_later_tool(&checking.id, &ada, &json!({ "what": "Did sign-ups move?", "how": "Count them.", "inDays": 2 })).unwrap();
         let to_bo = text(&office.delegate(&checking.id, &ada, "Bo", "Pull the numbers.", Handoff::default()).unwrap(), "runId");
         finish(&o.db, &checking.id, RunState::Succeeded, "Set a check.");
@@ -1170,7 +1170,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
 
         for title in ["Old menu", "Window display", "Staff rota", "Winter menu"] {
             let r = saved_run(&o.db, &ada, RunKind::Manual, "Start.", RunState::Running, 0, None);
-            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "").unwrap(), "work");
+            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "", &[], "").unwrap(), "work");
             finish(&o.db, &r.id, RunState::Succeeded, "Started.");
             office.work_done_tool(&ada, &id, "Not needed after all.", true).unwrap();
         }
