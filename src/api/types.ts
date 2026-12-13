@@ -330,6 +330,18 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
+/** A piece of work as the Activity page lists it: open, or closed in the last week. */
+export type WorkStands = "blocked" | "asks" | "working" | "failed" | "waits" | "checks" | "idle" | "done" | "dropped";
+export type WorkPartState = "queued" | "working" | "reported" | "blocked" | "failed" | "cancelled"; // queued too when the usage limit stopped it, as OmegaStar retries it
+export type WorkPiece = {
+  id: string; title: string; owner: string; state: "open" | "done" | "dropped"; createdAt: string; runId: string;
+  closedAt: string | null; result: string | null;
+  stands: WorkStands;  // where it stands: the first of these that holds, top down. Blocked and asks hold for a closed piece too
+  since?: string;      // since when: the stopping run ended, the wait was set, the check is due, or it closed
+  waitsOn?: string;    // what its open wait is for, when it stands "waits"
+  parts: { employeeId: string; runId: string; state: WorkPartState }[]; // everyone but its owner with a run in it, by their newest run there
+  runs: number;        // how many runs it has had
+};
 /** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
@@ -514,7 +526,10 @@ export type Commands = {
   open_report_path: { args: { path: string }; ret: null };
   /** The text of a notes file (.md or .txt) a path in a report names, to read beside the conversation. */
   report_file: { args: { path: string }; ret: string };
-  runs: { args: { employeeId: string | null; limit: number }; ret: Run[] };
+  /** The newest runs, of one employee or everyone; with `work`, the runs in that piece of work, whoever ran them. */
+  runs: { args: { employeeId: string | null; work?: string | null; limit: number }; ret: Run[] };
+  /** The open pieces of work and those closed in the last week: what needs you first, then the newest. */
+  work_list: { args: Record<string, never>; ret: WorkPiece[] };
   /** The newest runs whose instruction, report or a card's question contains `query`, ignoring case. */
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
   /** What each employee's runs and each routine did and used since `since`. */

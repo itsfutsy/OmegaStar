@@ -66,6 +66,9 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `star-ask` | `full` with no update waiting and only the one-time ask for a GitHub star due: the sidebar's star card (a star button on the rail); either of its buttons answers it, and it goes |
 | `review-cards` | `full` plus Theo's cards to review in place: a video to approve (`video-1`), two cuts side by side (`cut-1`), three clips to tick, each with its own video (`clips-1`), and three voiceovers to step through (`voice-1`). The clips are tiny test patterns in `clips/` |
 | `responsibility-change` | `full` plus Mae's responsibility card, still waiting: she proposes to decide refunds up to $100 alone (`duty-1`). Her Profile tab shows it in Support inbox, with Review |
+| `work` | `full` plus pieces of work in Activity's Everyone menu: the March price change held up by Theo's blocked run, the new app version waiting on Apple, the failing payouts, the reminders move with four hand-offs and one failed (`sms-*`), and the waitlist launch done yesterday. `full` has none, so its menu shows how a piece starts |
+| `work-twelve` | `work` plus eight more open pieces, so the menu shows eight and folds the rest under "4 more open", and the March studio newsletter, done today with Mae's card still open, so it asks you though it is finished |
+| `work-loading` | `work` with the list of pieces never arriving: the Everyone menu shows only the people until it does |
 
 ### Routes
 

@@ -17,7 +17,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, tool, type World,
+  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, tool, workOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "responsibility-change",
+  "review-cards", "responsibility-change", "work", "work-twelve", "work-loading",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -69,6 +69,8 @@ function worldFor(state: State): World {
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
     case "responsibility-change": return responsibilityChangeOffice();
+    case "work": case "work-loading": return workOffice();
+    case "work-twelve": return workOffice(true);
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
@@ -624,7 +626,8 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound(`Nothing is at ${path} any more.`);
       return text;
     },
-    runs: ({ employeeId, limit }) => w.runs.filter((r) => !employeeId || r.employeeId === employeeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
+    runs: ({ employeeId, work, limit }) => w.runs.filter((r) => (work ? r.work === work : !employeeId || r.employeeId === employeeId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
+    work_list: () => w.work,
     search_runs: ({ query, limit }) => {
       const q = query.toLowerCase();
       return w.runs.filter((r) => [r.prompt, r.summary ?? "", ...r.cards.map((c) => c.message)].some((t) => t.toLowerCase().includes(q))).slice(0, limit);
@@ -980,6 +983,7 @@ export function previewTransport(): Transport {
       if (state === "error-boot" && name === "setup_status") throw BOOT_ERROR;
       if (state === "error" && name !== "setup_status") throw OFFICE_ERROR;
       if (state === "thread-error" && name === "thread") throw THREAD_ERROR;
+      if (state === "work-loading" && name === "work_list") return never();
       if (state === "slow-saves" && SAVES.includes(name)) await wait(1500);
       if (state === "failed-saves" && SAVES.includes(name)) { await wait(600); throw SAVE_ERROR; }
       await wait(0);
