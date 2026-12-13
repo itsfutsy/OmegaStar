@@ -234,7 +234,7 @@ export type LabelledFile = { label: string; path: string };
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string };
+export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it
@@ -272,6 +272,7 @@ export type Run = {
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
   looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
+  work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
 
@@ -305,6 +306,7 @@ export type Check = {
   closedAt: string | null; result: string | null;
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
+  work?: string; // the id of the piece of work the run it brings back joins
 };
 /** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
@@ -355,10 +357,10 @@ export type RunUsage = { employees: EmployeeUsage[]; routines: RoutineUsage[] };
 /** An employee's finished runs: decisions are the cards they raised, handoffs the work they handed to colleagues. */
 export type EmployeeUsage = { employeeId: string; runs: number; decisions: number; handoffs: number; failed: number; costUsd: number };
 /** A routine's finished runs (weekly reviews and due checks are not routines). reached: notified you or handed work on;
- *  useful: did something (reached someone, changed a skill or failed); the rest did nothing. */
+ *  skillChanged: changed one of their skills; useful: reached someone, changed a skill or failed, each run once. */
 export type RoutineUsage = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean;
-  runs: number; reached: number; failed: number; useful: number; costUsd: number;
+  runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
