@@ -236,7 +236,11 @@ impl Office {
     /// none. `None` when it does not exist.
     pub(super) fn accepted_reference(&self, run_id: &str, since: Ts, file: &str) -> Result<Option<String>> {
         let found = lock(&self.0.active).get(run_id).and_then(|a| a.references.as_ref().map(|refs| refs.get(file).cloned()));
-        let Some(found) = found else { return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok()) };
+        let Some(found) = found else {
+            // Under the lock every OmegaStar writer of a company file holds, so a write half done is never read.
+            let _writing = lock(&self.0.company_writing);
+            return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok());
+        };
         let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
         Ok(applied(found.as_ref(), revisions.into_iter().map(|r| (r.before, r.after))))
     }
