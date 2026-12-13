@@ -64,6 +64,17 @@ export function SlideOver({ open, onClose, width = 760, children, label, returnF
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  // While it shows, toasts centre in it (ui.css reads --sheet-w), so none straddles its edge.
+  useEffect(() => {
+    if (!shown) return;
+    const w = typeof width === "number" ? `${width}px` : width;
+    const root = document.documentElement.style;
+    root.setProperty("--sheet-w", w);
+    return () => {
+      if (root.getPropertyValue("--sheet-w") === w) root.removeProperty("--sheet-w");
+    };
+  }, [shown, width]);
+
   useEffect(() => {
     if (shown && ref.current && !ref.current.contains(document.activeElement)) {
       const first = ref.current.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current;

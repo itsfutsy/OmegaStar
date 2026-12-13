@@ -118,6 +118,21 @@ export type HireProposal = {
   note: string | null;         // your note to the proposer when you decided
   hiredId: string | null;      // the employee hired when approved
   createdAt: string; resolvedAt: string | null;
+  extend?: HireExtend;         // the other way: give the work to someone already on the team. Absent for a plain hire
+};
+export type HireWay = "extend" | "hire";
+/** Where a Hire sheet ask stands: its run still working, the proposal it made, the run's last line when it ended
+ *  without one (someone already covers it), or failed when the run errored or was stopped. */
+export type HireAsk =
+  | { at: "working" }
+  | { at: "proposed"; proposal: HireProposal }
+  | { at: "answered"; line: string | null }
+  | { at: "failed" };
+/** Adding a responsibility to someone on the team, offered beside a hire. `extend_proposal` stores `after` exactly, in place
+ *  of `before` when it widens one they have. why / hireWhy: one line for each way. close: either way works about as well. applied: you chose it, so nobody was hired. */
+export type HireExtend = {
+  employeeId: string; before?: Responsibility; after: Responsibility;
+  why: string; hireWhy: string; pick: HireWay; close: boolean; applied: boolean;
 };
 
 /** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
@@ -608,6 +623,10 @@ export type Commands = {
   proposals: { args: Record<string, never>; ret: HireProposal[] };
   approve_proposal: { args: { proposalId: string; draft: EmployeeDraft; imports: string[]; note: string | null }; ret: Employee };
   decline_proposal: { args: { proposalId: string; note: string | null }; ret: HireProposal };
+  extend_proposal: { args: { proposalId: string; note: string | null }; ret: Employee };
+  /** The Hire sheet's question: starts the steward's run, which answers with a proposal. null when nobody is on the team. */
+  ask_hire: { args: { want: string }; ret: Run | null };
+  hire_ask: { args: { runId: string }; ret: HireAsk };
   settings: { args: Record<string, never>; ret: AppSettings };
   save_settings: { args: { settings: AppSettings }; ret: AppSettings };
   open_data_dir: { args: Record<string, never>; ret: null };

@@ -522,6 +522,24 @@ pub async fn decline_proposal(office: O<'_>, proposal_id: String, note: Option<S
     office.decline_proposal(&proposal_id, note)
 }
 
+/// Takes a proposal's other way: the responsibility goes to the person it names, and nobody is hired.
+#[tauri::command]
+pub async fn extend_proposal(office: O<'_>, proposal_id: String, note: Option<String>) -> Result<Employee> {
+    office.extend_proposal(&proposal_id, note)
+}
+
+/// Asks the steward what to do about `want`, from the Hire sheet. None when nobody is on the team yet.
+#[tauri::command]
+pub async fn ask_hire(office: O<'_>, want: String) -> Result<Option<Run>> {
+    office.ask_hire(&want)
+}
+
+/// Where the Hire sheet's question, asked as run `run_id`, stands now.
+#[tauri::command]
+pub async fn hire_ask(office: O<'_>, run_id: String) -> Result<HireAsk> {
+    office.hire_ask(&run_id)
+}
+
 #[tauri::command]
 pub async fn settings(office: O<'_>) -> Result<AppSettings> {
     office.settings()

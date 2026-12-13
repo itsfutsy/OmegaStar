@@ -35,8 +35,9 @@ pub struct Fixture {
     pub done: String,
     /// A conversation you started that Ada answered, with nothing open.
     pub answered: String,
-    /// Ada's open proposals to hire Cy and Dee.
-    pub proposals: [String; 2],
+    /// Ada's open proposals: Cy's and Dee's hires, Eve's, which offers giving Ada a new responsibility instead, and
+    /// Fay's, which offers widening the one Ada has.
+    pub proposals: [String; 4],
 }
 
 impl Drop for Fixture {
@@ -69,7 +70,64 @@ fn proposal(from: &Employee, name: &str) -> HireProposal {
         hired_id: None,
         created_at: chrono::Utc::now(),
         resolved_at: None,
+        extend: None,
     }
+}
+
+/// An open proposal of `from`'s to hire `name`, or instead to give `from` the stock count, widening how they decide.
+fn extend_proposal(from: &Employee, name: &str) -> HireProposal {
+    let after = Responsibility {
+        id: "stock".into(),
+        name: "Stock count".into(),
+        outcome: "The shelves match the stock sheet every Friday.".into(),
+        measure: Some("Fridays the count matched".into()),
+        skills: vec![],
+        routines: vec![],
+        decides: Some("Reordering anything under $50.".into()),
+        asks_first: Some("Any new supplier.".into()),
+        since: chrono::Utc::now(),
+    };
+    let extend = HireExtend {
+        employee_id: from.id.clone(),
+        before: None,
+        after,
+        why: "Ada already orders the parts.".into(),
+        hire_why: "A second person for one hour a week.".into(),
+        pick: HireWay::Extend,
+        close: false,
+        applied: false,
+    };
+    HireProposal { extend: Some(extend), ..proposal(from, name) }
+}
+
+/// The parts orders Ada looks after, the same each time so a proposal's `before` matches what she has.
+fn orders() -> Responsibility {
+    Responsibility {
+        id: "orders".into(),
+        name: "Parts orders".into(),
+        outcome: "Spare parts arrive before anything runs out.".into(),
+        measure: None,
+        skills: vec![],
+        routines: vec![],
+        decides: None,
+        asks_first: None,
+        since: chrono::DateTime::from_timestamp(1_780_000_000, 0).unwrap(),
+    }
+}
+
+/// An open proposal of `from`'s to hire `name`, or instead to widen `from`'s parts orders to the cleaning stock, saying
+/// what they may now decide.
+fn widen_proposal(from: &Employee, name: &str) -> HireProposal {
+    let before = orders();
+    let after = Responsibility {
+        name: "Parts and cleaning orders".into(),
+        outcome: "Spare parts and cleaning stock arrive before anything runs out.".into(),
+        decides: Some("Café crème for the café, up to $20.".into()),
+        ..before.clone()
+    };
+    let x = extend_proposal(from, name).extend.unwrap();
+    let extend = HireExtend { before: Some(before), after, why: "Ada already orders from both suppliers.".into(), ..x };
+    HireProposal { extend: Some(extend), ..proposal(from, name) }
 }
 
 impl Fixture {
@@ -82,7 +140,7 @@ impl Fixture {
         fs::write(dir.join("parts.png"), &png).unwrap();
         fs::write(dir.join("order.md"), "Two belts and a pump.").unwrap();
 
-        let ada = Employee { image: Some(image.clone()), hue: 200, ..employee() };
+        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], ..employee() };
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_held_until(Some(chrono::Utc::now() + chrono::Duration::hours(1))).unwrap();
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();
@@ -118,7 +176,7 @@ impl Fixture {
         for r in [&carded, &blocked, &tidy, &failed, &done, &answered] {
             assert!(db.insert_run(r, &r.id).unwrap());
         }
-        let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee")];
+        let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee"), extend_proposal(&ada, "Eve"), widen_proposal(&ada, "Fay")];
         for p in &proposals {
             db.save_proposal(p).unwrap();
         }
@@ -197,6 +255,7 @@ pub async fn shapes(f: &Fixture) -> Value {
         ("approve_tidy", json!({ "runId": f.tidy })),
         ("approve_proposal", json!({ "proposalId": f.proposals[0], "note": "Welcome aboard." })),
         ("decline_proposal", json!({ "proposalId": f.proposals[1], "note": null })),
+        ("extend_proposal", json!({ "proposalId": f.proposals[2], "note": "Thanks." })),
         ("set_archived", json!({ "runId": f.failed, "archived": true })),
         ("unarchive_runs", json!({ "runIds": [f.failed] })),
         ("retry_run", json!({ "runId": f.failed })),

@@ -546,7 +546,8 @@ fn tools() -> Value {
                 "objective": { "type": "string", "description": "What success looks like, in one sentence. Their role skill opens with it." },
                 "reason": { "type": "string", "description": "Why the company needs this role now: the gap, what it costs today, and what they would own. The person you work for decides on this." },
                 "skills": { "type": "array", "items": { "type": "string" }, "description": "Names of catalog skills they need (see catalog). Skills not in the catalog are listed as missing." },
-                "reportsTo": { "type": "string", "description": "Omit to have them report to you, or name one of your direct reports." }
+                "reportsTo": { "type": "string", "description": "Omit to have them report to you, or name one of your direct reports." },
+                "extend": extend_schema()
             }), &["name", "title", "objective", "reason"]),
         },
         {
@@ -613,6 +614,35 @@ fn tools() -> Value {
     list
 }
 
+/// The `extend` argument of `propose_hire`, kept apart so the tool list stays within `json!`'s depth.
+fn extend_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "The other way: give the work to someone already on the team instead. Add it when someone already does something close (`colleagues` lists who owns what). The person you work for sees both ways and picks one. If they pick this one, OmegaStar adds the responsibility exactly as written here and nobody is hired.",
+        "properties": {
+            "employee": { "type": "string", "description": "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you." },
+            "responsibility": {
+                "type": "object",
+                "description": "What they would take on. A new responsibility needs name and outcome. To widen one they already have, pass its id and only the fields that change.",
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "outcome": { "type": "string" },
+                    "measure": { "type": "string" },
+                    "skills": { "type": "array", "items": { "type": "string" }, "description": "Only skills they already have." },
+                    "decides": { "type": "string", "description": "What they may decide alone in it." },
+                    "asksFirst": { "type": "string", "description": "What they must ask about first." }
+                }
+            },
+            "why": { "type": "string", "description": "One line on why this person, e.g. 'Mae already answers support and has the refunds skill.'" },
+            "hireWhy": { "type": "string", "description": "One line on the hire way, shown beside it." },
+            "pick": { "type": "string", "enum": ["extend", "hire"], "description": "The way you recommend." },
+            "close": { "type": "boolean", "description": "true when either way works about as well." }
+        },
+        "required": ["employee", "responsibility", "why", "hireWhy", "pick"]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +701,13 @@ mod tests {
         assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
         assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
+        // Who can take the work on is found among everyone, not only the caller's own reports.
+        let hire = tools.as_array().unwrap().iter().find(|t| t["name"] == "propose_hire").unwrap();
+        let extend = &hire["inputSchema"]["properties"]["extend"];
+        assert_eq!(extend["properties"]["employee"]["description"], "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you.");
+        let mut said = vec![];
+        strings(extend, &mut said);
+        assert!(said.iter().all(|t| !t.contains("`team`")), "{said:?}");
     }
 
     #[test]
