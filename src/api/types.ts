@@ -24,8 +24,15 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  responsibilities?: Responsibility[];      // their ongoing duties; only their office tools change them, so a save keeps them
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "responsibilities">;
+/** An ongoing duty an employee owns. routines: ids of their own schedules. decides: what they may decide alone in it. */
+export type Responsibility = {
+  id: string; name: string; outcome: string; measure?: string;
+  skills: string[]; routines: string[];
+  decides?: string; asksFirst?: string; since: string;
+};
 
 export type Presence = "idle" | "working" | "queued" | "attention";
 export type EmployeeView = Employee & {
@@ -198,12 +205,14 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
- *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
+ *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. responsibility: one of
+ *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
   | { type: "resume"; helpers: string[] }
-  | { type: "profile"; title?: string; description?: string; objective?: string };
+  | { type: "profile"; title?: string; description?: string; objective?: string }
+  | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four

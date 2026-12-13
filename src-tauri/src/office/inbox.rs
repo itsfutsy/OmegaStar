@@ -428,7 +428,7 @@ impl Office {
             let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at))?;
             (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before)
         };
-        if matches!(card.proposal, Some(Proposal::Profile(_))) && matches!(reply, CardReply::Choice { .. }) {
+        if matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
         }
         let mut replies = self.send_card_answers(&targets);
