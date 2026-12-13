@@ -65,11 +65,12 @@ fn ended(r: &Run) -> Ts {
     r.ended_at.unwrap_or(r.created_at)
 }
 
-/// The schedule and label of a quiet routine's run that ended without flagging anything, with its error
-/// when it failed.
-fn quiet_run(r: &Run) -> Option<(&str, &str, Option<&str>)> {
-    let RunKind::Scheduled { schedule_id, label, quiet: true, .. } = &r.kind else { return None };
+/// The schedule and label of a routine's run that ended without flagging anything, with its error when it
+/// failed: any routine's when `every` is set, else only a quiet one's.
+fn routine_run(r: &Run, every: bool) -> Option<(&str, &str, Option<&str>)> {
+    let RunKind::Scheduled { schedule_id, label, quiet, .. } = &r.kind else { return None };
     match r.state {
+        _ if !quiet && !every => None,
         _ if !r.needs_you.is_empty() => None,
         RunState::Succeeded => Some((schedule_id, label, None)),
         RunState::Failed => Some((schedule_id, label, Some(r.error.as_deref().unwrap_or("no details")))),
@@ -99,13 +100,14 @@ struct Fold<'a> {
 
 /// One line per run with its time, `line` writing each; a quiet routine's successful unflagged runs
 /// fold into one line per schedule at the newest one's time, led by `lead`, and so do its failures with
-/// the same error. A run is said to reach someone when it is one of `parents`: it asked or delegated something.
+/// the same error. With `every_routine` (a report's runs, in their manager's note) any routine's runs fold so.
+/// A run is said to reach someone when it is one of `parents`: it asked or delegated something.
 /// A folded line's times read in `tz`.
-fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, lead: &str, parents: &HashSet<String>, tz: &chrono_tz::Tz, line: impl Fn(&Run) -> String) -> Vec<(Ts, String)> {
+fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, every_routine: bool, lead: &str, parents: &HashSet<String>, tz: &chrono_tz::Tz, line: impl Fn(&Run) -> String) -> Vec<(Ts, String)> {
     let mut lines = vec![];
     let mut folds: Vec<Fold> = vec![];
     for r in runs {
-        let Some((schedule, label, error)) = quiet_run(r) else {
+        let Some((schedule, label, error)) = routine_run(r, every_routine) else {
             lines.push((ended(r), line(r)));
             continue;
         };
@@ -123,13 +125,14 @@ fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, lead: &str, parents: &Hash
         }
         let oldest = runs.iter().map(|r| ended(r)).min().expect("a fold has a run");
         let (n, since, at) = (runs.len(), office_day(oldest, tz), office_time(ended(newest), tz));
+        let n = if matches!(newest.kind, RunKind::Scheduled { quiet: true, .. }) { format!("{n} quiet") } else { n.to_string() };
         let text = match error {
-            Some(error) => format!("{lead}{label}: {n} quiet runs since {since} did not finish, the latest at {at}: {}", clip(&one_line(error), 150)),
+            Some(error) => format!("{lead}{label}: {n} runs since {since} did not finish, the latest at {at}: {}", clip(&one_line(error), 150)),
             None => {
                 let reached = runs.iter().filter(|r| parents.contains(&r.id)).count();
                 let reach = if reached == 0 { "none reached anyone".to_string() } else { format!("{reached} reached someone") };
                 let latest = clip(&one_line(newest.summary.as_deref().unwrap_or("no report")), 140);
-                format!("{lead}{label}: {n} quiet runs since {since}, {reach}. Latest ({at}): {latest}")
+                format!("{lead}{label}: {n} runs since {since}, {reach}. Latest ({at}): {latest}")
             }
         };
         lines.push((ended(newest), text));
@@ -419,7 +422,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         k => kind_label(k),
     };
     let wrote = |r: &Run| if r.omega_wrote { "OmegaStar".to_string() } else { ceo.clone() };
-    let work = run_lines(o.work.iter(), "", &o.parents, tz, |r| {
+    let work = run_lines(o.work.iter(), false, "", &o.parents, tz, |r| {
         let said = if r.kind.is_conversation() { format!(" {}: \"{}\" You:", wrote(r), clip(&one_line(&r.prompt), 160)) } else { String::new() };
         format!("{}, {}:{said} {}", office_time(ended(r), tz), what(r), result(r))
     });
@@ -439,7 +442,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     }
     for name in names {
         let runs = o.team.iter().filter(|(n, _)| n == name).map(|(_, r)| r);
-        team.extend(run_lines(runs, &format!("{name}, "), &o.parents, tz, |r| format!("{name}, {} ({}): {}", kind_label(&r.kind), office_time(ended(r), tz), result(r))));
+        team.extend(run_lines(runs, true, &format!("{name}, "), &o.parents, tz, |r| format!("{name}, {} ({}): {}", kind_label(&r.kind), office_time(ended(r), tz), result(r))));
     }
     sections.push((format!("From your team since your last {}:", if since { "turn here" } else { "run" }), newest_first(team, TEAM_LINES)));
 
@@ -488,7 +491,7 @@ mod tests {
             r
         };
         let runs = [failed("Usage limit reached.", 30), failed("Usage limit reached.", 20), failed("Usage limit reached.", 10), failed("Login expired.", 5)];
-        let lines = run_lines(runs.iter(), "", &HashSet::new(), &chrono_tz::UTC, |_| "one run".into());
+        let lines = run_lines(runs.iter(), false, "", &HashSet::new(), &chrono_tz::UTC, |_| "one run".into());
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines.iter().any(|(_, l)| l.starts_with("Inbox sweep: 3 quiet runs since ") && l.ends_with(": Usage limit reached.")), "{lines:?}");
         assert!(lines.iter().any(|(_, l)| l == "one run"), "a different failure keeps its own line");
@@ -673,6 +676,32 @@ mod tests {
         o.work = (0..3).map(|i| done(scheduled("s1", true), 10 + i, "Nothing new.")).collect();
         let text = first_message(&snapshot(Some(o), false), &run);
         assert!(text.contains("3 quiet runs since ") && text.contains(", none reached anyone. Latest ("), "{text}");
+    }
+
+    #[test]
+    fn a_reports_routine_folds_into_one_team_line_quiet_or_not() {
+        let mut o = now_opening(None);
+        let mut drafts = |id: &str, quiet: bool, mins: i64, summary: &str| {
+            let mut r = done(RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Café drafts".into(), quiet, model: None, effort: None, review: false }, mins, summary);
+            r.employee_id = "e2".into();
+            o.team.push(("Bo".into(), r));
+        };
+        for i in 0..5 {
+            drafts("s1", false, 30 + i, &format!("Drafted {i} replies for the café."));
+        }
+        drafts("s2", true, 20, "Nothing new.");
+        drafts("s2", true, 25, "Nothing new.");
+        let mut failed = done(RunKind::Delegated { parent_run_id: "r0".into() }, 10, "");
+        (failed.state, failed.error, failed.employee_id) = (RunState::Failed, Some("Login expired.".into()), "e2".into());
+        o.team.push(("Bo".into(), failed));
+        let run = Run::new("e1", RunKind::Manual, "Go.".into(), chrono::Utc::now());
+        let text = first_message(&snapshot(Some(o), false), &run);
+        let team: Vec<&str> = text.lines().skip_while(|l| !l.starts_with("From your team")).skip(1).take_while(|l| l.starts_with("- ")).collect();
+        assert_eq!(team.len(), 3, "{text}");
+        assert!(team.iter().any(|l| l.starts_with("- Bo, Café drafts: 5 runs since ") && l.ends_with("): Drafted 0 replies for the café.")), "{team:?}");
+        assert!(team.iter().any(|l| l.starts_with("- Bo, Café drafts: 2 quiet runs since ")), "{team:?}");
+        assert!(team.iter().any(|l| l.contains("delegated by your manager") && l.contains("did not finish: Login expired.")), "{team:?}");
+        assert!(!text.contains("Drafted 1 replies"), "{text}");
     }
 
     #[test]
