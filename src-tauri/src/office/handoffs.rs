@@ -1899,11 +1899,19 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let joined = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Black frames.", "task", Handoff { key: "frames", work: &sale, ..Handoff::default() }).unwrap());
         assert_eq!(joined, before, "a request in no piece is joined, not done twice");
         assert_eq!(saved(&o.db, &before).work, Some(sale.clone()), "and joins the repeat's piece");
-        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 3);
+        let frames = |work| Handoff { key: "frames", work, ..Handoff::default() };
+        assert_eq!(run_id(&office.ask_colleague(&early.id, &ada, "Cy", "Matte glass.", "task", frames("")).unwrap()), before, "a repeat in no piece joins it");
+        assert_eq!(saved(&o.db, &before).work, Some(sale.clone()), "and leaves it in its piece");
+        assert_ne!(run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Frame the listing shots.", "task", frames(&listing)).unwrap()), before, "once in a piece, another piece's repeat starts its own");
+        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 4);
 
         let first = run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the photos.", into("")).unwrap());
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the sale photos.", into(&sale)).unwrap()), first);
-        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
+        let hang = |work| Handoff { key: "hang", work, ..Handoff::default() };
+        let before = run_id(&office.delegate(&early.id, &ada, "Bo", "Hang the prints.", hang("")).unwrap());
+        assert_eq!(run_id(&office.delegate(&plan.id, &ada, "Bo", "In the window.", hang(&sale)).unwrap()), before, "a task delegated in no piece is joined too");
+        assert_eq!(saved(&o.db, &before).work, Some(sale.clone()));
+        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 3);
         drop(office);
     }
 
