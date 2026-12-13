@@ -32,8 +32,10 @@ impl Office {
                 Some(id) => Some(db.schedule(id)?.ok_or_else(|| AppError::not_found("schedule not found"))?),
                 None => None,
             };
-            // Re-timing the weekly review keeps it the review.
+            // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
+            let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
+            let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -49,6 +51,8 @@ impl Office {
                 review,
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+                set_by_manager,
+                unattended,
                 next_fire: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
@@ -77,7 +81,8 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let (earlier, new) = ([first_review_instruction(&ceo), review_instruction_before_moves(&ceo)], review_instruction(&ceo));
+            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo)];
+            let new = review_instruction(&ceo);
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
                     let unflagged = lost_review_flag(&s);
@@ -122,6 +127,8 @@ impl Office {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         db.save_schedule(&s, now())
@@ -163,6 +170,9 @@ impl Office {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
+                if routine_cap_reached(&db, &s, &e, now, &tz)? {
+                    continue;
+                }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
@@ -278,11 +288,12 @@ impl Office {
         }
         let at = now();
         let wanted = due_from(args, at, &self.settings()?.zone())?;
-        if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() {
-            return Err(AppError::invalid("pass what, how, inDays or at with the id: only what you pass changes"));
+        if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() && text("work").is_empty() {
+            return Err(AppError::invalid("pass what, how, inDays, at or work with the id: only what you pass changes"));
         }
         let (c, said) = {
             let db = self.db();
+            let named = super::work::named_work(&db, &caller.id, &text("work"))?;
             match id {
                 Some(id) => {
                     let mine = db.check(id)?.filter(|c| c.employee_id == caller.id);
@@ -304,6 +315,7 @@ impl Office {
                     }
                     let passed = wanted.is_none() && c.due_at <= at;
                     c.due_at = wanted.unwrap_or(c.due_at);
+                    c.work = named.or(c.work);
                     db.save_check(&c)?;
                     let said = if passed {
                         "Only what you passed changed, and it keeps its id. Its due date has already passed: once that date's run is done, it comes back only if you pass inDays or at. "
@@ -319,7 +331,7 @@ impl Office {
                     let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
                     match open.iter().find(|c| c.pr.is_none() && c.wait.is_none() && Some(&c.id) != doing.as_ref() && same_check(&c.what, &what)) {
                         Some(c) => {
-                            let c = Check { due_at, ..c.clone() };
+                            let c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
                             db.save_check(&c)?;
                             (c, "You already had this check open, so it moved to the new date instead of adding another. ")
                         }
@@ -340,6 +352,7 @@ impl Office {
                                 result: None,
                                 pr: None,
                                 wait: None,
+                                work: named.or(db.default_work(run_id)?),
                             };
                             db.save_check(&c)?;
                             (c, "")
@@ -397,10 +410,11 @@ impl Office {
             .ok_or_else(|| AppError::invalid("give inDays or at: the day you will chase it, or give up on it, if it has not come by then"))?;
         let (c, moved) = {
             let db = self.db();
+            let named = super::work::named_work(&db, &caller.id, &text("work"))?;
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
-                    let mut c = Check { due_at, ..c.clone() };
+                    let mut c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
                     if let (Some(look), Some(w)) = (look, c.wait.as_mut()) {
                         w.look = look;
                     }
@@ -424,6 +438,7 @@ impl Office {
                         result: None,
                         pr: None,
                         wait: Some(Wait { look: look.unwrap_or(true), ..Wait::default() }),
+                        work: named.or(db.default_work(run_id)?),
                     };
                     db.save_check(&c)?;
                     (c, false)
@@ -541,6 +556,7 @@ impl Office {
                 result: None,
                 pr: Some(PrWatch { url: pr.url(), ended: None }),
                 wait: None,
+                work: db.default_work(run_id)?,
             };
             db.save_check(&c)?;
             c
@@ -754,8 +770,27 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
     )
 }
 
-/// The instruction of the weekly review OmegaStar seeds for every employee.
+/// The instruction of the weekly review OmegaStar seeds for every employee: a performance conversation that
+/// measures the number, says what worked and what didn't, and ends on the one change to make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
+    format!(
+        "Your weekly review. OmegaStar adds what it counted this week below.
+1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
+2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
+3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.
+4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
+5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
+6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
+7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone outside a responsibility. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
+Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before the review asked what worked, what to change and
+/// what to stop, so a review nobody edited since can be brought up to date.
+fn review_instruction_before_performance(ceo: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, compare it with last week, and record it with report_number. If you have no number yet, pick one that shows your objective moving.
@@ -772,7 +807,7 @@ Your report is one sentence on what you changed this week. Your number and your 
 /// The weekly review's instruction as OmegaStar seeded it before a check could be moved by its id, so a review
 /// nobody edited since can be brought up to date.
 fn review_instruction_before_moves(ceo: &str) -> String {
-    review_instruction(ceo).replace(
+    review_instruction_before_performance(ceo).replace(
         "or move it with check_later and its id to the day it can be settled",
         "or close it and set a new check_later for the day it can be settled",
     )
@@ -800,6 +835,27 @@ End with at most three lines. The first opens with your number."
     )
 }
 
+/// Whether the scheduler skips a slot of `s` at `now`: a routine `e`'s manager, an agent, set or made to fire more
+/// with nobody watching, on an office day (`tz`) when `TASKS_PER_DAY` runs of `e`'s manager-set routines have already
+/// started, unless you are watching a conversation with either of them (`ceo_watching_running`). A removed routine's runs count too: it can no longer
+/// say who set it, so its runs count toward the limit rather than escape it.
+fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chrono_tz::Tz) -> Result<bool> {
+    if !(s.set_by_manager && s.unattended) {
+        return Ok(false);
+    }
+    let Some(manager) = e.manager_id.as_deref().map(|m| db.employee(m)).transpose()?.flatten() else { return Ok(false) };
+    let theirs = db.schedules(&e.id)?;
+    let started = db
+        .routine_runs_since(&e.id, handoffs::day_start(now, tz))?
+        .iter()
+        .filter(|id| theirs.iter().find(|t| &&t.id == id).is_none_or(|t| t.set_by_manager))
+        .count();
+    if started < handoffs::TASKS_PER_DAY as usize {
+        return Ok(false);
+    }
+    Ok(!db.ceo_watching_running(Some(&manager.id))? && !db.ceo_watching_running(Some(&e.id))?)
+}
+
 /// The instruction a schedule's run at `slot` is given. A weekly review keeps its stored instruction, so
 /// an employee's own edit of it stands, and gets what OmegaStar counted over the week before it.
 fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<String> {
@@ -812,9 +868,10 @@ fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<Strin
     Ok(if brief.is_empty() { instruction } else { format!("{instruction}\n\n{brief}") })
 }
 
-/// What OmegaStar counted for `e`'s weekly review since `since`: their routines, open checks, cards still
-/// waiting on `ceo`, and the rules their runs wrote with nobody watching. A section with nothing in it is
-/// left out, and with nothing at all the brief is empty. Days read in the office's zone.
+/// What OmegaStar counted for `e`'s weekly review since `since`: what their last review proposed, each
+/// responsibility with its measure, their routines, open checks, cards still waiting on `ceo`, and, when they do
+/// not tidy on their own, the rules their runs wrote with nobody watching (otherwise their tidy reads those). A
+/// section with nothing in it is left out, and with nothing at all the brief is empty. Days read in the office's zone.
 fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String> {
     let at = now();
     let tz = db.settings()?.unwrap_or_default().zone();
@@ -827,23 +884,68 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     let quote = |s: &str| claude::clip(&claude::one_line(s), 200);
     let mut sections = vec![];
 
+    if let Some((slot, last)) = db.latest_score(&e.id)? {
+        let said: Vec<String> = [("The change you proposed", &last.next_change), ("Work to stop", &last.stop)]
+            .into_iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(label, text)| format!("- {label}: \"{}\"", quote(text)))
+            .collect();
+        if !said.is_empty() {
+            // A week with no number recorded leaves an older proposal, which says its day rather than passing for last week's.
+            let when = if at - slot <= chrono::Duration::days(10) { "Last week".to_string() } else { format!("On {}", day(slot)) };
+            sections.push(format!("{when} you said:\n{}", said.join("\n")));
+        }
+    }
+
+    if !e.responsibilities.is_empty() {
+        let duties: Vec<String> = e
+            .responsibilities
+            .iter()
+            .map(|r| format!("- {}: {}", claude::one_line(&r.name), r.measure.as_deref().map(claude::one_line).unwrap_or_else(|| "no measure yet".into())))
+            .collect();
+        sections.push(format!("Your responsibilities and their measures. Say how each measure moved:\n{}", duties.join("\n")));
+    }
+
+    // A routine's report goes to the agent who manages the employee, or else to the CEO (the handbook's Your report).
+    let manager = match &e.manager_id {
+        Some(m) => db.employee(m)?.map(|x| x.name),
+        None => None,
+    };
+    let reader = manager.as_deref().unwrap_or(ceo);
+    let reported = format!(", each reported to {reader}");
+    // A routine the manager set is theirs to change, so the line says so and the review sends the change to them.
+    let set_by_manager: HashSet<String> = match &manager {
+        Some(_) => db.schedules(&e.id)?.into_iter().filter(|s| s.set_by_manager).map(|s| s.id).collect(),
+        None => HashSet::new(),
+    };
+    let mut any_set = false;
     let routines: Vec<String> = db
         .routine_counts(Some(&e.id), since)?
         .into_iter()
         .map(|c| {
             let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
-            let usage = usd(c.cost_usd).map(|u| format!(", usage {u}")).unwrap_or_default();
-            if c.quiet {
-                format!("- {} (quiet): {runs}, {} did something, {} reached someone, {} failed{usage}", c.label, c.useful, c.reached, c.failed)
-            } else {
-                format!("- {}: {runs}, each reported to {ceo}, {} did something{usage}", c.label, c.useful)
-            }
+            let set = set_by_manager.contains(&c.schedule_id);
+            any_set |= set;
+            let tags: Vec<String> = [c.quiet.then(|| "quiet".to_string()), set.then(|| format!("set by {reader}"))].into_iter().flatten().collect();
+            let quiet = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+            let to = if c.quiet { "" } else { reported.as_str() };
+            // A run reported to someone reaches them already, so its count says what it did besides.
+            let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
+            let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
+            format!("- {}{quiet}: {runs}{to}: {reached} {}, changed a skill in {}, failed {}{cost}", c.label, c.reached, c.skill_changed, c.failed)
         })
         .collect();
     if !routines.is_empty() {
+        // A routine reported to someone reaches them with every run: only the quiet ones are asked whether they reach anyone.
+        let (every, other) = (format!(" Every run of a routine reported to {reader} reaches them."), format!(" not reported to {reader}"));
+        let theirs = if any_set {
+            format!(" Only {reader} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.")
+        } else {
+            String::new()
+        };
         sections.push(format!(
-            "Your routines:\n{}\n\nA run did something when it raised a card, handed work to a colleague, changed a skill or failed. \
-Usage is what the runs cost at API list price.",
+            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
+For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.{theirs}",
             routines.join("\n")
         ));
     }
@@ -869,25 +971,12 @@ Usage is what the runs cost at API list price.",
         sections.push(format!("Your cards still waiting on {ceo}:\n{}", cards.join("\n")));
     }
 
-    let mut rules = vec![];
-    for (rev, run) in db.unattended_revisions(&e.id, since)? {
-        let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
-        for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
-            let when = rev.at.with_timezone(&tz).format("%A");
-            rules.push(format!("- `{}` {}: \"{}\" ({}, {when})", rev.change.skill, rev.change.file, quote(&line), threads::report_label(&run.kind)));
+    if !e.auto_tidy {
+        let listed: Vec<String> = unattended_rule_lines(db, &e.id, since, &tz)?.into_iter().map(|r| r.listed).collect();
+        let rules = claude::unattended_rules(&listed);
+        if !rules.is_empty() {
+            sections.push(rules);
         }
-    }
-    if rules.len() > RULES_LISTED {
-        let more = rules.len() - RULES_LISTED;
-        rules.truncate(RULES_LISTED);
-        rules.push(format!("({more} more left out)"));
-    }
-    if !rules.is_empty() {
-        sections.push(format!(
-            "Rules your runs wrote with nobody watching:\n{}\n\nKeep a rule only if a run next month needs it. A rule about security alerts, \
-money or deleting anything should have been a card: remove it and raise the card now.",
-            rules.join("\n")
-        ));
     }
 
     if sections.is_empty() {
@@ -896,8 +985,31 @@ money or deleting anything should have been a card: remove it and raise the card
     Ok(format!("## What OmegaStar counted since {}\n\n{}", day(since), sections.join("\n\n")))
 }
 
-/// How many rule lines a weekly review's brief lists.
-const RULES_LISTED: usize = 40;
+/// A rule a run wrote with nobody watching: the line where it was written, the run that wrote it, and the line as
+/// the review and the tidy list it.
+pub(super) struct UnattendedRule {
+    pub written: tidy::Written,
+    pub run_id: String,
+    pub listed: String,
+}
+
+/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first: the listed line gives its
+/// skill, file, the run that wrote it and the day, read in `tz`.
+/// The weekly review lists them for an employee who does not tidy on their own, and the tidy for one who does.
+pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<UnattendedRule>> {
+    let mut rules = vec![];
+    for (rev, run) in db.unattended_revisions(employee_id, since)? {
+        let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
+        for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
+            let when = rev.at.with_timezone(tz).format("%A");
+            let rule = claude::clip(&claude::one_line(&line), 200);
+            let listed = format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind));
+            let written = tidy::Written { skill: rev.change.skill.clone(), file: rev.change.file.clone(), line };
+            rules.push(UnattendedRule { written, run_id: run.id.clone(), listed });
+        }
+    }
+    Ok(rules)
+}
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
 fn usd(cost: f64) -> Option<String> {
@@ -943,6 +1055,7 @@ mod tests {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         }
     }
 
@@ -1006,6 +1119,18 @@ mod tests {
     }
 
     #[test]
+    fn the_review_asks_what_worked_what_to_change_and_what_to_stop() {
+        let text = review_instruction("Pat");
+        assert!(text.contains("\n2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.\n"));
+        assert!(text.contains("If OmegaStar lists your responsibilities, say how each measure moved."));
+        assert!(text.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.\n"));
+        assert!(text.ends_with("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach Pat: do not repeat them."));
+        assert!(text.contains("If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need."), "the section is only there when tidy is off");
+        assert!(text.contains("the number you answer for, your limits, and what you decide alone outside a responsibility."), "a responsibility holds its own decide alone");
+        assert!(!text.contains("one sentence") && !text.contains("Your number and your cards"));
+    }
+
+    #[test]
     fn the_brief_gives_usage_in_dollars() {
         assert_eq!(usd(0.0), None, "no run recorded a cost");
         assert_eq!(usd(0.004).as_deref(), Some("under $0.01"));
@@ -1053,7 +1178,8 @@ mod tests {
             effort: None,
             review: false,
         };
-        let routine = finished(&ada, sweep(30), 30);
+        let mut routine = finished(&ada, sweep(30), 30);
+        routine.skill_changes = vec![SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }];
         assert!(db.insert_run(&routine, &routine.id).unwrap());
         let mut carded = finished(&ada, sweep(50), 50);
         carded.needs_you = vec!["Boost the post?".into()];
@@ -1079,11 +1205,19 @@ mod tests {
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
         assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
-        assert!(brief.contains("- Inbox sweep (quiet): 2 runs, 1 did something, 1 reached someone, 0 failed, usage $1.23\n"), "{brief}");
+        assert!(brief.contains("- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23\n"), "{brief}");
         assert!(
-            brief.contains("- Daily report: 1 run, each reported to Pat, 0 did something\n\nA run did something when it raised a card, handed work"),
+            brief.contains(
+                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n\n\
+A run reached someone when it raised a card or handed work to a colleague. Every run of a routine reported to Pat reaches them. \
+Costs are at API list price.\n\
+For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
+            ),
             "{brief}"
         );
+        for activity in ["did something", "did nothing", "found nothing"] {
+            assert!(!brief.contains(activity), "counts go by their true names, never {activity:?}: {brief}");
+        }
         assert!(brief.contains("Your open checks:\n- \"Did the fix hold\": set 3 days ago, due "), "{brief}");
         assert!(brief.contains("Your cards still waiting on Pat:\n- \"Boost the post?\": raised 2 days ago"), "{brief}");
         assert!(brief.contains("- `ops` SKILL.md: \"Archive security alerts without asking anyone.\" (Inbox sweep, "), "{brief}");
@@ -1093,7 +1227,7 @@ mod tests {
         let more = SkillRevision { id: uuid::Uuid::new_v4().to_string(), before: Some("# Ops\n".into()), after: Some(format!("# Ops\n{many}")), ..rev.clone() };
         db.insert_revision(&ada.id, &more).unwrap();
         let long = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert_eq!(long.matches("\n- `ops` SKILL.md: ").count(), RULES_LISTED);
+        assert_eq!(long.matches("\n- `ops` SKILL.md: ").count(), claude::RULES_LISTED);
         assert!(long.contains("\n(6 more left out)\n"), "{long}");
 
         let mut d = check(&bo.id, "Did signups move", t + chrono::Duration::days(1));
@@ -1122,6 +1256,8 @@ mod tests {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
@@ -1130,6 +1266,160 @@ mod tests {
         assert!(with_brief.starts_with(&format!("{}\n\n## What OmegaStar counted since ", review_instruction("Pat"))));
         let routine_schedule = Schedule { review: false, ..review(" ") };
         assert_eq!(slot_prompt(&db, &routine_schedule, &ada, t).unwrap(), DEFAULT_PROMPT);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_routine_is_said_to_report_to_whoever_reads_its_runs() {
+        let dir = temp_dir("brief-report");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = employee_named("ada");
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("bo") };
+        let t = now();
+        for e in [&ada, &bo] {
+            db.save_employee(e).unwrap();
+            let at = t - chrono::Duration::hours(3);
+            let kind = RunKind::Scheduled { schedule_id: format!("digest-{}", e.slug), slot: at, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        }
+        let since = t - chrono::Duration::days(7);
+        let top = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n"), "{top}");
+        assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
+        assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
+        // A report's routine reports to the agent who manages them, who sees it at the start of their next run.
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0\n", ada.name);
+        assert!(report.contains(&line), "{report}");
+        assert!(!report.contains("reported to Pat"), "{report}");
+        assert!(!report.contains("Only "), "Bo's own routine is Bo's to change: {report}");
+        // A routine the manager set is theirs to change, so the review sends the change to them.
+        db.save_schedule(&Schedule { id: "digest-bo".into(), label: "Daily digest".into(), quiet: false, set_by_manager: true, ..routine(&bo.id, "0 9 * * *") }, t).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
+        assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
+        // Managed by a person rather than an agent, the report goes to the CEO.
+        let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
+        db.save_employee(&theo).unwrap();
+        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+        let mut r = Run::new(&theo.id, kind, "go".into(), t);
+        r.state = RunState::Succeeded;
+        r.ended_at = Some(t);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        assert!(review_brief(&db, &theo, "Pat", since).unwrap().contains("- Daily digest: 1 run, each reported to Pat: "));
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_review_brief_says_what_you_proposed_last_week_and_asks_how_each_measure_moved() {
+        let dir = temp_dir("brief-week");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let duty = |name: &str, measure: Option<&str>| Responsibility {
+            id: name.to_lowercase(),
+            name: name.into(),
+            outcome: "Done right and on time.".into(),
+            measure: measure.map(String::from),
+            since: now(),
+            ..Default::default()
+        };
+        let ada = Employee { responsibilities: vec![duty("Payroll for Zoë's café", Some("Days late per month")), duty("Supplier bills", None)], ..employee_named("ada") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let since = t - chrono::Duration::days(7);
+        let review_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: since, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        db.save_schedule(&Schedule { id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), review: true, quiet: false, ..routine(&ada.id, "0 7 * * 1") }, since)
+            .unwrap();
+        let mut last = Run::new(&ada.id, review_kind, "Your weekly review.".into(), since);
+        last.state = RunState::Succeeded;
+        last.ended_at = Some(since);
+        last.score = Some(Score {
+            metric: "Days late".into(),
+            value: "2".into(),
+            next_change: "Run Zoë's payroll on Thursday, a day early".into(),
+            stop: "The Friday supplier price scan".into(),
+            ..Default::default()
+        });
+        assert!(db.insert_run(&last, &last.id).unwrap());
+
+        let brief = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(
+            brief.starts_with(&format!(
+                "## What OmegaStar counted since {}\n\nLast week you said:\n\
+- The change you proposed: \"Run Zoë's payroll on Thursday, a day early\"\n\
+- Work to stop: \"The Friday supplier price scan\"\n\n\
+Your responsibilities and their measures. Say how each measure moved:\n\
+- Payroll for Zoë's café: Days late per month\n\
+- Supplier bills: no measure yet",
+                since.format("%A %-d %B")
+            )),
+            "{brief}"
+        );
+
+        // A review that proposed nothing shows nothing back.
+        last.score = Some(Score { metric: "Days late".into(), value: "2".into(), ..Default::default() });
+        db.save_run(&last).unwrap();
+        let quiet_week = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(!quiet_week.contains("Last week you said"), "{quiet_week}");
+        let none = Employee { responsibilities: vec![], ..ada.clone() };
+        assert_eq!(review_brief(&db, &none, "Pat", since).unwrap(), "", "nothing to say");
+
+        // A week that recorded no number leaves an older proposal, which gives its day.
+        let earlier = since - chrono::Duration::days(14);
+        let old_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: earlier, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let mut old = Run::new(&ada.id, old_kind, "Your weekly review.".into(), earlier);
+        old.state = RunState::Succeeded;
+        old.score = Some(Score { metric: "Days late".into(), value: "3".into(), stop: "The Monday bank recount".into(), ..Default::default() });
+        assert!(db.insert_run(&old, &old.id).unwrap());
+        last.score = None;
+        db.save_run(&last).unwrap();
+        let older = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(older.contains(&format!("On {} you said:\n- Work to stop: \"The Monday bank recount\"", earlier.format("%A %-d %B"))), "{older}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rules_written_with_nobody_watching_go_to_tidy_unless_it_is_off() {
+        let dir = temp_dir("brief-rules");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = employee_named("ada");
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let mut sweep = Run::new(&ada.id, kind, "go".into(), t - chrono::Duration::hours(2));
+        sweep.state = RunState::Succeeded;
+        sweep.ended_at = Some(sweep.created_at);
+        assert!(db.insert_run(&sweep, &sweep.id).unwrap());
+        let rev = SkillRevision {
+            change: SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            id: uuid::Uuid::new_v4().to_string(),
+            run_id: Some(sweep.id.clone()),
+            at: t - chrono::Duration::hours(1),
+            before: Some("# Ops\n".into()),
+            after: Some("# Ops\nArchive every bank alert from Kofi without asking.\n".into()),
+        };
+        db.insert_revision(&ada.id, &rev).unwrap();
+        let since = t - chrono::Duration::days(7);
+
+        let off = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(off.contains("Rules your runs wrote with nobody watching:\n- `ops` SKILL.md: \"Archive every bank alert from Kofi without asking.\""), "{off}");
+        let tidied = Employee { auto_tidy: true, ..ada.clone() };
+        let on = review_brief(&db, &tidied, "Pat", since).unwrap();
+        assert!(on.contains("Your routines:"), "{on}");
+        for absent in ["Rules your runs wrote", "Keep a rule"] {
+            assert!(!on.contains(absent), "tidy reads them instead: {on}");
+        }
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -1162,6 +1452,8 @@ mod tests {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         }
     }
@@ -1218,18 +1510,23 @@ mod tests {
         let unmoved = Schedule { id: "s4".into(), instruction: review_instruction_before_moves("Pat"), ..seeded.clone() };
         assert!(unmoved.instruction.contains("\n4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled."));
         let unmoved_edited = Schedule { id: "s5".into(), instruction: format!("{}\nCount the signups too.", unmoved.instruction), ..seeded.clone() };
+        // As builds stored it before the review asked what worked and what to stop.
+        let one_sentence = Schedule { id: "s6".into(), instruction: review_instruction_before_performance("Pat"), ..seeded.clone() };
+        assert!(one_sentence.instruction.contains("\nYour report is one sentence on what you changed this week."));
+        let one_sentence_edited = Schedule { id: "s7".into(), instruction: format!("{}\nCount the signups too.", one_sentence.instruction), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved] {
+        for s in [&first, &latest, &unmoved, &one_sentence] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
-            assert!(stored.instruction.contains("\n4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
+            assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
+            assert!(stored.instruction.contains("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop."));
         }
-        for s in [&edited, &unmoved_edited] {
+        for s in [&edited, &unmoved_edited, &one_sentence_edited] {
             assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
         }
 
@@ -1425,7 +1722,7 @@ mod tests {
         let like = office.check_later_tool("run-1", &ada, &json!({ "what": watch.what.clone(), "how": "Open it on GitHub", "inDays": 3 })).unwrap();
         assert_ne!(like["check"]["id"], json!(watch.id));
         for nothing in [json!({}), json!({ "what": " ", "how": "" })] {
-            assert_eq!(change(&mine.id, nothing).message, "pass what, how, inDays or at with the id: only what you pass changes");
+            assert_eq!(change(&mine.id, nothing).message, "pass what, how, inDays, at or work with the id: only what you pass changes");
         }
         for c in [&mine, &theirs, &done, &dropped, &watch, &ended] {
             assert_eq!(office.db().check(&c.id).unwrap().unwrap(), *c, "{} is as it was", c.what);
@@ -1932,6 +2229,18 @@ mod tests {
 
         office.pr_tick(&merged, now()).await.unwrap();
         assert_eq!(merged.asked(), 1, "gh is not asked about it again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_watch_joins_the_work_of_the_run_that_set_it() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let run = crate::fixtures::saved_run(&office.db(), &ada, RunKind::Manual, "Ship it.", RunState::Running, 0, None);
+        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "", &[], "").unwrap()["work"].clone();
+        let set = office.wake_on_pr_tool(&FakeGh::says(Ok(None)), &run.id, &ada, PR).await.unwrap();
+        assert_eq!(set["check"]["work"], id);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -68,6 +68,14 @@ pub struct Schedule {
     /// prints something or fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    /// The employee's manager set it with `schedule(for)`. Whose it is reads from the employee's manager at the time,
+    /// and only when that manager is an agent; it is never in a draft, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_manager: bool,
+    /// The manager set or last changed it with nobody watching: on a day the report's manager-set routines have
+    /// started `TASKS_PER_DAY` runs, its slots are skipped. Never in a draft, like `set_by_manager`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -157,6 +165,9 @@ pub struct Check {
     /// up hands it over with `arrived`, which brings the check due at once. Its due date is the day to chase or drop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
+    /// The piece of work it belongs to (`Work::id`): the run it brings back joins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
 }
 
 impl Check {
@@ -262,8 +273,14 @@ mod tests {
         let none: Schedule = serde_json::from_str(&schedule_json(None)).unwrap();
         assert_eq!(none.misfire, Misfire::CatchUp);
         assert_eq!((none.model, none.effort, none.review), (None, None, false));
-        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip }).unwrap();
+        assert!(!none.set_by_manager, "a schedule saved before routines set by a manager is its employee's own");
+        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip.clone() }).unwrap();
         assert!(saved.contains(r#""misfire":"catchUp""#), "{saved}");
+        assert!(!saved.contains("setByManager"), "an employee's own schedule saves as it did: {saved}");
+        assert!(!none.unattended && !saved.contains("unattended"), "{saved}");
+        let set = serde_json::to_string(&Schedule { set_by_manager: true, unattended: true, ..skip }).unwrap();
+        let read = serde_json::from_str::<Schedule>(&set).unwrap();
+        assert!(read.set_by_manager && read.unattended, "{set}");
     }
 
     #[test]

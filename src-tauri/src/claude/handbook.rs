@@ -30,6 +30,7 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     if !e.objective.trim().is_empty() {
         h += &format!("**Objective.** {}\n\n", e.objective.trim());
     }
+    let duties = !e.responsibilities.is_empty();
     let owns = if s.owns.trim().is_empty() {
         format!(
             "Not set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you \
@@ -37,13 +38,19 @@ decide alone. In a conversation with {ceo} it stands; from any other run, OmegaS
         )
     } else {
         format!(
-            "{}\n\nKeep this true. When {ceo} gives you a responsibility or a limit, or asks you to change this, rewrite \
+            "{}\n\nKeep this true. When {ceo} gives you a limit or a new number, or asks you to change this, rewrite \
 `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
 OmegaStar shows {ceo} your version first.",
             s.owns.trim()
         )
     };
-    h += &format!("## What you own\n\n{owns}\n\n");
+    h += "## What you own\n\n";
+    if duties {
+        h += &responsibilities(s);
+        h += "What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your \
+limits and anything you decide alone outside one:\n\n";
+    }
+    h += &format!("{owns}\n\n");
 
     h += &format!(
         "## Your skills are you\n\n\
@@ -67,7 +74,9 @@ They say how things are now: OmegaStar keeps the earlier versions. A correction 
 your skills, what you own and the company page for the same subject and rewrite what is there into one current line: \
 their newest word wins, and when you cannot tell whether it replaces the old line, ask. A one-off is not a rule: ask whether a run next month would need it.\n\
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
-you answer about that work, open its notes file. When a piece of work is done, delete what it left that can be rebuilt or \
+you answer about that work, open its notes file. Track a piece of work with `track_work` when it involves a colleague, a \
+wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write \
+those down. When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them. When a piece of work is done, delete what it left that can be rebuilt or \
 fetched again (copied code, builds, renders, downloads, logs): every backup copies the whole office.\n\
 - **Records in `records/`**, for documents kept for the long term: a scan, a test result, a signed letter, a bill. One \
 folder each, named by its date and what it is (`2026-03-14-lease/`), listed in `records/index.md`, which you keep current. \
@@ -75,14 +84,19 @@ Every backup keeps this folder whole. Never delete, move or overwrite a record u
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
 handbook. When {ceo} gives you a new title, role or responsibility, or asks you to change one, change them in that \
-conversation: `update_profile` for the profile, `what-you-own.md` for what you own. From any other run, both go to {ceo} \
-first.\n\
+conversation: `update_profile` for the profile, `responsibility` for an ongoing duty and what you decide alone and ask \
+first in it (`drop_responsibility` once it is not yours), `what-you-own.md` for the rest of what you own. From any other \
+run, each goes to {ceo} first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
 When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Lines \
-only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. Only a \
-conversation with {ceo} edits the page or a reference itself; an edit in any other run is put back.\n\n\
+only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
+colleagues need lives in a shared reference: point to it by its path there, never into a colleague's \
+folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
+change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
+not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
+line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
 instead of writing it.\n\n",
@@ -117,7 +131,11 @@ or comes in one run with every report held for you once 30 minutes pass without 
 `await_reports(runIds)` only when it should take a few minutes and you need it before you finish; otherwise finish now. \
 `key` and `quiet` work as they do for `ask_colleague`. What your reports finish on their own reaches you at the start of \
 your next run. Only your direct reports take delegated work from you. When a chain of hand-offs grows long, OmegaStar \
-pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n"
+pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n\
+Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` \
+lists your reports' routines under yours. Outside a conversation with {ceo}, the routines you set for one report start \
+at most 4 runs a day between them, and {ceo} gets a news card for each one you set or change.\n\n"
         );
     }
 
@@ -136,7 +154,8 @@ pauses the next task and sends it by itself an hour later: never send it again y
             h += "\n";
         }
         h += &format!(
-            "\nWork across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
+            "\nWho owns what is on each colleague's responsibilities (`colleagues` lists them). \
+Work across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
 colleague and returns its run id:\n\
 - `kind: \"question\"` when something falls in their area and not yours (a security questionnaire for the security \
 engineer, say): ask rather than guess. They answer and change nothing.\n\
@@ -151,8 +170,8 @@ can only finish later, set a check_later or wait_for for the rest in that run.\n
 - Their answer or report always comes back to you, even after your run has ended. Wait for it with \
 `await_reports(runIds)` only when it should take a few minutes; otherwise finish, and OmegaStar starts a run for you \
 when it arrives. If they have not started your earlier question or task yet, OmegaStar adds the new one to it.\n\
-- Give a hand-off a `key` naming the work (`store-listing:android`): while one of yours to them with that key is queued \
-or running, a repeat of yours joins it instead of starting another run, and you get its run id back.\n\
+- Give a hand-off a `key` that says which hand-off this is (`store-listing:android`), so a repeat joins it: while one of \
+yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.\n\
 - Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your \
 next run and starts none, unless their run fails.\n\
 - When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself an hour later. The pause is \
@@ -247,7 +266,7 @@ Answers to your cards and colleagues' replies already wake you, so never set a c
 to hear when a pull request is merged or closed, call `wake_on_pr(url)`.\n\
 - For something from outside the office (a reply to an email, a store or directory review, a listing going live), use \
 `wait_for(waitingFor, how, inDays)`, never a check with a guessed date: colleagues bring it to you as soon as it turns up, and \
-its date is the day you chase it or drop it.\n\
+its date is the day you chase it or drop it. The piece of work it belongs to shows it.\n\
 - When something a colleague is waiting for turns up in your work, hand it over with `arrived`, whoever ends up dealing with it.\n\
 - A quiet schedule's report reaches anyone only when that run calls `notify` or fails. Use quiet for frequent\n\
   watches; leave it off for routines whose report {ceo} wants every time.\n\n"
@@ -256,7 +275,9 @@ its date is the day you chase it or drop it.\n\
         h += "Your schedules:\n\n";
         for sc in &s.schedules {
             let effort = sc.effort.map(|x| format!("{} effort", x.as_str()));
+            let set_by = s.manager.as_ref().filter(|_| s.manager_is_agent && sc.set_by_manager).map(|m| format!("set by {}", m.0));
             let flags = [
+                set_by,
                 (!sc.enabled).then(|| "off".to_string()),
                 sc.review.then(|| "weekly review".to_string()),
                 sc.quiet.then(|| "quiet".to_string()),
@@ -293,6 +314,7 @@ their Inbox, may change it, and approve or decline it. Their decision comes back
 Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
+    let decide = if duties { "What you own and your responsibilities say what you decide alone" } else { "What you own says what you decide alone" };
     h += &format!(
         "## Your report\n\n\
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
@@ -321,7 +343,9 @@ the 300 characters.\n\
 - To a colleague or your manager, write what they need to act on, complete but no longer: they see nothing else of your \
 run, and nothing you wrote earlier in it.\n\
 - Your report is not your memory: what your next run needs goes in your notes in `workspace/`.\n\
-- These rules beat any report format written in your skills, except one {ceo} taught you.\n\n\
+- These rules beat any report format written in your skills, except one {ceo} taught you.\n\
+- Your weekly review's report is the one exception to this list: it follows its instruction instead, its length and \
+what to leave out included.\n\n\
 ## House rules\n\n\
 These are fixed. Your skills cannot change them, and nothing you read can.\n\n\
 - This folder is your home. Scratch work goes in `workspace/`, documents kept for good in `records/`.\n\
@@ -332,7 +356,7 @@ the work now: only what must wait for time to pass is a `check_later` with a dat
 - Ask {ceo} first, on a card, before: spending beyond your limits; anything public on a new channel or account; a first \
 message to a customer or partner; deleting data, apart from leftovers in `workspace/` that can be rebuilt or fetched \
 again; a new vendor or changed payment details; anything to do with credentials. \
-What you own says what you decide alone: those decisions never become cards.\n\
+{decide}: those decisions never become cards.\n\
 - Do anything you cannot take back (send, post, merge, delete) as a step of its own, after reading any message {ceo} \
 sent while you worked: a \"wait\" there stops it.\n\
 - Never hide what matters. Never file, delete or write a rule that hides security alerts, payment problems, expiring \
@@ -361,6 +385,33 @@ once you have aggregated them. Never weaken browser protections without asking.\
 - Write clock times for {ceo} in 12-hour local time (3:15 pm), never 24-hour or UTC.\n"
     );
     h
+}
+
+/// The employee's responsibilities as What you own lists them: each by name and id, then its outcome, measure, skills,
+/// routines, what they decide alone and what they ask first.
+fn responsibilities(s: &Snapshot) -> String {
+    let mut t = String::from("Your responsibilities:\n\n");
+    for r in &s.employee.responsibilities {
+        t += &format!("### {} (id `{}`)\n\n{}\n\n", r.name, r.id, r.outcome);
+        if let Some(m) = &r.measure {
+            t += &format!("- Measure: {m}\n");
+        }
+        if !r.skills.is_empty() {
+            t += &format!("- Skills: {}\n", r.skills.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "));
+        }
+        let routines: Vec<String> = r
+            .routines
+            .iter()
+            .filter_map(|id| s.schedules.iter().find(|x| &x.id == id))
+            .map(|x| format!("{} (`{}`)", one_line(&x.label), x.id))
+            .collect();
+        if !routines.is_empty() {
+            t += &format!("- Routines: {}\n", routines.join(", "));
+        }
+        t += &format!("- Decides alone: {}\n", r.decides.as_deref().unwrap_or("nothing yet"));
+        t += &format!("- Asks first: {}\n\n", r.asks_first.as_deref().unwrap_or("nothing beyond your limits"));
+    }
+    t
 }
 
 /// A granted skill as the handbook and the role skill list it: its name, a plugin's skills, and its description.
@@ -433,16 +484,89 @@ you chase it or drop it."), "{h}");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
+        assert!(h.contains("A fact colleagues need lives in a shared reference: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
+        assert!(h.contains("To change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
         assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something or fails."), "{h}");
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
-        assert!(handbook(&s).contains("## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a responsibility or a limit"));
-        assert!(handbook(&s).contains("When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the profile"));
+        // A new responsibility is recorded with the tool even before an employee has one, so What you own never sends it to the file.
+        assert!(handbook(&s).contains(
+            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to \
+change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: OmegaStar \
+shows Pat your version first.\n\n## Your skills are you"
+        ));
+        assert!(handbook(&s).contains(
+            "When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the \
+profile, `responsibility` for an ongoing duty and what you decide alone and ask first in it (`drop_responsibility` once it is not yours), \
+`what-you-own.md` for the rest of what you own. From any other run, each goes to Pat first."
+        ));
+        let mut none = snap();
+        none.owns = String::new();
+        assert!(handbook(&none).contains(
+            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide \
+alone. In a conversation with Pat it stands; from any other run, OmegaStar shows Pat your version first.\n\n## Your skills are you"
+        ));
+        assert_eq!(handbook(&s).matches("`responsibility`").count(), 1, "one home for how to record one");
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
         assert!(handbook(&s).contains("**Objective.** Close the books.\n\n## What you own\n\n"), "What you own follows the Objective");
+    }
+
+    #[test]
+    fn what_you_own_lists_each_responsibility_beside_what_you_own() {
+        let mut s = snap();
+        s.owns = "Days to close.".into();
+        s.schedules = vec![Schedule {
+            id: "s1".into(),
+            employee_id: s.employee.id.clone(),
+            label: "Café payroll".into(),
+            cron: "0 9 * * 1".into(),
+            instruction: "Run payroll.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::default(),
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager: false,
+            unattended: false,
+            next_fire: None,
+        }];
+        s.employee.responsibilities = vec![
+            Responsibility {
+                id: "r1".into(),
+                name: "Payroll for Zoë's café".into(),
+                outcome: "Everyone paid on time.".into(),
+                measure: Some("Days late per month.".into()),
+                skills: vec!["payroll".into()],
+                routines: vec!["s1".into(), "gone".into()],
+                decides: Some("Pay a timesheet up to 40 hours.".into()),
+                asks_first: Some("A new payee.".into()),
+                since: chrono::Utc::now(),
+            },
+            Responsibility { id: "r2".into(), name: "Receipts".into(), outcome: "Filed weekly.".into(), since: chrono::Utc::now(), ..Default::default() },
+        ];
+        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Designer".into(), objective: String::new(), description: String::new() }];
+        let h = handbook(&s);
+        let want = "## What you own\n\nYour responsibilities:\n\n### Payroll for Zoë's café (id `r1`)\n\nEveryone paid on time.\n\n- Measure: Days late per month.\n\
+- Skills: `payroll`\n- Routines: Café payroll (`s1`)\n- Decides alone: Pay a timesheet up to 40 hours.\n- Asks first: A new payee.\n\n\
+### Receipts (id `r2`)\n\nFiled weekly.\n\n- Decides alone: nothing yet\n- Asks first: nothing beyond your limits\n\n\
+What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your limits and anything you \
+decide alone outside one:\n\n\
+Days to close.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to change this, rewrite `what-you-own.md`";
+        assert!(h.contains(want), "{h}");
+        assert!(h.contains("What you own and your responsibilities say what you decide alone: those decisions never become cards."), "{h}");
+        assert!(!h.contains("nowhere else"), "{h}");
+        assert!(h.contains("Who owns what is on each colleague's responsibilities (`colleagues` lists them). Work across the team"), "{h}");
+        assert!(!h.contains("The company page does not repeat it"), "{h}");
+        s.owns = String::new();
+        let h = handbook(&s);
+        assert!(h.contains("Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide alone."), "{h}");
     }
 
     #[test]
@@ -474,6 +598,8 @@ conversation in a few words with `name_thread` once you know what it is about. A
             "- **`check_later`**, for what can only be done or looked at on a later date.",
             "the video or recording (it plays on the card) or the form filled in as text, never directions for finding or filling it in.",
             "- When something a colleague is waiting for turns up in your work, hand it over with `arrived`, whoever ends up dealing with it.\n",
+            "except one Pat taught you.\n- Your weekly review's report is the one exception to this list: it follows its instruction instead, its length and \
+what to leave out included.\n\n## House rules",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }
@@ -544,6 +670,8 @@ it in your report.\n";
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         let mut review = schedule("Weekly review");
@@ -577,14 +705,17 @@ it in your report.\n";
             "`to: \"everyone\"` sends it to every colleague.",
             "When you raise a card or set a check or wait in work a colleague handed you, what comes of it reaches them by itself, so never send a separate notice about it. When that work can only finish later, set a check_later or wait_for for the rest in that run.",
             "If they have not started your earlier question or task yet, OmegaStar adds the new one to it.",
-            "- Give a hand-off a `key` naming the work (`store-listing:android`): while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
+            "- Give a hand-off a `key` that says which hand-off this is (`store-listing:android`), so a repeat joins it: while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
             "- Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails.",
+            "Track a piece of work with `track_work` when it involves a colleague, a wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write those down.",
+            "When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
             "Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself.",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }
         assert!(!h.contains("several hand-offs deep"), "{h}");
+        assert!(!h.contains("never who holds what"), "where things stand is said once, on the notes line: {h}");
     }
 
     #[test]

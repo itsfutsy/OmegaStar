@@ -45,6 +45,64 @@ pub enum TidyReason {
     Approved,
 }
 
+/// Something you told an employee, which a tidy confirms was taught into their skills: the run it came in, when, and
+/// your words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Teaching {
+    pub id: String,
+    pub at: Ts,
+    pub text: String,
+}
+
+/// How far finished tidies got through what you told an employee, in the order you said it (time, then run id).
+/// With an `id`, everything said before `at`, and at `at` up to and including that run, was in front of one. With
+/// none (a marker an older build saved, or the time of an older build's tidy), everything said at `at` counts too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaughtCursor {
+    pub at: Ts,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+impl Teaching {
+    /// Whether it is something to teach: blank messages and the note an approval leaves are not.
+    pub fn counts(&self) -> bool {
+        !self.text.trim().is_empty() && !self.text.contains("approved what was blocked")
+    }
+}
+
+impl TaughtCursor {
+    /// The cursor just past `s`: the next tidy starts after it.
+    pub fn after(s: &Teaching) -> Self {
+        Self { at: s.at, id: Some(s.id.clone()) }
+    }
+
+    /// Whether this point is further on than `other`, so saving it moves progress forward. With no `id`, a cursor
+    /// covers everything said at its time, so it is further on than any with one at the same time.
+    pub fn is_past(&self, other: &TaughtCursor) -> bool {
+        match (&self.id, &other.id) {
+            _ if self.at != other.at => self.at > other.at,
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(mine), Some(theirs)) => mine > theirs,
+        }
+    }
+
+    /// Whether `s` is at or before this point, so a finished tidy already counts it as handed.
+    pub fn covers(&self, s: &Teaching) -> bool {
+        s.at < self.at || (s.at == self.at && self.id.as_ref().is_none_or(|id| s.id <= *id))
+    }
+}
+
+/// What a tidy was handed of what you said, recorded once it succeeds: how far through your newer words it got, and the
+/// runs of older words it was handed again by the one-time recovery.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Handed {
+    pub through: Option<TaughtCursor>,
+    pub recovered: Vec<String>,
+}
+
 /// A catalog skill copied into an employee's `imports/` folder: `id` is its catalog id, `name`
 /// the folder it was copied into.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -192,6 +250,23 @@ pub struct SkillHealth {
 pub struct CompanyPage {
     pub text: String,
     pub findings: Vec<HealthFinding>,
+}
+
+/// What undoing a run did: how many files it put back, and the files it left as they are because the place the run
+/// changed has changed again since, so putting it back would lose that newer change.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunUndone {
+    pub undone: u32,
+    pub kept: Vec<SkillFileRef>,
+}
+
+/// One recorded file, by skill (or recorded folder such as `@own`) and path inside it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFileRef {
+    pub skill: String,
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

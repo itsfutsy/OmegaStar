@@ -24,8 +24,15 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  responsibilities?: Responsibility[];      // their ongoing duties; only their office tools change them, so a save keeps them
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "responsibilities">;
+/** An ongoing duty an employee owns. routines: ids of their own schedules. decides: what they may decide alone in it. */
+export type Responsibility = {
+  id: string; name: string; outcome: string; measure?: string;
+  skills: string[]; routines: string[];
+  decides?: string; asksFirst?: string; since: string;
+};
 
 export type Presence = "idle" | "working" | "queued" | "attention";
 export type EmployeeView = Employee & {
@@ -112,8 +119,11 @@ export type HireProposal = {
   createdAt: string; resolvedAt: string | null;
 };
 
-/** `starAsk`: the sidebar asks you, once, to star OmegaStar on GitHub (after enough messages of your own, until you answer). */
-export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; starAsk: boolean };
+/** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
+ *  it shows them. */
+export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; asks: SidebarAsk[] };
+/** A one-time ask in the sidebar: get the OmegaStar phone app, or star OmegaStar on GitHub. */
+export type SidebarAsk = "phone" | "star";
 
 export type SkillSource = "user" | "synced" | "plugin";
 export type SkillInfo = {
@@ -136,9 +146,11 @@ export type Schedule = {
   review?: boolean;          // the weekly review OmegaStar seeds for every employee
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
+  setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
+  unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
   nextFire: string | null;
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review"> & { id?: string };
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "setByManager" | "unattended"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
@@ -195,12 +207,14 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
- *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
+ *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. responsibility: one of
+ *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
-  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
+  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "resume"; helpers: string[] }
-  | { type: "profile"; title?: string; description?: string; objective?: string };
+  | { type: "profile"; title?: string; description?: string; objective?: string }
+  | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
@@ -222,7 +236,7 @@ export type LabelledFile = { label: string; path: string };
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string };
+export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it
@@ -260,6 +274,7 @@ export type Run = {
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
   looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
+  work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
 
@@ -293,7 +308,10 @@ export type Check = {
   closedAt: string | null; result: string | null;
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
+  work?: string; // the id of the piece of work the run it brings back joins
 };
+/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
 };
@@ -341,10 +359,10 @@ export type RunUsage = { employees: EmployeeUsage[]; routines: RoutineUsage[] };
 /** An employee's finished runs: decisions are the cards they raised, handoffs the work they handed to colleagues. */
 export type EmployeeUsage = { employeeId: string; runs: number; decisions: number; handoffs: number; failed: number; costUsd: number };
 /** A routine's finished runs (weekly reviews and due checks are not routines). reached: notified you or handed work on;
- *  useful: did something (reached someone, changed a skill or failed); the rest did nothing. */
+ *  skillChanged: changed one of their skills; useful: reached someone, changed a skill or failed, each run once. */
 export type RoutineUsage = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean;
-  runs: number; reached: number; failed: number; useful: number; costUsd: number;
+  runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
@@ -434,10 +452,14 @@ export type UsageLimits = {
   heldForRateLimit: boolean;   // the hold is a rate limit's, which eases then
   accountIssue: { message: string; signedInAs: string | null } | null;   // routines wait for the right account
   proxyIssue: string | null;   // why the CLI proxy could not report its accounts' usage
-  accounts: AccountUsage[];    // a CLI proxy's accounts one by one, which the windows above average; empty without one
+  accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
 };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
-export type AccountUsage = { name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; modelWeeks: { model: string; window: UsageWindow }[] };
+export type AccountUsage = {
+  name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
+  blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
+  modelWeeks: { model: string; window: UsageWindow }[];
+};
 
 export type ApiError = { code: string; message: string };
 
@@ -450,8 +472,8 @@ export type Commands = {
   /** Claude Code's own model list for the signed-in account. */
   models: { args: Record<string, never>; ret: ModelOption[] };
   org: { args: Record<string, never>; ret: OrgSnapshot };
-  /** You starred OmegaStar or said no thanks: the sidebar's ask never comes back. */
-  answer_star_ask: { args: Record<string, never>; ret: null };
+  /** You took the sidebar's ask up or said no thanks: it never comes back. */
+  answer_ask: { args: { ask: SidebarAsk }; ret: null };
   skill_catalog: { args: Record<string, never>; ret: SkillInfo[] };
   skill_sources: { args: Record<string, never>; ret: SkillSources };
   hire: { args: { draft: EmployeeDraft; imports: string[] }; ret: Employee };
@@ -527,17 +549,17 @@ export type Commands = {
   approve_tidy: { args: { runId: string }; ret: Run };
   tidy_runs: { args: { employeeId: string }; ret: Run[] };
   read_skill_file: { args: { employeeId: string; skill: string; file: string }; ret: string };
-  save_skill_file: { args: { employeeId: string; skill: string; file: string; text: string }; ret: SkillRevision | null };
+  save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };
   /** Your own edit: saved as is, with no revision. */
-  save_company_page: { args: { text: string }; ret: CompanyPage };
+  save_company_page: { args: { text: string; before?: string }; ret: CompanyPage };
   skill_history: { args: { employeeId: string }; ret: SkillRevision[] };
   revert_revision: { args: { revisionId: string }; ret: SkillRevision };
   promote_skill: { args: { employeeId: string; skill: string }; ret: SkillInfo };
   import_skills: { args: { employeeId: string; skillIds: string[] }; ret: Run };
   staged_imports: { args: { employeeId: string }; ret: StagedImport[] };
   organize: { args: { employeeId: string }; ret: Run };
-  revert_run: { args: { runId: string }; ret: number };
+  revert_run: { args: { runId: string }; ret: RunUndone };
   import_originals: { args: { runId: string }; ret: OriginalSkill[] };
   remove_originals: { args: { runId: string; names: string[] }; ret: string[] };
   settle_originals: { args: { runId: string }; ret: Run };

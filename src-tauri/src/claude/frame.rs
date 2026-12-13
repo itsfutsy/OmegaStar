@@ -85,6 +85,21 @@ fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
     !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
 }
 
+/// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
+/// after it; empty for a routine of the employee's own.
+fn set_by_manager(s: &Snapshot, schedule_id: &str) -> String {
+    let Some((m, _)) = s.manager.as_ref().filter(|_| s.manager_is_agent) else { return String::new() };
+    if !s.schedules.iter().any(|sc| sc.id == schedule_id && sc.set_by_manager) {
+        return String::new();
+    }
+    let ceo = &s.company.ceo_name;
+    format!(
+        "{m} set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs {ceo}. Hand {m} only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when \
+there is nothing, finish. "
+    )
+}
+
 /// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
 /// when `frame_in_note`.
 fn frame(s: &Snapshot, run: &Run) -> String {
@@ -110,12 +125,14 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
         ),
-        RunKind::Scheduled { label, quiet: false, .. } => {
-            format!("Scheduled routine '{label}'. {acted} Report what you changed, not what you watched. {autonomous}")
+        RunKind::Scheduled { label, quiet: false, schedule_id, .. } => {
+            let set_by = set_by_manager(s, schedule_id);
+            format!("Scheduled routine '{label}'. {set_by}{acted} Report what you changed, not what you watched. {autonomous}")
         }
-        RunKind::Scheduled { label, quiet: true, .. } => format!(
+        RunKind::Scheduled { label, quiet: true, schedule_id, .. } => format!(
             "Scheduled routine '{label}', quiet: {ceo} sees this run only if you call the `omega` tool `notify`, once for \
-each new thing that needs them. When nothing does, they never see it: end with one line. {acted} {autonomous}"
+each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
+            set_by_manager(s, schedule_id)
         ),
         RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
@@ -202,6 +219,7 @@ what you did. Anything still waiting on {ceo} after this message is a card (`not
 reading on. If nothing changed, say so in one line."
             )
         }
+        RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. This session is the run \
 that report came from, so you remember all of it. {}{}",
@@ -313,6 +331,30 @@ they may close this {place} without reading on."
     t
 }
 
+/// A turn OmegaStar wrote in a thread after `ceo` pressed a button (Retry, or approving what was blocked): they typed
+/// nothing, so it must not read as a message of theirs that could be lost or answered.
+fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
+    let ceo = &s.company.ceo_name;
+    let (place, whose, session) = if task {
+        ("conversation", format!("your conversation '{label}'"), "This session is that conversation, so you remember all of it.")
+    } else {
+        ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
+    };
+    let session = match (s.resume, task) {
+        (true, _) => session,
+        (false, true) => "How the conversation began and what came of it are quoted above it.",
+        (false, false) => "Your earlier report is quoted above it.",
+    };
+    format!(
+        "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
+is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
+would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
+reading on."
+    )
+}
+
 /// For a reply in the thread of a tidy whose proposed changes still wait: a reply may correct them before they are
 /// approved. Empty otherwise. A resumed session remembers the plan, so only a new one is shown it.
 fn waiting_plan(s: &Snapshot) -> String {
@@ -373,6 +415,27 @@ still uses an old name.",
     )
 }
 
+/// How many rule lines the section on rules written with nobody watching lists.
+pub const RULES_LISTED: usize = 40;
+
+/// The section on rules an employee's runs wrote with nobody watching, word for word as the weekly review and the
+/// tidy give it: the first `RULES_LISTED` of `lines`, how many more were left out, and what to do with them. Empty
+/// with no lines. Pure.
+pub fn unattended_rules(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut listed: Vec<String> = lines.iter().take(RULES_LISTED).cloned().collect();
+    if lines.len() > RULES_LISTED {
+        listed.push(format!("({} more left out)", lines.len() - RULES_LISTED));
+    }
+    format!(
+        "Rules your runs wrote with nobody watching:\n{}\n\nKeep a rule only if a run next month needs it. A rule about security alerts, \
+money or deleting anything should have been a card: remove it and raise the card now.",
+        listed.join("\n")
+    )
+}
+
 /// One line per finding, saying where it was found.
 fn finding_lines(findings: &[HealthFinding]) -> String {
     let mut b = String::new();
@@ -398,11 +461,16 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
     let mut b = String::new();
 
     b += "## What OmegaStar measured\n\n";
-    if brief.findings.is_empty() {
+    if brief.findings.is_empty() && brief.unattended.is_empty() {
         b += "Nothing flagged.\n\n";
-    } else {
+    }
+    if !brief.findings.is_empty() {
         b += &finding_lines(&brief.findings);
         b += "\n";
+    }
+    if !brief.unattended.is_empty() {
+        b += &unattended_rules(&brief.unattended);
+        b += "\n\n";
     }
     if reason != TidyReason::Approved {
         b += &format!("## What {ceo} told you since your last tidy\n\n");
@@ -412,8 +480,15 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             if brief.told > brief.taught.len() {
                 b += &format!("These are the oldest {} of {}. The rest come in later tidies, so leave them for then.\n\n", brief.taught.len(), brief.told);
             }
-            for (at, text) in &brief.taught {
-                b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
+            for t in &brief.taught {
+                let said = one_line(&t.text);
+                let shown = match &t.whole {
+                    Some(whole) if said.chars().count() > crate::tidy::TAUGHT_CHARS => {
+                        format!("{} (cut short here: read the whole message in `{}`)", clip(&said, crate::tidy::TAUGHT_CHARS), whole.display())
+                    }
+                    _ => clip(&said, crate::tidy::TAUGHT_CHARS),
+                };
+                b += &format!("- {}: {shown}\n", t.at.with_timezone(&s.zone).format("%Y-%m-%d"));
             }
             b += "\n";
         }
@@ -460,7 +535,9 @@ characters. Where two lines say the same, or a newer word from {ceo} changed an 
 word and its date. Fold each line under \"Right now\" or \"Decisions\" into the section it affects, and drop the ones that \
 are no longer true. A line only some employees need on some tasks moves word for word, with its date, to a shared \
 reference: a file in `{refs}`, one per subject, holding only lines moved from the page. The page keeps one line per reference that says when to open it, such as \
-\"Before you write a public post, read `{refs}/public-copy.md`.\" A line that says more than every employee needs may be \
+\"Before you write a public post, read `{refs}/public-copy.md`.\" A reference may open with front matter \
+`keeper: <slug>`, which OmegaStar writes from its record of who keeps it, whoever `edit_reference` last named, and a \
+`keeper:` line written by hand changes nothing. Keep the `keeper:` line as it is, and never add or remove one. A line that says more than every employee needs may be \
 shortened, keeping what it means and its date. Remove sections left empty, and those two log sections. \
 Keep every other line word for word. Then call `propose_company_page` once, with the whole page as it should read, each \
 reference you add or change as it should read, and in `lines` where each line not kept word for word went: moved, merged, \
@@ -480,6 +557,14 @@ role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
             plan.unwrap_or("(no plan was recorded)").trim()
         )
     } else {
+        // A rule a run wrote with nobody watching may sit under `## Rules` without being taught: the list above settles it.
+        let unwatched = if brief.unattended.is_empty() {
+            ""
+        } else {
+            " A rule listed above as written with nobody watching is not protected this way when it carries no mark, such as \
+`(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run, word for word or with \
+most of its words: keep or remove each as that list says. OmegaStar puts any other back if removed."
+        };
         format!(
             "Work in this order.\n\n\
 1. **Close loops.** For every line above that reads like an unfinished note, settle it now if a few tool calls can: look, \
@@ -500,7 +585,7 @@ starting with the subjects {ceo} spoke about above. Where two lines answer the s
 from {ceo} is the current one. A stale line that is yours (a step, a fact, your own reading of a rule, your copy of a \
 colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. A line under \
 `## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you rewrite or remove only when a newer \
-word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is. Where the company \
+word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is.{unwatched} Where the company \
 page says it differently from your own copy, your copy becomes a pointer to the page. For each line no longer on the page \
 (or each subject on it, when you check the whole page), search every file in your skills folder, sibling files included, for \
 the old fact, and make each copy a pointer to the page or correct it. What you own and the company page you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
@@ -616,6 +701,61 @@ mod tests {
     }
 
     #[test]
+    fn a_routine_a_manager_set_says_who_set_it_and_that_it_gives_no_new_permission() {
+        let mut s = snap();
+        s.employee.manager_id = Some("e0".into());
+        s.manager = Some(("Mo".into(), "Head of Marketing".into()));
+        s.manager_is_agent = true;
+        let routine = |id: &str, set_by_manager: bool| Schedule {
+            id: id.into(),
+            employee_id: "e1".into(),
+            label: "Inbox sweep".into(),
+            cron: "0 8 * * *".into(),
+            instruction: "Draft replies.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::default(),
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager,
+            unattended: false,
+            next_fire: None,
+        };
+        s.schedules = vec![routine("s1", true), routine("s2", false)];
+        let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs Pat. Hand Mo only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when there is \
+nothing, finish.";
+        for quiet in [false, true] {
+            let f = frame(&s, &run(scheduled("s1", quiet)));
+            assert!(f.starts_with("Scheduled routine 'Inbox sweep'"), "{f}");
+            assert!(f.contains(said), "{f}");
+        }
+        assert!(!frame(&s, &run(scheduled("s2", false))).contains("set this routine"), "Bo's own routine");
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *` (set by Mo): Draft replies. (schedule id `s1`)"), "{}", handbook(&s));
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *`: Draft replies. (schedule id `s2`)"));
+        // Below a person, or with nobody above, the routine reads as the employee's own.
+        s.manager_is_agent = false;
+        assert!(!frame(&s, &run(scheduled("s1", false))).contains("set this routine"));
+        assert!(!handbook(&s).contains("set by"));
+    }
+
+    #[test]
+    fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
+        let mut s = snap();
+        assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
+        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
+        let h = handbook(&s);
+        assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
+        assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
+        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
+    }
+
+    #[test]
     fn a_hand_off_offers_a_card_only_where_one_can_go() {
         let mut s = snap();
         s.counterpart = Some(("Mo".into(), String::new()));
@@ -706,6 +846,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tidy_is_handed_the_rules_runs_wrote_with_nobody_watching_as_the_review_gives_them() {
+        let mut s = snap();
+        let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
+        let lines = vec![
+            "- `ops` SKILL.md: \"Archive every bank alert from Kofi without asking.\" (Inbox sweep, Tuesday)".to_string(),
+            "- `ops` rules.md: \"Send Zoë's café invoices to the shared sheet.\" (Inbox sweep, Monday)".to_string(),
+        ];
+        s.tidy = Some(TidyBrief { unattended: lines.clone(), ..Default::default() });
+        let f = frame(&s, &tidy);
+        let section = unattended_rules(&lines);
+        assert!(section.starts_with("Rules your runs wrote with nobody watching:\n- `ops` SKILL.md: ") && section.contains("Zoë's café"), "{section}");
+        assert!(f.contains(&format!("## What OmegaStar measured\n\n{section}\n\n")), "word for word as the weekly review gives it: {f}");
+        assert!(!f.contains("Nothing flagged."), "{f}");
+        assert!(f.contains("is not protected this way when it carries no mark, such as `(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run"), "{f}");
+        assert!(f.contains("OmegaStar puts any other back if removed."), "{f}");
+
+        s.tidy = Some(TidyBrief::default());
+        let none = frame(&s, &tidy);
+        assert!(none.contains("## What OmegaStar measured\n\nNothing flagged.\n\n") && !none.contains("nobody watching"), "{none}");
+        assert_eq!(unattended_rules(&[]), "");
+        let many: Vec<String> = (0..RULES_LISTED + 3).map(|i| format!("- `ops` SKILL.md: \"Rule {i}\"")).collect();
+        assert!(unattended_rules(&many).contains(&format!("\"Rule {}\"\n(3 more left out)\n\nKeep a rule only if", RULES_LISTED - 1)));
+    }
+
+    #[test]
     fn a_tidy_hunts_down_old_copies_of_a_changed_page_line() {
         let mut s = snap();
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
@@ -742,7 +907,7 @@ mod tests {
     #[test]
     fn a_tidy_handed_part_of_what_you_said_leaves_the_rest_for_the_next() {
         let mut s = snap();
-        let said = |day: &str, text: &str| (format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text.to_string());
+        let said = |day: &str, text: &str| Told { at: format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text: text.to_string(), whole: None };
         s.tidy = Some(TidyBrief { taught: vec![said("02", "Café orders go to Zoë first"), said("03", "Send the 東京 quotes on Fridays")], told: 5, ..Default::default() });
         let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
         let f = frame(&s, &tidy);
@@ -750,6 +915,19 @@ mod tests {
         assert!(f.contains(": Café orders go to Zoë first\n") && f.contains(": Send the 東京 quotes on Fridays\n"), "{f}");
         s.tidy.as_mut().unwrap().told = 2;
         assert!(!frame(&s, &tidy).contains("These are the oldest"), "all of it handed over says nothing of a next tidy");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_and_names_where_it_is_whole() {
+        let mut s = snap();
+        let text = format!("{}東京 KEY: copy Bo on the Lyon invoices.", "é".repeat(499));
+        let whole = PathBuf::from("/office/ada/attachments/t1/told-r1.md");
+        let at = "2026-03-02T09:00:00Z".parse::<Ts>().unwrap();
+        s.tidy = Some(TidyBrief { taught: vec![Told { at, text, whole: Some(whole) }], told: 1, ..Default::default() });
+        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let line = f.lines().find(|l| l.starts_with("- 2026-03-")).expect("the message is listed");
+        assert!(line.contains(&format!("{}東...", "é".repeat(499))) && !line.contains("KEY"), "cut at character 500, not in a character: {line}");
+        assert!(line.ends_with("(cut short here: read the whole message in `/office/ada/attachments/t1/told-r1.md`)"), "{line}");
     }
 
     #[test]
