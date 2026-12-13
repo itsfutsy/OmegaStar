@@ -206,6 +206,8 @@ const WORK_CARD_LINES: usize = 8;
 const CHECK_LINES: usize = 8;
 /// Most reports one piece of work's full state quotes.
 const WORK_REPORTS: usize = 3;
+/// Most colleagues told when it closes that one piece of work's full state lists.
+const WAITER_LINES: usize = 8;
 /// Most things a line in "Work in hand" says it waits on.
 const WAITS_SHOWN: usize = 3;
 
@@ -228,7 +230,7 @@ fn card_name(c: &Card) -> String {
 }
 
 /// One piece of work in "Work in hand": its title and id, whose it is when not the reader's, who holds its open
-/// hand-offs, what it waits on (open waits and cards) and when anything in it last moved.
+/// hand-offs, which colleagues wait to be told it closed, what it waits on (open waits and cards) and when anything in it last moved.
 pub fn work_line(v: &WorkView, tz: &chrono_tz::Tz) -> String {
     let mut line = format!("\"{}\" (work id `{}`)", v.work.title, v.work.id);
     if !v.mine {
@@ -243,6 +245,11 @@ pub fn work_line(v: &WorkView, tz: &chrono_tz::Tz) -> String {
     }
     if !holders.is_empty() {
         line += &format!(" Hand-offs open with {}.", holders.join(", "));
+    }
+    let waiting: Vec<&str> =
+        v.waiters.iter().filter(|(_, w)| w.delivered_at.is_none() && w.employee_id != v.work.owner).map(|(who, _)| who.as_str()).collect();
+    if !waiting.is_empty() {
+        line += &format!(" Colleagues waiting: {}.", waiting.join(", "));
     }
     let mut waits: Vec<String> = v
         .checks
@@ -263,7 +270,8 @@ pub fn work_line(v: &WorkView, tz: &chrono_tz::Tz) -> String {
 }
 
 /// One piece of work in full after `lead`: whose it is and how it stands, its hand-offs with who holds each and their
-/// state, its open checks and waits, its open cards and its last reports, each list capped.
+/// state, its open checks and waits, its open cards, its last reports and the colleagues told when it closes, each
+/// list capped.
 pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
     let w = &v.work;
     let whose = if v.mine { "yours".to_string() } else { format!("{}'s", v.owner) };
@@ -294,11 +302,26 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
         })
         .collect();
     let reports = v.reports.iter().take(WORK_REPORTS).map(|(who, at, text)| format!("{who}, {}: {}", office_time(*at, tz), clip(&one_line(text), 600))).collect();
+    let waiters = v
+        .waiters
+        .iter()
+        .map(|(who, w)| {
+            let note = w.note.as_deref().map(|n| format!(": {}", clip(n, 300))).unwrap_or_default();
+            let told = match w.delivered_at {
+                None => String::new(),
+                Some(t) if w.told => format!(" (told {})", office_time(t, tz)),
+                Some(_) if w.employee_id == v.work.owner => " (not told: came to own it)".into(),
+                Some(_) => " (not told: left the office)".into(),
+            };
+            format!("{who}{note}{told}")
+        })
+        .collect();
     let parts = render(vec![
         ("Hand-offs, newest first:".into(), capped(steps, STEP_LINES)),
         ("Open checks and waits:".into(), checks),
         ("Cards not answered yet:".into(), capped(cards, WORK_CARD_LINES)),
         ("Last reports, newest first:".into(), reports),
+        ("Colleagues told when it closes:".into(), capped(waiters, WAITER_LINES)),
     ]);
     std::iter::once(head).chain(parts).collect::<Vec<_>>().join("\n\n")
 }
@@ -333,7 +356,11 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         .take(ANSWER_LINES)
         .map(|(c, a)| {
             let said = clip(&one_line(&a.text), 1000);
-            let said = if a.how == AnswerHow::Typed { format!("\"{said}\"") } else { said };
+            let said = match a.how {
+                AnswerHow::Typed => format!("\"{said}\""),
+                AnswerHow::Dismissed => format!("{ceo} pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."),
+                _ => said,
+            };
             format!("Your card \"{}\": {said}", clip(&one_line(&c.message), 300))
         })
         .collect();
@@ -509,7 +536,9 @@ mod tests {
         s.owns = "# What Ada owns\n\n## The number I answer for\n\nDays to close.\n\n## What I decide alone\n\n- Reconcile a bank line with one match.\n\
 - Pay a supplier invoice under 200 dollars.\n  - Never a new supplier.\n\n### Not without asking\n\nRefunds.\n\n## Limits\n\n- No loans.\n"
             .into();
-        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90)];
+        let mut chore = Card::new("Sign in to the bank?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None });
+        chore.answer = Some(CardAnswer { at: now - chrono::Duration::minutes(120), how: AnswerHow::Dismissed, text: String::new(), held: false });
+        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore];
         s.opening = Some(Opening { now, answers, ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
         assert!(
@@ -521,7 +550,10 @@ mod tests {
         );
         assert!(!text.contains("Days to close") && !text.contains("No loans"), "{text}");
         assert!(
-            text.contains("\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\""),
+            text.contains(
+                "\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\"\n\
+- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."
+            ),
             "{text}"
         );
         assert!(text.find("Now: ").unwrap() < text.find("Pat has approved").unwrap(), "{text}");
@@ -622,7 +654,7 @@ mod tests {
         let steps = (0..10).map(|i| Step { who: "Bo".into(), asked: format!("Price dish {i}."), state: StepState::of(RunState::Running) }).collect();
         let cards = (0..9).map(|i| Card::new(&format!("Approve dish {i}?"), None, Some(format!("dish-{i}")), CardAsk::Question)).collect();
         let reports = (0..5).map(|i| ("Bo".to_string(), now, format!("Report {i}."))).collect();
-        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], cards, reports, touched: now };
+        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], cards, reports, waiters: vec![], touched: now };
         let tz = chrono_tz::UTC;
         let text = work_state(&v, "This run is part of the work", &tz);
         let head = text.lines().next().unwrap();

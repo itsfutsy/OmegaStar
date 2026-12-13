@@ -79,6 +79,57 @@ pub struct Schedule {
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
+    /// What the condition came to since it was last set, read from its own table (`Office::schedules`) and never
+    /// stored in the schedule's row, so older builds read schedules as before. `None` without a condition, or before
+    /// it first ran.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub condition_log: Option<ConditionLog>,
+}
+
+/// What a routine's condition came to at one slot.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConditionOutcome {
+    /// It printed nothing, so no run started: one run saved.
+    Nothing,
+    /// It printed something, so the run started with it.
+    Started,
+    /// It failed, ran out of time or could not start, so the run started and was told why.
+    Failed,
+}
+
+impl ConditionOutcome {
+    /// Its name as stored and sent: "nothing", "started" or "failed".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConditionOutcome::Nothing => "nothing",
+            ConditionOutcome::Started => "started",
+            ConditionOutcome::Failed => "failed",
+        }
+    }
+
+    /// The outcome named `s` (`as_str`), or `None` for a name this build does not know.
+    pub fn parse(s: &str) -> Option<Self> {
+        [ConditionOutcome::Nothing, ConditionOutcome::Started, ConditionOutcome::Failed].into_iter().find(|o| o.as_str() == s)
+    }
+}
+
+/// What a routine's condition came to since it was last set or changed. Never holds what the condition printed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionLog {
+    /// When it last finished.
+    pub last_at: Ts,
+    pub last_outcome: ConditionOutcome,
+    /// Why it failed the last time it failed, e.g. "it stopped with exit code 3"; `None` if it never failed.
+    #[serde(default)]
+    pub last_failure: Option<String>,
+    /// Slots it printed nothing at, so no run started.
+    #[serde(default)]
+    pub saved: u32,
+    /// Slots it failed at.
+    #[serde(default)]
+    pub failures: u32,
 }
 
 impl Schedule {

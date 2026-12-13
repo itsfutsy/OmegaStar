@@ -13,14 +13,20 @@ const PR_WATCH_DAYS: i64 = 30;
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
 impl Office {
-    fn with_next_fire(mut s: Schedule, settings: &AppSettings) -> Schedule {
+    /// `s` as it is shown: with its next slot, and what its condition came to since it was set.
+    fn shown(db: &Store, mut s: Schedule, settings: &AppSettings) -> Result<Schedule> {
         s.next_fire = if s.enabled { next_slot(&s, &settings.watch.hours, now(), &settings.zone()) } else { None };
-        s
+        s.condition_log = match &s.condition {
+            Some(c) => db.condition_log(&s.id, c)?,
+            None => None,
+        };
+        Ok(s)
     }
 
     pub fn schedules(&self, employee_id: &str) -> Result<Vec<Schedule>> {
         let settings = self.settings()?;
-        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &settings)).collect())
+        let db = self.db();
+        db.schedules(employee_id)?.into_iter().map(|s| Self::shown(&db, s, &settings)).collect()
     }
 
     pub fn save_schedule(&self, d: ScheduleDraft) -> Result<Schedule> {
@@ -54,18 +60,27 @@ impl Office {
                 set_by_manager,
                 unattended,
                 next_fire: None,
+                condition_log: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
             // slots that passed before the edit.
+            // A new, changed or removed condition counts from nothing.
+            let recount = existing.as_ref().is_some_and(|(old, _)| old.condition != s.condition);
             let last = match existing {
                 Some((old, last)) if old.cron == s.cron && (old.enabled || !s.enabled) => last,
                 _ => now(),
             };
-            db.save_schedule(&s, last)?;
+            db.tx(|| {
+                if recount {
+                    db.forget_condition(&s.id)?;
+                }
+                db.save_schedule(&s, last)
+            })?;
             s
         };
         self.sink().org_changed();
-        Ok(Self::with_next_fire(s, &self.settings()?))
+        let settings = self.settings()?;
+        Self::shown(&self.db(), s, &settings)
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
@@ -81,7 +96,7 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo)];
+            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo), review_instruction_before_cheaper(&ceo)];
             let new = review_instruction(&ceo);
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
@@ -130,6 +145,7 @@ impl Office {
             set_by_manager: false,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         db.save_schedule(&s, now())
     }
@@ -608,6 +624,37 @@ impl Office {
     }
 }
 
+/// A routine as its employee reads it in the `schedules` and `schedule` tools: what its condition came to is one line,
+/// `conditionResults`, and a routine without a condition has neither.
+pub(super) fn for_agent(s: &Schedule, tz: &chrono_tz::Tz) -> Result<Value> {
+    let mut v = serde_json::to_value(s)?;
+    if let Some(o) = v.as_object_mut() {
+        o.remove("conditionLog");
+        if s.condition.is_some() {
+            o.insert("conditionResults".into(), condition_line(s.condition_log.as_ref(), tz).into());
+        }
+    }
+    Ok(v)
+}
+
+/// What a routine's condition came to, in one line for its employee.
+fn condition_line(log: Option<&ConditionLog>, tz: &chrono_tz::Tz) -> String {
+    let Some(l) = log else { return "Its condition has not run yet.".into() };
+    let what = match l.last_outcome {
+        ConditionOutcome::Nothing => "printed nothing, so no run started",
+        ConditionOutcome::Started => "printed something, so the run started",
+        ConditionOutcome::Failed => "failed, so the run started",
+    };
+    let count = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let last = l.last_failure.as_ref().map(|f| format!(" Last failure: {f}.")).unwrap_or_default();
+    format!(
+        "Its condition last ran {} and {what}. Since it was set: {}, {}.{last}",
+        l.last_at.with_timezone(tz).format("%Y-%m-%d %-I:%M %P"),
+        count(l.saved, "run saved", "runs saved"),
+        count(l.failures, "failure", "failures")
+    )
+}
+
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
 /// has left or already has a check run queued or running (`busy`). Dates read in the office's zone `tz`. Pure.
 fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts, tz: &chrono_tz::Tz) -> Vec<Run> {
@@ -771,8 +818,27 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
 }
 
 /// The instruction of the weekly review OmegaStar seeds for every employee: a performance conversation that
-/// measures the number, says what worked and what didn't, and ends on the one change to make and the work to stop.
+/// measures the number, says what worked and what didn't, makes each routine cheaper, and ends on the one change to
+/// make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
+    format!(
+        "Your weekly review. OmegaStar adds what it counted this week below.
+1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
+2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
+3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each routine cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. Once {ceo} has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: call responsibility to add it to what the routine's responsibility decides alone, and {ceo} sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, vendors or credentials, and never for what that responsibility's asks first already names.
+4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
+5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
+6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
+7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone outside a responsibility. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
+Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before the review asked to make each routine cheaper, so a
+/// review nobody edited since can be brought up to date.
+fn review_instruction_before_cheaper(ceo: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
@@ -913,18 +979,33 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     };
     let reader = manager.as_deref().unwrap_or(ceo);
     let reported = format!(", each reported to {reader}");
+    let counts = db.routine_counts(Some(&e.id), since)?;
+    let schedules = if counts.is_empty() { vec![] } else { db.schedules(&e.id)? };
     // A routine the manager set is theirs to change, so the line says so and the review sends the change to them.
-    let set_by_manager: HashSet<String> = match &manager {
-        Some(_) => db.schedules(&e.id)?.into_iter().filter(|s| s.set_by_manager).map(|s| s.id).collect(),
+    let set_by_manager: HashSet<&str> = match &manager {
+        Some(_) => schedules.iter().filter(|s| s.set_by_manager).map(|s| s.id.as_str()).collect(),
         None => HashSet::new(),
     };
+    // The review is where deciding a routine alone is proposed, so its runs hold the answers to those proposals.
+    let mut proposals = vec![];
+    for review in schedules.iter().filter(|s| s.review) {
+        proposals.extend(db.answered_duty_proposals(&e.id, &review.id)?);
+    }
+    let mut histories = HashMap::new();
+    for c in &counts {
+        if let Some(total) = db.routine_total(&e.id, &c.schedule_id)? {
+            let recent = db.recent_routine_runs(&e.id, &c.schedule_id, HISTORY_RUNS)?;
+            histories.insert(c.schedule_id.as_str(), routine_history(&c.schedule_id, total, &recent, &proposals, ceo));
+        }
+    }
+    // A condition runs only for an autonomous employee: anyone else's routine starts at every slot, whatever it stores.
+    // A routine the manager set cannot take one at all, so its line says nothing of one.
+    let conditions = e.clearance == Clearance::Autonomous;
     let mut any_set = false;
-    let routines: Vec<String> = db
-        .routine_counts(Some(&e.id), since)?
-        .into_iter()
+    let routines: Vec<String> = counts
+        .iter()
         .map(|c| {
-            let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
-            let set = set_by_manager.contains(&c.schedule_id);
+            let set = set_by_manager.contains(c.schedule_id.as_str());
             any_set |= set;
             let tags: Vec<String> = [c.quiet.then(|| "quiet".to_string()), set.then(|| format!("set by {reader}"))].into_iter().flatten().collect();
             let quiet = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
@@ -932,7 +1013,9 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
             // A run reported to someone reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
-            format!("- {}{quiet}: {runs}{to}: {reached} {}, changed a skill in {}, failed {}{cost}", c.label, c.reached, c.skill_changed, c.failed)
+            let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions && !set).map(|s| s.condition.is_some());
+            let history = histories.get(c.schedule_id.as_str()).map(|h| h.line(reached, ceo, condition, &tz)).unwrap_or_default();
+            format!("- {}{quiet}: {}{to}: {reached} {}, changed a skill in {}, failed {}{cost}{history}", c.label, runs_text(c.runs), c.reached, c.skill_changed, c.failed)
         })
         .collect();
     if !routines.is_empty() {
@@ -943,9 +1026,10 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         } else {
             String::new()
         };
+        let unconditioned = if conditions { "" } else { " Your clearance does not let a routine run a condition, so yours start at every slot." };
         sections.push(format!(
-            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
-For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.{theirs}",
+            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.{unconditioned}\n\
+For each routine{other} that rarely reaches anyone, say what it does on those runs.{theirs}",
             routines.join("\n")
         ));
     }
@@ -1009,6 +1093,122 @@ pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz
         }
     }
     Ok(rules)
+}
+
+/// Runs a routine's history looks back over to say how often it asked on a card.
+const RECENT_RUNS: usize = 5;
+
+/// "1 run" or "N runs". Pure.
+fn runs_text(n: impl Into<u64>) -> String {
+    match n.into() {
+        1 => "1 run".to_string(),
+        n => format!("{n} runs"),
+    }
+}
+
+/// Runs of a routine the weekly review reads one by one, newest first, for how often it asked and its decisions in a
+/// row. Older runs are only counted, so a review costs the same however long the routine has run.
+const HISTORY_RUNS: usize = 50;
+
+/// A routine's finished runs since its first, as the weekly review gives them: how many, how many reached someone,
+/// how many of the last few asked on a card, and how many of its decisions in a row were approved as recommended
+/// (None when none has been answered yet, or since the last proposal to decide it alone was answered).
+#[derive(Debug, Default, PartialEq)]
+struct RoutineHistory {
+    runs: u32,
+    reached: u32,
+    began: Ts,
+    recent: usize,
+    asked: usize,
+    in_a_row: Option<usize>,
+    /// The decisions in a row go back past the runs read, so there are at least `in_a_row`.
+    at_least: bool,
+    /// When the review that proposed deciding it alone started, when the answer to that proposal was No.
+    declined: Option<Ts>,
+}
+
+impl RoutineHistory {
+    /// The history as it follows a routine's line in the brief, counting reached under `reached`, the words the
+    /// line uses. `condition` is whether it has one, or None to say nothing of it (one that would not run, or a
+    /// routine since removed). A No to deciding it alone takes the place of its decisions in a row, which would only
+    /// ask again. Days read in `tz`. Pure.
+    fn line(&self, reached: &str, ceo: &str, condition: Option<bool>, tz: &chrono_tz::Tz) -> String {
+        let day = |t: Ts| t.with_timezone(tz).format("%-d %B %Y").to_string();
+        let of = if self.recent == 1 { "its 1 run".to_string() } else { format!("the last {}", self.recent) };
+        let mut parts = vec![runs_text(self.runs), format!("{reached} {}", self.reached), format!("asked {ceo} on a card in {} of {of}", self.asked)];
+        if let Some(on) = self.declined {
+            parts.push(format!("its decision proposed as one you make alone on {} and declined", day(on)));
+        } else if let Some(n) = self.in_a_row {
+            let least = if self.at_least { "at least " } else { "" };
+            parts.push(format!("its cards approved as recommended {least}{n} {} in a row", if n == 1 { "time" } else { "times" }));
+        }
+        if let Some(has) = condition {
+            parts.push(if has { "has a condition" } else { "no condition" }.to_string());
+        }
+        format!(". Since its first run on {}: {}", day(self.began), parts.join(", "))
+    }
+}
+
+/// Whether `card` proposes adding to what a responsibility that uses routine `schedule_id` decides alone. Pure.
+fn decides_alone(card: &Card, schedule_id: &str) -> bool {
+    match &card.proposal {
+        Some(Proposal::Responsibility { before, after: Some(after) }) => {
+            after.routines.iter().any(|r| r == schedule_id) && after.decides.is_some() && after.decides != before.as_ref().and_then(|b| b.decides.clone())
+        }
+        _ => false,
+    }
+}
+
+/// Routine `schedule_id`'s history from `total`, its newest runs `recent` (newest first, at most `HISTORY_RUNS`), and
+/// `proposals`, the answered responsibility proposals of its employee's reviews with when each review started. A run
+/// asked `ceo` when it raised a card that is not news. The newest proposal to decide it alone that `ceo` answered,
+/// there or on the routine's own cards, starts its count again: after a No the history says so and counts nothing,
+/// as a No is never asked again; otherwise only decisions answered after it count. Its decisions in a row count the
+/// answered choices and lists from the newest back, until one `ceo` answered otherwise than recommended
+/// (`cards::as_recommended`), and one tap that answered several cards about the same thing counts once. Pure.
+fn routine_history(schedule_id: &str, total: RoutineTotal, recent: &[RoutineRun], proposals: &[(Ts, Card)], ceo: &str) -> RoutineHistory {
+    let mut h = RoutineHistory {
+        runs: total.runs,
+        reached: total.reached,
+        began: total.began,
+        recent: recent.len().min(RECENT_RUNS),
+        asked: recent.iter().take(RECENT_RUNS).filter(|r| r.cards.iter().any(|c| c.ask != CardAsk::News)).count(),
+        ..Default::default()
+    };
+    let own = recent.iter().flat_map(|r| r.cards.iter().map(move |c| (r.at, c)));
+    let last = proposals
+        .iter()
+        .map(|(at, c)| (*at, c))
+        .chain(own)
+        .filter(|(_, c)| decides_alone(c, schedule_id))
+        .filter_map(|(at, c)| c.answer.as_ref().filter(|a| matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected)).map(|a| (at, a)))
+        .max_by_key(|(_, a)| a.at);
+    if let Some((at, _)) = last.filter(|(_, a)| a.how == AnswerHow::Rejected) {
+        h.declined = Some(at);
+        return h;
+    }
+    let since = last.map(|(_, a)| a.at);
+    // One tap answers every card waiting on the same thing at the same moment.
+    let mut taps = HashSet::new();
+    let mut ended = false;
+    'runs: for run in recent {
+        for card in run.cards.iter().rev() {
+            let (Some(verdict), Some(answer)) = (crate::cards::as_recommended(card, ceo), card.answer.as_ref()) else { continue };
+            let before_proposal = since.is_some_and(|t| answer.at <= t);
+            if before_proposal || !verdict {
+                if !before_proposal {
+                    h.in_a_row.get_or_insert(0);
+                }
+                ended = true;
+                break 'runs;
+            }
+            if card.topic().is_none_or(|topic| taps.insert((topic, answer.at))) {
+                *h.in_a_row.get_or_insert(0) += 1;
+            }
+        }
+    }
+    h.at_least = !ended && h.in_a_row.is_some() && total.runs as usize > recent.len();
+    h
 }
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
@@ -1131,6 +1331,26 @@ mod tests {
     }
 
     #[test]
+    fn the_review_asks_to_make_each_routine_cheaper() {
+        let text = review_instruction("Pat");
+        assert!(text.contains(
+            "\n3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match. \
+Make each routine cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. \
+Once Pat has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: call responsibility to add it to what \
+the routine's responsibility decides alone, and Pat sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, \
+vendors or credentials, and never for what that responsibility's asks first already names.\n4. "
+        ), "{text}");
+        for stage in ["Automated", "Assisted", "Learning", "Autonomous", "autonomous", "\u{2014}", ";"] {
+            assert!(!text.contains(stage), "{stage:?} in {text}");
+        }
+        assert_eq!(text.matches("condition").count(), 1, "said once, here and not in the brief");
+        let before = review_instruction_before_cheaper("Pat");
+        assert!(before.contains("\n3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.\n4. "));
+        let step = |t: &str| t.lines().find(|l| l.starts_with("3. ")).unwrap().to_string();
+        assert_eq!(before.replace(&step(&before), &step(&text)), text, "only step 3 changed");
+    }
+
+    #[test]
     fn the_brief_gives_usage_in_dollars() {
         assert_eq!(usd(0.0), None, "no run recorded a cost");
         assert_eq!(usd(0.004).as_deref(), Some("under $0.01"));
@@ -1205,14 +1425,22 @@ mod tests {
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
         assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
-        assert!(brief.contains("- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23\n"), "{brief}");
+        let first = |hours: i64| (t - chrono::Duration::hours(hours)).format("%-d %B %Y").to_string();
+        let sweep_line = format!(
+            "- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23. \
+Since its first run on {}: 2 runs, reached someone in 1, asked Pat on a card in 1 of the last 2\n",
+            first(50)
+        );
+        assert!(brief.contains(&sweep_line), "{brief}");
         assert!(
-            brief.contains(
-                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n\n\
+            brief.contains(&format!(
+                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0. \
+Since its first run on {}: 1 run, raised a card or handed work in 0, asked Pat on a card in 0 of its 1 run\n\n\
 A run reached someone when it raised a card or handed work to a colleague. Every run of a routine reported to Pat reaches them. \
-Costs are at API list price.\n\
-For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
-            ),
+Costs are at API list price. Your clearance does not let a routine run a condition, so yours start at every slot.\n\
+For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs.\n\n",
+                first(20)
+            )),
             "{brief}"
         );
         for activity in ["did something", "did nothing", "found nothing"] {
@@ -1259,6 +1487,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             set_by_manager: false,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
         assert_eq!(slot_prompt(&db, &review(" "), &bo, t).unwrap(), review_instruction("Pat"));
@@ -1269,6 +1498,201 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_review_brief_gives_each_routine_its_history_since_its_first_run() {
+        let dir = temp_dir("brief-history");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee_named("ada") };
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("bo") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let routine_of = |e: &Employee, id: &str, label: &str, quiet: bool, condition: Option<&str>| {
+            let s = Schedule { id: id.into(), label: label.into(), quiet, condition: condition.map(String::from), ..routine(&e.id, "0 9 * * *") };
+            db.save_schedule(&s, t).unwrap();
+            s
+        };
+        let ran = |e: &Employee, s: &Schedule, hours: i64, cards: Vec<Card>| {
+            let at = t - chrono::Duration::hours(hours);
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            r.needs_you = cards.iter().map(|c| c.message.clone()).collect();
+            // Each run's cards were answered on a tap of their own, when the run ran.
+            r.cards = cards.into_iter().map(|mut c| { if let Some(a) = c.answer.as_mut() { a.at = at; } c }).collect();
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        };
+        let choice = |how: AnswerHow, text: &str| {
+            let mut c = Card::new("Reorder oat milk?", None, Some("ask:oat-milk".into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at: t, how, text: text.into(), held: false });
+            c
+        };
+        let agreed = || choice(AnswerHow::Tapped, "Chose: Order 6.");
+        let news = Card::new("Oat milk is in.", None, Some("ask:oat-milk-in".into()), CardAsk::News);
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended, file: None };
+        let mut replies = Card::new("Send these replies?", None, Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items: vec![item("d1", true), item("d2", true), item("d3", false)] });
+        replies.answer = Some(CardAnswer { at: t, how: AnswerHow::Tapped, text: "Send d1, d2. No answer on d3.".into(), held: false });
+        let mut edited = agreed();
+        edited.edited = true;
+
+        // Zoë's café orders, newest first: five decisions as recommended in a row, with a Later, a replaced card and
+        // news that are no decision, then one Pat answered in their own words, then an older one as recommended.
+        let orders = routine_of(&ada, "orders", "Zoë's café orders", true, Some("./new-orders.sh"));
+        ran(&ada, &orders, 1, vec![agreed()]);
+        ran(&ada, &orders, 25, vec![news.clone()]);
+        ran(&ada, &orders, 49, vec![replies]);
+        ran(&ada, &orders, 73, vec![agreed()]);
+        ran(&ada, &orders, 97, vec![choice(AnswerHow::Dismissed, "Later"), agreed()]);
+        ran(&ada, &orders, 121, vec![]);
+        ran(&ada, &orders, 200, vec![choice(AnswerHow::Replaced, ""), agreed()]);
+        ran(&ada, &orders, 300, vec![choice(AnswerHow::Typed, "Only 4 this week.")]);
+        ran(&ada, &orders, 400, vec![agreed()]);
+        // Bo's supplier bills: one run, its one card edited before Pat tapped the recommended choice.
+        let bills = routine_of(&ada, "bills", "Bo's supplier bills", false, None);
+        ran(&ada, &bills, 2, vec![edited]);
+
+        let first = |hours: i64| (t - chrono::Duration::hours(hours)).format("%-d %B %Y").to_string();
+        let since = t - chrono::Duration::days(7);
+        let brief = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(
+            brief.contains(&format!(
+                "- Zoë's café orders (quiet): 6 runs: reached someone in 5, changed a skill in 0, failed 0. Since its first run on {}: \
+9 runs, reached someone in 8, asked Pat on a card in 4 of the last 5, its cards approved as recommended 5 times in a row, has a condition\n",
+                first(400)
+            )),
+            "{brief}"
+        );
+        assert!(
+            brief.contains(&format!(
+                "- Bo's supplier bills: 1 run, each reported to Pat: raised a card or handed work in 1, changed a skill in 0, failed 0. Since its first run on {}: \
+1 run, raised a card or handed work in 1, asked Pat on a card in 1 of its 1 run, its cards approved as recommended 0 times in a row, no condition\n",
+                first(2)
+            )),
+            "{brief}"
+        );
+        assert!(!brief.contains("Your clearance does not let"), "an autonomous employee's conditions run: {brief}");
+        for stage in ["Automated", "Assisted", "Learning", "Autonomous", "autonomous"] {
+            assert!(!brief.contains(stage), "no stage names: {brief}");
+        }
+
+        // A supervised employee's stored condition never runs, so the brief does not say the routine has one.
+        db.save_employee(&bo).unwrap();
+        let watch = routine_of(&bo, "watch", "Ada's price watch", true, Some("./prices.sh"));
+        ran(&bo, &watch, 3, vec![]);
+        let theirs = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(theirs.contains("- Ada's price watch (quiet): 1 run: reached someone in 0, changed a skill in 0, failed 0. Since its first run on "), "{theirs}");
+        assert!(theirs.contains(": 1 run, reached someone in 0, asked Pat on a card in 0 of its 1 run\n"), "{theirs}");
+        assert!(!theirs.contains("has a condition") && !theirs.contains("no condition"), "{theirs}");
+        assert!(theirs.contains("Costs are at API list price. Your clearance does not let a routine run a condition, so yours start at every slot.\n"), "{theirs}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decide_alone_proposal_pat_answered_is_part_of_the_routines_history() {
+        let dir = temp_dir("brief-declined");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee_named("ada") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let ago = |hours: i64| t - chrono::Duration::hours(hours);
+        let routine_of = |id: &str, label: &str| {
+            let s = Schedule { id: id.into(), label: label.into(), ..routine(&ada.id, "0 9 * * *") };
+            db.save_schedule(&s, t).unwrap();
+            s
+        };
+        let review = Schedule { id: "review".into(), label: "Weekly review".into(), review: true, ..routine(&ada.id, "40 7 * * 1") };
+        db.save_schedule(&review, t).unwrap();
+        let ran = |s: &Schedule, hours: i64, cards: Vec<Card>| {
+            let at = ago(hours);
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review };
+            let mut r = Run::new(&ada.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            r.needs_you = cards.iter().map(|c| c.message.clone()).collect();
+            r.cards = cards;
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        };
+        // A choice Pat tapped as recommended `answered` hours ago, about `key`.
+        let agreed = |key: &str, answered: i64| {
+            let mut c = Card::new("Reorder oat milk?", None, Some(key.into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at: ago(answered), how: AnswerHow::Tapped, text: "Chose: Order 6.".into(), held: false });
+            c
+        };
+        // The review's proposal to decide `routine`'s reorders alone, as the responsibility tool raises it, answered
+        // `answered` hours ago.
+        let proposal = |routine: &str, how: AnswerHow, text: &str, answered: i64| {
+            let before = Responsibility { id: format!("r-{routine}"), name: format!("Zoë's {routine}"), outcome: "Never run out.".into(), routines: vec![routine.into()], since: ago(900), ..Default::default() };
+            let after = Responsibility { decides: Some("Reorder up to 6 cartons of oat milk.".into()), ..before.clone() };
+            let mut c = Card::new(&format!("Use Ada's responsibility \"Zoë's {routine}\"?"), None, Some(format!("responsibility:ada:zoe-s-{routine}")), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
+            c.proposal = Some(Proposal::Responsibility { before: Some(Box::new(before)), after: Some(Box::new(after)) });
+            c.answer = Some(CardAnswer { at: ago(answered), how, text: text.into(), held: false });
+            c
+        };
+
+        // Five reorders as recommended, then Pat said No to deciding them alone, then two more as recommended.
+        let orders = routine_of("orders", "Zoë's café orders");
+        for hours in [300, 250, 200, 150, 100] {
+            ran(&orders, hours, vec![agreed(&format!("ask:orders-{hours}"), hours - 1)]);
+        }
+        // Five bills as recommended, then Pat went ahead with deciding them alone, then two more as recommended.
+        let bills = routine_of("bills", "Bo's supplier bills");
+        for hours in [310, 260, 210, 160, 110] {
+            ran(&bills, hours, vec![agreed(&format!("ask:bills-{hours}"), hours - 1)]);
+        }
+        ran(&review, 90, vec![proposal("orders", AnswerHow::Rejected, crate::cards::REJECTED, 80), proposal("bills", AnswerHow::Tapped, "Chose: Use it.", 80)]);
+        for hours in [50, 20] {
+            ran(&orders, hours, vec![agreed(&format!("ask:orders-{hours}"), hours - 1)]);
+            ran(&bills, hours, vec![agreed(&format!("ask:bills-{hours}"), hours - 1)]);
+        }
+        // Two runs of the stock count asked the same thing, and Pat answered both with one tap: one decision.
+        let stock = routine_of("stock", "Stock count");
+        ran(&stock, 60, vec![agreed("ask:stock-milk", 59)]);
+        ran(&stock, 40, vec![agreed("ask:stock-cups", 10)]);
+        ran(&stock, 30, vec![agreed("ask:stock-cups", 10)]);
+
+        let brief = review_brief(&db, &ada, "Pat", t - chrono::Duration::days(7)).unwrap();
+        let line = |label: &str| brief.lines().find(|l| l.starts_with(&format!("- {label} (quiet): "))).unwrap_or_else(|| panic!("{label} in {brief}")).to_string();
+        let declined = line("Zoë's café orders");
+        assert!(
+            declined.ends_with(&format!(
+                ": 7 runs, reached someone in 7, asked Pat on a card in 5 of the last 5, its decision proposed as one you make alone on {} and declined, no condition",
+                ago(90).format("%-d %B %Y")
+            )),
+            "a No is not asked again: {declined}"
+        );
+        assert!(!declined.contains("approved as recommended"), "{declined}");
+        let used = line("Bo's supplier bills");
+        assert!(used.ends_with(": 7 runs, reached someone in 7, asked Pat on a card in 5 of the last 5, its cards approved as recommended 2 times in a row, no condition"), "counted from Pat's answer: {used}");
+        let once = line("Stock count");
+        assert!(once.ends_with(": 3 runs, reached someone in 3, asked Pat on a card in 3 of the last 3, its cards approved as recommended 2 times in a row, no condition"), "one tap, one decision: {once}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_streak_longer_than_the_runs_read_is_said_to_be_at_least_that_long() {
+        let t = now();
+        let run = |n: i64| {
+            let at = t - chrono::Duration::hours(n);
+            let mut c = Card::new("Reorder oat milk?", None, Some("ask:oat-milk".into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at, how: AnswerHow::Tapped, text: "Chose: Order 6.".into(), held: false });
+            RoutineRun { at, reached: true, cards: vec![c] }
+        };
+        let recent: Vec<RoutineRun> = (1..=HISTORY_RUNS as i64).map(run).collect();
+        let began = t - chrono::Duration::hours(80);
+        let long = routine_history("orders", RoutineTotal { runs: 80, reached: 80, began }, &recent, &[], "Pat");
+        assert_eq!((long.in_a_row, long.at_least), (Some(HISTORY_RUNS), true));
+        assert!(long.line("reached someone in", "Pat", None, &chrono_tz::UTC).contains(&format!(": 80 runs, reached someone in 80, asked Pat on a card in 5 of the last 5, its cards approved as recommended at least {HISTORY_RUNS} times in a row")));
+        // Every run read: the count is exact.
+        let all = routine_history("orders", RoutineTotal { runs: HISTORY_RUNS as u32, reached: HISTORY_RUNS as u32, began }, &recent, &[], "Pat");
+        assert_eq!((all.in_a_row, all.at_least), (Some(HISTORY_RUNS), false));
     }
 
     #[test]
@@ -1290,12 +1714,12 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         }
         let since = t - chrono::Duration::days(7);
         let top = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n"), "{top}");
+        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0. Since its first run on "), "{top}");
         assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
         assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
         // A report's routine reports to the agent who manages them, who sees it at the start of their next run.
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
-        let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0\n", ada.name);
+        let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0. Since its first run on ", ada.name);
         assert!(report.contains(&line), "{report}");
         assert!(!report.contains("reported to Pat"), "{report}");
         assert!(!report.contains("Only "), "Bo's own routine is Bo's to change: {report}");
@@ -1304,6 +1728,12 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
         assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
         assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
+        // The manager cannot give a routine they set a condition, so the line says nothing of one, even when Bo could run it.
+        let bo = Employee { clearance: Clearance::Autonomous, ..bo.clone() };
+        db.save_employee(&bo).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        let set_line = report.lines().find(|l| l.starts_with(&format!("- Daily digest (set by {}): ", ada.name))).expect(&report);
+        assert!(!set_line.contains("condition"), "{set_line}");
         // Managed by a person rather than an agent, the report goes to the CEO.
         let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
         db.save_employee(&theo).unwrap();
@@ -1455,6 +1885,7 @@ Your responsibilities and their measures. Say how each measure moved:\n\
             set_by_manager: false,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         }
     }
 
@@ -1514,19 +1945,23 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let one_sentence = Schedule { id: "s6".into(), instruction: review_instruction_before_performance("Pat"), ..seeded.clone() };
         assert!(one_sentence.instruction.contains("\nYour report is one sentence on what you changed this week."));
         let one_sentence_edited = Schedule { id: "s7".into(), instruction: format!("{}\nCount the signups too.", one_sentence.instruction), ..seeded.clone() };
+        // As builds stored it before the review asked to make each routine cheaper.
+        let costly = Schedule { id: "s8".into(), instruction: review_instruction_before_cheaper("Pat"), ..seeded.clone() };
+        let costly_edited = Schedule { id: "s9".into(), instruction: costly.instruction.replace("Your report is five labelled lines", "Count Zoë's signups too. Your report is five labelled lines"), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &costly, &costly_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved, &one_sentence] {
+        for s in [&first, &latest, &unmoved, &one_sentence, &costly] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
             assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
             assert!(stored.instruction.contains("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop."));
+            assert!(stored.instruction.contains(" Make each routine cheaper: give a condition to one that only looks"), "{}", stored.instruction);
         }
-        for s in [&edited, &unmoved_edited, &one_sentence_edited] {
+        for s in [&edited, &unmoved_edited, &one_sentence_edited, &costly_edited] {
             assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
         }
 
@@ -2015,6 +2450,163 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// What `office` shows for routine s1's condition (`Schedule::condition_log`).
+    fn log_of(office: &Office, ada: &Employee) -> Option<ConditionLog> {
+        office.schedules(&ada.id).unwrap().into_iter().find(|s| s.id == "s1").unwrap().condition_log
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_nothing_counts_each_run_it_saved() {
+        let (office, dir, ada) = watch("printf ' \\n'").await;
+        assert_eq!(log_of(&office, &ada), None, "it has not run yet");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let first = log_of(&office, &ada).expect("the condition's result is kept");
+        assert_eq!((first.last_outcome, first.saved, first.failures, first.last_failure.as_deref()), (ConditionOutcome::Nothing, 1, 0, None));
+        office.tick(nine() + chrono::Duration::minutes(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "a slot is counted once however often the scheduler passes");
+        let next = nine() + chrono::Duration::days(1);
+        office.tick(next).unwrap();
+        office.polled().await;
+        let second = log_of(&office, &ada).unwrap();
+        assert_eq!((second.last_outcome, second.saved, second.failures), (ConditionOutcome::Nothing, 2, 0));
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "no run was queued");
+
+        drop(office);
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), Some(second.clone()), "the record survives a restart");
+        drop(office);
+        rusqlite::Connection::open(dir.join("office.db")).unwrap().execute_batch("DROP TABLE condition_results").unwrap();
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), None, "an office from an older build opens with no record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failing_condition_counts_its_failures_and_says_why_without_what_it_printed() {
+        let (office, dir, ada) = watch("echo 'no such file: ünïcode.txt'; echo 'token=Zoë' >&2; exit 3").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Failed, 0, 1));
+        assert_eq!(log.last_failure.as_deref(), Some("it stopped with exit code 3"));
+        let stored = serde_json::to_string(&log).unwrap();
+        assert!(!stored.contains("ünïcode") && !stored.contains("Zoë") && !stored.contains("Do the routine anyway"), "{stored}");
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1, "the run is still queued");
+        assert!(runs[0].prompt.contains("exit code 3. Do the routine anyway") && runs[0].prompt.contains("token=Zoë"), "{}", runs[0].prompt);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_starts_its_run_and_saves_nothing() {
+        let (office, dir, ada) = watch("if [ -f seen ]; then echo 'Nouvelle commande: crème'; else touch seen; fi").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Started, 1, 0), "the earlier saved run still counts");
+        assert_eq!(office.db().recent_runs(Some(&ada.id), 10).unwrap().len(), 1);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn changing_or_removing_a_condition_starts_its_count_again() {
+        let (office, dir, ada) = watch("true").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+        office.save_schedule(ScheduleDraft { label: "Inbox sweep, café".into(), condition: Some("  true\n".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "the same condition, written with spaces, keeps its count");
+        let saved = office.save_schedule(ScheduleDraft { condition: Some("test -f nothing".into()), ..draft.clone() }).unwrap();
+        assert_eq!(saved.condition_log, None, "a changed condition starts again");
+        assert_eq!(log_of(&office, &ada), None);
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "changing it back does not bring the old count back");
+
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.save_schedule(ScheduleDraft { condition: None, ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "no condition, nothing to show");
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "setting it again starts from nothing");
+
+        office.tick(nine() + chrono::Duration::days(2)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.delete_schedule("s1").unwrap();
+        office.db().save_schedule(&Schedule { condition: Some("true".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "deleting the routine deleted its record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A condition that waits on a pipe in Ada's folder until `release` opens it; the routine changes meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_condition_that_settles_after_its_routine_changed_records_nothing() {
+        for change in ["condition", "disabled", "deleted"] {
+            let (office, dir, ada) = watch("cat gate >/dev/null").await;
+            let gate = office.employee_dir(&ada.id).join("gate");
+            assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+            office.tick(nine()).unwrap();
+            let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+            match change {
+                "condition" => drop(office.save_schedule(ScheduleDraft { condition: Some("cat gate".into()), ..draft }).unwrap()),
+                "disabled" => drop(office.save_schedule(ScheduleDraft { enabled: false, ..draft }).unwrap()),
+                _ => office.delete_schedule("s1").unwrap(),
+            }
+            let release = std::thread::spawn(move || fs::write(gate, b"").unwrap());
+            office.polled().await;
+            release.join().unwrap();
+            let kept = office.db().schedule("s1").unwrap().is_some();
+            let left = if kept { log_of(&office, &ada) } else { None };
+            assert_eq!(left, None, "{change}: what the old condition came to is not counted");
+            if change == "deleted" {
+                office.db().save_schedule(&Schedule { condition: Some("cat gate >/dev/null".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+                assert_eq!(log_of(&office, &ada), None, "nothing was kept for the deleted routine");
+            }
+
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_schedules_tool_shows_one_line_for_a_routine_with_a_condition() {
+        let (office, dir, ada) = watch("exit 2").await;
+        office.db().save_schedule(&Schedule { id: "s2".into(), label: "Résumé".into(), ..routine(&ada.id, "0 10 * * *") }, nine()).unwrap();
+        let listed = |office: &Office| office.my_schedules(&ada).unwrap()["schedules"].as_array().unwrap().clone();
+        let of = |list: &[Value], id: &str| list.iter().find(|s| s["id"] == id).unwrap().clone();
+        let before = listed(&office);
+        assert_eq!(of(&before, "s1")["conditionResults"], "Its condition has not run yet.");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let after = listed(&office);
+        let at = log_of(&office, &ada).unwrap().last_at.format("%Y-%m-%d %-I:%M %P");
+        assert_eq!(
+            of(&after, "s1")["conditionResults"],
+            format!("Its condition last ran {at} and failed, so the run started. Since it was set: 0 runs saved, 1 failure. Last failure: it stopped with exit code 2.")
+        );
+        assert!(of(&after, "s1").get("conditionLog").is_none(), "the line stands in for the record");
+        let plain = of(&after, "s2");
+        assert!(plain.get("conditionResults").is_none() && plain.get("conditionLog").is_none(), "nothing extra without a condition: {plain}");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_daily_9am_schedule_fires_at_9am_on_the_office_clock() {
         let ada = employee_named("ada");
@@ -2238,7 +2830,7 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let ada = employee_named("ada");
         let (office, dir) = held_office_with(&ada).await;
         let run = crate::fixtures::saved_run(&office.db(), &ada, RunKind::Manual, "Ship it.", RunState::Running, 0, None);
-        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "").unwrap()["work"].clone();
+        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "", &[], "").unwrap()["work"].clone();
         let set = office.wake_on_pr_tool(&FakeGh::says(Ok(None)), &run.id, &ada, PR).await.unwrap();
         assert_eq!(set["check"]["work"], id);
         drop(office);

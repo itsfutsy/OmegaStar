@@ -219,6 +219,7 @@ what you did. Anything still waiting on {ceo} after this message is a card (`not
 reading on. If nothing changed, say so in one line."
             )
         }
+        RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. This session is the run \
 that report came from, so you remember all of it. {}{}",
@@ -330,6 +331,30 @@ they may close this {place} without reading on."
     t
 }
 
+/// A turn OmegaStar wrote in a thread after `ceo` pressed a button (Retry, or approving what was blocked): they typed
+/// nothing, so it must not read as a message of theirs that could be lost or answered.
+fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
+    let ceo = &s.company.ceo_name;
+    let (place, whose, session) = if task {
+        ("conversation", format!("your conversation '{label}'"), "This session is that conversation, so you remember all of it.")
+    } else {
+        ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
+    };
+    let session = match (s.resume, task) {
+        (true, _) => session,
+        (false, true) => "How the conversation began and what came of it are quoted above it.",
+        (false, false) => "Your earlier report is quoted above it.",
+    };
+    format!(
+        "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
+is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
+would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
+reading on."
+    )
+}
+
 /// For a reply in the thread of a tidy whose proposed changes still wait: a reply may correct them before they are
 /// approved. Empty otherwise. A resumed session remembers the plan, so only a new one is shown it.
 fn waiting_plan(s: &Snapshot) -> String {
@@ -388,6 +413,40 @@ still uses an old name.",
         skills = skills.display(),
         slug = e.slug,
     )
+}
+
+/// The once-only checks of version 2 of the office upgrade (`crate::upgrade`), for a tidy whose employee is due it:
+/// shared knowledge, long skills, `routines` that could run on a condition, and hand-offs. The company page item is
+/// only for the steward, who `tidies_page`.
+fn upgrade_section(ceo: &str, routines: &[Schedule], tidies_page: bool) -> String {
+    let mut b = String::from(
+        "## Once, after an OmegaStar update\n\n\
+This tidy also checks these, once. Fix what is small now, in steps 3 and 4, and put bigger changes in `propose_changes`.\n\n\
+- **Shared knowledge.** Check your skills against the whole company page and every shared reference they point to. Where a \
+skill says something different from a line there, or copies one, make it a pointer to that line.\n",
+    );
+    if tidies_page {
+        b += "- **Lines for one area.** Company page lines that are detail only one area needs move to a shared reference, with step 5.\n";
+    }
+    b += "- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why.\n";
+    if !routines.is_empty() {
+        b += &format!(
+            "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
+nothing. As a condition, OmegaStar would run that command before each run and start the run only when it \
+prints something. For each one that fits, put it to {ceo} with `propose_changes`: the routine's id and the command exactly as \
+the instruction gives it. Never set a condition or change a routine in this \
+tidy, and never write a command the instruction does not give: the follow-up {ceo} approves sets it. \
+Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing.\n"
+        );
+        for r in routines {
+            let command = crate::upgrade::conditional_command(&r.instruction).unwrap_or_default();
+            b += &format!("  - {} (`{}`) runs `{}`: {}\n", one_line(&r.label), r.id, one_line(command), one_line(&r.instruction));
+        }
+    }
+    b += "- **Hand-offs.** Where a skill passes work or news to a colleague (`delegate`, `ask_colleague`), check it gives a \
+`key` that names the work, so a repeat joins the hand-off still open, and says to pass `quiet` when the report needs no \
+action straight away.\n\n";
+    b
 }
 
 /// How many rule lines the section on rules written with nobody watching lists.
@@ -455,8 +514,15 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             if brief.told > brief.taught.len() {
                 b += &format!("These are the oldest {} of {}. The rest come in later tidies, so leave them for then.\n\n", brief.taught.len(), brief.told);
             }
-            for (at, text) in &brief.taught {
-                b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
+            for t in &brief.taught {
+                let said = one_line(&t.text);
+                let shown = match &t.whole {
+                    Some(whole) if said.chars().count() > crate::tidy::TAUGHT_CHARS => {
+                        format!("{} (cut short here: read the whole message in `{}`)", clip(&said, crate::tidy::TAUGHT_CHARS), whole.display())
+                    }
+                    _ => clip(&said, crate::tidy::TAUGHT_CHARS),
+                };
+                b += &format!("- {}: {shown}\n", t.at.with_timezone(&s.zone).format("%Y-%m-%d"));
             }
             b += "\n";
         }
@@ -472,6 +538,10 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
         );
     }
 
+    if let Some(routines) = brief.upgrade.as_ref().filter(|_| reason != TidyReason::Approved) {
+        b += &upgrade_section(ceo, routines, brief.page.is_some());
+    }
+
     if reason != TidyReason::Approved {
         b += "## What changed on the company page since your last tidy\n\n";
         match &brief.page_changes {
@@ -483,6 +553,32 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
                         b += &format!("{title}:\n");
                         for l in lines.iter() {
                             b += &format!("- {}\n", clip(crate::cards::page_bullet(l).unwrap_or(l), 500));
+                        }
+                        b += "\n";
+                    }
+                }
+            }
+        }
+    }
+
+    if reason != TidyReason::Approved && !brief.references.is_empty() {
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap_or(&s.employee_dir));
+        b += "## What changed in the shared references you use since your last tidy\n\n";
+        b += "Where your skills copy a line taken out of a reference, or say something a line put in changes, correct your copy or make it a pointer to the reference. A line taken out in one place and put in at another has moved.\n\n";
+        for r in &brief.references {
+            let path = format!("`{}/{}`", refs.display(), r.name);
+            match &r.changes {
+                _ if r.deleted => b += &format!("{path} was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"),
+                None => b += &format!("OmegaStar has no copy of {path} from your last tidy, so check your skills against the whole of it this time.\n\n"),
+                Some(hunks) => {
+                    b += &format!("{path} changed in these places, each under the headings above it now:\n\n");
+                    for h in hunks {
+                        let under = h.headings.iter().map(|x| format!("\"{}\"", clip(x, 120))).collect::<Vec<_>>();
+                        b += &if under.is_empty() { "Above its first heading:\n".to_string() } else { format!("Under {}:\n", under.join(" > ")) };
+                        for (said, lines) in [("taken out", &h.gone), ("put in", &h.new)] {
+                            for l in lines {
+                                b += &format!("- {said}: {}\n", clip(crate::cards::page_bullet(l).unwrap_or(l), 500));
+                            }
                         }
                         b += "\n";
                     }
@@ -588,8 +684,9 @@ when no newer word of {ceo}'s replaces it;\n\
    - changing what a schedule does.\n\
    Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
-Finish with one or two plain sentences on what you changed, then one line for each skill you leave getting long saying why, \
-nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
+leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
+that line as your reason and flags the file again only once it grows by more than half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
@@ -692,6 +789,7 @@ mod tests {
             set_by_manager,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
         let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
@@ -809,7 +907,7 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
         assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each skill you leave getting long saying why"), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason and flags the file again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
@@ -856,6 +954,39 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     }
 
     #[test]
+    fn a_tidy_is_told_what_changed_in_the_references_it_uses() {
+        let mut s = snap();
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap()).display().to_string();
+        let hunk = |headings: &[&str], gone: &[&str], new: &[&str]| {
+            let own = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect();
+            ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
+        };
+        let changes = vec![
+            hunk(&[], &[], &["# Public copy"]),
+            hunk(&["# Public copy", "## Café menus"], &["- Say café, never cafe (Pat, 3 Nov 2026)"], &["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)", "- Never say beta."]),
+            hunk(&["# Public copy", "## Words to avoid"], &["- Never say beta."], &[]),
+        ];
+        let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes), deleted: false }, ReferenceChanges { name: "orders.md".into(), changes: None, deleted: false }, ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }];
+        s.tidy = Some(TidyBrief { references, ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        let want = format!(
+            "## What changed in the shared references you use since your last tidy\n\n\
+Where your skills copy a line taken out of a reference, or say something a line put in changes, correct your copy or make it a pointer to the reference. A line taken out in one place and put in at another has moved.\n\n\
+`{refs}/public-copy.md` changed in these places, each under the headings above it now:\n\n\
+Above its first heading:\n- put in: # Public copy\n\n\
+Under \"# Public copy\" > \"## Café menus\":\n- taken out: Say café, never cafe (Pat, 3 Nov 2026)\n- put in: Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)\n- put in: Never say beta.\n\n\
+Under \"# Public copy\" > \"## Words to avoid\":\n- taken out: Never say beta.\n\n\
+OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n\
+`{refs}/menu.md` was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"
+        );
+        assert!(f.contains(&want), "{f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("shared references you use"), "an approved tidy makes only the approved changes");
+        s.tidy = Some(TidyBrief::default());
+        assert!(!frame(&s, &tidy(TidyReason::Auto)).contains("shared references you use"), "nothing changed, so nothing is said");
+    }
+
+    #[test]
     fn a_restructure_tidy_rewrites_the_family_and_the_steward_tidies_the_page() {
         let mut s = snap();
         let said_twice = HealthFinding { kind: HealthKind::SaidTwice, skill: None, file: Some("company page".into()), detail: "Two lines on shipping days.".into() };
@@ -873,9 +1004,62 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     }
 
     #[test]
+    fn a_tidy_due_the_upgrade_checks_once_and_proposes_conditions_without_setting_them() {
+        let mut s = snap();
+        let watch = Schedule {
+            id: "s7".into(),
+            employee_id: "e1".into(),
+            label: "Café orders".into(),
+            cron: "0 9 * * *".into(),
+            instruction: "Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::CatchUp,
+            quiet: true,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager: false,
+            unattended: false,
+            next_fire: None,
+            condition_log: None,
+        };
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
+        assert!(f.contains("- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why."), "{f}");
+        assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
+        assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
+        assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");
+        let weekly = format!("Run `./orders.sh`. If it prints nothing, stop. {}On Fridays send Pat the weekly summary whatever it prints.", "Otherwise answer each order from Zoë in the café's own words, and file it. ".repeat(5));
+        assert!(weekly.chars().count() > 300);
+        let first = "Run `./orders.sh`. If it prints nothing, stop. But first tell Pat it was quiet.";
+        let listed = |i: &str| Schedule { id: "s8".into(), label: "Orders".into(), instruction: i.into(), ..watch.clone() };
+        for instruction in [weekly.as_str(), first] {
+            s.tidy = Some(TidyBrief { upgrade: Some(vec![listed(instruction)]), ..Default::default() });
+            let f = frame(&s, &tidy(TidyReason::Auto));
+            assert!(f.contains(&format!("  - Orders (`s8`) runs `./orders.sh`: {instruction}\n")), "the whole instruction, later sentences included: {f}");
+        }
+        assert!(f.contains("put it to Pat with `propose_changes`") && f.contains("Never set a condition or change a routine in this tidy"), "{f}");
+        assert!(f.contains("check it gives a `key` that names the work") && f.contains("pass `quiet`"), "{f}");
+        assert!(!f.contains("Lines for one area"), "only the steward moves page lines: {f}");
+        assert!(!f.contains("as how things are now"), "the restructure is a version of its own: {f}");
+
+        s.tidy = Some(TidyBrief { upgrade: Some(vec![]), page: Some(vec![]), ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("- **Lines for one area.**") && !f.contains("could run on a condition"), "with no routine to list, no routine item: {f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("after an OmegaStar update"), "an approved tidy makes only the approved changes");
+        s.tidy = Some(TidyBrief::default());
+        assert!(!frame(&s, &tidy(TidyReason::Auto)).contains("after an OmegaStar update"), "nor a tidy whose employee is not due it");
+    }
+
+    #[test]
     fn a_tidy_handed_part_of_what_you_said_leaves_the_rest_for_the_next() {
         let mut s = snap();
-        let said = |day: &str, text: &str| (format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text.to_string());
+        let said = |day: &str, text: &str| Told { at: format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text: text.to_string(), whole: None };
         s.tidy = Some(TidyBrief { taught: vec![said("02", "Café orders go to Zoë first"), said("03", "Send the 東京 quotes on Fridays")], told: 5, ..Default::default() });
         let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
         let f = frame(&s, &tidy);
@@ -883,6 +1067,19 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains(": Café orders go to Zoë first\n") && f.contains(": Send the 東京 quotes on Fridays\n"), "{f}");
         s.tidy.as_mut().unwrap().told = 2;
         assert!(!frame(&s, &tidy).contains("These are the oldest"), "all of it handed over says nothing of a next tidy");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_and_names_where_it_is_whole() {
+        let mut s = snap();
+        let text = format!("{}東京 KEY: copy Bo on the Lyon invoices.", "é".repeat(499));
+        let whole = PathBuf::from("/office/ada/attachments/t1/told-r1.md");
+        let at = "2026-03-02T09:00:00Z".parse::<Ts>().unwrap();
+        s.tidy = Some(TidyBrief { taught: vec![Told { at, text, whole: Some(whole) }], told: 1, ..Default::default() });
+        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let line = f.lines().find(|l| l.starts_with("- 2026-03-")).expect("the message is listed");
+        assert!(line.contains(&format!("{}東...", "é".repeat(499))) && !line.contains("KEY"), "cut at character 500, not in a character: {line}");
+        assert!(line.ends_with("(cut short here: read the whole message in `/office/ada/attachments/t1/told-r1.md`)"), "{line}");
     }
 
     #[test]
