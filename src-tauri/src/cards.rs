@@ -1221,6 +1221,26 @@ mod tests {
     }
 
     #[test]
+    fn a_page_change_settles_only_the_lines_that_repeat_what_it_added() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays.\n";
+        let added = [("How things work here", "Publish Instagram posts on Mondays.")];
+        assert_eq!(settled_by(&here("Publish LinkedIn posts on Fridays.", &[]), page, &added), None, "another channel");
+        assert_eq!(settled_by(&here("Publish Instagram posts on Fridays.", &[]), page, &added), None, "the same channel on another day is yours to settle");
+        assert_eq!(settled_by(&here("Refunds over 500 need sign-off.", &[]), "## How things work here\n\n- Refunds over 100 need sign-off.\n", &[("How things work here", "Refunds over 100 need sign-off.")]), None, "another amount");
+        let said = settled_by(&here("Publish Instagram posts every Monday.", &[]), page, &added).unwrap();
+        assert!(said.starts_with("The company page now has a line on this: \"Publish Instagram posts on Mondays.\""), "the same decision in other words: {said}");
+    }
+
+    #[test]
+    fn the_page_refuses_only_a_line_on_a_subject_it_already_has() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays. (Ada, 5 Nov 2026)\n";
+        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
+        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
+        assert!(propose("Publish Instagram posts every Monday.").unwrap_err().message.starts_with("The company page already has a line on this"), "the same in other words");
+        assert!(propose("Publish Instagram posts on Fridays.").unwrap_err().message.contains("pass that line in replaces"), "a change to it replaces it");
+    }
+
+    #[test]
     fn a_page_change_settles_the_lines_it_made_moot() {
         let page = "## How things work here\n\n- Posts go out Monday, Wednesday and Friday on every channel.\n- The kitchen closes at 6.\n";
         let added = [("How things work here", "Posts go out Monday, Wednesday and Friday on every channel.")];

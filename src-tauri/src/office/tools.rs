@@ -422,6 +422,10 @@ impl Office {
                 "{who} already proposed this, and it waits for {ceo}: \"{line}\". Do not propose it again. If yours says something more, propose only that part."
             )));
         }
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.0.line_checked).clone() {
+            hook();
+        }
         let edit = match card.topic() {
             Some(t) => !earlier.is_empty() || !self.own_pending(caller, &t)?.is_empty(),
             None => false,
@@ -1360,6 +1364,131 @@ mod tests {
         let why = settled[0].1.answer.as_ref().unwrap().text.clone();
         assert!(why.starts_with(&format!("It replaced \"{daily}\", which is no longer on the company page.")), "{why}");
         assert_eq!((waiting(&rb).len(), waiting(&rc).len()), (1, 1), "the kitchen and the refunds still wait: other subjects");
+        drop(office);
+    }
+
+    /// The company lines on `run`'s cards still waiting on you, in order.
+    fn waiting_lines(o: &Office0, run: &Run) -> Vec<String> {
+        saved(&o.db, &run.id)
+            .cards
+            .into_iter()
+            .filter(|c| c.waiting())
+            .filter_map(|c| match c.proposal {
+                Some(Proposal::CompanyLine { line, .. }) => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn company_lines_that_differ_in_a_detail_each_get_a_card() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let ra = saved_run(&o.db, &ada, standup("s1"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let propose = |run: &Run, who: &Employee, section: &str, line: &str| {
+            office.propose_company_line_tool(&run.id, who, &json!({ "section": section, "line": line, "why": "Asked twice this week." }))
+        };
+        propose(&ra, &ada, "How things work here", "Publish Instagram posts on Mondays.").unwrap();
+        let second = propose(&ra, &ada, "How things work here", "Publish LinkedIn posts on Fridays.").unwrap();
+        assert!(!second["note"].as_str().unwrap().contains("takes the place"), "{second}");
+        assert_eq!(waiting_lines(&o, &ra), ["Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Fridays."], "another channel is another decision");
+
+        let pairs = [
+            ("Refunds over 100 need sign-off from Maren.", "Refunds over 500 need sign-off from Maren.", true),
+            ("The office closes on 24 Dec 2026 for the holidays.", "The office closes on 31 Dec 2026 for the holidays.", true),
+            ("Refunds go to Maren for sign-off.", "Refunds go to Kofi for sign-off.", false),
+            ("Publish TikTok posts on Wednesdays.", "Publish YouTube posts on Wednesdays.", false),
+            ("Zoë approuve les remboursements le vendredi.", "Chloé approuve les remboursements le vendredi.", false),
+        ];
+        for (i, (theirs, mine, conflict)) in pairs.into_iter().enumerate() {
+            let section = format!("Rules {i}");
+            let ra = saved_run(&o.db, &ada, standup(&format!("a{i}")), "Sweep the inbox.", RunState::Succeeded, 5, None);
+            let rb = saved_run(&o.db, &bo, standup(&format!("b{i}")), "Sweep the inbox.", RunState::Succeeded, 5, None);
+            propose(&ra, &ada, &section, theirs).unwrap();
+            let v = propose(&rb, &bo, &section, mine);
+            assert!(v.is_ok(), "{mine}: {v:?}");
+            assert_eq!((waiting_lines(&o, &ra), waiting_lines(&o, &rb)), (vec![theirs.to_string()], vec![mine.to_string()]), "both wait");
+            let card = saved(&o.db, &rb.id).cards.remove(0);
+            let named = card.brief.iter().any(|r| r.text.contains(&format!("\"{theirs}\"")));
+            assert_eq!(named, conflict, "{mine}: a card names the waiting line it conflicts with, and only that: {:?}", card.brief);
+        }
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_colleagues_conflicting_line_is_put_to_you_beside_the_first() {
+        let o = office();
+        let (ada, bo, cy) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None), employee(&o.db, "Cy", None));
+        let ra = saved_run(&o.db, &ada, standup("s1"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let rb = saved_run(&o.db, &bo, standup("s2"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let rc = saved_run(&o.db, &cy, standup("s3"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let propose = |run: &Run, who: &Employee, line: &str| {
+            office.propose_company_line_tool(&run.id, who, &json!({ "section": "How things work here", "line": line, "why": "Asked twice this week." }))
+        };
+        let mondays = "Publish Instagram posts on Mondays.";
+        propose(&ra, &ada, mondays).unwrap();
+        let fridays = "Publish Instagram posts on Fridays.";
+        let v = propose(&rb, &bo, fridays).unwrap();
+        assert!(v["note"].as_str().unwrap().contains(&format!("Ada has a line on the same subject waiting for Pat that says otherwise: \"{mondays}\"")), "{v}");
+        let card = saved(&o.db, &rb.id).cards.remove(0);
+        assert_eq!(card.brief.len(), 1, "{:?}", card.brief);
+        assert_eq!(card.brief[0].label, "Conflicts with");
+        assert!(card.brief[0].text.starts_with(&format!("Ada's line, also waiting for you: \"{mondays}\".")), "{:?}", card.brief);
+
+        let again = propose(&rc, &cy, "Publish Instagram posts every Monday.").unwrap_err().message;
+        assert!(again.starts_with(&format!("Ada already proposed this, and it waits for Pat: \"{mondays}\".")), "the same decision in other words: {again}");
+        propose(&rc, &cy, "Publish LinkedIn posts on Fridays.").unwrap();
+
+        let open = saved(&o.db, &ra.id).cards.iter().position(|c| c.waiting()).unwrap();
+        office.answer_card(&ra.id, open, CardReply::Choice { index: 0 }).unwrap();
+        assert!(office.company_page().unwrap().text.contains(&format!("- {mondays}")));
+        assert_eq!(waiting_lines(&o, &rb), [fridays], "a conflict is yours to settle, so it still waits");
+        assert_eq!(waiting_lines(&o, &rc), ["Publish LinkedIn posts on Fridays."], "another channel still waits");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn two_proposals_at_once_are_checked_one_after_the_other() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let (office, _told) = told_office(&o).await;
+        let met = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+        let hook = met.clone();
+        *lock(&office.0.line_checked) = Some(Arc::new(move || {
+            let (n, cv) = &*hook;
+            let mut n = n.lock().unwrap();
+            *n += 1;
+            cv.notify_all();
+            drop(cv.wait_timeout_while(n, Duration::from_secs(2), |n| *n < 2).unwrap());
+        }));
+        let at_once = |a: &str, b: &str| -> Vec<Result<Value>> {
+            *met.0.lock().unwrap() = 0;
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let threads: Vec<_> = [(ada.clone(), a.to_string()), (bo.clone(), b.to_string())]
+                .into_iter()
+                .map(|(who, line)| {
+                    let run = saved_run(&o.db, &who, RunKind::Manual, "Plan the posts.", RunState::Succeeded, 5, None);
+                    let (office, start) = (office.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        office.propose_company_line_tool(&run.id, &who, &json!({ "section": "How things work here", "line": line, "why": "Asked twice this week." }))
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        };
+        let waiting = || office.pending_company_lines().unwrap().len();
+
+        let same = at_once("Posts go out Monday, Wednesday and Friday on every channel.", "Every channel posts on Monday, Wednesday and Friday.");
+        assert_eq!(same.iter().filter(|r| r.is_ok()).count(), 1, "{same:?}");
+        assert!(same.iter().any(|r| r.as_ref().is_err_and(|e| e.message.contains("already proposed this"))), "{same:?}");
+        assert_eq!(waiting(), 1, "one decision is one card, however close together it is proposed");
+
+        let apart = at_once("Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Fridays.");
+        assert!(apart.iter().all(Result::is_ok), "{apart:?}");
+        assert_eq!(waiting(), 3, "two decisions are two cards");
         drop(office);
     }
 

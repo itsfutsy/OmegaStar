@@ -202,6 +202,10 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// Called by `propose_company_line_tool` between checking the lines already waiting and raising its card, so a
+    /// test can line two proposals up at that point.
+    #[cfg(test)]
+    line_checked: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 #[derive(Clone)]
@@ -332,6 +336,8 @@ impl Office {
             old_files: Mutex::new(HashMap::new()),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            line_checked: Mutex::new(None),
         }));
         office.adopt_chat_turns()?;
         for mut run in office.recover()? {
