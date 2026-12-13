@@ -963,6 +963,28 @@ fn items_text(verb: &str, items: &[CardItem], picks: &[ItemPick], ceo: &str) -> 
     Ok(parts.join(" "))
 }
 
+/// Whether `ceo` decided `card` as the employee recommended, read from its stored answer: Some(true) when they tapped
+/// the recommended choice, or ticked exactly the recommended items with no note, and left its file as it was. None
+/// when the card is no decision of theirs to count: not a choice or a list, a proposal OmegaStar carries out, not
+/// answered yet, put off with Later, or settled without them (replaced or withdrawn). A list with no item
+/// recommended, a typed answer and a No are Some(false). Pure.
+pub fn as_recommended(card: &Card, ceo: &str) -> Option<bool> {
+    let answer = card.answer.as_ref().filter(|_| card.proposal.is_none())?;
+    let recommended = match &card.ask {
+        CardAsk::Choices { recommended, .. } => CardReply::Choice { index: *recommended },
+        CardAsk::Items { items, .. } => CardReply::Items {
+            picks: items.iter().filter(|i| i.recommended).map(|i| ItemPick { id: i.id.clone(), tick: true, note: None }).collect(),
+        },
+        _ => return None,
+    };
+    match answer.how {
+        AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn => None,
+        AnswerHow::Typed | AnswerHow::Rejected => Some(false),
+        // The fixed text a tap sends is the only trace of which button it was, so the tap is compared by it.
+        AnswerHow::Tapped => Some(!card.edited && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1308,6 +1330,37 @@ mod tests {
     fn no_card_text_has_an_em_dash() {
         // Every text here reaches an employee or you: the answers, Later's words, and what a card that does not fit says.
         assert!(!include_str!("cards.rs").contains('\u{2014}'));
+    }
+
+    #[test]
+    fn a_decision_is_as_recommended_only_when_tapped_as_recommended_and_left_unedited() {
+        let at = Utc::now();
+        let answered = |ask: CardAsk, how: AnswerHow, text: &str| {
+            let mut c = Card::new("Order more?", None, Some("ask:order".into()), ask);
+            c.answer = Some(CardAnswer { at, how, text: text.into(), held: true });
+            c
+        };
+        let choices = || CardAsk::Choices { choices: vec!["Skip".into(), "Order Zoë's 6".into()], recommended: 1, details: vec![] };
+        assert_eq!(as_recommended(&answered(choices(), AnswerHow::Tapped, "Chose: Order Zoë's 6."), "Pat"), Some(true));
+        assert_eq!(as_recommended(&answered(choices(), AnswerHow::Tapped, "Chose: Skip."), "Pat"), Some(false));
+        assert_eq!(as_recommended(&answered(choices(), AnswerHow::Typed, "Chose: Order Zoë's 6."), "Pat"), Some(false), "own words");
+        assert_eq!(as_recommended(&answered(choices(), AnswerHow::Rejected, REJECTED), "Pat"), Some(false));
+        let mut edited = answered(choices(), AnswerHow::Tapped, "Chose: Order Zoë's 6.");
+        edited.edited = true;
+        assert_eq!(as_recommended(&edited, "Pat"), Some(false), "Pat changed its file first");
+        for how in [AnswerHow::Dismissed, AnswerHow::Replaced, AnswerHow::Withdrawn] {
+            assert_eq!(as_recommended(&answered(choices(), how, ""), "Pat"), None, "{how:?} is no decision of Pat's");
+        }
+        assert_eq!(as_recommended(&Card::new("Order more?", None, None, choices()), "Pat"), None, "not answered yet");
+        let mut proposal = answered(choices(), AnswerHow::Tapped, "Chose: Order Zoë's 6.");
+        proposal.proposal = Some(Proposal::Owns);
+        assert_eq!(as_recommended(&proposal, "Pat"), None, "OmegaStar's proposal, not the routine's decision");
+        assert_eq!(as_recommended(&answered(CardAsk::Question, AnswerHow::Typed, "Six."), "Pat"), None);
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: "Hi Bo".into(), about: None, when: None, recommended, file: None };
+        let items = |recommended: bool| CardAsk::Items { verb: "Send".into(), items: vec![item("d1", recommended), item("d2", false)] };
+        assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(true));
+        assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1, d2."), "Pat"), Some(false));
+        assert_eq!(as_recommended(&answered(items(false), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(false), "nothing was recommended");
     }
 
     #[test]
