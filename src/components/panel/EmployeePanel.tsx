@@ -3,7 +3,7 @@ import { call, errorMessage } from "../../api/client";
 import type { EmployeeView } from "../../api/types";
 import { elapsedMs, firstName, relTime } from "../../lib/format";
 import { useNow, useOrg } from "../../lib/hooks";
-import { employeeState, numberParts, type MemberState } from "../../lib/memberState";
+import { employeeState, statusNumber, type MemberState } from "../../lib/memberState";
 import { toast } from "../../lib/toasts";
 import { openChat, openMember, openRun, openWork, type PanelTab } from "../../lib/router";
 import { shortTask } from "../../lib/workTitle";
@@ -91,7 +91,7 @@ function quietLine(e: EmployeeView, s: MemberState, now = Date.now()): string {
 function Band({ e, s, tab }: { e: EmployeeView; s: MemberState; tab: PanelTab }) {
   const running = e.live.filter((r) => r.state === "running");
   const now = useNow(15_000, running.length > 0);
-  const n = numberParts(e.status.number);
+  const n = statusNumber(e.status);
   const reportWords = e.status.lastReport ? lastReportWords(e.status.lastReport.text) : null;
   const report = reportWords ? e.status.lastReport : null;
   const minutes = s.run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(s.run, now) ?? 0) / 60_000)) : null;

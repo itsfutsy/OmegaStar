@@ -25,7 +25,8 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
   const waiting = useQuery(() => call("waiting_duties", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
   const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
 
-  const waits = waiting.data ?? [];
+  // A change with nothing to say (no responsibility before or after) shows nothing, and opens nothing.
+  const waits = (waiting.data ?? []).filter((w) => changeSentence(name, w, false));
   const ids = new Set(list.map((r) => r.id));
   // New ones, and changes to a responsibility no longer on the list, wait above it.
   const loose = waits.filter((w) => !ids.has(changeFor(w) ?? ""));
@@ -73,7 +74,7 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
                 {/* The whole line opens and closes it; the name is the button a keyboard and screen reader use. */}
                 <div className="rsp-row" onClick={fold ? (ev) => { if (!(ev.target as Element).closest(".rs-sched")) toggle(r, i); } : undefined}>
                   {fold ? (
-                    <button className="rsp-toggle" aria-expanded={open} aria-controls={`rsp-body-${r.id}`} onClick={(ev) => { ev.stopPropagation(); toggle(r, i); }}>
+                    <button className="rsp-toggle" aria-expanded={open} aria-controls={open ? `rsp-body-${r.id}` : undefined} onClick={(ev) => { ev.stopPropagation(); toggle(r, i); }}>
                       <span className="rsp-chev"><Icon name={open ? "chevronDown" : "chevronRight"} size={14} /></span>
                       <Head r={r} />
                     </button>
@@ -154,9 +155,11 @@ function Waiting({ w, e, inRow }: { w: WaitingDuty; e: EmployeeView; inRow: bool
     w.wait === "open" ? openInbox("inbox", `${w.runId}:cards`)
       : w.wait === "parked" ? openInbox("snoozed", w.runId)
       : openChat(e.id, threadFocus(w.threadId));
+  const text = changeSentence(firstName(e.name), w, inRow);
+  if (!text) return null;
   return (
     <div className="rs-wait">
-      <span className="rs-wait-text">{changeSentence(firstName(e.name), w, inRow)}</span>
+      <span className="rs-wait-text">{text}</span>
       <button className="btn btn-sm" onClick={review}>Review</button>
     </div>
   );

@@ -1,4 +1,4 @@
-import type { EmployeeView, PersonView, Run } from "../api/types";
+import type { EmployeeStatus, EmployeeView, PersonView, Run } from "../api/types";
 import { whenInline } from "./format";
 import { workTitle } from "./workTitle";
 
@@ -25,7 +25,15 @@ export function employeeState(e: EmployeeView, employees: EmployeeView[], people
 /** An employee's number ("metric value (change)") split into what it is and how it moved, so a card can show the value
  *  alone and the band can say the change in words: "Open loops 4, down 3". The change is the bracket that closes the
  *  line, matched by depth, so a change with brackets of its own ("+3 (41 last week)") stays whole. */
-export function numberParts(n: string | null): { metric: string; value: string; change: string | null } | null {
+/** An employee's number as the header and the chart card show it. The typed weekly score comes first, so "Payouts
+ *  reconciled" reads "3 of 5" whole, as the profile row does. The joined line is split only when there is no score. */
+export function statusNumber(status: EmployeeStatus): { metric: string; value: string; change: string | null } | null {
+  const sc = status.score, value = sc?.value.trim();
+  if (sc && value) return { metric: sc.metric.trim(), value, change: moveWords(sc.change) };
+  return numberParts(status.number);
+}
+
+function numberParts(n: string | null): { metric: string; value: string; change: string | null } | null {
   const t = n?.trim();
   if (!t) return null;
   const open = closingGroupStart(t);

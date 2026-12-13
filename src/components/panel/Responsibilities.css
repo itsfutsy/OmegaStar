@@ -51,7 +51,7 @@
 button.rs-skill:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .rs-sched:focus-visible, .rs-skill:focus-visible, .rs-msg:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
 
-.rs-wait { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 8px 8px 14px; border-radius: var(--r-card); background: var(--live-soft); color: var(--live-text); font-size: var(--t-base); font-weight: 500; }
+.rs-wait { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 8px 8px 14px; border-radius: var(--r-card); background: var(--err-soft); color: var(--err-text); font-size: var(--t-base); font-weight: 500; }
 .rs-wait-text { flex: 1; min-width: 200px; }
 .rs-msg { font-size: var(--t-sm); gap: 6px; }
 .rs-msg svg { color: var(--muted); }

@@ -139,14 +139,15 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
   );
 }
 
-/** The limits file as the section shows it: a heading that opens the file ("What Juniper owns") is dropped, since the
- *  section's title already names it. The rest stays as written, and a file that is only a heading keeps it. */
+/** The limits file as the section shows it: a title that opens the file ("# What Juniper owns") is dropped, since the
+ *  section's title already names it. Section headings ("## My limits") and the rest stay as written, and a file that is
+ *  only a title keeps it. */
 function limitsBody(text: string): string {
-  const rest = text.replace(/^\s*#{1,6}[ \t]+[^\n]*(\n|$)/, "");
+  const rest = text.replace(/^\s*#[ \t][^\n]*(\n|$)/, "");
   return rest.trim() ? rest : text;
 }
 
-/** The employee's limits, across every responsibility: the number they answer for and what they never do alone. A
+/** The employee's limits, across every responsibility: the number they answer for, what they decide alone and what they ask first. A
  *  file in their folder (`what-you-own.md`) that every run reads, recorded so Undo works. */
 function Limits({ e, name }: { e: EmployeeView; name: string }) {
   const q = useQuery(
@@ -180,7 +181,7 @@ function Limits({ e, name }: { e: EmployeeView; name: string }) {
   const edit = text === null && q.data !== undefined ? <button className="btn btn-sm" onClick={() => { setText(q.data ?? ""); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
   return (
     <Section title={`${name}'s limits`} action={edit}>
-      <span className="field-help">The number {name} answers for, and what {name} never does alone in any responsibility. Only a conversation with you changes it.</span>
+      <span className="field-help">The number {name} answers for, what they decide alone and what they ask you first, across every responsibility. Only a conversation with you changes it.</span>
       {q.error ? <ErrorNote text={q.error} onRetry={q.reload} /> : null}
       {q.data === undefined && !q.error ? <Skeleton h={72} r={12} /> : null}
       {text !== null ? (

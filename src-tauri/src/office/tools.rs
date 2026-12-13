@@ -1612,17 +1612,29 @@ mod tests {
             o.db.save_run(&r).unwrap();
         }
 
-        let got: Vec<(String, Option<String>, DutyWait, Option<Ts>)> = office
+        // A run still working, a reply to a card in another run's thread, holds its card until it ends.
+        let tapped = RunKind::Reply { to_run_id: open.id.clone(), label: "Stand-up".into(), task: false, card: true };
+        let working = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Running, 2, None);
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        office.responsibility_tool(&working.id, &ada, &json!({ "name": "Payslips", "outcome": "Sent by Friday." })).unwrap();
+        assert!(saved(&o.db, &working.id).cards.is_empty(), "the card is not stored until the run ends");
+
+        let got: Vec<_> = office
             .waiting_duties(&ada.id)
             .unwrap()
             .into_iter()
-            .map(|w| (w.run_id, w.after.map(|a| a.name), w.wait, w.back_at))
+            .map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at))
             .collect();
-        let want = |r: &Run, name: &str, wait, back_at| (r.id.clone(), Some(name.to_string()), wait, back_at);
+        let want = |r: &Run, thread: &Run, name: &str, wait, back_at| (r.id.clone(), thread.id.clone(), Some(name.to_string()), wait, back_at);
         assert_eq!(
             got,
-            vec![want(&parked, "Invoices", DutyWait::Parked, None), want(&later, "Receipts", DutyWait::Later, Some(until)), want(&open, "Payroll", DutyWait::Open, None)],
-            "newest first, and Refunds, answered, is gone"
+            vec![
+                want(&working, &open, "Payslips", DutyWait::Open, None),
+                want(&parked, &parked, "Invoices", DutyWait::Parked, None),
+                want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
+                want(&open, &open, "Payroll", DutyWait::Open, None),
+            ],
+            "newest first, the working run's card in the thread it replies in, and Refunds, answered, is gone"
         );
         assert_eq!(office.waiting_duties(&bo.id).unwrap().len(), 1, "only their own");
         drop(office);
