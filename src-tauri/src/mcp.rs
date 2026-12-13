@@ -122,6 +122,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
+        "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
@@ -180,6 +181,17 @@ fn tools() -> Value {
             "new": { "type": "string", "description": "What goes in its place." },
             "text": { "type": "string", "description": "The whole file, instead of old and new." }
         }), &["skill"]),
+    });
+    let edit_reference = json!({
+        "name": "edit_reference",
+        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
+        "inputSchema": obj(json!({
+            "name": { "type": "string", "description": "The reference's file name, such as forums.md." },
+            "old": { "type": "string", "description": "Exact text to replace, found once in the reference." },
+            "new": { "type": "string", "description": "What goes in its place." },
+            "text": { "type": "string", "description": "The whole reference, instead of old and new." },
+            "keeper": { "type": "string", "description": "The slug of the colleague who keeps it from now on, or empty for nobody. Only in a conversation, when the person you work for says so." }
+        }), &["name"]),
     });
     // The wait tools are built apart too, for the same limit.
     let wait_tools = [
@@ -547,7 +559,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill]).chain(duty_tools.as_array().cloned().unwrap_or_default()));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill, edit_reference]).chain(duty_tools.as_array().cloned().unwrap_or_default()));
     list
 }
 

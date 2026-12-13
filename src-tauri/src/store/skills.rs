@@ -25,6 +25,44 @@ impl Store {
         Ok((used, self.meta("skill_use_counted_since")?.unwrap_or_else(chrono::Utc::now)))
     }
 
+    // ---- reference keepers ----
+
+    /// The slug of the colleague who keeps the shared reference `name` (its file name), in lower case: the only place
+    /// a keeper is read from. `None` when nobody does.
+    pub fn reference_keeper(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT slug FROM reference_keepers WHERE name = ?", [name], |r| r.get(0)).optional()?)
+    }
+
+    /// Makes `slug` (lower-cased) the keeper of the shared reference `name`, or nobody with `None`.
+    pub fn set_reference_keeper(&self, name: &str, slug: Option<&str>) -> Result<()> {
+        match slug {
+            Some(slug) => self.conn.execute(
+                "INSERT INTO reference_keepers(name, slug, at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET slug = ?2, at = ?3",
+                params![name, slug.to_lowercase(), ms(chrono::Utc::now())],
+            )?,
+            None => self.conn.execute("DELETE FROM reference_keepers WHERE name = ?", [name])?,
+        };
+        Ok(())
+    }
+
+    /// Once: records `keepers` (file name to slug), each reference's keeper as its top line named it when this build
+    /// first opened the office, beside any already recorded. Whether it recorded them, so a second call changes nothing.
+    pub fn seed_reference_keepers(&self, keepers: &BTreeMap<String, String>) -> Result<bool> {
+        if self.meta::<bool>("reference_keepers_seeded")?.unwrap_or(false) {
+            return Ok(false);
+        }
+        self.tx(|| {
+            for (name, slug) in keepers {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO reference_keepers(name, slug, at) VALUES (?1, ?2, ?3)",
+                    params![name, slug.to_lowercase(), ms(chrono::Utc::now())],
+                )?;
+            }
+            self.set_meta("reference_keepers_seeded", &true)
+        })?;
+        Ok(true)
+    }
+
     // ---- skill revisions ----
 
     pub fn insert_revision(&self, employee_id: &str, r: &SkillRevision) -> Result<()> {
@@ -43,6 +81,17 @@ impl Store {
              ORDER BY at, rowid",
         )?;
         let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since), skill, file], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// Every employee's revisions of one shared file (the company page or a reference) since `since`, oldest first.
+    pub fn shared_file_revisions(&self, skill: &str, file: &str, since: Ts) -> Result<Vec<SkillRevision>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM skill_revisions WHERE at >= ?1 AND json_valid(data)
+               AND json_extract(data, '$.skill') = ?2 AND json_extract(data, '$.file') = ?3
+             ORDER BY at, rowid",
+        )?;
+        let v = readable("skill_revisions", st.query_map(params![ms(since), skill, file], |r| from_row(r, 0))?)?;
         Ok(v)
     }
 

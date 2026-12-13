@@ -4,7 +4,7 @@
 import type { Transport } from "../api/client";
 import type {
   Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HumanRequest, OrgSnapshot,
-  RemoteStatus, Run, RunEvent, RunKind, TeamStats, Thread,
+  RemoteStatus, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { describeCron } from "../lib/cron";
@@ -31,7 +31,7 @@ const STATES = [
   "full", "empty", "first-run", "first-run-no-claude", "first-run-signed-out", "loading", "loading-boot", "error", "error-boot",
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
-  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask",
+  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards",
 ] as const;
 type State = (typeof STATES)[number];
@@ -75,7 +75,7 @@ function worldFor(state: State): World {
       }
       if (state === "rate-limit") w.usage = { ...w.usage, heldUntil: ahead(13), heldForRateLimit: true };
       if (state === "api-key") w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false };
-      if (state === "star-ask") w.update = null;
+      if (state === "star-ask" || state === "phone-ask") w.update = null;
       if (state === "claude-missing") w.setup = setupStatus(w.company, false);
       if (state === "proxy-no-key") {
         w.settings.proxy = { url: "http://127.0.0.1:8317", apiKey: "preview-key", managementKey: "" };
@@ -205,8 +205,9 @@ export function previewTransport(): Transport {
         ],
       }
     : UNPAIRED;
-  /** In the `star-ask` state, the sidebar's ask for a star on GitHub is due until either of its buttons answers it. */
-  let starAsk = state === "star-ask";
+  /** The sidebar's one-time asks that are due, until either of a card's buttons answers it: in `phone-ask` both, the
+   *  phone app first, and in `star-ask` the star alone. */
+  let asks: SidebarAsk[] = state === "phone-ask" ? ["phone", "star"] : state === "star-ask" ? ["star"] : [];
   // `?backup=` makes automatic backups fail for longer than the copies they keep cover (daily, keeping 3), so the Inbox
   // leads with OmegaStar's alert: `stale-long` with the last good backup 4 days ago, `never` with none.
   const failing = params.get("backup");
@@ -299,7 +300,7 @@ export function previewTransport(): Transport {
     return {
       company: w.company, employees: w.employees.map(view),
       people: w.people.map((p) => ({ ...p, openRequests: w.requests.filter((r) => r.personId === p.id && r.state === "open").length })),
-      starAsk,
+      asks,
     };
   }
 
@@ -559,8 +560,8 @@ export function previewTransport(): Transport {
       toastsOnce();
       return snapshot();
     },
-    answer_star_ask: () => {
-      starAsk = false;
+    answer_ask: ({ ask }) => {
+      asks = asks.filter((a) => a !== ask);
       changed();
       return null;
     },
