@@ -120,7 +120,7 @@ impl Store {
         let row = Schedule { condition_log: None, ..s.clone() };
         self.conn.execute(
             "INSERT INTO schedules(id, employee_id, last_slot, data) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET last_slot = ?3, data = ?4",
+             ON CONFLICT(id) DO UPDATE SET employee_id = ?2, last_slot = ?3, data = ?4",
             params![s.id, s.employee_id, ms(last_slot), to_json(&row)?],
         )?;
         Ok(())
