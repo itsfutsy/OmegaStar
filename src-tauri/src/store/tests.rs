@@ -1051,16 +1051,17 @@ fn usage_counts_what_runs_did_and_cost() {
     insert(&bo, sweep("s2", "Digest", false, false, at(7)), RunState::Succeeded, 7, None, &|_| {});
 
     let round = |c: f64| (c * 100.0).round() / 100.0;
-    let routines: Vec<(String, String, u32, u32, u32, u32, f64)> = db
+    // Runs, reached someone, changed a skill, failed and useful, in that order.
+    let routines: Vec<(String, String, [u32; 5], f64)> = db
         .routine_counts(None, since)
         .unwrap()
         .into_iter()
-        .map(|c| (c.schedule_id, c.employee_id, c.runs, c.reached, c.failed, c.useful, round(c.cost_usd)))
+        .map(|c| (c.schedule_id, c.employee_id, [c.runs, c.reached, c.skill_changed, c.failed, c.useful], round(c.cost_usd)))
         .collect();
     assert_eq!(
         routines,
-        vec![("s1".to_string(), ada.id.clone(), 4, 1, 1, 3, 0.6), ("s2".to_string(), bo.id.clone(), 1, 0, 0, 0, 0.0)],
-        "the review is not a routine; the hand-off, the skill change and the failure did something"
+        vec![("s1".to_string(), ada.id.clone(), [4, 1, 1, 1, 3], 0.6), ("s2".to_string(), bo.id.clone(), [1, 0, 0, 0, 0], 0.0)],
+        "the review is not a routine; each count under its own name: the hand-off reached someone, one run changed a skill, one failed"
     );
     assert_eq!(db.routine_counts(Some(&bo.id), since).unwrap().len(), 1);
 
@@ -1148,11 +1149,18 @@ fn the_latest_number_and_report_are_found() {
         r.id
     };
     assert_eq!(db.latest_score(&ada.id).unwrap(), None);
-    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), change: String::new(), note: String::new() };
+    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), ..Default::default() };
     insert(sweep("r1", "Weekly review", false, true, hours(24 * 14)), 24 * 14, &|r| r.score = Some(score("30")));
-    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(score("42")));
+    let proposed = Score { next_change: "Send Zoë's digest at 9 am".into(), stop: "The Friday scan".into(), ..score("42") };
+    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(proposed.clone()));
     insert(sweep("r1", "Weekly review", false, true, hours(2)), 2, &|_| {});
-    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(score("42")), "the newest review that recorded one");
+    assert_eq!(
+        db.latest_score(&ada.id).unwrap(),
+        Some((Ts::from_timestamp_millis(hours(24 * 7).timestamp_millis()).unwrap(), proposed.clone())),
+        "the newest review that recorded one, when, and what it proposed"
+    );
+    let older: Score = serde_json::from_value(serde_json::json!({ "metric": "Signups", "value": "30", "change": "" })).unwrap();
+    assert_eq!(older, score("30"), "a number an older build stored proposed nothing");
 
     let since = hours(24 * 30);
     let report = insert(RunKind::Manual, 10, &|r| r.summary = Some("Paused both campaigns.".into()));
@@ -1270,7 +1278,7 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), note: String::new() });
+    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), ..Default::default() });
     let mut made = vec![];
     for (who, days, s) in [
         (&ada, 7, score("Signups", "42", "+12")),

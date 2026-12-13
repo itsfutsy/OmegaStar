@@ -238,8 +238,9 @@ fn cards_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<V
     })
 }
 
-/// The number an employee answers for, as their weekly review measured it (`report_number`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// The number an employee answers for, as their weekly review measured it (`report_number`), with what the review
+/// proposes for next week, which the next review shows back.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Score {
     /// What is counted, e.g. "Open support tickets".
@@ -250,6 +251,12 @@ pub struct Score {
     pub change: String,
     #[serde(default)]
     pub note: String,
+    /// The one change the review proposes for next week, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_change: String,
+    /// The work the review proposes to stop, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stop: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -727,8 +734,11 @@ pub struct RoutineUsage {
     pub runs: u32,
     /// Runs that reached someone: notified you or handed work to a colleague.
     pub reached: u32,
+    /// Runs that changed one of the employee's skills.
+    pub skill_changed: u32,
     pub failed: u32,
-    /// Runs that did something: reached someone, changed a skill or failed. The rest did nothing.
+    /// Runs that reached someone, changed a skill or failed, counted once each. Agent text gives the three counts
+    /// under their own names instead.
     pub useful: u32,
     pub cost_usd: f64,
 }

@@ -1041,9 +1041,11 @@ impl Office {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
             // already put back, so it is a line in the Archive rather than something for you to do.
             if *reason != TidyReason::Approved {
-                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it.
-                let superseded = lock(&self.0.active).get(&run.id).map(|a| a.superseded.clone()).unwrap_or_default();
-                let lost = tidy::dropped(&before, &after, &superseded);
+                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it. So
+                // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
+                let (superseded, unattended) =
+                    lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
+                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
                 let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost).unwrap_or_default() };
                 let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
                 if replaced > 0 {
@@ -2000,6 +2002,7 @@ mod tests {
             proposed: None,
             superseded: vec![],
             taught_through: None,
+            unattended: vec![],
             verdict: false,
             title: None,
             asked: false,

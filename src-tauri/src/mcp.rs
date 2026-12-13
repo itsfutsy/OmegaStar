@@ -428,7 +428,9 @@ fn tools() -> Value {
                 "metric": { "type": "string", "description": "What you count, at most 40 characters, e.g. 'Open support tickets'." },
                 "value": { "type": "string", "description": "This week's value, at most 20 characters, e.g. '0' or '12'." },
                 "change": { "type": "string", "description": "Against last week, at most 30 characters, e.g. '+3%', 'down 1' or 'first count'." },
-                "note": { "type": "string", "description": "Optional. What explains it, at most 100 characters." }
+                "note": { "type": "string", "description": "Optional. What explains it, at most 100 characters." },
+                "nextChange": { "type": "string", "description": "Optional. The one change you propose for next week, at most 200 characters. Your next review shows it back to you." },
+                "stop": { "type": "string", "description": "Optional. The work you propose to stop, at most 200 characters. Your next review shows it back to you." }
             }), &["metric", "value", "change"]),
         },
         {
@@ -653,6 +655,12 @@ mod tests {
         assert!(!description("responsibility").contains("stands at once in any run"), "no change skips the card");
         assert!(description("colleagues").contains("Who owns what is on each colleague's responsibilities."));
         assert!(description("update_profile").contains("An ongoing duty is a responsibility instead."));
+        let tools = tools();
+        let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
+        let args = &report_number["inputSchema"]["properties"];
+        assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
+        assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
+        assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
     }
 
     #[test]

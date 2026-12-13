@@ -3,7 +3,7 @@
 
 use crate::log::log;
 use crate::model::*;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -162,11 +162,17 @@ fn record(r: &Row) -> rusqlite::Result<RunRecord> {
 /// The rows this build can read. A row it cannot (written by a newer build, or damaged) is left out
 /// and logged once per process, so one bad row never hides every other one.
 fn readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>) -> Result<Vec<T>> {
-    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let mut v = vec![];
+    each_readable(table, rows, |r| v.push(r))?;
+    Ok(v)
+}
+
+/// Hands `each` the rows this build can read, one at a time, leaving out and logging the rest as `readable` does.
+fn each_readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>, mut each: impl FnMut(T)) -> Result<()> {
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     for row in rows {
         match row {
-            Ok(r) => v.push(r),
+            Ok(r) => each(r),
             Err(err @ rusqlite::Error::FromSqlConversionFailure(..)) => {
                 if LOGGED.lock().unwrap_or_else(|e| e.into_inner()).insert(err.to_string()) {
                     log!("left out a {table} row this build cannot read: {err}");
@@ -175,7 +181,7 @@ fn readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>) -> 
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(v)
+    Ok(())
 }
 
 pub struct RunRecord {
@@ -184,6 +190,14 @@ pub struct RunRecord {
 }
 
 impl Store {
+    /// A read-only connection of its own to the office database at `path`, for a long read that must not hold the
+    /// office's lock on its store: WAL lets it read while that store writes. It migrates and changes nothing.
+    pub fn reader(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Store { conn })
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
