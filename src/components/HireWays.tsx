@@ -63,7 +63,7 @@ export function TakesOn({ x, who, bare = false }: {
         {a.skills.length ? (
           <>
             <dt>Skills</dt>
-            <dd className="takes-skills">{a.skills.map((s) => <span key={s} className="hire-skill mono">{s}</span>)}</dd>
+            <dd className="takes-skills">{a.skills.map((s) => <span key={s} className="hire-skill mono" title={s}><span className="hire-skill-name">{s}</span></span>)}</dd>
           </>
         ) : null}
         {row("Decides alone", a.decides, b?.decides)}

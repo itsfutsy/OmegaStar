@@ -8,6 +8,7 @@ import type {
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { describeCron } from "../lib/cron";
+import { unmark } from "../lib/format";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
 import { storageSet } from "../lib/storage";
@@ -972,9 +973,10 @@ export function previewTransport(): Transport {
       if (proposal) return { at: "proposed", proposal };
       if (r.state === "queued" || r.state === "running") return { at: "working" };
       if (r.state !== "succeeded") return { at: "failed" };
-      // Its last line as plain words, without list marks, emphasis, code marks or link targets.
-      const plain = (l: string) => l.trim().replace(/^[#>*+\- ]+/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").trim();
-      const line = (r.summary ?? "").split("\n").map(plain).filter(Boolean).pop() ?? null;
+      // Its last line with words as plain text, as the office's `plain_line` reads it: a heading, quote or list mark
+      // only with a space after it, `[words](link)` as its words, and emphasis and code marks as `unmark` drops them.
+      const plain = (l: string) => unmark(l.trim().replace(/^(?:(?:#{1,6}|[-*+])\s+|>\s*)+/, "").replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1")).trim();
+      const line = (r.summary ?? "").split("\n").map(plain).filter((l) => /[\p{Alphabetic}\p{N}]/u.test(l)).pop() ?? null;
       return { at: "answered", line };
     },
     decline_proposal: ({ proposalId, note }) => {

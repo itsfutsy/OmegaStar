@@ -129,20 +129,29 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const arrived = waiting ? all?.find((p) => p.runId === waiting && p.state === "open") : undefined;
   if (arrived && phase.at === "thinking") setPhase({ at: "answer", p: arrived });
   // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed. It asks
-  // once as soon as it listens too, since a run that fails at once can end before this listens.
+  // once as soon as it listens too, since a run that fails at once can end before this listens. Only the run's own
+  // outcome shows failed: a call that errors is a hiccup, so the sheet keeps waiting and asks once more shortly.
   useEffect(() => {
     if (!waiting) return;
+    let gone = false;
+    let again: number | undefined;
     const still = (cur: Phase) => cur.at === "thinking" && cur.runId === waiting;
     const settle = (out: HireAsk) => {
       if (out.at === "proposed") setPhase((cur) => (still(cur) ? { at: "answer", p: out.proposal } : cur));
       else if (out.at !== "working") setPhase((cur) => (still(cur) ? (out.at === "answered" ? { at: "answered", line: out.line } : { at: "failed" }) : cur));
     };
-    const check = () => call("hire_ask", { runId: waiting }).then(settle, () => setPhase((cur) => (still(cur) ? { at: "failed" } : cur)));
-    const stop = subscribe("run:updated", (r) => {
-      if (r.id === waiting && ENDED.has(r.state)) void check();
+    const check = (retry: boolean): Promise<void> => call("hire_ask", { runId: waiting }).then(settle, () => {
+      if (retry && !gone) again = window.setTimeout(() => void check(false), 2000);
     });
-    void check();
-    return stop;
+    const stop = subscribe("run:updated", (r) => {
+      if (r.id === waiting && ENDED.has(r.state)) void check(true);
+    });
+    void check(true);
+    return () => {
+      gone = true;
+      window.clearTimeout(again);
+      stop();
+    };
   }, [waiting]);
   // The answer fills the form, and the way starts on the proposer's pick.
   const [filled, setFilled] = useState<string | null>(null);
@@ -208,14 +217,15 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     }
   };
 
-  // No to the proposal you're reviewing, with the note, as the Inbox's Decline does.
+  // No to the proposal you're reviewing. The note field is for a hire ("What to focus on first"), so it never goes
+  // with a no: the proposer hears only that it was declined.
   const decline = async (p: HireProposal) => {
     setBusy(true);
     setError(null);
     try {
-      await call("decline_proposal", { proposalId: p.id, note: note.trim() || null });
+      await call("decline_proposal", { proposalId: p.id, note: null });
       onClose();
-      toast(`Declined. ${proposerName} hears why and adjusts the plan.`, "ok");
+      toast(`Declined. ${proposer ? proposerName : "Whoever proposed it"} hears it's a no and adjusts the plan.`, "ok");
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -438,11 +448,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             {draft.objective.trim() ? <p className="preview-objective">{draft.objective}</p> : null}
             <div className="preview-skills">
               <span className="preview-skill preview-skill-role mono">{(draft.name.trim().split(/\s+/)[0] || "role").toLowerCase()}</span>
-              {grantedNames.slice(0, 6).map((n) => <span key={n} className="preview-skill mono">{n}</span>)}
+              {grantedNames.slice(0, 6).map((n) => <span key={n} className="preview-skill mono" title={n}><span className="hire-skill-name">{n}</span></span>)}
               {grantedNames.length > 6 ? <span className="preview-skill">+{grantedNames.length - 6}</span> : null}
               {missing.map((s) => (
-                <span key={s} className="preview-skill preview-skill-missing mono" title="Not in your Claude Code skills, so it can't be given to them yet">
-                  <Icon name="alert" size={11} />{s}, not installed
+                <span key={s} className="preview-skill preview-skill-missing mono" title={`${s}: not in your Claude Code skills, so it can't be given to them yet`}>
+                  <Icon name="alert" size={11} /><span className="hire-skill-name">{s}</span><span className="hire-skill-tail">, not installed</span>
                 </span>
               ))}
             </div>

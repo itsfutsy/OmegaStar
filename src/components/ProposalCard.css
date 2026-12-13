@@ -8,9 +8,12 @@
 .hire-dl dd { margin: 0; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .hire-dl .mono { font-size: 12.5px; }
 .hire-skills { display: flex; flex-wrap: wrap; gap: 6px; }
-.hire-skill { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 8px; white-space: nowrap; border-radius: var(--r-inner); background: var(--sunken); font-size: 12px; font-weight: 600; color: var(--ink); }
+.hire-skill { display: inline-flex; align-items: center; height: 24px; max-width: 100%; padding: 0 8px; white-space: nowrap; overflow: hidden; border-radius: var(--r-inner); background: var(--sunken); font-size: 12px; font-weight: 600; color: var(--ink); }
+/* A long skill name ends in an ellipsis inside its chip (the chip's title has it whole). ", not installed" always shows. */
+.hire-skill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hire-skill-tail { flex: none; }
 .hire-skill-missing { background: var(--warn-soft); color: var(--warn); }
-.hire-skill-missing svg { flex: none; }
+.hire-skill-missing svg { flex: none; margin-right: 6px; }
 
 .hire-quote { margin: 32px 0 0; padding: 2px 0 2px 22px; border-left: 2px solid var(--ink); }
 .hire-quote blockquote { margin: 0; font-size: var(--t-md); line-height: 1.55; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }

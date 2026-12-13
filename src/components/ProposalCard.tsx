@@ -66,10 +66,10 @@ export function ProposalRecord({ p, proposer, snap, catalog, extending = null }:
               <>
                 <dt>Skills</dt>
                 <dd className="hire-skills">
-                  {skills.map((s) => <span key={s} className="hire-skill mono">{s}</span>)}
+                  {skills.map((s) => <span key={s} className="hire-skill mono" title={s}><span className="hire-skill-name">{s}</span></span>)}
                   {p.missingSkills.map((s) => (
-                    <span key={s} className="hire-skill hire-skill-missing mono" title="Not in your Claude Code skills, so it can't be given to them yet">
-                      <Icon name="alert" size={12} />{s}, not installed
+                    <span key={s} className="hire-skill hire-skill-missing mono" title={`${s}: not in your Claude Code skills, so it can't be given to them yet`}>
+                      <Icon name="alert" size={12} /><span className="hire-skill-name">{s}</span><span className="hire-skill-tail">, not installed</span>
                     </span>
                   ))}
                 </dd>
