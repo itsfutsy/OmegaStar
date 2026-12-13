@@ -501,14 +501,22 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
     let mut card = Card::new(message, Some(why), Some(key), CardAsk::Choices { choices: vec![choice.into()], recommended: 0, details: vec![] });
     // A line that shares most of its words with one on the page but names something else is added, and the card
     // names that line, so you see both before the page keeps both.
-    card.brief = bullets
-        .iter()
-        .filter(|b| !replaced.iter().any(|r| r == *b) && crate::tidy::near_duplicate(&line, b))
-        .take(*BRIEF_ROWS.end())
+    card.brief = close_on_page(&line, &replaced, page)
+        .into_iter()
         .map(|b| BriefRow { label: "On the page".into(), text: format!("\"{}\" is already on the company page. If you add this, the page keeps both.", clip(b, 300)), shows: None })
         .collect();
     card.proposal = Some(Proposal::CompanyLine { section, line, replaces: replaced });
     Ok(card)
+}
+
+/// The bullets of `page` that `line` shares most of its words with (`tidy::near_duplicate`) and does not replace: on a
+/// line the page check let through, the ones that name something else. At most a brief's rows of them.
+pub fn close_on_page<'a>(line: &str, replaces: &[String], page: &'a str) -> Vec<&'a str> {
+    page.lines()
+        .filter_map(page_bullet)
+        .filter(|b| !replaces.iter().any(|r| r == b) && crate::tidy::near_duplicate(line, b))
+        .take(*BRIEF_ROWS.end())
+        .collect()
 }
 
 /// Each bullet of the company page (`page_bullet`) with the `## ` section it sits under, "" above the first.
@@ -548,26 +556,39 @@ enum Detail {
     Value,
     /// A condition with the word after it ("over 100", "before shipping", "unless").
     Condition,
+    /// Which way the line goes: "no", "not", "never", "don't" or "always".
+    Polarity,
 }
 
 const WEEKDAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 /// Weekdays cut short, counted only when capitalised: "sat" and "wed" are words too.
 const SHORT_DAYS: [(&str, usize); 10] = [("mon", 0), ("tue", 1), ("tues", 1), ("wed", 2), ("thu", 3), ("thur", 3), ("thurs", 3), ("fri", 4), ("sat", 5), ("sun", 6)];
 /// Words that say how many or how often.
-const AMOUNTS: [&str; 38] = [
-    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "hundred", "thousand", "million", "once",
-    "twice", "half", "double", "daily", "weekly", "fortnightly", "monthly", "quarterly", "yearly", "annually", "hourly", "nightly", "weekday", "weekdays", "weekend", "weekends", "first", "last",
+const AMOUNTS: &[&str] = &[
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "dozen", "once", "twice", "half", "double", "daily", "weekly",
+    "fortnightly", "monthly", "quarterly", "yearly", "annually", "hourly", "nightly", "weekday", "weekdays", "weekend", "weekends", "first", "last",
+];
+/// Words that turn a line round, each with the way it turns it: "t" is what is left of "don't" once the apostrophe
+/// splits it.
+const POLARITY: [(&str, &str); 12] = [
+    ("no", "not"), ("not", "not"), ("never", "not"), ("cannot", "not"), ("t", "not"), ("dont", "not"), ("nobody", "not"), ("none", "not"), ("nothing", "not"),
+    ("neither", "not"), ("nor", "not"), ("always", "always"),
 ];
 const CONDITIONS: [&str; 14] = ["over", "under", "above", "below", "only", "unless", "except", "before", "after", "until", "within", "without", "least", "most"];
-/// Capitalised words that open a sentence without naming anything.
-const OPENERS: [&str; 43] = [
-    "a", "an", "the", "each", "every", "all", "any", "some", "no", "never", "always", "from", "for", "in", "on", "at", "by", "to", "of", "if", "when", "whenever", "while", "our", "we",
+/// Capitalised words that open a sentence without naming anything ("Don" is what is left of "Don't").
+const OPENERS: &[&str] = &[
+    "do", "does", "don", "doesn", "didn", "a", "an", "the", "each", "every", "all", "any", "some", "no", "never", "always", "from", "for", "in", "on", "at", "by", "to", "of", "if", "when", "whenever", "while", "our", "we",
     "you", "your", "they", "their", "it", "its", "this", "that", "these", "those", "there", "and", "or", "but", "so", "as", "with", "please",
 ];
 
-/// `word` as lines are compared: lowercased, a weekday in one spelling ("Mondays" and "Mon" are "monday").
+/// `word` as lines are compared: lowercased, a weekday in one spelling ("Mondays" and "Mon" are "monday"), a word
+/// that turns the line round as the way it turns it ("never" and "don't" are "not").
 fn canonical(word: &str) -> String {
     let lower = word.to_lowercase();
+    if let Some((_, way)) = POLARITY.iter().find(|(w, _)| *w == lower) {
+        return (*way).to_string();
+    }
     let capital = word.chars().next().is_some_and(char::is_uppercase);
     let day = WEEKDAYS.iter().position(|d| lower == *d || lower.strip_suffix('s') == Some(d)).or_else(|| capital.then(|| SHORT_DAYS.iter().find(|(s, _)| lower == *s).map(|(_, d)| *d)).flatten());
     day.map_or(lower, |d| WEEKDAYS[d].to_string())
@@ -594,6 +615,9 @@ fn detail(word: &str, opens: bool, address: bool) -> Option<Detail> {
     let lower = word.to_lowercase();
     let capital = word.chars().next().is_some_and(char::is_uppercase);
     let month = capital && word.chars().count() >= 3 && crate::tidy::month(word).is_some();
+    if POLARITY.iter().any(|(w, _)| *w == lower) {
+        return Some(Detail::Polarity);
+    }
     if word.chars().any(char::is_numeric) || AMOUNTS.contains(&lower.as_str()) || canonical(word) != lower || WEEKDAYS.contains(&lower.as_str()) || month {
         return Some(Detail::Value);
     }
@@ -1382,6 +1406,16 @@ mod tests {
             ("Posts go out three days a week on every channel.", "Posts go out five days a week on every channel.", Relation::Conflicts),
             ("Posts go out on weekdays on every channel.", "Posts go out on weekends on every channel.", Relation::Conflicts),
             ("Le loyer de 1 200 € est payé à Zoë.", "Le loyer de 1 300 € est payé à Zoë.", Relation::Conflicts),
+            ("Keep fifteen days of logs.", "Keep sixty days of logs.", Relation::Conflicts),
+            ("Keep a dozen backups.", "Keep twenty backups.", Relation::Conflicts),
+            ("No posts go out on Sunday.", "Posts go out on Sunday.", Relation::Conflicts),
+            ("Never post from the personal LinkedIn account.", "Always post from the personal LinkedIn account.", Relation::Conflicts),
+            ("Do not merge on Fridays.", "Merge on Fridays.", Relation::Conflicts),
+            ("Don't merge on Fridays.", "Do not merge on Fridays.", Relation::Repeats),
+            ("Don’t merge on Fridays.", "Never merge on Fridays.", Relation::Repeats),
+            ("Publish Instagram posts on Mondays (Pat, 5 Nov 2026).", "Publish Instagram posts every Monday.", Relation::Repeats),
+            ("Publish Instagram posts on Mondays. (Pat, 5 Nov 2026)", "Publish Instagram posts on Mondays (Ada, 13 Dec 2026).", Relation::Repeats),
+            ("Publish Instagram posts on Mondays (Pat, 5 Nov 2026).", "Publish LinkedIn posts on Mondays (Pat, 5 Nov 2026).", Relation::Unrelated),
         ];
         for (a, b, want) in cases {
             assert_eq!((line_relation(a, b), line_relation(b, a)), (want, want), "{a} / {b}");
@@ -1398,6 +1432,35 @@ mod tests {
         assert_eq!(settled_by(&here("Refunds over 500 need sign-off.", &[]), "## How things work here\n\n- Refunds over 100 need sign-off.\n", &[("How things work here", "Refunds over 100 need sign-off.")]), None, "another amount");
         let said = settled_by(&here("Publish Instagram posts every Monday.", &[]), page, &added).unwrap();
         assert!(said.starts_with("The company page now has a line on this: \"Publish Instagram posts on Mondays.\""), "the same decision in other words: {said}");
+    }
+
+    #[test]
+    fn a_line_in_the_pages_own_style_is_read_without_its_attribution() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays (Pat, 5 Nov 2026).\n";
+        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
+        let again = propose("Publish Instagram posts every Monday.").unwrap_err().message;
+        assert!(again.starts_with("The company page already has a line on this: \"Publish Instagram posts on Mondays (Pat, 5 Nov 2026).\""), "a reworded repeat: {again}");
+        assert!(propose("Publish Instagram posts on Fridays (Ada, 12 Dec 2026).").unwrap_err().message.contains("pass that line in replaces"), "a change, attributed too");
+        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
+
+        let added = [("How things work here", "Publish Instagram posts on Mondays (Pat, 13 Dec 2026).")];
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays (Pat, 13 Dec 2026).\n";
+        let said = settled_by(&here("Publish Instagram posts on Mondays (Ada, 12 Dec 2026).", &[]), page, &added).unwrap();
+        assert!(said.starts_with("The company page now has a line on this"), "the same line taught on another day: {said}");
+        assert_eq!(settled_by(&here("Publish Instagram posts on Fridays (Ada, 12 Dec 2026).", &[]), page, &added), None, "another day");
+    }
+
+    #[test]
+    fn approving_a_line_never_settles_the_one_that_says_the_opposite() {
+        let pairs = [("No posts go out on Sunday.", "Posts go out on Sunday."), ("Never post from the personal LinkedIn account.", "Always post from the personal LinkedIn account.")];
+        for (a, b) in pairs {
+            for (waiting, added) in [(a, b), (b, a)] {
+                let page = format!("## How things work here\n\n- {added}\n");
+                assert_eq!(settled_by(&here(waiting, &[]), &page, &[("How things work here", added)]), None, "{added} leaves {waiting} waiting");
+                let refused = company_line_card("How things work here", waiting, "Asked twice this week.", &[], &page).unwrap_err().message;
+                assert!(refused.contains("pass that line in replaces"), "on the page, the opposite changes it: {refused}");
+            }
+        }
     }
 
     #[test]

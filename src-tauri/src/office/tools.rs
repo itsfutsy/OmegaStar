@@ -406,7 +406,12 @@ impl Office {
             Some(_) => return Err(AppError::invalid("replaces is a list of lines on the company page, each copied as the page has it.")),
         };
         let _checking = lock(&self.0.company_lines);
-        let mut card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &self.company_page()?.text)?;
+        let page = self.company_page()?.text;
+        let mut card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &page)?;
+        let close: Vec<String> = match &card.proposal {
+            Some(Proposal::CompanyLine { line, replaces, .. }) => cards::close_on_page(line, replaces, &page).into_iter().map(String::from).collect(),
+            _ => vec![],
+        };
         let tap = if replaces.is_empty() { "Add it" } else { "Update it" };
         let ceo = ceo_of(&self.db())?;
         let (mut earlier, mut conflicts) = (vec![], vec![]);
@@ -454,6 +459,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         }
         for (who, line) in &conflicts {
             note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". Your card names it, so {ceo} sees both and decides."));
+        }
+        for line in &close {
+            note.push_str(&format!(" Your card also shows {ceo} this close line on the page: \"{line}\". If yours takes its place, propose it again with that line in replaces."));
         }
         Ok(json!({ "notified": notified, "note": note }))
     }
@@ -1430,6 +1438,39 @@ mod tests {
             let card = saved(&o.db, &rb.id).cards.remove(0);
             let named = card.brief.iter().any(|r| r.text.contains(&format!("\"{theirs}\"")));
             assert_eq!(named, conflict, "{mine}: a card names the waiting line it conflicts with, and only that: {:?}", card.brief);
+        }
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn opposite_lines_and_close_page_lines_are_put_to_you() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let (office, _told) = told_office(&o).await;
+        let on_page = "Publish Instagram posts on Mondays (Pat, 5 Nov 2026).";
+        office.save_company_page(&format!("# Company page\n\n## How things work here\n\n- {on_page}\n")).unwrap();
+        let ra = saved_run(&o.db, &ada, standup("s1"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let propose = |run: &Run, who: &Employee, section: &str, line: &str| {
+            office.propose_company_line_tool(&run.id, who, &json!({ "section": section, "line": line, "why": "Asked twice this week." }))
+        };
+
+        let again = propose(&ra, &ada, "How things work here", "Publish Instagram posts every Monday.").unwrap_err().message;
+        assert!(again.starts_with(&format!("The company page already has a line on this: \"{on_page}\"")), "{again}");
+        let close = propose(&ra, &ada, "How things work here", "Publish LinkedIn posts on Mondays.").unwrap();
+        let note = close["note"].as_str().unwrap();
+        assert!(note.ends_with(&format!(" Your card also shows Pat this close line on the page: \"{on_page}\". If yours takes its place, propose it again with that line in replaces.")), "{note}");
+
+        for (i, (first, opposite)) in [("No posts go out on Sunday.", "Posts go out on Sunday."), ("Releases ship on Fridays.", "Releases never ship on Fridays.")].into_iter().enumerate() {
+            let section = format!("Rules {i}");
+            let ra = saved_run(&o.db, &ada, standup(&format!("a{i}")), "Plan the posts.", RunState::Succeeded, 5, None);
+            let rb = saved_run(&o.db, &bo, standup(&format!("b{i}")), "Plan the posts.", RunState::Succeeded, 5, None);
+            propose(&ra, &ada, &section, first).unwrap();
+            let v = propose(&rb, &bo, &section, opposite);
+            assert!(v.is_ok(), "the opposite is not refused: {v:?}");
+            let card = saved(&o.db, &rb.id).cards.remove(0);
+            assert_eq!((card.brief[0].label.as_str(), card.brief[0].text.contains(&format!("\"{first}\""))), ("Conflicts with", true), "{:?}", card.brief);
+            office.answer_card(&ra.id, 0, CardReply::Choice { index: 0 }).unwrap();
+            assert_eq!(waiting_lines(&o, &rb), [opposite], "approving {first} leaves the opposite waiting");
         }
         drop(office);
     }
