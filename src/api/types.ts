@@ -140,8 +140,19 @@ export type Schedule = {
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   nextFire: string | null;
+  conditionLog?: ConditionLog; // what the condition came to since it was last set; absent without one, or before it first ran
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review"> & { id?: string };
+/** What a routine's condition came to at its last slot: printed nothing (no run), printed something (the run started), or failed (the run started and was told why). */
+export type ConditionOutcome = "nothing" | "started" | "failed";
+/** What a routine's condition came to since it was last set or changed. Never holds what it printed. */
+export type ConditionLog = {
+  lastAt: string;             // when it last finished
+  lastOutcome: ConditionOutcome;
+  lastFailure: string | null; // why it failed the last time it failed, e.g. "it stopped with exit code 3"
+  saved: number;              // slots it printed nothing at, so no run started
+  failures: number;           // slots it failed at
+};
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =

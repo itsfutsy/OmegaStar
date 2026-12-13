@@ -545,6 +545,7 @@ it in your report.\n";
             active_hours: false,
             condition: None,
             next_fire: None,
+            condition_log: None,
         };
         let mut review = schedule("Weekly review");
         review.quiet = false;

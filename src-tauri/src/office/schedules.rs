@@ -50,6 +50,7 @@ impl Office {
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 next_fire: None,
+                condition_log: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
             // slots that passed before the edit.
@@ -123,6 +124,7 @@ impl Office {
             active_hours: false,
             condition: None,
             next_fire: None,
+            condition_log: None,
         };
         db.save_schedule(&s, now())
     }
@@ -1123,6 +1125,7 @@ mod tests {
             active_hours: false,
             condition: None,
             next_fire: None,
+            condition_log: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
         assert_eq!(slot_prompt(&db, &review(" "), &bo, t).unwrap(), review_instruction("Pat"));
@@ -1163,6 +1166,7 @@ mod tests {
             active_hours: false,
             condition: None,
             next_fire: None,
+            condition_log: None,
         }
     }
 

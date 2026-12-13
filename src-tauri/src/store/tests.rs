@@ -1030,6 +1030,7 @@ fn the_latest_number_and_report_are_found() {
         active_hours: false,
         condition: None,
         next_fire: None,
+        condition_log: None,
     };
     db.save_schedule(&schedule("r1", true), t).unwrap();
     db.save_schedule(&schedule("s1", false), t).unwrap();
