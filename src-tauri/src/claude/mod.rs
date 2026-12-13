@@ -351,6 +351,16 @@ pub struct TidyBrief {
     pub restructure: bool,
     /// What the health check found on the company page, when this tidy also proposes a tidied page.
     pub page: Option<Vec<HealthFinding>>,
+    /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
+    /// checks the whole page.
+    pub page_changes: Option<PageChanges>,
+}
+
+/// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
+#[derive(Debug, Default, PartialEq)]
+pub struct PageChanges {
+    pub gone: Vec<String>,
+    pub new: Vec<String>,
 }
 
 pub struct Invocation {

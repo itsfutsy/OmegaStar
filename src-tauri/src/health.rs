@@ -1,9 +1,8 @@
 //! Skill health: what can be noticed about an employee's skills, notes and workspace without a model.
 //!
 //! OmegaStar measures; the employee judges. Everything here is a fact about files (sizes, ages, links,
-//! repeated lines, edit counts), so it is cheap enough to run after every run. A finding is a reason to
-//! look, never an order: a long runbook may be one procedure that belongs together, and the tidy that
-//! reads these findings decides.
+//! repeated lines, edit counts), so it is cheap enough to run after every run. The tidy that reads these
+//! findings decides what to change, and says why when it leaves a skill getting long.
 
 use crate::backup;
 use crate::catalog;
@@ -365,7 +364,7 @@ pub fn page(text: &str) -> Vec<HealthFinding> {
     }
     let n = text.chars().count();
     if n > PAGE_CHARS {
-        let detail = format!("The company page is {} characters, and every run of every employee reads it. Keep one line per fact and move detail to the skill that owns it.", k(n));
+        let detail = format!("The company page is {} characters, and every run of every employee reads it. Keep one line per fact and move detail off the page to where it is used.", k(n));
         f.push(HealthFinding { kind: HealthKind::TooLong, skill: None, file, detail });
     }
     f
@@ -624,7 +623,7 @@ mod tests {
         let long = format!("# Company page\n\n{}", "- One line about how things work here.\n".repeat(180));
         let found = page(&long);
         assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![HealthKind::SaidTwice, HealthKind::TooLong], "the same line, again and again, is also said twice");
-        assert!(found[1].detail.starts_with("The company page is 7.0k characters"), "{}", found[1].detail);
+        assert!(found[1].detail.starts_with("The company page is 7.0k characters") && found[1].detail.ends_with("move detail off the page to where it is used."), "{}", found[1].detail);
         assert_eq!(found[1].file.as_deref(), Some("company page"));
         assert_eq!(found[1].skill, None);
         let loose = page("## Right now\n\n- 2026-10-01 New supplier. TODO confirm the terms.\n");

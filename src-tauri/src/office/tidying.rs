@@ -12,6 +12,9 @@ const REVISED: &str = "Revised the changes it proposes. They wait for your OK.";
 /// How many of your messages to an employee `supersede_rule` looks for your newer word in, newest first.
 const TOLD_LIMIT: usize = 500;
 
+/// The copy of the company page a tidy keeps in its run's folder, for the next tidy to see what changed.
+const PAGE_COPY: &str = "company-page.md";
+
 /// Why a tidy that rewrites an employee's skills as how things are now was queued.
 const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
 
@@ -45,7 +48,24 @@ impl Office {
             Some(found) if !approved && (restructure || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
             _ => None,
         };
-        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page }))
+        let page_changes = if approved { None } else { self.page_changes(run, &e.id)? };
+        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page, page_changes }))
+    }
+
+    /// Keeps the company page as `run` sees it in the run's folder for the next tidy, and says how it changed since the
+    /// newest succeeded tidy that kept one. `None` when none did, as on the first tidy after copies began: that tidy
+    /// checks the whole page.
+    fn page_changes(&self, run: &Run, employee_id: &str) -> Result<Option<claude::PageChanges>> {
+        let now = self.company_page()?.text;
+        let dir = self.run_dir(&run.id);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(PAGE_COPY), &now)?;
+        let tidies = self.db().tidy_runs(employee_id)?;
+        let before = tidies.iter().filter(|r| r.id != run.id && r.state == RunState::Succeeded).find_map(|r| fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok());
+        Ok(before.map(|before| {
+            let (new, gone) = super::guarded::changed_lines(&before, &now);
+            claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect() }
+        }))
     }
 
     /// Whether `employee_id` is still due the tidy that rewrites their skills as how things are now.
@@ -433,6 +453,39 @@ mod tests {
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_none(), "a page change you turned down is not proposed again");
         office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n").unwrap();
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_some(), "a new line to tidy on the page is");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_is_handed_the_page_lines_that_changed_since_the_last_one() {
+        let dir = temp_path("tidy-page-changes");
+        let e = fixtures::employee();
+        let tidy = |reason| Run::new(&e.id, RunKind::Tidy { reason, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
+        let office = held(&dir, &e, &[]).await;
+        let page = |text: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{text}")).unwrap();
+        let succeed = |r: &mut Run| {
+            r.state = RunState::Succeeded;
+            assert!(office.db().insert_run(r, &r.id).unwrap());
+        };
+        let changes = |r: &Run| office.tidy_brief(r, &e).unwrap().unwrap().page_changes;
+        let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+        page("- The app is in beta on Android.\n- Prices are in euros, café included.\n");
+        let mut first = tidy(TidyReason::Auto);
+        assert_eq!(changes(&first), None, "no tidy kept a copy, so the first one checks the whole page");
+        succeed(&mut first);
+
+        page("- The app is out on Android.\n- Prices are in euros, café included.\n");
+        let mut second = tidy(TidyReason::Auto);
+        assert_eq!(changes(&second), Some(claude::PageChanges { gone: lines(&["- The app is in beta on Android."]), new: lines(&["- The app is out on Android."]) }));
+        succeed(&mut second);
+
+        let mut approved = tidy(TidyReason::Approved);
+        assert_eq!(changes(&approved), None, "an approved tidy only carries out its plan");
+        succeed(&mut approved);
+        page("- The app is out on Android.\n- Prices are in euros, café included.\n- Orders ship from Lyon.\n");
+        assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]) }), "since the last tidy that checked the page");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

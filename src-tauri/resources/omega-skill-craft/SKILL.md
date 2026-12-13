@@ -168,8 +168,9 @@ approval: splitting, merging, renaming or retiring a skill, and removing or rewo
 taught when no newer word of theirs replaces it. A taught rule their newer word replaces you rewrite
 yourself, through `supersede_rule`. A line that reads as history (several dates, "updated", a dated list
 of decisions) you rewrite into how it is now, with one date. Two taught rules that disagree are not a proposal: they go to the person you work for as one
-question on a card. What was measured is a reason to look, not an order: leave a skill as it is when
-that is right.
+question on a card. A skill measured as getting long is split into the procedures someone could follow
+alone, with what only some cases need moved into sibling files; one you leave long gets a line in your
+report saying why.
 
 ## Boundaries
 
