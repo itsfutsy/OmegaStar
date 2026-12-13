@@ -767,7 +767,7 @@ fn review_instruction(ceo: &str) -> String {
 5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
 6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
 7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
-8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and, if you have no responsibilities, what you decide alone. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone outside a responsibility. OmegaStar puts the file back and shows {ceo} your version: only they set it.
 9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
 Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
     )
@@ -1059,7 +1059,7 @@ mod tests {
         assert!(text.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.\n"));
         assert!(text.ends_with("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach Pat: do not repeat them."));
         assert!(text.contains("If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need."), "the section is only there when tidy is off");
-        assert!(text.contains("the number you answer for, your limits, and, if you have no responsibilities, what you decide alone."), "a responsibility holds its own decide alone");
+        assert!(text.contains("the number you answer for, your limits, and what you decide alone outside a responsibility."), "a responsibility holds its own decide alone");
         assert!(!text.contains("one sentence") && !text.contains("Your number and your cards"));
     }
 
