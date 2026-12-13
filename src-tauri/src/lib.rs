@@ -25,6 +25,7 @@ mod store;
 mod threads;
 mod tidy;
 mod update;
+mod upgrade;
 mod vibe_typer;
 mod watch;
 

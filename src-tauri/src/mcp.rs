@@ -100,7 +100,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "sent" => office.sent_tool(&run_id, &me, args),
         "check_result" => office.check_result_tool(&run_id, args),
         "schedules" => office.my_schedules(&me),
-        "schedule" => office.schedule_tool(&me, args),
+        "schedule" => office.schedule_tool(&run_id, &me, args),
         "unschedule" => office.unschedule_tool(&me, s("id")),
         "notify" => office.notify_tool(&run_id, &me, args),
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
@@ -130,7 +130,14 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
-        "track_work" => office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner")),
+        "track_work" => {
+            let waiting: Vec<&str> = match args.get("waiting") {
+                Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+                Some(Value::String(one)) => vec![one.as_str()],
+                _ => vec![],
+            };
+            office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner"), &waiting, s("waitingFor"))
+        }
         "my_work" => office.my_work_tool(&run_id, &me, s("id")),
         "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
@@ -180,24 +187,27 @@ fn tools() -> Value {
     // So is the one that changes a skill file.
     let edit_skill = json!({
         "name": "edit_skill",
-        "description": "Change a file in one of your skills, or add one. Send `old` and `new` to swap text that is in the file once, or `text` for the whole file. Your skill history shows the change as this run's.",
+        "description": "Change a file in one of your skills, or add one. Send `old` and `new` to swap text that is in the file once, or `text` for the whole file. Each answer gives the file's `version`; to send `text` for a file that is already there, pass the version your text starts from as `base`, so a change made since you read it is never lost. Your skill history shows the change as this run's.",
         "inputSchema": obj(json!({
             "skill": { "type": "string", "description": "The skill's folder name." },
             "file": { "type": "string", "description": "Path inside the skill folder. Default SKILL.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the file." },
             "new": { "type": "string", "description": "What goes in its place." },
-            "text": { "type": "string", "description": "The whole file, instead of old and new." }
+            "text": { "type": "string", "description": "The whole file, instead of old and new." },
+            "base": { "type": "string", "description": "With `text` for a file that is already there: the `version` of the file your text starts from, from an earlier edit_skill answer or the error that asked for it." }
         }), &["skill"]),
     });
     // The work tools are built apart too, for the same limit.
     let work_tools = [
         json!({
             "name": "track_work",
-            "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague.",
+            "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague, and its owner or anyone holding a hand-off in it adds colleagues to waiting.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing'. Required to start one." },
                 "id": { "type": "string", "description": "Omit to start a piece of work; pass a work id of yours to change it." },
-                "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." }
+                "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." },
+                "waiting": { "type": "array", "items": { "type": "string" }, "description": "Colleagues, by name, slug or id, that OmegaStar tells once when it closes, done or dropped, with what came of it. It is news at the top of their next run and wakes nobody. Added to a closed piece, they are told at once." },
+                "waitingFor": { "type": "string", "description": "With waiting: what they wait for, in one line (at most 150 characters), e.g. 'the launch checks passing'." }
             }), &[]),
         }),
         json!({
@@ -312,6 +322,20 @@ fn tools() -> Value {
         }),
         &["message"],
     );
+    // Its own value: inside the list below, one more property passes the json! macro's recursion limit.
+    let schedule_props = json!({
+        "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
+        "for": { "type": "string", "description": "Optional. One of your direct reports (name or slug, as team() shows): the routine runs as them, and only you can change or remove it. Not with condition. Outside a conversation with the person you work for, the routines you set for one report start at most 4 runs a day between them, and that person gets a news card for each one you set or change." },
+        "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
+        "cron": { "type": "string", "description": "Five-field cron in the office's time zone (schedules() names it), e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
+        "instruction": { "type": "string", "description": "What you do each time it fires. Keep it short; the how lives in your skills." },
+        "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
+        "enabled": { "type": "boolean" },
+        "activeHours": { "type": "boolean", "description": "true: it runs only inside the office's business hours, and slots outside them are skipped, not made up later. Use for routines that only matter while people are at work. Default false." },
+        "model": { "type": "string", "description": "Optional. The model this routine runs on, e.g. 'haiku' for a frequent, simple check. Leave it out to use your usual model; pass 'default' to go back to it." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
+        "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
+    });
     // Built apart, so the list stays within json!'s recursion limit.
     let duty_tools = json!([
         {
@@ -323,7 +347,7 @@ fn tools() -> Value {
                 "outcome": { "type": "string", "description": "What success looks like, at most 200 characters, e.g. 'Everyone is paid right and on time.' Required for a new one." },
                 "measure": { "type": "string", "description": "Optional. How its success is measured, at most 100 characters, e.g. 'Days late, target 0'. Blank clears it." },
                 "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of your own or granted skills it uses, at most 12. Replaces the list." },
-                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your routines it uses, as schedules lists them, at most 12. Replaces the list." },
+                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your own routines it uses, from the schedules list that schedules returns, never from yourReports, at most 12. Replaces the list." },
                 "decides": { "type": "string", "description": "Optional. What you may decide alone in it, at most 300 characters, written in full as it should read. Blank clears it." },
                 "asksFirst": { "type": "string", "description": "Optional. What you ask the person you work for first, at most 300 characters, written in full as it should read. Blank clears it." }
             }), &[]),
@@ -340,28 +364,17 @@ fn tools() -> Value {
     let mut list = json!([
         {
             "name": "schedules",
-            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, condition, next fire), the time now in the office's time zone, and that zone.",
+            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, condition, next fire, and setBy when your manager set it), then yourReports: every routine of your direct reports, with for (whose it is) and setByYou, the time now in the office's time zone, and that zone. A routine with a condition has conditionResults: when it last ran, what it came to, the runs it saved and its failures since it was set. A condition that keeps failing is yours to fix with the schedule tool.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails.",
-            "inputSchema": obj(json!({
-                "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
-                "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
-                "cron": { "type": "string", "description": "Five-field cron in the office's time zone (schedules() names it), e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
-                "instruction": { "type": "string", "description": "What you do each time it fires. Keep it short; the how lives in your skills." },
-                "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
-                "enabled": { "type": "boolean" },
-                "activeHours": { "type": "boolean", "description": "true: it runs only inside the office's business hours, and slots outside them are skipped, not made up later. Use for routines that only matter while people are at work. Default false." },
-                "model": { "type": "string", "description": "Optional. The model this routine runs on, e.g. 'haiku' for a frequent, simple check. Leave it out to use your usual model; pass 'default' to go back to it." },
-                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
-                "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. Pass \"\" to remove it." }
-            }), &[]),
+            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails.",
+            "inputSchema": obj(schedule_props, &[]),
         },
         {
             "name": "unschedule",
-            "description": "Delete one of your schedules by id.",
+            "description": "Delete one of your schedules, or one you set for a direct report, by id.",
             "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]),
         },
         {
@@ -658,6 +671,17 @@ mod tests {
         assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
         assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
+    }
+
+    #[test]
+    fn a_routines_condition_is_said_to_only_look() {
+        let tools = tools();
+        let schedule = tools.as_array().unwrap().iter().find(|t| t["name"] == "schedule").unwrap();
+        let condition = schedule["inputSchema"]["properties"]["condition"]["description"].as_str().unwrap();
+        assert!(
+            condition.ends_with("If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it."),
+            "{condition}"
+        );
     }
 
     #[test]

@@ -293,6 +293,7 @@ CREATE TABLE runs(
 CREATE UNIQUE INDEX runs_one_running_per_lane ON runs(employee_id, lane) WHERE state = 'running';
 INSERT INTO meta(key, value) VALUES ('settings', '{"maxConcurrentRuns":2,"claudePath":null,"dataDir":"/office","paused":false}');
 INSERT INTO employees(id, slug, data) VALUES ('e1', 'ada', '{"id":"e1","slug":"ada","name":"Ada","title":"Analyst","description":"","objective":"Keep the numbers right.","managerId":null,"skills":{"builtins":true,"keys":[]},"clearance":"supervised","allowRules":[],"model":null,"effort":null,"workspaces":["/office/employees/e1/workspace"],"hue":200,"chatSession":"chat-e1","hiredAt":"2026-09-20T09:00:00Z"}');
+INSERT INTO schedules(id, employee_id, last_slot, data) VALUES ('s1', 'e1', 1759050000000, '{"id":"s1","employeeId":"e1","label":"Inbox sweep","cron":"*/10 * * * *","instruction":"Sweep the inbox.","enabled":true,"misfire":"catchUp","condition":"./new-orders.sh"}');
 INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data) VALUES ('r1', 'e1', 'work', 'succeeded', 'r1', 1, 1759050000000, '{"id":"r1","employeeId":"e1","kind":{"type":"manual"},"prompt":"Check the numbers.","state":"succeeded","createdAt":"2026-09-28T09:00:00Z","startedAt":"2026-09-28T09:00:01Z","endedAt":"2026-09-28T09:05:00Z","turns":4,"durationMs":299000,"costUsd":0.12,"summary":"All good.","error":null,"needsYou":[]}');
 "#,
     )
@@ -303,12 +304,19 @@ INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data
     let mut st = db.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
     let tables: BTreeSet<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     drop(st);
-    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use"] {
+    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use", "size_decisions", "condition_results"] {
         assert!(tables.contains(t), "{t} created");
     }
     let lane_index: Option<String> =
         db.conn.query_row("SELECT name FROM sqlite_master WHERE name = 'runs_one_running_per_lane'", [], |r| r.get(0)).optional().unwrap();
     assert_eq!(lane_index, None);
+
+    assert!(db.size_decisions("e1").unwrap().is_empty(), "an office from before keeps no record of long skills");
+    let (s, _) = db.schedule("s1").unwrap().unwrap();
+    assert_eq!((s.condition.as_deref(), s.condition_log), (Some("./new-orders.sh"), None), "a routine's condition with no record yet");
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None);
+    assert!(db.record_condition("s1", "./new-orders.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap());
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap().map(|l| l.saved), Some(1), "and it counts from its first slot");
 
     let r = db.run("r1").unwrap().unwrap().run;
     assert!(r.allow_once.is_empty() && r.denials.is_empty() && r.skill_changes.is_empty() && r.attachments.is_empty());
@@ -403,6 +411,8 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     // This build first opened the office 25 minutes ago.
     db.set_meta("typed_answers_since", &(Utc::now() - chrono::Duration::minutes(25))).unwrap();
     let mut r = run(&ada, RunKind::Manual, RunState::Succeeded);
+    // Raised before any of its cards was answered.
+    r.created_at = Utc::now() - chrono::Duration::days(9);
     r.cards = vec![
         card("Book the room?", choices(), AnswerHow::Tapped, 30, false),
         card("Order lunch?", choices(), AnswerHow::Rejected, 10, false),
@@ -413,14 +423,36 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
         card("Hang the sign?", choices(), AnswerHow::Withdrawn, 5, false),
         card("Count the till?", choices(), AnswerHow::Tapped, 2, true),
         card("Sign in?", CardAsk::Chore { subject: "sign-in:example.com".into(), url: None }, AnswerHow::Tapped, 2, false),
+        card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false),
         card("Paint the wall?", choices(), AnswerHow::Tapped, 60 * 24 * 8, false),
     ];
     assert!(db.insert_run(&r, "s1").unwrap());
+    // Another run waiting on the same chore got the same Not now.
+    let mut other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    other.created_at = Utc::now() - chrono::Duration::hours(1);
+    other.cards = vec![card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false)];
+    assert!(db.insert_run(&other, "s3").unwrap());
     let week = Utc::now() - chrono::Duration::days(7);
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "your taps, words and noes this week, newest first");
+    assert_eq!(
+        found,
+        ["Sign in to the bank?", "Order lunch?", "Which caterer?", "Book the room?"],
+        "your taps, words and noes this week, newest first, and each chore you said Not now to, once"
+    );
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
-    assert!(db.answered_cards(&ada.id, week, "s1").unwrap().is_empty(), "the session they came back to heard them");
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
+    // Raising the same chore again settles the old Not now, however the new one went, even in a run made before it.
+    let mut again = card("Sign in to the bank, please?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Tapped, 1, false);
+    other.cards.push(again.clone());
+    db.save_run(&other).unwrap();
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
+    again.answer = None;
+    other.cards[1] = again;
+    db.save_run(&other).unwrap();
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 
     drop(db);
@@ -1136,7 +1168,10 @@ fn the_latest_number_and_report_are_found() {
         review,
         active_hours: false,
         condition: None,
+        set_by_manager: false,
+        unattended: false,
         next_fire: None,
+        condition_log: None,
     };
     db.save_schedule(&schedule("r1", true), t).unwrap();
     db.save_schedule(&schedule("s1", false), t).unwrap();
@@ -1465,29 +1500,114 @@ fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
 }
 
 #[test]
-fn everyone_already_hired_is_due_a_restructure_once() {
+fn everyone_already_hired_is_due_each_upgrade_once() {
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
-    assert!(db.restructure_due().unwrap().1.is_empty(), "a new office starts in the current form");
+    assert!(db.upgrades().unwrap().due.is_empty(), "a new office starts current");
     let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
     db.save_employee(&ada).unwrap();
     db.save_employee(&kofi).unwrap();
-    // As an office from an older build: employees, and no mark yet.
-    db.conn.execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
+    // As an office from a build before the restructure: employees, and no mark yet.
+    db.conn.execute("DELETE FROM meta WHERE key IN ('restructure_due', 'office_upgrade')", []).unwrap();
     drop(db);
     let db = Store::open(&path).unwrap();
-    let mut due = db.restructure_due().unwrap().1;
-    due.sort();
-    let mut both = vec![ada.id.clone(), kofi.id.clone()];
-    both.sort();
-    assert_eq!(due, both);
+    let u = db.upgrades().unwrap();
+    for e in [&ada, &kofi] {
+        assert_eq!(u.of(&e.id).iter().map(|(v, _)| *v).collect::<Vec<_>>(), vec![1, 2], "{}", e.name);
+    }
     let maren = employee("Maren", None);
     db.save_employee(&maren).unwrap();
-    db.restructured(&ada.id).unwrap();
+    db.upgraded(&ada.id, chrono::Utc::now()).unwrap();
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert_eq!(db.restructure_due().unwrap().1, vec![kofi.id.clone()], "a new hire is never added, and it is set only once");
+    let u = db.upgrades().unwrap();
+    assert!(u.of(&ada.id).is_empty() && u.of(&maren.id).is_empty(), "a new hire is never added, and it is set only once");
+    assert_eq!(u.of(&kofi.id).len(), 2);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_office_saved_with_the_restructure_still_due_reads_as_version_one() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
+    db.save_employee(&ada).unwrap();
+    db.save_employee(&kofi).unwrap();
+    // As the current release leaves it: the restructure marked two days ago, Ada still due it, and no upgrade key.
+    db.conn.execute("DELETE FROM meta WHERE key = 'office_upgrade'", []).unwrap();
+    let since = chrono::Utc::now() - chrono::Duration::days(2);
+    let old = serde_json::json!([since, [ada.id]]).to_string();
+    db.conn.execute("INSERT INTO meta(key, value) VALUES ('restructure_due', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1", [&old]).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    let u = db.upgrades().unwrap();
+    let versions = |id: &str| u.of(id).iter().map(|(v, _)| *v).collect::<Vec<_>>();
+    assert_eq!(versions(&ada.id), vec![1, 2], "Ada still has the restructure to do, and the new version");
+    assert_eq!(versions(&kofi.id), vec![2], "Kofi did the restructure");
+    assert_eq!(u.of(&ada.id)[0].1, since, "the restructure keeps when it came due");
+    let maren = employee("Maren", None);
+    db.save_employee(&maren).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.upgrades().unwrap(), u, "reopening marks nobody twice, and a new hire is never due");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn condition_results_racing_on_separate_connections_all_count() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    let s = Schedule {
+        id: "s1".into(),
+        employee_id: ada.id.clone(),
+        label: "Café watch".into(),
+        cron: "*/10 * * * *".into(),
+        instruction: "Answer each new order.".into(),
+        enabled: true,
+        created_at: None,
+        misfire: Misfire::CatchUp,
+        quiet: true,
+        model: None,
+        effort: None,
+        review: false,
+        active_hours: false,
+        condition: Some("./new-orders.sh".into()),
+        set_by_manager: false,
+        unattended: false,
+        next_fire: None,
+        condition_log: None,
+    };
+    db.save_schedule(&s, Utc::now()).unwrap();
+    let n = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+    let racers: Vec<_> = (0..n)
+        .map(|i| {
+            let (conn, barrier) = (Store::open(&path).unwrap(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let (outcome, why) = if i % 2 == 0 { (ConditionOutcome::Nothing, None) } else { (ConditionOutcome::Failed, Some("it stopped with exit code 1")) };
+                conn.record_condition("s1", "./new-orders.sh", Utc::now(), outcome, why).unwrap()
+            })
+        })
+        .collect();
+    for r in racers {
+        assert!(r.join().unwrap(), "each settle is recorded");
+    }
+    let log = db.condition_log("s1", "./new-orders.sh").unwrap().unwrap();
+    assert_eq!((log.saved, log.failures), (4, 4), "no settle lost another's count");
+    assert_eq!(db.condition_log("s1", "./other.sh").unwrap(), None, "a count belongs to the condition it was made for");
+    assert!(!db.record_condition("s1", "./other.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap(), "not the routine's condition now");
+    db.delete_schedule("s1").unwrap();
+    assert!(!db.record_condition("s1", "./new-orders.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap(), "a deleted routine records nothing");
+    db.save_schedule(&s, Utc::now()).unwrap();
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None, "its record went with it");
+
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

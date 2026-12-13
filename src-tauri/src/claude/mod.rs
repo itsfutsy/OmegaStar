@@ -347,26 +347,61 @@ pub struct Watched {
 #[derive(Default)]
 pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
-    /// (when, what they said) in conversations and in Inbox replies, the oldest unchecked first.
-    pub taught: Vec<(Ts, String)>,
+    /// What they said in conversations and in Inbox replies, the oldest unchecked first.
+    pub taught: Vec<Told>,
     /// How many things they said wait to be checked, these included: the rest come in the next tidy.
     pub told: usize,
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
     /// rewrites the whole family into that form.
     pub restructure: bool,
+    /// The employee is due version 2 of the office upgrade (`crate::upgrade`): this tidy checks their skills against
+    /// shared knowledge, sizes, routines and hand-offs once. Holds the routines that could run on a condition.
+    pub upgrade: Option<Vec<Schedule>>,
     /// What the health check found on the company page, when this tidy also proposes a tidied page.
     pub page: Option<Vec<HealthFinding>>,
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
+    /// The shared references their skills point to that changed since the last tidy that kept a copy of them, those
+    /// it kept no copy of, and those renamed or deleted since. Empty when none did change.
+    pub references: Vec<ReferenceChanges>,
     /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
     /// review lists them. Empty for an approved tidy.
     pub unattended: Vec<String>,
 }
 
+/// How one shared reference an employee's skills point to changed since their last tidy.
+#[derive(Debug, PartialEq)]
+pub struct ReferenceChanges {
+    /// Its file name in the references folder, such as `public-copy.md`.
+    pub name: String,
+    /// What changed in it, in the order it stands; `None` when no tidy kept a copy, so this tidy checks the whole of it.
+    pub changes: Option<Vec<ReferenceHunk>>,
+    /// Whether it was renamed or deleted since the last tidy kept a copy, so the skills point to a file no longer there.
+    pub deleted: bool,
+}
+
+/// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows
+/// (`tidy::TAUGHT_CHARS`), the file that holds them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub at: Ts,
+    pub text: String,
+    pub whole: Option<PathBuf>,
+}
+
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
 #[derive(Debug, Default, PartialEq)]
 pub struct PageChanges {
+    pub gone: Vec<String>,
+    pub new: Vec<String>,
+}
+
+/// One run of changed lines in a shared reference: the heading lines above it in the reference as it is now, as
+/// written, outermost first, then the lines taken out and the lines put in there, trimmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceHunk {
+    pub headings: Vec<String>,
     pub gone: Vec<String>,
     pub new: Vec<String>,
 }
@@ -700,6 +735,16 @@ mod tests {
         assert!(note.contains(frame_text), "{note}");
         assert_eq!(body, "Archive it.");
         assert_eq!(reply.prompt, "Archive it.", "the note is never written into the prompt");
+
+        // A turn OmegaStar wrote from a button Pat pressed (Retry) never reads as Pat's message.
+        let pressed = Run { omega_wrote: true, ..reply.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &pressed);
+        let (note, _) = inv.stdin.split_once("</omega-star>\n\n").unwrap();
+        assert!(!note.contains(frame_text) && !note.contains("face to face"), "{note}");
+        assert!(note.contains("OmegaStar wrote the message below in the thread on your report 'Inbox sweep' after Pat pressed a button in the app. Pat typed nothing"), "{note}");
+        let card = Run { kind: RunKind::Reply { to_run_id: "r0".into(), label: "Inbox sweep".into(), task: false, card: true }, ..pressed.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
+        assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
 
         let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);

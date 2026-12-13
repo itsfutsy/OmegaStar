@@ -9,12 +9,16 @@ use std::fs;
 use std::path::Path;
 
 /// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
-pub(crate) const COOLDOWN_DAYS: i64 = 7;
+const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
 /// How many of your words a tidy is handed to check against, oldest first: the rest wait for the next.
 pub const TAUGHT_LIMIT: usize = 40;
+/// How many characters of each of your words a tidy's brief shows: a longer message is kept whole in a file it names.
+pub const TAUGHT_CHARS: usize = 500;
+/// How far back the one-time recovery looks for words of yours an older build's tidies may have skipped (`skipped`).
+const RECOVER_DAYS: i64 = 90;
 
 /// What identifies a finding from one check to the next. A company page finding is the whole page, so it is
 /// told apart by what it found: a page you turned down waits until it has more lines to tidy or grows.
@@ -59,6 +63,93 @@ fn size(employee_dir: &Path, place: &str) -> Option<usize> {
         return Some(usize::try_from(old).unwrap_or(usize::MAX));
     }
     fs::read_to_string(path).ok().map(|t| t.chars().count())
+}
+
+/// How many characters the skill file `skill`/`file` holds now; `None` when it is gone.
+pub fn file_size(employee_dir: &Path, skill: &str, file: &str) -> Option<usize> {
+    size(employee_dir, &format!("{skill}|{file}"))
+}
+
+/// Whether something `then` big grew by more than half to `now`: what makes a file a tidy already looked at worth
+/// looking at again.
+pub fn grew_by_half(then: usize, now: usize) -> bool {
+    now * 2 > then * 3
+}
+
+/// Words in a proposal line that propose splitting a skill.
+const SPLIT_WORDS: [&str; 5] = ["split", "break up", "break it up", "breaking up", "into two"];
+
+/// Whether the word `w`, case folded, says no: "not", "never", "without", "don't" and the like. Pure.
+pub(crate) fn is_negation(w: &str) -> bool {
+    let w = w.replace('’', "'");
+    matches!(w.as_str(), "no" | "not" | "never" | "without" | "cannot" | "nor" | "none" | "nothing" | "nobody" | "dont" | "doesnt" | "cant" | "wont" | "isnt" | "arent" | "didnt" | "shouldnt" | "mustnt")
+        || w.ends_with("n't")
+}
+
+/// The words of `text` in order, as they are written: letters and digits, with an apostrophe inside a word kept
+/// ("don't"). Pure.
+pub(crate) fn words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’')).map(|w| w.trim_matches(['\'', '’'])).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether the proposal line `line` proposes splitting the skill `skill`: after one of `SPLIT_WORDS` the first skill it
+/// names (in backticks, or bare right after the word) is `skill`, and no word before it says no ("Do not split").
+/// Pure.
+fn proposes_split(line: &str, skill: &str) -> bool {
+    line.char_indices().any(|(i, _)| {
+        let Some(word) = SPLIT_WORDS.iter().find(|w| line[i..].get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w))) else { return false };
+        let starts_word = !line[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+        if !starts_word || words(&line[..i]).iter().any(|w| is_negation(&w.to_lowercase())) {
+            return false;
+        }
+        let rest = &line[i + word.len()..];
+        match rest.split('`').nth(1) {
+            Some(named) => named.trim() == skill,
+            None => rest.split_whitespace().next().is_some_and(|w| w.trim_matches(|c: char| !crate::health::is_name_char(c)) == skill),
+        }
+    })
+}
+
+/// Whether `line` starts with the skill name `skill`, bare, in backticks or in bold, after an optional list marker
+/// ("- ", "* ", "2. "): the form a tidy is asked to give its reason in. A longer name is not it. Pure.
+fn starts_with_name(line: &str, skill: &str) -> bool {
+    let l = line.trim_start();
+    let digits = l.chars().take_while(char::is_ascii_digit).count();
+    let l = match (l.strip_prefix(['-', '+']), l[digits..].strip_prefix(['.', ')'])) {
+        (Some(rest), _) => rest,
+        (None, Some(rest)) if digits > 0 => rest,
+        _ => l.strip_prefix("* ").unwrap_or(l),
+    };
+    let l = l.trim_start().trim_start_matches(['`', '*']);
+    l.strip_prefix(skill).is_some_and(|rest| !rest.chars().next().is_some_and(crate::health::is_name_char))
+}
+
+/// Whether `line`, already about the skill, is about its file `file`: a file other than SKILL.md only when the line
+/// names it, and SKILL.md when the line names it or names none of `others`, the skill's other files the tidy was shown
+/// getting long. Pure.
+fn about_file(line: &str, file: &str, others: &[String]) -> bool {
+    let mentions = crate::health::mentions;
+    if file == "SKILL.md" {
+        mentions(line, file) || !others.iter().any(|o| mentions(line, o))
+    } else {
+        mentions(line, file)
+    }
+}
+
+/// What a tidy decided about the file `file` of the skill `skill`, which it was shown getting long, and in whose words:
+/// split when a line of its proposal proposes splitting it (`proposes_split`, that line), and otherwise, with the
+/// last line of its report that starts with the skill's name as the reason, reduced when the file is shorter than the
+/// `before` the tidy started from, or kept. A file other than SKILL.md must be named in the line too, and a line that
+/// names only `others`, the skill's other long files, is not about SKILL.md. `None` when it said nothing about the
+/// file in those forms, so the file keeps whatever was decided before. A reason is cut to 300 characters. Pure.
+pub fn size_decision(skill: &str, file: &str, others: &[String], before: Option<usize>, now: usize, report: &str, proposed: Option<&str>) -> Option<(SizeOutcome, String)> {
+    let reason = |line: &str| crate::claude::clip(line.trim(), 300);
+    if let Some(line) = proposed.into_iter().flat_map(str::lines).find(|l| proposes_split(l, skill) && about_file(l, file, others)) {
+        return Some((SizeOutcome::Split, reason(line)));
+    }
+    let line = report.lines().rfind(|l| starts_with_name(l, skill) && about_file(l, file, others))?;
+    let outcome = if before.is_some_and(|b| now < b) { SizeOutcome::Reduced } else { SizeOutcome::Kept };
+    Some((outcome, reason(line)))
 }
 
 fn role_place(slug: &str) -> String {
@@ -113,6 +204,8 @@ pub struct Situation<'a> {
     pub slug: &'a str,
     /// How long each flagged file and the role skill are now (`sizes`).
     pub sizes: &'a BTreeMap<String, usize>,
+    /// The shared references their skills point to in which a line changed since their last tidy kept a copy.
+    pub references: &'a [String],
 }
 
 /// Why a tidy should start whatever the cooldown: a flagged file, or a workspace's old files, grew by more than
@@ -124,7 +217,7 @@ fn outgrown(s: &Situation) -> Option<String> {
         .findings
         .iter()
         .filter_map(place)
-        .filter(|p| matches!((left.get(p.as_str()), s.sizes.get(p)), (Some(then), Some(now)) if now * 2 > then * 3))
+        .filter(|p| matches!((left.get(p.as_str()), s.sizes.get(p)), (Some(then), Some(now)) if grew_by_half(*then, *now)))
         .collect();
     if !grown.is_empty() {
         let names: Vec<String> = grown.iter().map(|p| named(p)).collect();
@@ -141,7 +234,8 @@ fn outgrown(s: &Situation) -> Option<String> {
 /// Why an automatic tidy should start now, if it should. A finding a tidy has already seen does not
 /// start another: a long runbook the employee rightly kept whole is not a reason to tidy every day,
 /// unless it grew a lot since (`outgrown`). An overdue check never starts one either: a due check is
-/// work of its own, not something to tidy.
+/// work of its own, not something to tidy. A line changed in a shared reference starts one only for those whose
+/// skills point to it, and like any finding waits out the week.
 pub fn due(s: &Situation) -> Option<String> {
     if let Some(why) = outgrown(s) {
         return Some(why);
@@ -160,6 +254,10 @@ pub fn due(s: &Situation) -> Option<String> {
     if fresh > 0 {
         return Some(format!("{fresh} {} to tidy since the last look", if fresh == 1 { "thing" } else { "things" }));
     }
+    if let Some((last, rest)) = s.references.split_last() {
+        let names = if rest.is_empty() { format!("reference {last}") } else { format!("references {} and {last}", rest.join(", ")) };
+        return Some(format!("the shared {names} you use changed since your last tidy"));
+    }
     if s.taught > 0 {
         return Some(format!("{} to confirm were taught into your skills", if s.taught == 1 { "1 thing you were told".to_string() } else { format!("{} things you were told", s.taught) }));
     }
@@ -169,10 +267,61 @@ pub fn due(s: &Situation) -> Option<String> {
     None
 }
 
+/// Whether the cooldown since a tidy queued at `last` is over by `now`, so another may start whatever it finds.
+pub fn rested(last: Ts, now: Ts) -> bool {
+    now - last >= chrono::Duration::days(COOLDOWN_DAYS)
+}
+
 /// Whether the plan's windows leave room for an automatic tidy. Unknown usage does not hold one.
 pub fn room_for_a_tidy(usage: &UsageLimits) -> bool {
     let under = |w: &Option<UsageWindow>, limit: f64| w.as_ref().map(|w| w.percent < limit).unwrap_or(true);
     !usage.subscription || (under(&usage.five_hour, HOLD_FIVE_HOUR_PERCENT) && under(&usage.seven_day, HOLD_SEVEN_DAY_PERCENT))
+}
+
+// ---------------------------------------------------------------- what a tidy is handed of what you said
+
+/// A tidy's share of your words: the oldest `TAUGHT_LIMIT` of `fresh` (said since tidies last got through), then as many
+/// of `recovered` (`skipped`) as there is room for, together in the order you said them. Returns them, how many wait
+/// in all, these included, and what to record once the tidy succeeds.
+pub fn batch(mut fresh: Vec<Teaching>, mut recovered: Vec<Teaching>) -> (Vec<Teaching>, usize, Handed) {
+    let told = fresh.len() + recovered.len();
+    fresh.truncate(TAUGHT_LIMIT);
+    recovered.truncate(TAUGHT_LIMIT - fresh.len());
+    let handed = Handed { through: fresh.last().map(TaughtCursor::after), recovered: recovered.iter().map(|s| s.id.clone()).collect() };
+    fresh.append(&mut recovered);
+    fresh.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    (fresh, told, handed)
+}
+
+/// The runs of your words, up to `upto` and from the last `RECOVER_DAYS` before `now`, that tidies under an older build
+/// may have skipped, so they are handed to a tidy once more. Those builds handed each tidy the newest `TAUGHT_LIMIT`
+/// rows said since the last finished tidy of any kind, an approved one included though it is handed none, and only
+/// then dropped blank messages and approval notes from them. They cut each message at `TAUGHT_CHARS`, and later kept
+/// only the time of the last one handed, which loses any said at that same time. So it is what no tidy in `tidies`
+/// (finished, oldest first) was handed under that rule, what was longer than a tidy saw, and what shares its time
+/// with another message or with `upto`. `rows` is every message you sent them, in order, as `Teaching::counts` sees
+/// them before it filters.
+pub fn skipped(rows: &[Teaching], tidies: &[Run], upto: &TaughtCursor, now: Ts) -> Vec<String> {
+    let approved = |r: &Run| matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+    let mut handed: HashSet<&str> = HashSet::new();
+    for (i, t) in tidies.iter().enumerate().filter(|(_, t)| !approved(t)) {
+        let since = tidies[..i].iter().rev().map(|r| r.created_at).find(|at| *at < t.created_at);
+        let until = t.started_at.unwrap_or(t.created_at);
+        let range = rows.iter().filter(|s| since.is_none_or(|since| s.at > since) && s.at <= until);
+        handed.extend(range.rev().take(TAUGHT_LIMIT).map(|s| s.id.as_str()));
+    }
+    let said: Vec<&Teaching> = rows.iter().filter(|s| s.counts()).collect();
+    let mut at_once: BTreeMap<Ts, usize> = BTreeMap::new();
+    for s in &said {
+        *at_once.entry(s.at).or_default() += 1;
+    }
+    let shared = |s: &Teaching| (upto.id.is_none() && s.at == upto.at) || at_once[&s.at] > 1;
+    let from = now - chrono::Duration::days(RECOVER_DAYS);
+    said.into_iter()
+        .filter(|s| upto.covers(s) && s.at >= from)
+        .filter(|s| !handed.contains(s.id.as_str()) || s.text.chars().count() > TAUGHT_CHARS || shared(s))
+        .map(|s| s.id.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------- what was taught is protected
@@ -202,9 +351,10 @@ fn mark_at(lower: &str) -> Option<usize> {
     ["(taught", "(confirmed by"].into_iter().filter_map(|m| lower.find(m)).min()
 }
 
-/// A lowercased line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)".
-fn body(lower: &str) -> &str {
-    without_dated_tail(&lower[..mark_at(lower).unwrap_or(lower.len())])
+/// A line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)". The mark
+/// is found in any case, and ASCII lowercasing keeps every byte where it was, so the cut falls on the same place.
+pub(crate) fn body(line: &str) -> &str {
+    without_dated_tail(&line[..mark_at(&line.to_ascii_lowercase()).unwrap_or(line.len())])
 }
 
 /// The words of a line, without its provenance: that is bookkeeping, and a rule folded into another line, or
@@ -281,11 +431,12 @@ const CLAUSE_LINES: usize = 3;
 /// A line this much of whose words sit in one line of the family was reworded, not dropped.
 pub(crate) const NEAR_DUPLICATE_PERCENT: usize = 60;
 
-/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)": it says when,
-/// not what, so two lines taught on the same day do not look alike for it.
+/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)", before or after the
+/// line's last full stop: it says when, not what, so two lines taught on the same day do not look alike for it.
 fn without_dated_tail(line: &str) -> &str {
     let t = line.trim_end();
-    match t.ends_with(')').then(|| t.rfind('(')).flatten() {
+    let closed = t.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ';' | ','));
+    match closed.ends_with(')').then(|| closed.rfind('(')).flatten() {
         Some(open) if !dates(&t[open..]).is_empty() => t[..open].trim_end(),
         _ => t,
     }
@@ -300,7 +451,7 @@ pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
 }
 
 /// The month a word names, in full or cut to three letters or more ("Nov", "Sept", "November").
-fn month(word: &str) -> Option<u32> {
+pub(crate) fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let w = word.to_lowercase();
     MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
@@ -492,8 +643,9 @@ pub fn still_there(snap: &Snapshot, line: &str) -> bool {
 }
 
 /// Puts dropped taught lines back where they were: at the end of the same section of the same file,
-/// or when the file is gone, in the role skill's standing preferences. Returns what it restored.
-pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Result<Vec<Taught>> {
+/// or when the file is gone, in the role skill's standing preferences. Each file is read and written while `hold`'s
+/// lock on it lasts, so no other writer of it comes in between. Returns what it restored.
+pub fn restore<L>(skills_dir: &Path, slug: &str, lost: &[Taught], hold: impl Fn(&Path) -> L) -> std::io::Result<Vec<Taught>> {
     let mut by_file: BTreeMap<(String, String), Vec<&Taught>> = BTreeMap::new();
     for t in lost {
         let exists = skills_dir.join(&t.skill).join(&t.file).is_file();
@@ -503,6 +655,7 @@ pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Resul
     let mut restored = vec![];
     for ((skill, file), items) in by_file {
         let path = skills_dir.join(&skill).join(&file);
+        let _held = hold(&path);
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let mut lines: Vec<String> = text.lines().map(String::from).collect();
         let mut sections: BTreeMap<String, Vec<&Taught>> = BTreeMap::new();
@@ -624,7 +777,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("ada")).unwrap();
         fs::write(dir.join("ada/SKILL.md"), &gone).unwrap();
-        assert_eq!(restore(&dir, "ada", &lost).unwrap().len(), 1);
+        assert_eq!(restore(&dir, "ada", &lost, |_| ()).unwrap().len(), 1);
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
         let _ = fs::remove_dir_all(&dir);
@@ -722,13 +875,13 @@ mod tests {
         let fresh = [finding(HealthKind::TooLong, "ada-invoices")];
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes });
+        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes, references: &[] });
 
         assert_eq!(at(6, &fresh, 3), None, "no tidy within a week of the last, whatever the findings");
         assert!(at(8, &fresh, 0).is_some(), "a fresh finding a week on starts one");
         assert_eq!(at(8, &[finding(HealthKind::OverdueCheck, "ada")], 0), None, "an overdue check starts nothing");
         assert!(at(8, &[], 2).is_some(), "what you taught starts one a week on");
-        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
+        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes, references: &[] }).is_some(), "the first tidy needs no wait");
     }
 
     #[test]
@@ -737,7 +890,7 @@ mod tests {
         let yesterday = now - chrono::Duration::days(1);
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, unattended: 0, slug: "ada", sizes: &sizes });
+        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, unattended: 0, slug: "ada", sizes: &sizes, references: &[] });
 
         assert_eq!(at(55, 55).as_deref(), Some("55 things you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(3, 1).as_deref(), Some("1 thing you were told before your last tidy to confirm were taught into your skills"));
@@ -750,7 +903,7 @@ mod tests {
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
         let at = |days: i64, taught, unattended| {
-            due(&Situation { now, findings: &[], last: Some((now - chrono::Duration::days(days), none)), taught, backlog: 0, unattended, slug: "ada", sizes: &sizes })
+            due(&Situation { now, findings: &[], last: Some((now - chrono::Duration::days(days), none)), taught, backlog: 0, unattended, slug: "ada", sizes: &sizes, references: &[] })
         };
 
         assert_eq!(at(8, 0, 1).as_deref(), Some("1 rule your runs wrote with nobody watching"));
@@ -784,7 +937,7 @@ mod tests {
         assert_eq!(seen, ["TooLong|ada-invoices|SKILL.md", "Unreachable|ada-old|", "size|ada-invoices|SKILL.md|12000", "size|ada|SKILL.md|3000"], "once each, files only");
 
         let at = |findings: &[HealthFinding], measured: &BTreeMap<String, usize>| {
-            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, unattended: 0, slug: "ada", sizes: measured })
+            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, unattended: 0, slug: "ada", sizes: measured, references: &[] })
         };
         assert_eq!(at(&long, &sizes(&dir, "ada", &long)), None, "the same files a day on wait out the week");
         fs::write(dir.join("skills/ada-invoices/SKILL.md"), "x".repeat(18_001)).unwrap();
@@ -798,13 +951,13 @@ mod tests {
         let measured = sizes(&dir, "ada", &role);
         let left_at = |n: usize| {
             let seen = [format!("size|ada|SKILL.md|{n}")];
-            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured })
+            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured, references: &[] })
         };
         assert_eq!(left_at(9_800).as_deref(), Some("your role skill grew past 2.5 times its comfortable size"));
         assert_eq!(left_at(4_200).as_deref(), Some("`ada` grew by more than half since your last tidy"));
         assert_eq!(left_at(10_500), None, "the last tidy left it this long");
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
-        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured });
+        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured, references: &[] });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -822,14 +975,14 @@ mod tests {
         };
         old("builds/site/out.bin", 1000);
         let found = [HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(crate::health::WORKSPACE.into()), detail: String::new() }];
-        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found), references: &[] });
         assert_eq!(first.as_deref(), Some("1 thing to tidy since the last look"));
 
         let mut seen = signature(&found);
         note_sizes(&mut seen, &dir, "ada");
         assert!(seen.contains(&"size||workspace/|1000".to_string()), "{seen:?}");
         let last = now - chrono::Duration::days(30);
-        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found), references: &[] });
         assert_eq!(at(), None, "the same old files weeks later start nothing");
         old("downloads/report.zip", 500);
         assert_eq!(at(), None, "half as much again is not more than half");
@@ -849,5 +1002,55 @@ mod tests {
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_skill_is_decided_about_only_by_a_line_that_starts_with_its_name() {
+        let none: &[String] = &[];
+        let report = "Moved the ledger steps out of `ada-billing`.\n`ada` stays long: every run reads it whole, café rota included.\n- **ada-billing** is shorter: the café ledger moved to ledger.md.";
+        assert_eq!(size_decision("ada", "SKILL.md", none, Some(5_000), 5_000, report, None), Some((SizeOutcome::Kept, "`ada` stays long: every run reads it whole, café rota included.".into())));
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, Some(14_000), 12_000, report, None), Some((SizeOutcome::Reduced, "- **ada-billing** is shorter: the café ledger moved to ledger.md.".into())));
+        assert_eq!(size_decision("ada-bill", "SKILL.md", none, Some(14_000), 12_000, report, None), None, "a longer name is not its name");
+        let passing = "Fixed a dead link in `ada-billing` and merged two notes.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, None), None, "naming it in passing is not a reason");
+
+        let plan = "1. Split `ada-billing` into invoices and refunds.\n2. Retire `ada-old`.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, Some(plan)), Some((SizeOutcome::Split, "1. Split `ada-billing` into invoices and refunds.".into())));
+        assert_eq!(size_decision("ada-payroll", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)), None, "said nothing about it");
+        let merge = "Merge `ada-refunds` into `ada-billing`, since both bill the same customers.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, Some(merge)), None, "a merge makes it longer, not split");
+        for (plan, why) in [
+            ("Merge `ada-refunds` into `ada-billing`, then split `ada-payroll` into two.", "the split is of another skill"),
+            ("Merge `ada-refunds` and `ada-invoices` into separate sections of `ada-billing`.", "a merge into sections is not a split"),
+            ("Do not split `ada-billing`; keep it whole.", "a split it says no to"),
+            ("Don’t split ada-billing: the café runs it start to end.", "a split it says no to, bare"),
+            ("No need to split `ada-billing`.", "a split it says no to"),
+        ] {
+            assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)), None, "{why}: {plan}");
+        }
+        for plan in ["Merge `ada-refunds` into `ada-old`, then split `ada-billing` into invoices and refunds.", "- Break up ada-billing: invoices and refunds are two procedures."] {
+            assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)).map(|d| d.0), Some(SizeOutcome::Split), "{plan}");
+        }
+
+        let log = vec!["log.md".to_string()];
+        let whole = "`ada-billing` stays whole: SKILL.md is one procedure, run start to end.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", &log, None, 12_000, whole, None).map(|d| d.0), Some(SizeOutcome::Kept));
+        assert_eq!(size_decision("ada-billing", "log.md", &["SKILL.md".to_string()], None, 25_000, whole, None), None, "a reason for SKILL.md is not one for its log");
+        let both = "`ada-billing` / log.md stays: it is the café's dated ledger, read top down.";
+        assert_eq!(size_decision("ada-billing", "log.md", &["SKILL.md".to_string()], None, 25_000, both, None).map(|d| d.0), Some(SizeOutcome::Kept));
+        assert_eq!(size_decision("ada-billing", "SKILL.md", &log, None, 12_000, both, None), None, "a reason for the log is not one for SKILL.md");
+    }
+
+    #[test]
+    fn recovered_words_ride_only_the_room_a_batch_has_left() {
+        let at = |m: i64| "2026-12-01T09:00:00Z".parse::<Ts>().unwrap() + chrono::Duration::minutes(m);
+        let said = |i: i64| Teaching { id: format!("r{i:03}"), at: at(i), text: format!("Rule {i}: Zoë signs off the café rota") };
+        let (handed, told, record) = batch((100..138).map(said).collect(), (0..5).map(said).collect());
+        assert_eq!((handed.len(), told), (TAUGHT_LIMIT, 43), "one batch of 40, of 43 waiting");
+        assert_eq!(handed[0].id, "r000", "in the order you said them");
+        assert_eq!(record.through, Some(TaughtCursor { at: at(137), id: Some("r137".into()) }), "newer words first");
+        assert_eq!(record.recovered, vec!["r000", "r001"], "older ones fill what is left");
+        let (handed, _, record) = batch((100..150).map(said).collect(), (0..5).map(said).collect());
+        assert!(handed.iter().all(|s| s.id.as_str() >= "r100") && record.recovered.is_empty(), "no room, none recovered");
     }
 }

@@ -49,6 +49,34 @@ impl Store {
         Ok(())
     }
 
+    /// Adds `w` as waiting on its piece of work, unless that employee waits on it already. True when added.
+    pub fn add_waiter(&self, w: &Waiter) -> Result<bool> {
+        Ok(self.conn.execute(
+            "INSERT INTO waiters(work_id, employee_id, data) VALUES (?1, ?2, ?3) ON CONFLICT(work_id, employee_id) DO NOTHING",
+            params![w.work_id, w.employee_id, to_json(w)?],
+        )? == 1)
+    }
+
+    /// Records that waiter `w` was told its piece of work closed, at `w.delivered_at`.
+    pub fn save_waiter(&self, w: &Waiter) -> Result<()> {
+        self.conn.execute(
+            "UPDATE waiters SET data = ?3 WHERE work_id = ?1 AND employee_id = ?2",
+            params![w.work_id, w.employee_id, to_json(w)?],
+        )?;
+        Ok(())
+    }
+
+    /// The colleagues waiting on any of these pieces of work, told or not, oldest first.
+    pub fn waiters(&self, ids: &[String]) -> Result<Vec<Waiter>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let sql = format!("SELECT data FROM waiters WHERE work_id IN ({}) ORDER BY rowid", marks(ids.len()));
+        let mut st = self.conn.prepare(&sql)?;
+        let v = readable("waiters", st.query_map(params_from_iter(ids), |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// The piece of work with this id.
     pub fn work(&self, id: &str) -> Result<Option<Work>> {
         Ok(self.conn.query_row("SELECT data FROM work WHERE id = ?", [id], |r| from_row(r, 0)).optional()?)
