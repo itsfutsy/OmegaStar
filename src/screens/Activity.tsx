@@ -607,14 +607,22 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
   }
   const rows = employees.filter((e) => (who === null || e.id === who) && week?.employees.some((y) => y.employeeId === e.id)).map((e) => {
     const x = shown?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
-    const mine = (lines.data ?? []).filter((l) => l.employeeId === e.id && !l.review);
+    const mine = (lines.data ?? []).filter((l) => l.employeeId === e.id);
     const ran: RoutineRow[] = (week?.routines ?? []).filter((r) => r.employeeId === e.id)
       .map((r) => ({ scheduleId: r.scheduleId, label: r.label, runs: r.runs, costUsd: r.costUsd, line: mine.find((l) => l.scheduleId === r.scheduleId) }));
+    // The weekly review is a routine too, with its own row: the week's usage counts it apart from the others.
+    for (const r of reviews.data ?? []) {
+      if (r.employeeId !== e.id || r.kind.type !== "scheduled" || !r.kind.review || isLive(r) || Date.parse(r.createdAt) < Date.parse(starts[6])) continue;
+      const { scheduleId, label } = r.kind;
+      const row = ran.find((x) => x.scheduleId === scheduleId);
+      if (row) { row.runs += 1; row.costUsd += r.costUsd ?? 0; }
+      else ran.push({ scheduleId, label, runs: 1, costUsd: r.costUsd ?? 0, line: mine.find((l) => l.scheduleId === scheduleId) });
+    }
     // A routine added this week that has not run yet still has its line, at nothing used.
     const added: RoutineRow[] = mine.filter((l) => l.enabled && l.createdAt && Date.parse(l.createdAt) >= Date.parse(starts[6]) && !ran.some((r) => r.scheduleId === l.scheduleId))
       .map((l) => ({ scheduleId: l.scheduleId, label: l.label, runs: 0, costUsd: 0, line: l }));
     const routines = [...ran.sort((a, b) => b.costUsd - a.costUsd), ...added];
-    // What the routines leave of the week's runs: chats, hand-offs, weekly reviews and due checks.
+    // What the routines leave of the week's runs: chats, hand-offs, due checks and one-off runs.
     const w = week?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
     const other = { runs: w.runs - ran.reduce((n, r) => n + r.runs, 0), costUsd: Math.max(0, w.costUsd - ran.reduce((n, r) => n + r.costUsd, 0)) };
     return { e, x, routines, other, review: latest.get(e.id) };
@@ -635,9 +643,8 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
     list = (
       <>
         <div className="num-list">
-          {/* Which numbers are since the routine began and which are for the span picked. */}
+          {/* Which span the runs and costs are for. */}
           <div className="num-cols" aria-hidden>
-            <span className="num-sub-main"><span className="num-sub-name" /><span className="num-sub-what"><Roll value={span === "week" ? "Since it began" : ""} /></span></span>
             <span className="num-cols-span"><Roll value={span === "today" ? "Today" : "This week"} /></span>
           </div>
           {rows.map(({ e, x, routines, other, review }) => {

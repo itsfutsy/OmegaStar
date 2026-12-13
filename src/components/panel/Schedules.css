@@ -1,7 +1,9 @@
 .sched-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.sched { display: flex; align-items: center; gap: 12px; padding-right: 2px; border-bottom: 1px solid var(--line); }
+.sched { display: flex; align-items: flex-start; gap: 12px; padding-right: 2px; border-bottom: 1px solid var(--line); }
 .sched-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 10px 8px; margin: 0 -8px; border-radius: var(--r-card); transition: background var(--d-ui) var(--ease); }
 .sched-main:hover { background: var(--sunken); }
+/* The switch sits level with the routine's name, the first line: 10px of padding and half of what a 20px line leaves. */
+.sched > .switch { margin-top: 12px; }
 .sched-label { font-weight: 500; font-size: var(--t-base); }
 .sched-when { font-size: var(--t-sm); color: var(--muted); }
 /* What its runs did since it began, one sentence a shade darker than its times. */

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { LinePart, LineTag } from "../lib/routineLine";
 import "./RoutineLine.css";
 
@@ -10,7 +11,8 @@ export function RoutineWords({ parts, className }: { parts: LinePart[]; classNam
   );
 }
 
-/** Tags by a routine's name in Numbers: "set by Juniper", "checks first". */
+/** Tags by a routine's name in Numbers: "set by Juniper", "reports only when needed". A space leads each, so a tag
+ *  that does not fit moves under the name whole instead of breaking the name. */
 export function RoutineTags({ tags }: { tags: LineTag[] }) {
-  return tags.map((t) => <span key={t.text} className={`routine-tag ${t.bad ? "routine-bad" : ""}`}>{t.text}</span>);
+  return tags.map((t) => <Fragment key={t.text}> <span className={`routine-tag ${t.bad ? "routine-bad" : ""}`}>{t.text}</span></Fragment>);
 }

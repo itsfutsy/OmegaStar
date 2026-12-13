@@ -12,11 +12,11 @@ const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times
 
 /**
  * What a routine's check does before each run, as words for the Work tab (a sentence after the counts) and for Numbers
- * (a tag by the name). The one place a routine's condition is said: today the Work tab says nothing about it and Numbers
- * says "checks first". The condition's results (last check, runs saved, a failed check) come here when they are counted.
+ * (a tag by the name). The one place a routine's condition will be said: it says nothing yet, until a check's results
+ * (last check, runs saved, a failed check) are counted.
  */
-function conditionWords(l: RoutineLine): { sentence: LinePart[] | null; tag: LineTag | null } {
-  return { sentence: null, tag: l.checksFirst ? { text: "checks first" } : null };
+function conditionWords(_l: RoutineLine): { sentence: LinePart[] | null; tag: LineTag | null } {
+  return { sentence: null, tag: null };
 }
 
 /**
@@ -65,10 +65,11 @@ export function routineSentence(l: RoutineLine, now = Date.now(), zone?: string)
   return parts.filter((p) => p.text);
 }
 
-/** Numbers' tags by a routine's name: who set it, and its check. */
+/** Numbers' tags by a routine's name: who set it, how it reports, said as the Work tab says it, and its check. */
 export function routineTags(l: RoutineLine): LineTag[] {
   const tags: LineTag[] = [];
   if (l.setBy) tags.push({ text: `set by ${firstName(l.setBy)}` });
+  if (l.quiet) tags.push({ text: "reports only when needed" });
   const condition = conditionWords(l).tag;
   if (condition) tags.push(condition);
   return tags;

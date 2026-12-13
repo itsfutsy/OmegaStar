@@ -164,14 +164,12 @@ button.act-fold-head:hover { background: var(--sunken); }
 .num-cols-span { grid-column: 2 / span 2; justify-self: end; }
 .num-sub:hover { background: var(--sunken); }
 .num-sub:focus-visible { outline: none; box-shadow: var(--focus); }
-/* The counts sit beside the name, every row's starting at one place, while the whole sentence fits there. When it
-   doesn't, it moves onto its own line under the name and wraps, and the name takes the full width: the counts are never
-   cut off. The name's tiny grow against the counts' huge one keeps the column in place when both share a line. */
-.num-sub-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; row-gap: 2px; min-width: 0; }
-.num-sub-name { flex: 1 1 calc((100% - 12px) * 0.425); display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink-2); }
-.num-sub-label { min-width: 0; overflow-wrap: anywhere; }
-.num-sub-name .routine-tag { font-size: var(--t-xs); }
-.num-sub-what { flex: 100000 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--ink-2); }
+/* The name on its first line, its tags beside it, and the counts always on their own line under it, at every width.
+   The name wraps only when it cannot fit on one line, and the counts wrap rather than being cut off. */
+.num-sub-main { display: flex; flex-direction: column; row-gap: 2px; min-width: 0; }
+.num-sub-name { min-width: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.num-sub-name .routine-tag { margin-left: 4px; font-size: var(--t-xs); }
+.num-sub-what { min-width: 0; font-size: var(--t-sm); color: var(--ink-2); }
 .num-sub-other .num-sub-name { color: var(--muted); }
 .num-sub-other:hover { background: none; }
 .num-sub .num-cost { font-weight: 500; color: var(--ink-2); }
