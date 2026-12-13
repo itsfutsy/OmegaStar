@@ -66,8 +66,8 @@ impl Office {
             }
             let here = up.first().and_then(|r| r.conversation_root().map(String::from));
             let conversation = here.is_some();
-            let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k)).transpose()?.flatten() {
-                Some(r) => join(&db, r, &caller.name, task.trim(), true)?,
+            let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k, true)).transpose()?.flatten() {
+                Some(r) => join(&db, r, &caller.name, task.trim(), true, how)?,
                 None => {
                     if !conversation && db.delegated_since(&caller.id, &report.id, day_start(at, &office_zone(&db)?))? >= TASKS_PER_DAY {
                         return Err(AppError::invalid(format!(
@@ -83,6 +83,10 @@ impl Office {
             };
             let ahead = queue_ahead(&db, &run, at)?;
             let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (conversation, !conversation, false) };
+            // Into the queue before the store is let go, so a repeat at the same moment finds it and joins it.
+            if joined.is_none() {
+                db.insert_run(&run, &run.id)?;
+            }
             (report, run, joined, ahead, place)
         };
         #[cfg(test)]
@@ -91,12 +95,11 @@ impl Office {
         let back = handoff_note(&report.name, "Their report", ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
             Some(added) => {
-                let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &report.name, task.trim()));
+                let note = format!("{} {back}", self.pass_on(&run, added, caller_run, caller, &report.name, task.trim())?);
                 (run, note)
             }
             None => {
-                let session = run.id.clone();
-                let run = self.enqueue(run, session)?;
+                let run = self.queued(run)?;
                 let note = match run.not_before {
                     Some(t) => paused_note(&report.name, "Their report", t, &self.settings()?.zone()),
                     None => back,
@@ -144,7 +147,7 @@ impl Office {
             // Without the same key, a request of the caller's they have not started yet takes this one too, when both
             // came from the same place and no two keys tell them apart, so one answer covers both and goes where the
             // first would have.
-            let earlier = match key.as_deref().map(|k| same_work(&db, &caller.id, &colleague.id, k)).transpose()?.flatten() {
+            let earlier = match key.as_deref().map(|k| same_work(&db, &caller.id, &colleague.id, k, false)).transpose()?.flatten() {
                 Some(r) => Some(r),
                 None => db.active_runs_of(&colleague.id)?.into_iter().find(|r| {
                     untouched(r)
@@ -154,7 +157,7 @@ impl Office {
                 }),
             };
             let (run, joined) = match earlier {
-                Some(r) => join(&db, r, &caller.name, question.trim(), task)?,
+                Some(r) => join(&db, r, &caller.name, question.trim(), task, how)?,
                 None => {
                     let kind = RunKind::Asked { parent_run_id: caller_run.to_string(), asked_by: caller.id.clone(), task };
                     let mut run = Run::new(&colleague.id, kind, question.trim().to_string(), at);
@@ -165,6 +168,10 @@ impl Office {
             };
             let ahead = queue_ahead(&db, &run, at)?;
             let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (here.is_some(), false, false) };
+            // Into the queue before the store is let go, so a repeat at the same moment finds it and joins it.
+            if joined.is_none() {
+                db.insert_run(&run, &run.id)?;
+            }
             (colleague, run, joined, ahead, place)
         };
         #[cfg(test)]
@@ -173,12 +180,11 @@ impl Office {
         let back = handoff_note(&colleague.name, what, ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
             Some(added) => {
-                let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &colleague.name, question.trim()));
+                let note = format!("{} {back}", self.pass_on(&run, added, caller_run, caller, &colleague.name, question.trim())?);
                 (run, note)
             }
             None => {
-                let session = run.id.clone();
-                let run = self.enqueue(run, session)?;
+                let run = self.queued(run)?;
                 let note = match run.not_before {
                     Some(t) => paused_note(&colleague.name, what, t, &self.settings()?.zone()),
                     None => back,
@@ -296,18 +302,27 @@ impl Office {
         Ok(())
     }
 
-    /// Sends `from`'s further words `text` into `earlier`, the hand-off to `to` they join, as it works, unless `join`
-    /// already added them to its prompt (`added`). The start of the note to the caller: where the words went.
-    fn pass_on(&self, earlier: &Run, added: bool, from: &str, to: &str, text: &str) -> String {
+    /// Sends `caller`'s further words `text` from `caller_run` into `earlier`, the hand-off to `to` they join, as it
+    /// works, unless `join` already added them to its prompt (`added`). When the run cannot take them in, they are left
+    /// as news for `to`'s next run instead, so they are never lost. The start of the note to the caller: where the words went.
+    fn pass_on(&self, earlier: &Run, added: bool, caller_run: &str, caller: &Employee, to: &str, text: &str) -> Result<String> {
+        let from = &caller.name;
+        self.sink().run_updated(earlier);
         if added {
-            self.sink().run_updated(earlier);
-            return format!("{to} had not started your earlier request yet, so OmegaStar added this one to it, and one answer covers both.");
+            return Ok(format!("{to} had not started your earlier request yet, so OmegaStar added this one to it, and one answer covers both."));
         }
         if self.tell(&earlier.id, &format!("{from} added this to the work you are doing for them:\n\n{text}")) {
-            format!("{to} is already working on your earlier request with this key, so OmegaStar passed this on to it instead of starting another, and one answer covers both.")
-        } else {
-            format!("{to} is already working on your earlier request with this key, so OmegaStar started no second run, but could not pass this on while it works. Once it comes back, send what it does not cover.")
+            return Ok(format!("{to} is already working on your earlier request with this key, so OmegaStar passed this on to it instead of starting another, and one answer covers both."));
         }
+        let text = format!(
+            "{from} added this to their request \"{}\" while you were working on it, too late for that run to hear it. Do what it asks that your report did not cover, and tell {from} you did:\n\n{text}",
+            claude::clip(&earlier.prompt, 80)
+        );
+        let news = News { id: uuid::Uuid::new_v4().to_string(), employee_id: earlier.employee_id.clone(), from: caller.id.clone(), text, created_at: now(), read_at: None, read_in: None, sent_in: Some(caller_run.to_string()), task: None };
+        self.db().save_news(&news)?;
+        Ok(format!(
+            "{to} is already working on your earlier request with this key, so OmegaStar started no second run. That run could not take this in while it works, so OmegaStar left it for {to} at the top of their next run, and the report on your earlier request may not cover it."
+        ))
     }
 }
 
@@ -341,24 +356,38 @@ fn comes_back(db: &Store, earlier: &Run, here: Option<&str>) -> Result<(bool, bo
     Ok((root.is_some(), held(db, earlier, &parent)?, root.as_deref() != here))
 }
 
-/// The hand-off from `caller` to `to` with this `key` that is still queued or running, which a repeat joins.
-fn same_work(db: &Store, caller: &str, to: &str, key: &str) -> Result<Option<Run>> {
-    Ok(db
-        .active_runs_of(to)?
-        .into_iter()
-        .find(|r| r.key.as_deref() == Some(key) && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)))
+/// The hand-off of the same kind (a task delegated, with `delegated`, else a question or task asked) from `caller` to
+/// `to` with this `key` that is still queued or running, which a repeat joins.
+fn same_work(db: &Store, caller: &str, to: &str, key: &str, delegated: bool) -> Result<Option<Run>> {
+    Ok(db.active_runs_of(to)?.into_iter().find(|r| {
+        let lane = if delegated { matches!(r.kind, RunKind::Delegated { .. }) } else { matches!(r.kind, RunKind::Asked { .. }) };
+        lane && r.key.as_deref() == Some(key) && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)
+    }))
 }
 
 /// A repeat hand-off joining `earlier` instead of starting a run: while `earlier` has not started, `from`'s words `text`
-/// are added to its prompt, and a task added to a question makes it one. With `Some(whether they were added)`, for
+/// are added to its prompt, and a task added to a question makes it one. Either way it takes the repeat's key when it
+/// had none, and its report starts a run unless both were quiet (`how`). With `Some(whether they were added)`, for
 /// `Office::pass_on`, which sends them otherwise.
-fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool) -> Result<(Run, Option<bool>)> {
+fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool, how: Handoff) -> Result<(Run, Option<bool>)> {
     let added = untouched(&earlier);
+    let mut changed = false;
     if added {
         earlier.prompt = format!("{}\n\nLater, {from} added:\n\n{text}", earlier.prompt);
         if let RunKind::Asked { task: t, .. } = &mut earlier.kind {
             *t |= task;
         }
+        changed = true;
+    }
+    if earlier.key.is_none() {
+        earlier.key = handoff_key(how.key);
+        changed |= earlier.key.is_some();
+    }
+    if earlier.quiet && !how.quiet {
+        earlier.quiet = false;
+        changed = true;
+    }
+    if changed {
         db.save_run(&earlier)?;
     }
     Ok((earlier, Some(added)))
