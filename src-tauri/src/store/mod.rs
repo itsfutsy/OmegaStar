@@ -42,6 +42,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_follow_up ON runs(request_id) WHERE r
 CREATE INDEX IF NOT EXISTS runs_by_employee ON runs(employee_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS runs_by_work ON runs(json_extract(data, '$.work')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, person_id TEXT NOT NULL, employee_id TEXT NOT NULL, state TEXT NOT NULL,
   created_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -58,6 +59,7 @@ CREATE TABLE IF NOT EXISTS checks(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, state TEXT NOT NULL, due_at INTEGER NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS checks_by_employee ON checks(employee_id, state, due_at);
+CREATE INDEX IF NOT EXISTS checks_by_work ON checks(json_extract(data, '$.work')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, data TEXT NOT NULL
 );

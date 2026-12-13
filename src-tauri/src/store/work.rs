@@ -8,6 +8,16 @@ fn marks(n: usize) -> String {
     vec!["?"; n].join(", ")
 }
 
+/// The clause after `SELECT data FROM runs` that reads the runs in `n` pieces of work, which `runs_by_work` serves.
+pub(super) fn runs_in_work_clause(n: usize) -> String {
+    format!("WHERE json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY created_at, rowid", marks(n))
+}
+
+/// The query that reads the open checks in `n` pieces of work, which `checks_by_work` serves.
+pub(super) fn open_checks_in_work_sql(n: usize) -> String {
+    format!("SELECT data FROM checks WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY due_at", marks(n))
+}
+
 impl Store {
     /// Saves a piece of work, new or changed.
     pub fn save_work(&self, w: &Work) -> Result<()> {
@@ -46,9 +56,8 @@ impl Store {
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        let clause = format!("WHERE json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY created_at, rowid", marks(ids.len()));
         let p: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-        self.runs_where(&clause, &p)
+        self.runs_where(&runs_in_work_clause(ids.len()), &p)
     }
 
     /// The open checks and waits attached to any of these pieces of work, soonest due first.
@@ -56,10 +65,7 @@ impl Store {
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        let mut st = self.conn.prepare(&format!(
-            "SELECT data FROM checks WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY due_at",
-            marks(ids.len())
-        ))?;
+        let mut st = self.conn.prepare(&open_checks_in_work_sql(ids.len()))?;
         let v = readable("checks", st.query_map(params_from_iter(ids), |r| from_row(r, 0))?)?;
         Ok(v)
     }
