@@ -231,7 +231,7 @@ export type LabelledFile = { label: string; path: string };
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string };
+export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it

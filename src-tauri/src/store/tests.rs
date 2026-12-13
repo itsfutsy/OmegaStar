@@ -1042,11 +1042,14 @@ fn the_latest_number_and_report_are_found() {
         r.id
     };
     assert_eq!(db.latest_score(&ada.id).unwrap(), None);
-    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), change: String::new(), note: String::new() };
+    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), ..Default::default() };
     insert(sweep("r1", "Weekly review", false, true, hours(24 * 14)), 24 * 14, &|r| r.score = Some(score("30")));
-    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(score("42")));
+    let proposed = Score { next_change: "Send Zoë's digest at 9 am".into(), stop: "The Friday scan".into(), ..score("42") };
+    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(proposed.clone()));
     insert(sweep("r1", "Weekly review", false, true, hours(2)), 2, &|_| {});
-    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(score("42")), "the newest review that recorded one");
+    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(proposed.clone()), "the newest review that recorded one, with what it proposed");
+    let older: Score = serde_json::from_value(serde_json::json!({ "metric": "Signups", "value": "30", "change": "" })).unwrap();
+    assert_eq!(older, score("30"), "a number an older build stored proposed nothing");
 
     let since = hours(24 * 30);
     let report = insert(RunKind::Manual, 10, &|r| r.summary = Some("Paused both campaigns.".into()));
@@ -1164,7 +1167,7 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), note: String::new() });
+    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), ..Default::default() });
     let mut made = vec![];
     for (who, days, s) in [
         (&ada, 7, score("Signups", "42", "+12")),

@@ -238,8 +238,9 @@ fn cards_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<V
     })
 }
 
-/// The number an employee answers for, as their weekly review measured it (`report_number`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// The number an employee answers for, as their weekly review measured it (`report_number`), with what the review
+/// proposes for next week, which the next review shows back.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Score {
     /// What is counted, e.g. "Open support tickets".
@@ -250,6 +251,12 @@ pub struct Score {
     pub change: String,
     #[serde(default)]
     pub note: String,
+    /// The one change the review proposes for next week, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_change: String,
+    /// The work the review proposes to stop, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stop: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

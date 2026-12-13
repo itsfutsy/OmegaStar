@@ -624,7 +624,7 @@ mod tests {
         let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
         let mut review = Run::new(&ada.id, kind, "go".into(), t - day);
         (review.state, review.ended_at) = (RunState::Succeeded, Some(t - day));
-        review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), note: String::new() });
+        review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), ..Default::default() });
         assert!(db.insert_run(&review, &review.id).unwrap());
         let mut report = Run::new(&ada.id, RunKind::Manual, "go".into(), t - chrono::Duration::hours(2));
         (report.state, report.ended_at) = (RunState::Succeeded, Some(t - chrono::Duration::hours(1)));
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_status_line_reads_as_plain_text() {
-        let score = Score { metric: " Open tickets ".into(), value: "12".into(), change: " ".into(), note: "Down from 15.".into() };
+        let score = Score { metric: " Open tickets ".into(), value: "12".into(), change: " ".into(), note: "Down from 15.".into(), ..Default::default() };
         assert_eq!(number(&score), "Open tickets 12");
         assert_eq!(headline("# Weekly report\nAll quiet."), Some("Weekly report".into()));
         assert_eq!(headline("```\n---\n| **Spend** | 40 |"), Some("Spend | 40 |".into()));

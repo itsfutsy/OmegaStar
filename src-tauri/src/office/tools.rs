@@ -842,7 +842,14 @@ exactly that when they tap Use it. A later call for this responsibility changes 
             }
             Ok(claude::one_line(v))
         };
-        let score = Score { metric: text("metric", 40)?, value: text("value", 20)?, change: text("change", 30)?, note: text("note", 100)? };
+        let score = Score {
+            metric: text("metric", 40)?,
+            value: text("value", 20)?,
+            change: text("change", 30)?,
+            note: text("note", 100)?,
+            next_change: text("nextChange", 200)?,
+            stop: text("stop", 200)?,
+        };
         if score.metric.is_empty() || score.value.is_empty() {
             return Err(AppError::invalid("Give the metric and its value, e.g. metric 'Open support tickets', value '0'."));
         }
@@ -1978,6 +1985,32 @@ mod tests {
         office.name_thread_tool(&report.id, "Weekly numbers").unwrap();
         assert_eq!(saved(&o.db, &report.id).title.as_deref(), Some("Weekly numbers"));
         assert_eq!(lock(&office.0.active)[&report.id].title.as_deref(), Some("Weekly numbers"));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_review_records_its_number_with_the_change_it_proposes_and_the_work_to_stop() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let review = saved_run(&o.db, &ada, kind, "Your weekly review.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&office.0.active).insert(review.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        let change = "Send Zoë's café digest at 9 am, not 7 am";
+        let args = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": format!(" {change}\n"), "stop": "The Friday competitor scan" });
+        assert_eq!(office.report_number_tool(&review.id, &args).unwrap(), json!({ "recorded": true }));
+        let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), (change, "The Friday competitor scan"));
+
+        let at_most = "é".repeat(200);
+        let long = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": at_most });
+        assert_eq!(office.report_number_tool(&review.id, &long).unwrap(), json!({ "recorded": true }), "200 characters, counted as characters");
+        let longer = json!({ "metric": "Signups", "value": "42", "change": "+3", "stop": "é".repeat(201) });
+        assert_eq!(office.report_number_tool(&review.id, &longer).unwrap_err().message, "stop is at most 200 characters.");
+        let without = json!({ "metric": "Signups", "value": "42", "change": "+3" });
+        office.report_number_tool(&review.id, &without).unwrap();
+        let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("", ""), "both are optional");
         drop(office);
     }
 

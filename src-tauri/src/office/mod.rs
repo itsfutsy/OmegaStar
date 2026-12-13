@@ -681,7 +681,14 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
                 run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").last().and_then(|c| {
-                    Some(Score { metric: text(c, "metric")?, value: text(c, "value")?, change: text(c, "change").unwrap_or_default(), note: text(c, "note").unwrap_or_default() })
+                    Some(Score {
+                        metric: text(c, "metric")?,
+                        value: text(c, "value")?,
+                        change: text(c, "change").unwrap_or_default(),
+                        note: text(c, "note").unwrap_or_default(),
+                        next_change: text(c, "nextChange").unwrap_or_default(),
+                        stop: text(c, "stop").unwrap_or_default(),
+                    })
                 });
             }
             if matches!(run.kind, RunKind::Tidy { .. }) {
@@ -857,6 +864,21 @@ mod tests {
         assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
+    }
+
+    #[test]
+    fn a_review_left_behind_keeps_the_number_it_recorded() {
+        let call = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": "Send Zoë's digest at 9 am", "stop": "The Friday scan" });
+        let report_number = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "model": "claude-sonnet-4-5",
+            "content": [{ "type": "tool_use", "id": "t1", "name": "mcp__omega__report_number", "input": call }] } })
+        .to_string();
+        let transcript = [assistant("Measuring."), report_number, result("Number: 42 signups, up 3.", 4)].join("\n");
+        let mut r = running();
+        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        settle(&mut r, left(&transcript, None), LOST);
+        let score = r.score.unwrap();
+        assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("Send Zoë's digest at 9 am", "The Friday scan"));
     }
 
     #[test]
