@@ -507,7 +507,7 @@ impl DutyChange {
 /// The change `responsibility` asks for. Without `id` it is a new one, so `name` and `outcome` are needed; with `id`,
 /// at least one field besides it.
 pub fn duty_change(args: &Value) -> Result<DutyChange> {
-    // Every field is one line, so nothing written on a responsibility can start a section of the handbook it is shown in.
+    // Every field is one line, so nothing written on a responsibility can start a section of the handbook or card it is shown in.
     let text = |k: &str, max: usize| -> Result<Option<String>> {
         let Some(raw) = args.get(k).and_then(Value::as_str) else { return Ok(None) };
         let v = one_line(raw);
@@ -564,13 +564,14 @@ pub fn duty_change(args: &Value) -> Result<DutyChange> {
     }
 }
 
-/// Whether two responsibility names are the same one, whatever their case and spacing.
+/// Whether two responsibility names are the same one: the same card key, so whatever their case, spacing and
+/// punctuation. Two responsibilities never share a card.
 pub fn same_duty(a: &str, b: &str) -> bool {
-    one_line(a).to_lowercase() == one_line(b).to_lowercase()
+    duty_slug(a) == duty_slug(b)
 }
 
-/// The key of the card about `slug`'s responsibility called `name`: one card per responsibility.
-pub fn duty_key(slug: &str, name: &str) -> String {
+/// `name` lowercased, its letters and digits kept and each run of anything else made one `-`.
+fn duty_slug(name: &str) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         if c.is_alphanumeric() {
@@ -579,15 +580,20 @@ pub fn duty_key(slug: &str, name: &str) -> String {
             s.push('-');
         }
     }
-    format!("responsibility:{slug}:{}", s.trim_end_matches('-'))
+    s.trim_end_matches('-').to_string()
 }
 
-/// Whether `after` differs from `before` only by adding to asks first, the old text kept whole: a limit an employee
-/// may tighten in any run.
+/// The key of the card about `slug`'s responsibility called `name`: one card per responsibility.
+pub fn duty_key(slug: &str, name: &str) -> String {
+    format!("responsibility:{slug}:{}", duty_slug(name))
+}
+
+/// Whether `after` differs from `before` only by adding to the end of asks first, the old text kept whole in front: a
+/// limit an employee may tighten in any run.
 pub fn only_adds_to_asks_first(before: &Responsibility, after: &Responsibility) -> bool {
     let (old, new) = (before.asks_first.as_deref().unwrap_or("").trim(), after.asks_first.as_deref().unwrap_or("").trim());
     let rest = |r: &Responsibility| Responsibility { asks_first: None, ..r.clone() };
-    rest(before) == rest(after) && new != old && new.contains(old)
+    rest(before) == rest(after) && new.len() > old.len() && new.starts_with(old)
 }
 
 /// What a responsibility card's file shows: the responsibility as proposed, each field changed beside what it is now,

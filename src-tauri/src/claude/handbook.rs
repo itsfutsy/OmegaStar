@@ -393,7 +393,7 @@ fn responsibilities(s: &Snapshot) -> String {
             .routines
             .iter()
             .filter_map(|id| s.schedules.iter().find(|x| &x.id == id))
-            .map(|x| format!("{} (`{}`)", x.label, x.id))
+            .map(|x| format!("{} (`{}`)", one_line(&x.label), x.id))
             .collect();
         if !routines.is_empty() {
             t += &format!("- Routines: {}\n", routines.join(", "));

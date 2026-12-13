@@ -197,7 +197,13 @@ impl Office {
     pub(super) fn put_responsibility(db: &Store, employee_id: &str, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<()> {
         Self::edit_org(db, |org| {
             let e = org.employees.iter_mut().find(|x| x.id == employee_id).ok_or_else(|| AppError::not_found("employee not found"))?;
-            let at = before.and_then(|b| e.responsibilities.iter().position(|r| r.id == b.id));
+            // Only over what the change was made from: never bring back one dropped meanwhile, or undo a change made since.
+            let at = before.and_then(|b| e.responsibilities.iter().position(|r| r == b));
+            let other = |r: &Responsibility| before.is_none_or(|b| b.id != r.id);
+            let taken = after.is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
+            if at.is_none() != before.is_none() || taken {
+                return Err(AppError::conflict("That responsibility changed meanwhile, so nothing was changed. Read What you own in your handbook and try again."));
+            }
             match (at, after) {
                 (Some(i), Some(a)) => e.responsibilities[i] = a.clone(),
                 (Some(i), None) => {
@@ -213,7 +219,7 @@ impl Office {
     /// The text a card about `e`'s responsibility shows (`cards::duty_text`), each routine by its label.
     pub(super) fn duty_text(db: &Store, e: &Employee, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<String> {
         let schedules = db.schedules(&e.id)?;
-        let label = |id: &str| schedules.iter().find(|s| s.id == id).map_or_else(|| id.to_string(), |s| s.label.clone());
+        let label = |id: &str| schedules.iter().find(|s| s.id == id).map_or_else(|| id.to_string(), |s| claude::one_line(&s.label));
         Ok(cards::duty_text(before, after, label))
     }
 

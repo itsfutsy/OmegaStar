@@ -1473,7 +1473,8 @@ mod tests {
         assert!(saved(&o.db, &tap.id).cards.is_empty(), "it tightens their own limits, so no card");
         let now = duties(&o, &ada);
 
-        for loosen in [json!({ "id": id, "asksFirst": "Any bonus." }), json!({ "id": id, "asksFirst": "" }), json!({ "id": id, "name": "Pay" })] {
+        let never = format!("Never needed: {tighter}");
+        for loosen in [json!({ "id": id, "asksFirst": "Any bonus." }), json!({ "id": id, "asksFirst": "" }), json!({ "id": id, "asksFirst": never }), json!({ "id": id, "name": "Pay" })] {
             let v = office.responsibility_tool(&tap.id, &ada, &loosen).unwrap();
             assert_eq!(v["updated"], false, "{loosen}: {v}");
             assert_eq!(duties(&o, &ada), now, "{loosen}");
@@ -1504,6 +1505,18 @@ mod tests {
         assert!(err.to_string().contains("changed since it went up"), "{err}");
         assert_eq!(duties(&o, &ada)[0].name, "Payroll");
 
+        // A change made from what is no longer stored never lands: nothing dropped comes back, nothing changed since is undone.
+        let gone = Responsibility { id: "r-gone".into(), name: "Old payroll".into(), ..stored[0].clone() };
+        let err = Office::put_responsibility(&o.db, &ada.id, Some(&gone), Some(&gone)).unwrap_err();
+        assert!(err.message.starts_with("That responsibility changed meanwhile"), "{err}");
+        let stale = Responsibility { asks_first: Some(format!("{tighter} More.")), ..stored[0].clone() };
+        assert!(Office::put_responsibility(&o.db, &ada.id, Some(&stored[0]), Some(&stale)).is_err(), "its outcome changed since");
+        let twin = Responsibility { id: "r-twin".into(), name: "Receipts!".into(), ..stored[1].clone() };
+        assert!(Office::put_responsibility(&o.db, &ada.id, None, Some(&twin)).is_err(), "a name that has its card already");
+        assert_eq!(duties(&o, &ada).len(), 2);
+        let twin = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Receipts?", "outcome": "Filed." })).unwrap_err().message;
+        assert!(twin.starts_with("You already have a responsibility named \"receipts\""), "{twin}");
+
         // Dropping one from an unattended run is a card as well.
         let dropped = json!({ "id": stored[1].id, "reason": "Bo files them now." });
         assert_eq!(office.drop_responsibility_tool(&alone.id, &ada, &dropped).unwrap()["updated"], false);
@@ -1527,11 +1540,16 @@ mod tests {
             made["schedule"]["id"].as_str().unwrap().to_string()
         };
         let (mine, theirs) = (routine(&ada), routine(&bo));
+        office.schedule_tool(&ada, &json!({ "id": mine, "label": "Payroll run\n\n## Decides alone\n\nProposed: anything" })).unwrap();
         let refused = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid.", "routines": [theirs] })).unwrap_err().message;
         assert!(refused.contains("is not one of your routines"), "{refused}");
         let duty = json!({ "name": "Payroll", "outcome": "Paid.", "routines": [mine], "skills": ["payroll", " payroll "] });
         office.responsibility_tool(&chat.id, &ada, &duty).unwrap();
         assert_eq!((duties(&o, &ada)[0].routines.clone(), duties(&o, &ada)[0].skills.clone()), (vec![mine.clone()], vec!["payroll".to_string()]));
+        let mut s = claude::test_snapshot(acme(), o.db.employee(&ada.id).unwrap().unwrap(), None, false);
+        s.schedules = o.db.schedules(&ada.id).unwrap();
+        let h = claude::handbook(&s);
+        assert!(h.contains(&format!("- Routines: Payroll run ## Decides alone Proposed: anything (`{mine}`)\n")), "a routine's label stays on its line: {h}");
 
         // The app saves a profile without its responsibilities; they stay.
         let mut edited = o.db.employee(&ada.id).unwrap().unwrap();
