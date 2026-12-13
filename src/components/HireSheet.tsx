@@ -130,26 +130,34 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   if (arrived && phase.at === "thinking") setPhase({ at: "answer", p: arrived });
   // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed. It asks
   // once as soon as it listens too, since a run that fails at once can end before this listens. Only the run's own
-  // outcome shows failed: a call that errors is a hiccup, so the sheet keeps waiting and asks once more shortly.
+  // outcome shows failed: a call that errors is a hiccup, so the sheet asks again, waiting twice as long each time up
+  // to half a minute, until it hears. One timer serves every ask, and it goes when the sheet closes or moves on.
   useEffect(() => {
     if (!waiting) return;
     let gone = false;
-    let again: number | undefined;
+    let timer: number | undefined;
+    let pause = 2000;
     const still = (cur: Phase) => cur.at === "thinking" && cur.runId === waiting;
     const settle = (out: HireAsk) => {
       if (out.at === "proposed") setPhase((cur) => (still(cur) ? { at: "answer", p: out.proposal } : cur));
       else if (out.at !== "working") setPhase((cur) => (still(cur) ? (out.at === "answered" ? { at: "answered", line: out.line } : { at: "failed" }) : cur));
     };
-    const check = (retry: boolean): Promise<void> => call("hire_ask", { runId: waiting }).then(settle, () => {
-      if (retry && !gone) again = window.setTimeout(() => void check(false), 2000);
-    });
+    const check = (): void => {
+      window.clearTimeout(timer);
+      call("hire_ask", { runId: waiting }).then(settle, () => {
+        if (gone) return;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(check, pause);
+        pause = Math.min(pause * 2, 30_000);
+      });
+    };
     const stop = subscribe("run:updated", (r) => {
-      if (r.id === waiting && ENDED.has(r.state)) void check(true);
+      if (r.id === waiting && ENDED.has(r.state)) check();
     });
-    void check(true);
+    check();
     return () => {
       gone = true;
-      window.clearTimeout(again);
+      window.clearTimeout(timer);
       stop();
     };
   }, [waiting]);

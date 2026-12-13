@@ -974,8 +974,9 @@ export function previewTransport(): Transport {
       if (r.state === "queued" || r.state === "running") return { at: "working" };
       if (r.state !== "succeeded") return { at: "failed" };
       // Its last line with words as plain text, as the office's `plain_line` reads it: a heading, quote or list mark
-      // only with a space after it, `[words](link)` as its words, and emphasis and code marks as `unmark` drops them.
-      const plain = (l: string) => unmark(l.trim().replace(/^(?:(?:#{1,6}|[-*+])\s+|>\s*)+/, "").replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1")).trim();
+      // only with a space after it, `[words](link)` as its words (a link may hold one pair of brackets), and emphasis
+      // and code marks as `unmark` drops them.
+      const plain = (l: string) => unmark(l.trim().replace(/^(?:(?:#{1,6}|[-*+])\s+|>\s*)+/, "").replace(/\[([^[\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")).trim();
       const line = (r.summary ?? "").split("\n").map(plain).filter((l) => /[\p{Alphabetic}\p{N}]/u.test(l)).pop() ?? null;
       return { at: "answered", line };
     },
