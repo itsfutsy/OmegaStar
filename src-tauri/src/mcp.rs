@@ -236,7 +236,7 @@ fn tools() -> Value {
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something.",
+            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
                 "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
@@ -526,7 +526,7 @@ mod tests {
             assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
             assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
         }
-        assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something."));
+        assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails."));
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
     }
 
