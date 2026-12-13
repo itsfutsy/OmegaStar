@@ -125,10 +125,10 @@ button.act-fold-head:hover { background: var(--sunken); }
 .num-group + .num-group::before {
   content: ""; position: absolute; z-index: 1; top: 0; left: 12px; right: 12px; height: 1px; background: var(--line); pointer-events: none;
 }
-/* The whole row is one hover fill, between its rules with equal room above and below, the chevron inside it and as far
-   from its edge as the avatar is from the other. */
+/* The whole row is one hover fill, between its rules with equal room above and below. The chevron leads it, so the
+   dollars end every row on one edge. */
 .num-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; margin: 6px 0; padding-right: 5px;
+  display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; margin: 6px 0; padding-left: 4px;
   border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
 }
 .num-row:hover { background: var(--sunken); }
@@ -136,9 +136,10 @@ button.act-fold-head:hover { background: var(--sunken); }
 .num-group[data-open="true"] .num-row:hover { background: none; }
 .num-main, .num-skel {
   display: grid; grid-template-columns: 20px 96px minmax(0, 1fr) 64px 72px; align-items: center; column-gap: 12px;
-  min-height: 40px; padding: 8px 12px; border-radius: var(--r-inner); text-align: left;
+  min-height: 40px; padding: 8px 12px 8px 4px; border-radius: var(--r-inner); text-align: left;
 }
-.num-skel { grid-template-columns: 20px minmax(0, 1fr) 44px; padding-right: 45px; margin: 6px 0; }
+.num-fold-slot { order: -1; }
+.num-skel { grid-template-columns: 20px minmax(0, 1fr) 44px; padding-left: 36px; margin: 6px 0; }
 .num-main:focus-visible { outline: none; box-shadow: var(--focus); }
 .num-who { font-size: var(--t-base); font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .num-what { min-width: 0; display: grid; font-size: 13px; color: var(--ink-2); }
@@ -151,16 +152,25 @@ button.act-fold-head:hover { background: var(--sunken); }
 .num-fold:hover { color: var(--ink); }
 .num-fold:focus-visible { outline: none; box-shadow: var(--focus); }
 .num-fold svg { transition: transform var(--d-ui) var(--ease); }
-.num-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.num-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .num-subs { padding: 0 0 8px; }
-.num-sub {
-  width: 100%; display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) 64px 72px; align-items: baseline; column-gap: 12px;
-  padding: 5px 45px 5px 152px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
+/* Each routine on one line of fixed tracks, its name under its person's: name and tags, its counts since it began, then
+   this week's runs and cost under the person's own. The header over the list shares the tracks. */
+.num-sub, .num-cols {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) 64px 72px; align-items: center; column-gap: 12px;
+  padding: 5px 12px 5px 68px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
 }
+.num-sub { min-height: 32px; }
+.num-cols { padding-top: 0; padding-bottom: 6px; font-size: var(--t-xs); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.num-cols-span { grid-column: 3 / span 2; justify-self: end; }
 .num-sub:hover { background: var(--sunken); }
 .num-sub:focus-visible { outline: none; box-shadow: var(--focus); }
-.num-sub-name { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.num-sub-what { font-size: var(--t-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num-sub-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.num-sub-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.num-sub-name .routine-tag { font-size: var(--t-xs); }
+.num-sub-what { min-width: 0; font-size: var(--t-sm); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num-sub-other .num-sub-name { color: var(--muted); }
+.num-sub-other:hover { background: none; }
 .num-sub .num-cost { font-weight: 500; color: var(--ink-2); }
 
 /* ------------------------------------------------ skill changes: the run rows' grid, the line counts quiet in the right track */

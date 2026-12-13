@@ -363,6 +363,17 @@ export type RoutineUsage = {
   runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
 };
 
+/** One routine and what its runs did since it began, for the sentence under it (weekly reviews too, due checks never).
+ *  reachedYou: runs that reached your Inbox; handedOn: runs that handed work to a colleague; asked: runs that asked you
+ *  to decide something; approvedInARow: for a routine that asked every time, its newest runs in a row you approved as
+ *  recommended; setBy: the agent manager who set it. */
+export type RoutineLine = {
+  scheduleId: string; employeeId: string; label: string; quiet: boolean; enabled: boolean; review: boolean;
+  createdAt: string | null; checksFirst: boolean;
+  runs: number; reachedYou: number; handedOn: number; failed: number; lastFailed: boolean;
+  asked: number; approvedInARow: number; costUsd: number; setBy?: string;
+};
+
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
 export type ModelOption = { id: string; name: string };
 export type Account = { loggedIn: boolean; email: string | null; orgName: string | null; plan: string | null };
@@ -497,6 +508,8 @@ export type Commands = {
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
   /** What each employee's runs and each routine did and used since `since`. */
   run_usage: { args: { since: string }; ret: RunUsage };
+  /** Each routine of one employee, or with no id everyone's, and what its runs did since it began. */
+  routine_lines: { args: { employeeId?: string }; ret: RoutineLine[] };
   team_stats: { args: Record<string, never>; ret: TeamStats };
   run_detail: { args: { runId: string }; ret: RunDetail };
   /** Every row that reached you and needs nothing from you now, what you archived, and the conversations you marked

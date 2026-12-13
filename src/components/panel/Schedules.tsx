@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { CronPreview, EmployeeView, Schedule, ScheduleDraft } from "../../api/types";
+import type { CronPreview, EmployeeView, RoutineLine, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
 import { firstName, officeClock, whenInline, whenShort } from "../../lib/format";
 import { refreshOrg, useDebounced, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
+import { routineSentence } from "../../lib/routineLine";
 import { useScrollFade } from "../../lib/scrollFade";
 import { Icon } from "../Icon";
+import { RoutineWords } from "../RoutineLine";
 import { ConfirmButton, ErrorNote, Section, Skeleton, Switch } from "../ui";
 import "./Schedules.css";
 
@@ -20,6 +22,9 @@ const runsOn = (s: { model: string | null; effort: string | null }) => [s.model,
 export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: ScheduleDraft) => void }) {
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  // What each routine's runs did since it began: one sentence under its times, kept fresh as runs finish.
+  const lines = useQuery(() => call("routine_lines", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const lineOf = new Map<string, RoutineLine>((lines.data ?? []).map((l) => [l.scheduleId, l]));
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
 
@@ -62,8 +67,9 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
                   {s.activeHours ? <> · business hours only</> : null}
                   {s.quiet ? <> · reports only when needed</> : null}
                   {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
+                  {s.enabled ? <span className="num"> · {s.nextFire ? <>next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : "paused"}</span> : null}
                 </span>
-                <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
+                {lineOf.has(s.id) ? <RoutineWords className="sched-line" parts={routineSentence(lineOf.get(s.id)!)} /> : null}
               </button>
               <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
             </div>

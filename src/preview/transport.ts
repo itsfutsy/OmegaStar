@@ -645,6 +645,26 @@ export function previewTransport(): Transport {
         }),
       };
     },
+    // Each routine's counts since it began: its record before the runs kept here, else counted from those runs.
+    routine_lines: ({ employeeId }) => w.schedules.filter((s) => !employeeId || s.employeeId === employeeId).flatMap((s) => {
+      const e = w.employees.find((x) => x.id === s.employeeId);
+      if (!e) return [];
+      const rs = w.runs.filter((r) => r.endedAt && r.kind.type === "scheduled" && r.kind.scheduleId === s.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const broke = (r: Run) => r.state === "failed" || r.state === "lost";
+      const asks = (r: Run) => r.cards.some((c) => c.ask.type !== "news");
+      const manager = s.setByManager ? w.employees.find((x) => x.id === e.managerId) : undefined;
+      return [{
+        scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, enabled: s.enabled, review: !!s.review,
+        createdAt: e.hiredAt, checksFirst: !!s.condition?.trim(),
+        runs: rs.length, reachedYou: rs.filter((r) => !s.quiet || r.cards.length || r.denials.length || broke(r)).length,
+        handedOn: rs.filter((r) => w.runs.some((x) => x.kind.type === "delegated" && x.kind.parentRunId === r.id)).length,
+        failed: rs.filter(broke).length, lastFailed: !!rs[0] && broke(rs[0]), asked: rs.filter(asks).length, approvedInARow: 0,
+        costUsd: Math.round(rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 100) / 100,
+        ...(manager ? { setBy: manager.name } : {}),
+        // A record kept from before says every count it had: what it leaves out never happened.
+        ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: 0, ...w.routineSince[s.id] } : {}),
+      }];
+    }),
     // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you
     // less as their skills grow, with two asks still waiting on you. Stable from load to load (no randomness).
     team_stats: () => {
