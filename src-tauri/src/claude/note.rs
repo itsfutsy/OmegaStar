@@ -333,7 +333,11 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         .take(ANSWER_LINES)
         .map(|(c, a)| {
             let said = clip(&one_line(&a.text), 1000);
-            let said = if a.how == AnswerHow::Typed { format!("\"{said}\"") } else { said };
+            let said = match a.how {
+                AnswerHow::Typed => format!("\"{said}\""),
+                AnswerHow::Dismissed => format!("{ceo} pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."),
+                _ => said,
+            };
             format!("Your card \"{}\": {said}", clip(&one_line(&c.message), 300))
         })
         .collect();
@@ -509,7 +513,9 @@ mod tests {
         s.owns = "# What Ada owns\n\n## The number I answer for\n\nDays to close.\n\n## What I decide alone\n\n- Reconcile a bank line with one match.\n\
 - Pay a supplier invoice under 200 dollars.\n  - Never a new supplier.\n\n### Not without asking\n\nRefunds.\n\n## Limits\n\n- No loans.\n"
             .into();
-        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90)];
+        let mut chore = Card::new("Sign in to the bank?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None });
+        chore.answer = Some(CardAnswer { at: now - chrono::Duration::minutes(120), how: AnswerHow::Dismissed, text: String::new(), held: false });
+        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore];
         s.opening = Some(Opening { now, answers, ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
         assert!(
@@ -521,7 +527,10 @@ mod tests {
         );
         assert!(!text.contains("Days to close") && !text.contains("No loans"), "{text}");
         assert!(
-            text.contains("\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\""),
+            text.contains(
+                "\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\"\n\
+- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."
+            ),
             "{text}"
         );
         assert!(text.find("Now: ").unwrap() < text.find("Pat has approved").unwrap(), "{text}");

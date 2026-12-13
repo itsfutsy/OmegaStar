@@ -320,7 +320,7 @@ pub enum AnswerHow {
     /// You answered in your own words on the card. An older build counted any reply in the thread as one.
     Typed,
     /// You pressed Later (Not now): busy, not a no. The card comes back once by itself (`Card::back_at`), then is parked.
-    /// On a chore it sends nothing and never comes back.
+    /// On a chore it sends nothing and never comes back: the employee reads it in their next run's note.
     Dismissed,
     /// You pressed No: drop it.
     Rejected,

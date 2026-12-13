@@ -291,7 +291,7 @@ impl Office {
     /// Anything else carries on in its thread, told how the last attempt stopped. Either way it leaves the Inbox, unless
     /// you are in it or it still asks you something, and the retry brings it back only if it needs you. Returns the new run.
     pub fn retry_run(&self, run_id: &str) -> Result<Run> {
-        let (run, session, archive, queued) = {
+        let (run, session, archive, queued, ceo) = {
             let db = self.db();
             let rec = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?;
             if !matches!(rec.run.state, RunState::Failed | RunState::Lost | RunState::Cancelled) {
@@ -308,7 +308,7 @@ impl Office {
                 db.save_run(q)?;
             }
             let session = db.session_started(&rec.session)?.then_some(rec.session);
-            (rec.run, session, !yours(&t) && !threads::asks_you(&t), queued)
+            (rec.run, session, !yours(&t) && !threads::asks_you(&t), queued, ceo_of(&db)?)
         };
         let again = match queued {
             Some(q) => {
@@ -321,7 +321,7 @@ impl Office {
                     Some(e) => format!("Your last attempt stopped with an error: {}", claude::clip(&claude::one_line(e), 500)),
                     None => "Your last attempt was stopped before it finished.".to_string(),
                 };
-                let text = format!("{stopped}\n\nCarry on from where you left off and finish.");
+                let text = format!("{ceo} pressed Retry and wrote nothing. {stopped}\n\nCarry on from where you left off and finish.");
                 return self.reply_with(run_id, &text, archive, vec![], vec![], ReplyBy::App);
             }
             None => {
@@ -702,7 +702,8 @@ Approval covers only what is listed, so if something else is blocked, stop and s
                 } else {
                     format!("Your report ({label}):\n\n{report}")
                 };
-                (format!("{before}\n\n{ceo}'s reply:\n\n{text}"), String::new())
+                let whose = if by == ReplyBy::App { format!("What OmegaStar wrote after {ceo} pressed a button") } else { format!("{ceo}'s reply") };
+                (format!("{before}\n\n{whose}:\n\n{text}"), String::new())
             };
             let card = by == ReplyBy::Card;
             let mut reply = Run::new(&e.id, RunKind::Reply { to_run_id: root.id.clone(), label, task, card }, prompt, now());
@@ -1261,6 +1262,7 @@ mod tests {
         assert!(again.omega_wrote);
         let told = "Your last attempt stopped with an error: API Error: 500 Internal server error\n\nCarry on from where you left off and finish.";
         assert!(again.prompt.ends_with(told), "{}", again.prompt);
+        assert!(again.prompt.contains("pressed Retry and wrote nothing. Your last attempt"), "{}", again.prompt);
         assert!(office.db().run(&broke.id).unwrap().unwrap().run.archived_at.is_some(), "it leaves the Inbox, and the retry brings it back if it needs you");
         assert_eq!(office.retry_run(&broke.id).unwrap_err().message, "It already carried on in a later turn.");
         let again = office.retry_run(&stopped.id).unwrap();
