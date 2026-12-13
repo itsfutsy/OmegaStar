@@ -460,7 +460,9 @@ characters. Where two lines say the same, or a newer word from {ceo} changed an 
 word and its date. Fold each line under \"Right now\" or \"Decisions\" into the section it affects, and drop the ones that \
 are no longer true. A line only some employees need on some tasks moves word for word, with its date, to a shared \
 reference: a file in `{refs}`, one per subject, holding only lines moved from the page. The page keeps one line per reference that says when to open it, such as \
-\"Before you write a public post, read `{refs}/public-copy.md`.\" A line that says more than every employee needs may be \
+\"Before you write a public post, read `{refs}/public-copy.md`.\" A reference may open with front matter \
+`keeper: <slug>`, the colleague who keeps it: keep it as it is, and where one colleague plainly owns a reference's \
+subject, you may add it to name them. A line that says more than every employee needs may be \
 shortened, keeping what it means and its date. Remove sections left empty, and those two log sections. \
 Keep every other line word for word. Then call `propose_company_page` once, with the whole page as it should read, each \
 reference you add or change as it should read, and in `lines` where each line not kept word for word went: moved, merged, \
