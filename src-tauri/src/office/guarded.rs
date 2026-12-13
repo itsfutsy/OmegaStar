@@ -4,7 +4,7 @@
 use super::*;
 use super::skills::record;
 use crate::cards;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 impl Office {
     /// The page every employee reads at the start of every run; empty until it exists.
@@ -111,9 +111,7 @@ impl Office {
         let today = self.db().file_revisions(&keeper.id, own_skills::COMPANY, &file, super::handoffs::day_start(at, &tz))?;
         let (added, removed) = summed_lines(today.iter().filter(|r| self.kept_change(r)).map(|r| (r.before.as_deref().unwrap_or_default(), r.after.as_deref().unwrap_or_default())));
         let employees = self.db().employees()?;
-        let folder = own_skills::references_dir(&self.0.data_dir.join("employees")).to_string_lossy().replace('\\', "/");
-        let points = |t: &String| named_references(&t.replace('\\', "/"), &folder).iter().any(|n| n == name);
-        let told: Vec<Employee> = employees.into_iter().filter(|e| e.id != keeper.id && own_skills::snapshot(&self.skills_dir(&e.id)).values().any(points)).collect();
+        let told: Vec<Employee> = employees.into_iter().filter(|e| e.id != keeper.id && self.references_used(&e.id).contains(name)).collect();
         let quote = |ls: &[String]| claude::clip(&ls.join("; "), 500);
         let text = [
             Some(format!("{} changed the shared reference {name} today, which your skills point to.", keeper.name)),
@@ -151,6 +149,12 @@ impl Office {
         card.brief = rows.into_iter().filter_map(|(label, text)| Some(BriefRow { label: label.into(), text: text?, shows: None })).collect();
         self.tell_once(&run.id, keeper, card)?;
         Ok(names)
+    }
+
+    /// The names of the shared references `employee_id`'s skills point to by their path in the references folder.
+    pub(super) fn references_used(&self, employee_id: &str) -> BTreeSet<String> {
+        let folder = own_skills::references_dir(&self.0.data_dir.join("employees")).to_string_lossy().replace('\\', "/");
+        own_skills::snapshot(&self.skills_dir(employee_id)).values().flat_map(|t| named_references(&t.replace('\\', "/"), &folder)).collect()
     }
 
     /// Whether the shared reference `file` was revised since `since` other than with `edit_reference`, as by a
@@ -902,6 +906,23 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     let (added, removed) = changed_lines(before.unwrap_or_default(), now.unwrap_or_default());
     (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
+}
+
+/// The lines of a shared reference's body gone from `before` and new in `now`, as `changed_lines` finds them, leaving
+/// out a line that changed only in its spacing or in the `(Name, 5 Nov 2026)` ending that says who changed it and when.
+/// Its front matter is not compared. Pure.
+pub(super) fn reference_changes(before: &str, now: &str) -> claude::PageChanges {
+    fn plain(line: &str) -> String {
+        unsigned(line).split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    let plains = |t: &str| t.lines().map(plain).collect::<HashSet<_>>();
+    let (before, now) = (own_skills::front_matter(before).1, own_skills::front_matter(now).1);
+    let (new, gone) = changed_lines(before, now);
+    let (was, is) = (plains(before), plains(now));
+    claude::PageChanges {
+        gone: gone.into_iter().filter(|l| !is.contains(&plain(l))).map(String::from).collect(),
+        new: new.into_iter().filter(|l| !was.contains(&plain(l))).map(String::from).collect(),
+    }
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and

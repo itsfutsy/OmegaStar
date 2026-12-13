@@ -240,13 +240,14 @@ INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data
     let mut st = db.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
     let tables: BTreeSet<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     drop(st);
-    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use"] {
+    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use", "size_decisions"] {
         assert!(tables.contains(t), "{t} created");
     }
     let lane_index: Option<String> =
         db.conn.query_row("SELECT name FROM sqlite_master WHERE name = 'runs_one_running_per_lane'", [], |r| r.get(0)).optional().unwrap();
     assert_eq!(lane_index, None);
 
+    assert!(db.size_decisions("e1").unwrap().is_empty(), "an office from before keeps no record of long skills");
     let r = db.run("r1").unwrap().unwrap().run;
     assert!(r.allow_once.is_empty() && r.denials.is_empty() && r.skill_changes.is_empty() && r.attachments.is_empty());
     assert_eq!(r.proposed, None);

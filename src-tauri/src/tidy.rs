@@ -60,6 +60,32 @@ fn size(employee_dir: &Path, place: &str) -> Option<usize> {
     fs::read_to_string(path).ok().map(|t| t.chars().count())
 }
 
+/// How many characters the skill file `skill`/`file` holds now; `None` when it is gone.
+pub fn file_size(employee_dir: &Path, skill: &str, file: &str) -> Option<usize> {
+    size(employee_dir, &format!("{skill}|{file}"))
+}
+
+/// Whether something `then` big grew by more than half to `now`: what makes a file a tidy already looked at worth
+/// looking at again.
+pub fn grew_by_half(then: usize, now: usize) -> bool {
+    now * 2 > then * 3
+}
+
+/// What a tidy decided about the skill file `skill` it leaves getting long, and in whose words: split when its
+/// proposal names the skill (that line of the proposal), and otherwise, with the last line of its report that names
+/// the skill as the reason, reduced when the file is shorter than the `before` the tidy started from, or kept. `None`
+/// when it said nothing about the skill, so the file is flagged again. A reason is cut to 300 characters. Pure.
+pub fn size_decision(skill: &str, before: Option<usize>, now: usize, report: &str, proposed: Option<&str>) -> Option<(SizeOutcome, String)> {
+    let naming = |text: &str| text.lines().map(str::trim).filter(|l| crate::health::mentions(l, skill)).map(String::from).collect::<Vec<_>>();
+    let reason = |line: &str| crate::claude::clip(line, 300);
+    if let Some(line) = proposed.map(naming).and_then(|ls| ls.into_iter().next()) {
+        return Some((SizeOutcome::Split, reason(&line)));
+    }
+    let line = naming(report).pop()?;
+    let outcome = if before.is_some_and(|b| now < b) { SizeOutcome::Reduced } else { SizeOutcome::Kept };
+    Some((outcome, reason(&line)))
+}
+
 fn role_place(slug: &str) -> String {
     format!("{slug}|SKILL.md")
 }
@@ -110,6 +136,8 @@ pub struct Situation<'a> {
     pub slug: &'a str,
     /// How long each flagged file and the role skill are now (`sizes`).
     pub sizes: &'a BTreeMap<String, usize>,
+    /// The shared references their skills point to in which a line changed since their last tidy kept a copy.
+    pub references: &'a [String],
 }
 
 /// Why a tidy should start whatever the cooldown: a flagged file, or a workspace's old files, grew by more than
@@ -121,7 +149,7 @@ fn outgrown(s: &Situation) -> Option<String> {
         .findings
         .iter()
         .filter_map(place)
-        .filter(|p| matches!((left.get(p.as_str()), s.sizes.get(p)), (Some(then), Some(now)) if now * 2 > then * 3))
+        .filter(|p| matches!((left.get(p.as_str()), s.sizes.get(p)), (Some(then), Some(now)) if grew_by_half(*then, *now)))
         .collect();
     if !grown.is_empty() {
         let names: Vec<String> = grown.iter().map(|p| named(p)).collect();
@@ -138,7 +166,8 @@ fn outgrown(s: &Situation) -> Option<String> {
 /// Why an automatic tidy should start now, if it should. A finding a tidy has already seen does not
 /// start another: a long runbook the employee rightly kept whole is not a reason to tidy every day,
 /// unless it grew a lot since (`outgrown`). An overdue check never starts one either: a due check is
-/// work of its own, not something to tidy.
+/// work of its own, not something to tidy. A line changed in a shared reference starts one only for those whose
+/// skills point to it, and like any finding waits out the week.
 pub fn due(s: &Situation) -> Option<String> {
     if let Some(why) = outgrown(s) {
         return Some(why);
@@ -156,6 +185,10 @@ pub fn due(s: &Situation) -> Option<String> {
     let fresh = s.findings.iter().filter(|f| f.kind != HealthKind::OverdueCheck && !known.contains(key(f).as_str())).count();
     if fresh > 0 {
         return Some(format!("{fresh} {} to tidy since the last look", if fresh == 1 { "thing" } else { "things" }));
+    }
+    if let Some((last, rest)) = s.references.split_last() {
+        let names = if rest.is_empty() { format!("reference {last}") } else { format!("references {} and {last}", rest.join(", ")) };
+        return Some(format!("the shared {names} you use changed since your last tidy"));
     }
     if s.taught > 0 {
         return Some(format!("{} to confirm were taught into your skills", if s.taught == 1 { "1 thing you were told".to_string() } else { format!("{} things you were told", s.taught) }));
@@ -647,13 +680,13 @@ mod tests {
         let fresh = [finding(HealthKind::TooLong, "ada-invoices")];
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, slug: "ada", sizes: &sizes });
+        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, slug: "ada", sizes: &sizes, references: &[] });
 
         assert_eq!(at(6, &fresh, 3), None, "no tidy within a week of the last, whatever the findings");
         assert!(at(8, &fresh, 0).is_some(), "a fresh finding a week on starts one");
         assert_eq!(at(8, &[finding(HealthKind::OverdueCheck, "ada")], 0), None, "an overdue check starts nothing");
         assert!(at(8, &[], 2).is_some(), "what you taught starts one a week on");
-        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
+        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes, references: &[] }).is_some(), "the first tidy needs no wait");
     }
 
     #[test]
@@ -662,7 +695,7 @@ mod tests {
         let yesterday = now - chrono::Duration::days(1);
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, slug: "ada", sizes: &sizes });
+        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, slug: "ada", sizes: &sizes, references: &[] });
 
         assert_eq!(at(55, 55).as_deref(), Some("55 things you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(3, 1).as_deref(), Some("1 thing you were told before your last tidy to confirm were taught into your skills"));
@@ -691,7 +724,7 @@ mod tests {
         assert_eq!(seen, ["TooLong|ada-invoices|SKILL.md", "Unreachable|ada-old|", "size|ada-invoices|SKILL.md|12000", "size|ada|SKILL.md|3000"], "once each, files only");
 
         let at = |findings: &[HealthFinding], measured: &BTreeMap<String, usize>| {
-            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, slug: "ada", sizes: measured })
+            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, slug: "ada", sizes: measured, references: &[] })
         };
         assert_eq!(at(&long, &sizes(&dir, "ada", &long)), None, "the same files a day on wait out the week");
         fs::write(dir.join("skills/ada-invoices/SKILL.md"), "x".repeat(18_001)).unwrap();
@@ -705,13 +738,13 @@ mod tests {
         let measured = sizes(&dir, "ada", &role);
         let left_at = |n: usize| {
             let seen = [format!("size|ada|SKILL.md|{n}")];
-            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured })
+            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured, references: &[] })
         };
         assert_eq!(left_at(9_800).as_deref(), Some("your role skill grew past 2.5 times its comfortable size"));
         assert_eq!(left_at(4_200).as_deref(), Some("`ada` grew by more than half since your last tidy"));
         assert_eq!(left_at(10_500), None, "the last tidy left it this long");
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
-        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured });
+        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured, references: &[] });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -729,14 +762,14 @@ mod tests {
         };
         old("builds/site/out.bin", 1000);
         let found = [HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(crate::health::WORKSPACE.into()), detail: String::new() }];
-        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found), references: &[] });
         assert_eq!(first.as_deref(), Some("1 thing to tidy since the last look"));
 
         let mut seen = signature(&found);
         note_sizes(&mut seen, &dir, "ada");
         assert!(seen.contains(&"size||workspace/|1000".to_string()), "{seen:?}");
         let last = now - chrono::Duration::days(30);
-        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found), references: &[] });
         assert_eq!(at(), None, "the same old files weeks later start nothing");
         old("downloads/report.zip", 500);
         assert_eq!(at(), None, "half as much again is not more than half");
@@ -756,5 +789,16 @@ mod tests {
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_skill_is_decided_about_only_by_a_line_that_names_it() {
+        let report = "Moved the ledger steps out of `ada-billing`.\n`ada` stays long: every run reads it whole, café rota included.";
+        assert_eq!(size_decision("ada", Some(5_000), 5_000, report, None), Some((SizeOutcome::Kept, "`ada` stays long: every run reads it whole, café rota included.".into())));
+        assert_eq!(size_decision("ada-billing", Some(14_000), 12_000, report, None), Some((SizeOutcome::Reduced, "Moved the ledger steps out of `ada-billing`.".into())));
+        assert_eq!(size_decision("ada-bill", Some(14_000), 12_000, report, None), None, "a longer name is not a mention");
+        let plan = "1. Split `ada-billing` into invoices and refunds.\n2. Retire `ada-old`.";
+        assert_eq!(size_decision("ada-billing", None, 12_000, report, Some(plan)), Some((SizeOutcome::Split, "1. Split `ada-billing` into invoices and refunds.".into())));
+        assert_eq!(size_decision("ada-payroll", None, 12_000, "Tidied.", Some(plan)), None, "said nothing about it");
     }
 }

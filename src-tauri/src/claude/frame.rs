@@ -448,6 +448,29 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
         }
     }
 
+    if reason != TidyReason::Approved && !brief.references.is_empty() {
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap_or(&s.employee_dir));
+        b += "## What changed in the shared references you use since your last tidy\n\n";
+        b += "Where your skills copy a line no longer in a reference, or say something a new line changes, correct your copy or make it a pointer to the reference.\n\n";
+        for r in &brief.references {
+            let path = format!("`{}/{}`", refs.display(), r.name);
+            match &r.changes {
+                None => b += &format!("OmegaStar has no copy of {path} from your last tidy, so check your skills against the whole of it this time.\n\n"),
+                Some(c) => {
+                    for (title, lines) in [("no longer in it", &c.gone), ("new in it", &c.new)] {
+                        if !lines.is_empty() {
+                            b += &format!("{path}, {title}:\n");
+                            for l in lines.iter() {
+                                b += &format!("- {}\n", clip(crate::cards::page_bullet(l).unwrap_or(l), 500));
+                            }
+                            b += "\n";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let page = match &brief.page {
         Some(findings) if reason != TidyReason::Approved => {
             let found = if findings.is_empty() { String::new() } else { format!("OmegaStar measured on the page:\n\n{}\n", finding_lines(findings)) };
@@ -538,7 +561,8 @@ when no newer word of {ceo}'s replaces it;\n\
    Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
 Finish with one or two plain sentences on what you changed, then one line for each skill you leave getting long saying why, \
-nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+starting with its name: OmegaStar keeps that line as your reason and flags the skill again only once it grows by more than \
+half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
@@ -703,7 +727,7 @@ mod tests {
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
         assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each skill you leave getting long saying why"), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("then one line for each skill you leave getting long saying why, starting with its name: OmegaStar keeps that line as your reason and flags the skill again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
@@ -722,6 +746,28 @@ mod tests {
         assert!(frame(&s, &tidy(TidyReason::Auto)).contains("since your last tidy\n\nNothing changed.\n\n"));
         s.tidy = Some(TidyBrief::default());
         assert!(frame(&s, &tidy(TidyReason::Auto)).contains("no copy of the page from your last tidy, so check against the whole page this time."), "with no copy kept, the first tidy checks the whole page");
+    }
+
+    #[test]
+    fn a_tidy_is_told_what_changed_in_the_references_it_uses() {
+        let mut s = snap();
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap()).display().to_string();
+        let changes = PageChanges { gone: vec!["- Say café, never cafe (Pat, 3 Nov 2026)".into()], new: vec!["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)".into()] };
+        let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes) }, ReferenceChanges { name: "orders.md".into(), changes: None }];
+        s.tidy = Some(TidyBrief { references, ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        let want = format!(
+            "## What changed in the shared references you use since your last tidy\n\n\
+Where your skills copy a line no longer in a reference, or say something a new line changes, correct your copy or make it a pointer to the reference.\n\n\
+`{refs}/public-copy.md`, no longer in it:\n- Say café, never cafe (Pat, 3 Nov 2026)\n\n\
+`{refs}/public-copy.md`, new in it:\n- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)\n\n\
+OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n"
+        );
+        assert!(f.contains(&want), "{f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("shared references you use"), "an approved tidy makes only the approved changes");
+        s.tidy = Some(TidyBrief::default());
+        assert!(!frame(&s, &tidy(TidyReason::Auto)).contains("shared references you use"), "nothing changed, so nothing is said");
     }
 
     #[test]

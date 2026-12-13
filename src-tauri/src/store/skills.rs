@@ -63,6 +63,39 @@ impl Store {
         Ok(true)
     }
 
+    // ---- long skills a tidy decided about ----
+
+    /// What tidies decided about `employee_id`'s skill files they left getting long, one record per file.
+    pub fn size_decisions(&self, employee_id: &str) -> Result<Vec<SizeDecision>> {
+        let mut st = self.conn.prepare("SELECT skill, file, size, outcome, reason, run_id, at FROM size_decisions WHERE employee_id = ? ORDER BY skill, file")?;
+        let rows = st.query_map([employee_id], |r| {
+            Ok(SizeDecision {
+                skill: r.get(0)?,
+                file: r.get(1)?,
+                size: usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                outcome: SizeOutcome::parse(&r.get::<_, String>(3)?),
+                reason: r.get(4)?,
+                run_id: r.get(5)?,
+                at: Ts::from_timestamp_millis(r.get(6)?).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replaces every record of `employee_id`'s long skill files with `decisions`, at once.
+    pub fn set_size_decisions(&self, employee_id: &str, decisions: &[SizeDecision]) -> Result<()> {
+        self.tx(|| {
+            self.conn.execute("DELETE FROM size_decisions WHERE employee_id = ?", [employee_id])?;
+            for d in decisions {
+                self.conn.execute(
+                    "INSERT INTO size_decisions(employee_id, skill, file, size, outcome, reason, run_id, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![employee_id, d.skill, d.file, i64::try_from(d.size).unwrap_or(i64::MAX), d.outcome.as_str(), d.reason, d.run_id, ms(d.at)],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     // ---- skill revisions ----
 
     pub fn insert_revision(&self, employee_id: &str, r: &SkillRevision) -> Result<()> {
