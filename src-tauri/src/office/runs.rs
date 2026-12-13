@@ -2865,6 +2865,7 @@ mod tests {
     }
 
     /// Shell lines that write each of `files` and say so in the transcript, as a run's own Bash calls.
+    #[cfg(unix)]
     fn writing(files: &[(&Path, &str)]) -> String {
         let mut script = String::new();
         for (i, (path, text)) in files.iter().enumerate() {
@@ -3033,6 +3034,7 @@ mod tests {
 
     /// A claude script in which each employee's run runs its own lines, then says it is working by making
     /// `{dir}/{id}-up` and waits for `{dir}/{id}-go`, so a test can act while both work.
+    #[cfg(unix)]
     fn holding(dir: &Path, runs: &[(&Employee, String)]) -> String {
         let mut script = "case \"$PWD\" in\n".to_string();
         for (e, lines) in runs {
@@ -3043,6 +3045,7 @@ mod tests {
     }
 
     /// Starts `run`, as claimed, and waits until its claude says it is working (`holding`).
+    #[cfg(unix)]
     async fn start_holding(office: &Office, dir: &Path, run: Run) -> tokio::task::JoinHandle<()> {
         let up = dir.join(format!("{}-up", run.employee_id));
         let going = tokio::spawn(office.clone().execute(run));
@@ -3056,6 +3059,7 @@ mod tests {
     }
 
     /// Lets the held run of `e` end, and waits until it has.
+    #[cfg(unix)]
     async fn let_go(dir: &Path, e: &Employee, going: tokio::task::JoinHandle<()>) {
         fs::write(dir.join(format!("{}-go", e.id)), "").unwrap();
         going.await.unwrap();
@@ -3141,6 +3145,7 @@ mod tests {
 
     /// The flag a run of `name`'s gets when its direct write to the shared reference `reference`, adding `added`, is
     /// put back.
+    #[cfg(unix)]
     fn put_back_flag(name: &str, reference: &str, added: &str) -> String {
         format!("{name} tried to change the shared reference {reference} in a run nobody was watching, so it was put back. It added: \"{added}\" If you want this, tell {name} in a conversation.")
     }
@@ -3363,6 +3368,7 @@ mod tests {
     }
 
     /// Shell lines that run `command` and say so in the transcript, as a run's own Bash call `id`.
+    #[cfg(unix)]
     fn shell(id: &str, command: &str) -> String {
         let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }] } });
         format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
