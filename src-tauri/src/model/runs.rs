@@ -743,6 +743,40 @@ pub struct RoutineUsage {
     pub cost_usd: f64,
 }
 
+/// One routine and what its runs did since it began, for the sentence under it on the Work tab and in Activity's
+/// Numbers. A routine that has not run yet has every count at 0. Weekly reviews are here too, due checks never are.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineLine {
+    pub schedule_id: String,
+    pub employee_id: String,
+    pub label: String,
+    pub quiet: bool,
+    pub enabled: bool,
+    pub review: bool,
+    /// When the routine was set up; unknown for one saved before schedules kept it.
+    pub created_at: Option<Ts>,
+    /// It checks a condition first and starts no run when there is nothing to do.
+    pub checks_first: bool,
+    /// Finished runs, stopped ones included.
+    pub runs: u32,
+    /// Runs that reached your Inbox, as `threads::reaches_you` decides it for the employee's place in the team.
+    pub reached_you: u32,
+    /// Runs that handed work to a colleague (a delegation or a task, not a question), counted once each.
+    pub handed_on: u32,
+    pub failed: u32,
+    /// Its newest finished run failed or was lost.
+    pub last_failed: bool,
+    /// Runs that asked you to decide something on a card (news is not a decision).
+    pub asked: u32,
+    /// For a routine whose every run asked you: how many of its newest runs in a row you approved as recommended.
+    pub approved_in_a_row: u32,
+    pub cost_usd: f64,
+    /// The manager who set the routine, when they set it and are an agent in the office.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+}
+
 /// A file attached to a message: its name and its bytes in base64.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewAttachment {

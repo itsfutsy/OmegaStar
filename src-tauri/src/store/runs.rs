@@ -220,6 +220,71 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every routine of `employee_id` (with `None`, of everyone still here) and what its finished runs did since it
+    /// began, in the order the routines were set up. Who a run reached mirrors `threads::reaches_you`: an employee
+    /// with no agent above them reports to you, so every run of theirs that is not quiet reaches you; one below an
+    /// agent reaches you only when it flags something, or with a weekly review. `approved_in_a_row` is left at 0
+    /// for `Office::routine_lines` to read from the cards.
+    pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
+               COALESCE(SUM(CASE WHEN m.id IS NULL THEN r.reach_top ELSE r.reach_below END), 0), COALESCE(SUM(r.handed), 0),
+               COALESCE(SUM(r.failed), 0), COALESCE(SUM(r.newest AND r.failed), 0), COALESCE(SUM(r.asked), 0), TOTAL(r.cost)
+             FROM schedules s
+             JOIN employees e ON e.id = s.employee_id AND e.departed_at IS NULL
+             LEFT JOIN employees m ON m.id = json_extract(e.data, '$.managerId') AND m.departed_at IS NULL
+             LEFT JOIN (SELECT id, schedule_id, failed, asked, handed, cost,
+                          flagged OR steered OR NOT quiet_ok AS reach_top, flagged OR steered OR (NOT quiet_ok AND review) AS reach_below,
+                          ROW_NUMBER() OVER (PARTITION BY schedule_id ORDER BY created_at DESC, rowid DESC) = 1 AS newest
+                        FROM (SELECT r.id, r.rowid, r.schedule_id, r.created_at, r.state IN ('failed', 'lost') AS failed,
+                                COALESCE(json_extract(r.data, '$.costUsd'), 0) AS cost,
+                                COALESCE(json_extract(r.data, '$.steered'), 0) AS steered,
+                                COALESCE(json_extract(r.data, '$.kind.review'), 0) AS review,
+                                COALESCE(json_extract(r.data, '$.kind.quiet'), 0) AND r.state = 'succeeded' AS quiet_ok,
+                                COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR COALESCE(json_array_length(r.data, '$.denials'), 0) > 0 AS flagged,
+                                EXISTS (SELECT 1 FROM json_each(r.data, '$.cards') c WHERE json_extract(c.value, '$.ask.type') <> 'news') AS asked,
+                                EXISTS (SELECT 1 FROM runs h WHERE h.parent_run_id = r.id AND json_valid(h.data)
+                                          AND (json_extract(h.data, '$.kind.type') = 'delegated' OR json_extract(h.data, '$.kind.task') = 1)) AS handed
+                              FROM runs r
+                              WHERE r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), "
+                                AND r.state NOT IN ", active!(), " AND json_valid(r.data))) r ON r.schedule_id = s.id
+             WHERE ?1 IS NULL OR s.employee_id = ?1
+             GROUP BY s.id ORDER BY s.rowid",
+        ))?;
+        let rows = st.query_map(params![employee_id], |r| {
+            let s: Schedule = from_row(r, 0)?;
+            let manager: Option<String> = r.get(1)?;
+            Ok(RoutineLine {
+                set_by: manager.filter(|_| s.set_by_manager),
+                schedule_id: s.id,
+                employee_id: s.employee_id,
+                label: s.label,
+                quiet: s.quiet,
+                enabled: s.enabled,
+                review: s.review,
+                created_at: s.created_at,
+                checks_first: s.condition.is_some_and(|c| !c.trim().is_empty()),
+                runs: r.get(2)?,
+                reached_you: r.get(3)?,
+                handed_on: r.get(4)?,
+                failed: r.get(5)?,
+                last_failed: r.get::<_, i64>(6)? != 0,
+                asked: r.get(7)?,
+                approved_in_a_row: 0,
+                cost_usd: r.get(8)?,
+            })
+        })?;
+        readable("schedules", rows)
+    }
+
+    /// The newest `limit` finished runs of one schedule, newest first.
+    pub fn newest_schedule_runs(&self, schedule_id: &str, limit: u32) -> Result<Vec<Run>> {
+        self.runs_where(
+            concat!("WHERE schedule_id = ? AND state NOT IN ", active!(), " ORDER BY created_at DESC, rowid DESC LIMIT ?"),
+            &[&schedule_id, &limit],
+        )
+    }
+
     /// Each employee's finished runs since `since`: how many, the cards they raised, the work they handed to
     /// colleagues since then, how many failed, and what they cost.
     pub fn employee_usage(&self, since: Ts) -> Result<Vec<EmployeeUsage>> {

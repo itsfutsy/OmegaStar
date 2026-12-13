@@ -501,6 +501,7 @@ pub fn run() {
             commands::runs,
             commands::search_runs,
             commands::run_usage,
+            commands::routine_lines,
             commands::team_stats,
             commands::run_detail,
             commands::archived,
