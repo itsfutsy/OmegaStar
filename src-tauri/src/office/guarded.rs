@@ -798,8 +798,9 @@ fn summed_lines<'a>(changes: impl Iterator<Item = (&'a str, &'a str)>) -> (Vec<S
     (added, removed)
 }
 
-/// `line` without the `(name, date)` endings company lines carry, a full stop after one allowed. The date reads as
-/// "9 Mar 2026" or "9 March 2026". Pure.
+/// `line` without the `(name, date)` endings company lines carry, a full stop after one allowed. The name is at most
+/// three words of letters (an apostrophe, hyphen or full stop allowed), and the date reads as "9 Mar 2026" or
+/// "9 March 2026", so "(from $8, 1 Jan 2027)" is part of what the line says. Pure.
 fn unsigned(line: &str) -> &str {
     let mut line = line.trim_end();
     loop {
@@ -807,7 +808,8 @@ fn unsigned(line: &str) -> &str {
         let Some((said, sign)) = bare.strip_suffix(')').and_then(|l| l.rsplit_once('(')) else { return line };
         let Some((who, date)) = sign.split_once(',') else { return line };
         let dated = ["%d %b %Y", "%d %B %Y"].iter().any(|f| chrono::NaiveDate::parse_from_str(date.trim(), f).is_ok());
-        if who.trim().is_empty() || !dated {
+        let named = who.split_whitespace().count() <= 3 && who.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '\'' | '’' | '-' | '.'));
+        if who.trim().is_empty() || !named || !dated {
             return line;
         }
         line = said.trim_end();
@@ -952,20 +954,30 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 }
 
 /// Whether a change to a shared reference can wait for the next tidy: once heading lines are set aside, every line
-/// taken out pairs with one put in that rewords it, and every line put in with one taken out (`rewords`). A line added
-/// or removed outright, replaced by one that may say something else, or taken out in one place and put in at another
-/// (the same words, so a move) makes it false. A change only to heading lines can wait. Pure.
+/// taken out pairs with one put in at the same place that rewords it, and every line put in with one taken out
+/// (`rewords`). A line added or removed outright, replaced by one that may say something else, or taken out in one
+/// place and put in at another, as is or reworded, makes it false: the same words in another place, whatever the list
+/// mark, are a move. A change only to heading lines, or only to a line's `(Name, 5 Nov 2026)` ending, can wait. Pure.
 pub(super) fn only_rewordings(hunks: &[claude::ReferenceHunk]) -> bool {
-    let body = |side: fn(&claude::ReferenceHunk) -> &Vec<String>| hunks.iter().flat_map(side).filter(|l| heading_level(l).is_none()).collect::<Vec<_>>();
+    let body = |side: fn(&claude::ReferenceHunk) -> &Vec<String>| {
+        hunks.iter().enumerate().flat_map(|(at, h)| side(h).iter().filter(|l| heading_level(l).is_none()).map(move |l| (at, l))).collect::<Vec<_>>()
+    };
     let (gone, new) = (body(|h| &h.gone), body(|h| &h.new));
-    if gone.len() != new.len() || gone.iter().any(|g| new.iter().any(|n| plain(n) == plain(g))) {
+    let said = |l: &str| tidy::words(unsigned(l)).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>();
+    if gone.len() != new.len() || gone.iter().any(|(at, g)| new.iter().any(|(there, n)| at != there && said(g) == said(n))) {
         return false;
     }
-    let mut new: Vec<Option<&String>> = new.into_iter().map(Some).collect();
-    gone.iter().all(|g| match new.iter_mut().find(|n| n.is_some_and(|n| rewords(g, n))) {
+    let mut new: Vec<Option<(usize, &String)>> = new.into_iter().map(Some).collect();
+    gone.iter().all(|(at, g)| match new.iter_mut().find(|n| n.is_some_and(|(there, n)| there == *at && rewords(g, n))) {
         Some(n) => n.take().is_some(),
         None => false,
     })
+}
+
+/// Whether all a change to a shared reference did was give lines a new `(Name, 5 Nov 2026)` ending in place: shown at
+/// the next tidy, never a reason to start one. Pure.
+pub(super) fn only_signatures(hunks: &[claude::ReferenceHunk]) -> bool {
+    hunks.iter().all(|h| h.gone.len() == h.new.len() && h.gone.iter().zip(&h.new).all(|(g, n)| spaced(unsigned(g)) == spaced(unsigned(n))))
 }
 
 /// Whether `a` and `b` say the same thing in other words, leaning towards no: they share at least 3 in 4 of the longer
@@ -996,9 +1008,9 @@ fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
 }
 
-/// `line` without its `(Name, 5 Nov 2026)` ending, with its spacing made single. Pure.
-fn plain(line: &str) -> String {
-    unsigned(line).split_whitespace().collect::<Vec<_>>().join(" ")
+/// `line` with its spacing made single. Pure.
+fn spaced(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// How deep a Markdown heading `line` is, the number of `#` before a space or the end, or None for a line that is not
@@ -1023,15 +1035,18 @@ fn headings_above(lines: &[(&str, String)], at: usize) -> Vec<String> {
 }
 
 /// The lines of a shared reference's body after its front matter, trimmed, without blank lines, each with the form it
-/// is compared in (`plain`). Pure.
+/// is compared in (`spaced`). Pure.
 fn body_lines(text: &str) -> Vec<(&str, String)> {
-    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, plain(l))).collect()
+    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, spaced(l))).collect()
 }
+
+/// The most lines taken out times lines put in that `reference_diff` lines up one by one; past it the whole changed
+/// stretch shows as taken out and put in, so a huge reference costs no more than about 32 MB to compare.
+const DIFF_CELLS: usize = 4_000_000;
 
 /// What changed in a shared reference's body from `before` to `now`, in the order it stands: each run of lines taken
 /// out and put in, under the heading lines above it in `now`. Lines are trimmed, blank lines and front matter skipped,
-/// and compared without their spacing or the `(Name, 5 Nov 2026)` ending that says who changed them and when, so the
-/// change is empty exactly when the two read the same that way. The lines kept in place are those of a longest common
+/// and compared without their spacing, so the change is empty exactly when the two read the same that way. The lines kept in place are those of a longest common
 /// run in which one heading outweighs every other line, so headings stay put and a line moved to another section
 /// shows as taken out under one heading and put in under another. A renamed heading shows as that line taken out and
 /// put in. Pure.
@@ -1040,6 +1055,10 @@ pub(super) fn reference_diff(before: &str, now: &str) -> Vec<claude::ReferenceHu
     let same = was.iter().zip(&is).take_while(|(a, b)| a.1 == b.1).count();
     let end = was[same..].iter().rev().zip(is[same..].iter().rev()).take_while(|(a, b)| a.1 == b.1).count();
     let (a, b) = (&was[same..was.len() - end], &is[same..is.len() - end]);
+    if a.len().saturating_mul(b.len()) > DIFF_CELLS {
+        let own = |xs: &[(&str, String)]| xs.iter().map(|(l, _)| l.to_string()).collect();
+        return vec![claude::ReferenceHunk { headings: headings_above(&is, same), gone: own(a), new: own(b) }];
+    }
     let heading = a.len() as u64 + 1;
     let mut kept = vec![vec![0u64; b.len() + 1]; a.len() + 1];
     for (i, (line, x)) in a.iter().enumerate().rev() {
@@ -1332,7 +1351,7 @@ mod tests {
         let long = format!("- {}é", "ü".repeat(9000));
         assert_eq!(signed(&format!("{long}\n"), "", "Zoë", "1 Jan 2027"), format!("{long} (Zoë, 1 Jan 2027)\n"));
         assert_eq!(unsigned("- A rule (Ada, 9 Dec 2026) (Bo, 9 December 2026)."), "- A rule", "every ending goes");
-        for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)"] {
+        for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)", "- Price rises to $10 (from $8, 1 Jan 2027)", "- Closed (the shop and the café, 25 Dec 2026)"] {
             assert_eq!(unsigned(line), line, "not an ending: {line}");
         }
     }
@@ -1575,10 +1594,27 @@ mod tests {
             claude::ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
         };
         let before = "---\nkeeper: ada\n---\n# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n\n## Never say\n\n- Creme brulee.\n";
-        assert_eq!(reference_diff(before, "# Menu\n## Always say\n-   Crème brûlée (Bo, 9 Dec 2026)\n## Never say\n- Creme brulee.\n"), vec![], "front matter, spacing and the signature");
+        assert_eq!(reference_diff(before, "# Menu\n## Always say\n-   Crème brûlée (Ada, 3 Nov 2026)\n## Never say\n- Creme brulee.\n"), vec![], "front matter and spacing");
+        let c = reference_diff(before, "# Menu\n## Always say\n- Crème brûlée (Bo, 9 Dec 2026)\n## Never say\n- Creme brulee.\n");
+        assert_eq!(c, vec![hunk(&["# Menu", "## Always say"], &["- Crème brûlée (Ada, 3 Nov 2026)"], &["- Crème brûlée (Bo, 9 Dec 2026)"])], "a new signature is shown");
+        assert!(only_rewordings(&c), "and can wait");
+        for (was, is, material) in [
+            ("- Price rises to $10 (from $8, 1 Jan 2027)", "- Price rises to $10 (from $8, 1 Mar 2027)", true),
+            ("- Closed all day (Christmas, 25 Dec 2026)", "- Closed all day (New Year, 1 Jan 2027)", false),
+        ] {
+            let c = reference_diff(&format!("# Hours\n{was}\n"), &format!("# Hours\n{is}\n"));
+            assert_eq!(c, vec![hunk(&["# Hours"], &[was], &[is])], "a date in a line is never dropped");
+            assert_eq!(only_rewordings(&c), !material, "{is}");
+        }
         let c = reference_diff(before, "# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n- Creme brulee.\n\n## Never say\n");
         assert_eq!(c, vec![hunk(&["# Menu", "## Always say"], &[], &["- Creme brulee."]), hunk(&["# Menu", "## Never say"], &["- Creme brulee."], &[])], "a line moved keeps the headings in place");
         assert!(!only_rewordings(&c), "a move is material");
+        let moved = |line: &str| reference_diff(before, &format!("# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n{line}\n\n## Never say\n"));
+        assert!(!only_rewordings(&moved("* Creme brulee.")), "so is one whose list mark changed on the way");
+        assert!(!only_rewordings(&moved("- Brulee creme.")), "and one reworded on the way");
+        let lines = |n: usize, tag: &str| (0..n).map(|i| format!("- Line {i} {tag}\n")).collect::<String>();
+        let huge = reference_diff(&lines(2_100, "was"), &lines(2_100, "is"));
+        assert_eq!((huge.len(), huge[0].gone.len(), huge[0].new.len()), (1, 2_100, 2_100), "past the limit the whole stretch shows as changed");
         let c = reference_diff(before, "# Menu\n\n### Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n\n## Never say\n\n- Creme brulee.\n");
         assert_eq!(c, vec![hunk(&["# Menu"], &["## Always say"], &["### Always say"])], "a heading changed is shown as that line");
         assert!(only_rewordings(&c), "a change to headings alone can wait");

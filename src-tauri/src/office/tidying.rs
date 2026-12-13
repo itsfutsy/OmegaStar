@@ -269,7 +269,7 @@ impl Office {
             .into_iter()
             .filter(|r| match &r.changes {
                 _ if r.deleted => true,
-                Some(c) => waited || !super::guarded::only_rewordings(c),
+                Some(c) => !super::guarded::only_signatures(c) && (waited || !super::guarded::only_rewordings(c)),
                 None => waited && edited(&r.name),
             })
             .map(|r| r.name)
@@ -383,22 +383,24 @@ impl Office {
 
     /// A finished tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
     /// did is in the Archive, and every change can be reverted. It also rewrote the employee's skills as how things
-    /// are now, unless it was an approved one, which only makes the changes you approved. What you said up to
-    /// `taught_through` was in front of it, so the next tidy starts after that, and what it decided about each skill
-    /// it left long is kept (`record_size_decisions`).
+    /// are now and said what it decided about each skill it left long, which is kept (`record_size_decisions`), unless
+    /// it was an approved one: that only makes the changes you approved and is asked nothing about long files, so what
+    /// was decided before stands. What you said up to `taught_through` was in front of it, so the next tidy starts
+    /// after that.
     pub(super) fn review_tidy(&self, run: &mut Run, taught_through: Option<Ts>) {
-        if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
+        let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+        if !approved {
             if let Err(e) = self.db().restructured(&run.employee_id) {
                 log!("recording that {}'s skills were restructured failed: {e}", run.employee_id);
+            }
+            if let Err(e) = self.record_size_decisions(run) {
+                log!("recording what {}'s tidy decided about long skills failed: {e}", run.employee_id);
             }
         }
         if let Some(at) = taught_through {
             if let Err(e) = self.db().reviewed(&run.employee_id, at) {
                 log!("recording what {}'s tidy checked failed: {e}", run.employee_id);
             }
-        }
-        if let Err(e) = self.record_size_decisions(run) {
-            log!("recording what {}'s tidy decided about long skills failed: {e}", run.employee_id);
         }
         if run.proposed.is_some() {
             let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
@@ -527,7 +529,8 @@ impl Office {
                     Some(Run { kind: RunKind::Tidy { signature, .. }, state: RunState::Succeeded, .. }) => signature.clone(),
                     _ => vec![],
                 };
-                let references = self.references_changed(&e, at)?;
+                // Changed references wait out the week like any finding, so they are compared only once one may start.
+                let references = if paced { self.references_changed(&e, at)? } else { vec![] };
                 let situation = tidy::Situation {
                     now: at,
                     findings: &findings,
@@ -1313,7 +1316,7 @@ mod tests {
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a page wording change starts no tidy anywhere");
 
         reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n\n-   Say café,  never cafe   (Zoë, 9 Dec 2026)\n\n- Prices are in euros and pounds.\n");
-        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "spacing, attribution and front matter are not a change");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "spacing and front matter are not a change, and a new attribution waits for the next tidy");
 
         reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n-   Say café,  never cafe   (Zoë, 9 Dec 2026)\n- Prices are in euros and pounds.\n- Orders ship from Lyon on Mondays.\n");
         let queued = ticked(&office, &ada, now()).expect("a line changed in a reference Ada uses");
@@ -1373,6 +1376,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approved_tidy_leaves_what_was_decided_about_a_long_skill_as_it_was() {
+        let dir = temp_path("tidy-approved-long");
+        let e = fixtures::employee();
+        let office = held(&dir, &e, &[]).await;
+        role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
+        billing(&office, &e, 12_000);
+        let long = || office.skill_health(&e.id).unwrap().findings.iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing"));
+        let approved = |summary: &str| {
+            let mut r = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge `ada-refunds` into `ada-billing`.".into()) }, "Make them.".into(), now());
+            assert!(office.db().insert_run(&r, &r.id).unwrap());
+            r.summary = Some(summary.into());
+            r
+        };
+
+        billing(&office, &e, 15_000);
+        brief_and_end(&office, &e, approved("Merged as approved.\n`ada-billing` now holds the refund steps too, and `ada-refunds` is retired."), true);
+        assert_eq!(office.db().size_decisions(&e.id).unwrap(), vec![], "it was told to make its plan's changes, not asked why it leaves the file long");
+        assert!(long(), "so a merge that made it longer is still put to the next tidy");
+        let next = tidy_from(&office, &e, 0);
+        assert!(brief_and_end(&office, &e, next, true).findings.iter().any(|f| f.kind == HealthKind::TooLong));
+
+        let mut kept = tidy_from(&office, &e, 0);
+        kept.summary = Some("`ada-billing` stays whole: it is one procedure for the café's invoices, run start to end.".into());
+        brief_and_end(&office, &e, kept, true);
+        let record = office.db().size_decisions(&e.id).unwrap();
+        brief_and_end(&office, &e, approved("`ada-billing` now points to ada-archive instead of ada-old."), true);
+        assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "nor does it replace a reason given before");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_tidy_is_handed_the_reference_lines_that_changed_since_its_last_one() {
         let dir = temp_path("tidy-reference-changes");
         let ada = fixtures::employee();
@@ -1393,8 +1428,11 @@ mod tests {
         assert_eq!(first.references, vec![claude::ReferenceChanges { name: "public-copy.md".into(), changes: None, deleted: false }], "no tidy kept a copy, so the first checks the whole reference");
         assert_eq!(brief_and_end(&office, &kofi, tidy(&kofi, TidyReason::Auto), true).references, vec![], "Kofi's skills point to no reference");
 
+        reference(&office, "public-copy.md", &text("\n-   Say café,  never cafe (Ada, 3 Nov 2026)\n- Prices are in euros.\n"));
+        assert_eq!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true).references, vec![], "spacing is not a change");
         reference(&office, "public-copy.md", &text("\n-   Say café,  never cafe (Zoë, 9 Dec 2026)\n- Prices are in euros.\n"));
-        assert_eq!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true).references, vec![], "spacing and attribution are not a change");
+        let resigned = vec![hunk(&["# Public copy"], &["-   Say café,  never cafe (Ada, 3 Nov 2026)"], &["-   Say café,  never cafe (Zoë, 9 Dec 2026)"])];
+        assert_eq!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true).references, changes_of("public-copy.md", resigned), "a new attribution is shown, so nothing in a line goes unseen");
 
         reference(&office, "public-copy.md", &text("- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)\n- Prices are in euros.\n"));
         assert!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Approved), true).references.is_empty(), "an approved tidy only carries out its plan");
@@ -1721,7 +1759,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_title_heading_added_starts_no_tidy_and_is_shown_at_the_next_but_a_spacing_or_signature_edit_shows_nothing() {
+    async fn a_title_heading_added_starts_no_tidy_and_is_shown_at_the_next_and_a_signature_edit_never_starts_one() {
         let dir = temp_path("tidy-reference-title");
         let (office, ada) = one_user(&dir, "say.md", "- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n").await;
         reference(&office, "say.md", "# Menu words\n\n- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n");
@@ -1731,7 +1769,8 @@ mod tests {
 
         reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Zoë, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n");
         assert_eq!(office.tidy_tick(now() + chrono::Duration::days(40)).unwrap(), 0, "spacing and a new signature start none, even after 30 days");
-        assert_eq!(tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now()), vec![], "and nothing is shown");
+        let resigned = vec![hunk(&["#   Menu words"], &["- Say crème brûlée (Ada, 3 Nov 2026)"], &["- Say   crème brûlée (Zoë, 14 Dec 2026)"])];
+        assert_eq!(tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now()), changes_of("say.md", resigned), "the new signature is shown at the next, the spacing is not");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
