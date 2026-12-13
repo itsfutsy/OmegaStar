@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS condition_results(
   schedule_id TEXT PRIMARY KEY, condition TEXT NOT NULL, last_at INTEGER NOT NULL, last_outcome TEXT NOT NULL, last_failure TEXT,
   saved INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
 
 /// The file the office database lives in, inside the data folder.

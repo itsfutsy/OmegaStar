@@ -30,6 +30,7 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     if !e.objective.trim().is_empty() {
         h += &format!("**Objective.** {}\n\n", e.objective.trim());
     }
+    let duties = !e.responsibilities.is_empty();
     let owns = if s.owns.trim().is_empty() {
         format!(
             "Not set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you \
@@ -37,13 +38,19 @@ decide alone. In a conversation with {ceo} it stands; from any other run, OmegaS
         )
     } else {
         format!(
-            "{}\n\nKeep this true. When {ceo} gives you a responsibility or a limit, or asks you to change this, rewrite \
+            "{}\n\nKeep this true. When {ceo} gives you a limit or a new number, or asks you to change this, rewrite \
 `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
 OmegaStar shows {ceo} your version first.",
             s.owns.trim()
         )
     };
-    h += &format!("## What you own\n\n{owns}\n\n");
+    h += "## What you own\n\n";
+    if duties {
+        h += &responsibilities(s);
+        h += "What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your \
+limits and anything you decide alone outside one:\n\n";
+    }
+    h += &format!("{owns}\n\n");
 
     h += &format!(
         "## Your skills are you\n\n\
@@ -75,14 +82,19 @@ Every backup keeps this folder whole. Never delete, move or overwrite a record u
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
 handbook. When {ceo} gives you a new title, role or responsibility, or asks you to change one, change them in that \
-conversation: `update_profile` for the profile, `what-you-own.md` for what you own. From any other run, both go to {ceo} \
-first.\n\
+conversation: `update_profile` for the profile, `responsibility` for an ongoing duty and what you decide alone and ask \
+first in it (`drop_responsibility` once it is not yours), `what-you-own.md` for the rest of what you own. From any other \
+run, each goes to {ceo} first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
 When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Lines \
-only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. Only a \
-conversation with {ceo} edits the page or a reference itself; an edit in any other run is put back.\n\n\
+only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
+colleagues need lives in a shared reference: point to it by its path there, never into a colleague's \
+folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
+change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
+not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
+line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
 instead of writing it.\n\n",
@@ -136,7 +148,8 @@ pauses the next task and sends it by itself an hour later: never send it again y
             h += "\n";
         }
         h += &format!(
-            "\nWork across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
+            "\nWho owns what is on each colleague's responsibilities (`colleagues` lists them). \
+Work across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
 colleague and returns its run id:\n\
 - `kind: \"question\"` when something falls in their area and not yours (a security questionnaire for the security \
 engineer, say): ask rather than guess. They answer and change nothing.\n\
@@ -293,6 +306,7 @@ their Inbox, may change it, and approve or decline it. Their decision comes back
 Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
+    let decide = if duties { "What you own and your responsibilities say what you decide alone" } else { "What you own says what you decide alone" };
     h += &format!(
         "## Your report\n\n\
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
@@ -332,7 +346,7 @@ the work now: only what must wait for time to pass is a `check_later` with a dat
 - Ask {ceo} first, on a card, before: spending beyond your limits; anything public on a new channel or account; a first \
 message to a customer or partner; deleting data, apart from leftovers in `workspace/` that can be rebuilt or fetched \
 again; a new vendor or changed payment details; anything to do with credentials. \
-What you own says what you decide alone: those decisions never become cards.\n\
+{decide}: those decisions never become cards.\n\
 - Do anything you cannot take back (send, post, merge, delete) as a step of its own, after reading any message {ceo} \
 sent while you worked: a \"wait\" there stops it.\n\
 - Never hide what matters. Never file, delete or write a rule that hides security alerts, payment problems, expiring \
@@ -361,6 +375,33 @@ once you have aggregated them. Never weaken browser protections without asking.\
 - Write clock times for {ceo} in 12-hour local time (3:15 pm), never 24-hour or UTC.\n"
     );
     h
+}
+
+/// The employee's responsibilities as What you own lists them: each by name and id, then its outcome, measure, skills,
+/// routines, what they decide alone and what they ask first.
+fn responsibilities(s: &Snapshot) -> String {
+    let mut t = String::from("Your responsibilities:\n\n");
+    for r in &s.employee.responsibilities {
+        t += &format!("### {} (id `{}`)\n\n{}\n\n", r.name, r.id, r.outcome);
+        if let Some(m) = &r.measure {
+            t += &format!("- Measure: {m}\n");
+        }
+        if !r.skills.is_empty() {
+            t += &format!("- Skills: {}\n", r.skills.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "));
+        }
+        let routines: Vec<String> = r
+            .routines
+            .iter()
+            .filter_map(|id| s.schedules.iter().find(|x| &x.id == id))
+            .map(|x| format!("{} (`{}`)", one_line(&x.label), x.id))
+            .collect();
+        if !routines.is_empty() {
+            t += &format!("- Routines: {}\n", routines.join(", "));
+        }
+        t += &format!("- Decides alone: {}\n", r.decides.as_deref().unwrap_or("nothing yet"));
+        t += &format!("- Asks first: {}\n\n", r.asks_first.as_deref().unwrap_or("nothing beyond your limits"));
+    }
+    t
 }
 
 /// A granted skill as the handbook and the role skill list it: its name, a plugin's skills, and its description.
@@ -433,16 +474,87 @@ you chase it or drop it."), "{h}");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
+        assert!(h.contains("A fact colleagues need lives in a shared reference: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
+        assert!(h.contains("To change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
         assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something or fails."), "{h}");
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
-        assert!(handbook(&s).contains("## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a responsibility or a limit"));
-        assert!(handbook(&s).contains("When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the profile"));
+        // A new responsibility is recorded with the tool even before an employee has one, so What you own never sends it to the file.
+        assert!(handbook(&s).contains(
+            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to \
+change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: OmegaStar \
+shows Pat your version first.\n\n## Your skills are you"
+        ));
+        assert!(handbook(&s).contains(
+            "When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the \
+profile, `responsibility` for an ongoing duty and what you decide alone and ask first in it (`drop_responsibility` once it is not yours), \
+`what-you-own.md` for the rest of what you own. From any other run, each goes to Pat first."
+        ));
+        let mut none = snap();
+        none.owns = String::new();
+        assert!(handbook(&none).contains(
+            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide \
+alone. In a conversation with Pat it stands; from any other run, OmegaStar shows Pat your version first.\n\n## Your skills are you"
+        ));
+        assert_eq!(handbook(&s).matches("`responsibility`").count(), 1, "one home for how to record one");
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
         assert!(handbook(&s).contains("**Objective.** Close the books.\n\n## What you own\n\n"), "What you own follows the Objective");
+    }
+
+    #[test]
+    fn what_you_own_lists_each_responsibility_beside_what_you_own() {
+        let mut s = snap();
+        s.owns = "Days to close.".into();
+        s.schedules = vec![Schedule {
+            id: "s1".into(),
+            employee_id: s.employee.id.clone(),
+            label: "Café payroll".into(),
+            cron: "0 9 * * 1".into(),
+            instruction: "Run payroll.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::default(),
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            next_fire: None,
+        }];
+        s.employee.responsibilities = vec![
+            Responsibility {
+                id: "r1".into(),
+                name: "Payroll for Zoë's café".into(),
+                outcome: "Everyone paid on time.".into(),
+                measure: Some("Days late per month.".into()),
+                skills: vec!["payroll".into()],
+                routines: vec!["s1".into(), "gone".into()],
+                decides: Some("Pay a timesheet up to 40 hours.".into()),
+                asks_first: Some("A new payee.".into()),
+                since: chrono::Utc::now(),
+            },
+            Responsibility { id: "r2".into(), name: "Receipts".into(), outcome: "Filed weekly.".into(), since: chrono::Utc::now(), ..Default::default() },
+        ];
+        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Designer".into(), objective: String::new(), description: String::new() }];
+        let h = handbook(&s);
+        let want = "## What you own\n\nYour responsibilities:\n\n### Payroll for Zoë's café (id `r1`)\n\nEveryone paid on time.\n\n- Measure: Days late per month.\n\
+- Skills: `payroll`\n- Routines: Café payroll (`s1`)\n- Decides alone: Pay a timesheet up to 40 hours.\n- Asks first: A new payee.\n\n\
+### Receipts (id `r2`)\n\nFiled weekly.\n\n- Decides alone: nothing yet\n- Asks first: nothing beyond your limits\n\n\
+What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your limits and anything you \
+decide alone outside one:\n\n\
+Days to close.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to change this, rewrite `what-you-own.md`";
+        assert!(h.contains(want), "{h}");
+        assert!(h.contains("What you own and your responsibilities say what you decide alone: those decisions never become cards."), "{h}");
+        assert!(!h.contains("nowhere else"), "{h}");
+        assert!(h.contains("Who owns what is on each colleague's responsibilities (`colleagues` lists them). Work across the team"), "{h}");
+        assert!(!h.contains("The company page does not repeat it"), "{h}");
+        s.owns = String::new();
+        let h = handbook(&s);
+        assert!(h.contains("Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide alone."), "{h}");
     }
 
     #[test]
