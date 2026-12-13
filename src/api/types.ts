@@ -211,7 +211,7 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
  *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
-  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
+  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
@@ -552,7 +552,7 @@ export type Commands = {
   save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };
   /** Your own edit: saved as is, with no revision. */
-  save_company_page: { args: { text: string }; ret: CompanyPage };
+  save_company_page: { args: { text: string; before?: string }; ret: CompanyPage };
   skill_history: { args: { employeeId: string }; ret: SkillRevision[] };
   revert_revision: { args: { revisionId: string }; ret: SkillRevision };
   promote_skill: { args: { employeeId: string; skill: string }; ret: SkillInfo };

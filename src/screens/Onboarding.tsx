@@ -386,7 +386,7 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
       if (known.length > 0) {
         const page = (await call("company_page")).text;
         const text = known.reduce((p, k) => withLine(p, k.section, `- ${know[k.section].trim()}`), page);
-        if (text !== page) await call("save_company_page", { text });
+        if (text !== page) await call("save_company_page", { text, before: page });
       }
       const c = await call("complete_setup", { companyName: company.trim(), ceoName: ceo.trim(), title: title.trim() || null });
       // The office's data starts loading now, so its sidebar, your row and the chart are there in its first frame.

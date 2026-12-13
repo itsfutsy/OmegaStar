@@ -198,6 +198,9 @@ struct Inner {
     closing: AtomicBool,
     /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
     company_saved: Mutex<Option<Ts>>,
+    /// Held while the company page or a shared reference is read and written back, by a save in You or a card you
+    /// went ahead with, so neither writes over the other unseen.
+    company_writing: Mutex<()>,
     /// Rate limits in a row since a run last succeeded: each new hold for one waits longer (`runs::backoff`). Kept in
     /// the store with `UsageLimits::held_for_rate_limit` (`save_rate_limits`), so a restart keeps both.
     transient_limits: AtomicU32,
@@ -362,6 +365,7 @@ impl Office {
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             company_saved: Mutex::new(None),
+            company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
