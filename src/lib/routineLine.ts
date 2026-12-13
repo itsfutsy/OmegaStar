@@ -33,9 +33,9 @@ export function conditionWords(l: RoutineLine): { sentence: LinePart[] | null; t
 export function routineCounts(l: RoutineLine, now = Date.now()): LinePart[] {
   if (l.runs === 0) return [{ text: l.createdAt && sameDay(l.createdAt, now) ? "Added today, no runs yet" : "No runs yet" }];
   const parts: LinePart[] = [{ text: l.runs === 1 ? "1 run" : `${l.runs} runs` }];
-  if (l.runs >= 2 && l.asked === l.runs) {
+  const n = l.approvedInARow;
+  if (n !== undefined) {
     parts.push({ text: "asked you first every time" });
-    const n = l.approvedInARow;
     if (n >= 2 && n === l.runs) parts.push({ text: "approved as recommended every time" });
     else if (n === 1) parts.push({ text: "last one approved as recommended" });
     else if (n > 1) parts.push({ text: `last ${n} approved as recommended` });

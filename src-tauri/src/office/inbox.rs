@@ -35,7 +35,7 @@ impl Office {
     }
 
     /// The employees who report to you.
-    pub(super) fn top_ids(employees: &[Employee]) -> HashSet<String> {
+    pub(crate) fn top_ids(employees: &[Employee]) -> HashSet<String> {
         employees.iter().filter(|e| e.manager_id.is_none()).map(|e| e.id.clone()).collect()
     }
 

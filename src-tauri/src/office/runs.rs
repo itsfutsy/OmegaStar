@@ -118,7 +118,7 @@ impl Office {
         let mut lines = db.routine_lines(employee_id)?;
         // Only a routine that asks you every time says how your answers went, so only its cards are read.
         for l in lines.iter_mut().filter(|l| l.runs >= 2 && l.asked == l.runs) {
-            l.approved_in_a_row = approved_in_a_row(&db.newest_schedule_runs(&l.schedule_id, APPROVALS_READ)?, &ceo);
+            l.approved_in_a_row = Some(approved_in_a_row(&db.newest_schedule_runs(&l.schedule_id, APPROVALS_READ)?, &ceo));
         }
         Ok(lines)
     }
@@ -1413,8 +1413,6 @@ pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.work = stored.work.clone().or(run.work.take());
 }
 
-/// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
-/// their employee's other background work, though they still keep to the cap and to their session. Pure.
 /// The newest runs of a routine read for how your answers to it went: far more than a streak worth saying needs.
 const APPROVALS_READ: u32 = 50;
 
@@ -1436,6 +1434,8 @@ fn approved_in_a_row(runs: &[Run], ceo: &str) -> u32 {
     n
 }
 
+/// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
+/// their employee's other background work, though they still keep to the cap and to their session. Pure.
 fn fast_lane(kind: &RunKind) -> bool {
     matches!(kind, RunKind::Answered { .. } | RunKind::Asked { task: false, .. })
 }
@@ -1935,8 +1935,8 @@ mod tests {
             assert!(db.insert_run(&plain, &plain.id).unwrap());
         }
         let lines = office.routine_lines(Some(&theo.id)).unwrap();
-        let seen: Vec<(&str, u32, u32, u32)> = lines.iter().filter(|l| !l.review).map(|l| (l.label.as_str(), l.runs, l.asked, l.approved_in_a_row)).collect();
-        assert_eq!(seen, vec![("Newsletter draft", 4, 4, 3), ("Inbox sweep", 2, 1, 0)]);
+        let seen: Vec<(&str, u32, u32, Option<u32>)> = lines.iter().filter(|l| !l.review).map(|l| (l.label.as_str(), l.runs, l.asked, l.approved_in_a_row)).collect();
+        assert_eq!(seen, vec![("Newsletter draft", 4, 4, Some(3)), ("Inbox sweep", 2, 1, None)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

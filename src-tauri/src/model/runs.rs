@@ -764,13 +764,16 @@ pub struct RoutineLine {
     pub reached_you: u32,
     /// Runs that handed work to a colleague (a delegation or a task, not a question), counted once each.
     pub handed_on: u32,
+    /// Runs that failed or were lost, leaving out those the usage limit stopped (nothing anyone could do).
     pub failed: u32,
-    /// Its newest finished run failed or was lost.
+    /// Its newest finished run failed or was lost, and not for the usage limit.
     pub last_failed: bool,
-    /// Runs that asked you to decide something on a card (news is not a decision).
+    /// Runs that asked you to decide something: a card with choices or a list to approve.
     pub asked: u32,
-    /// For a routine whose every run asked you: how many of its newest runs in a row you approved as recommended.
-    pub approved_in_a_row: u32,
+    /// Set only for a routine that asked you every run, two or more: how many of its newest runs in a row you
+    /// approved as recommended. Its sentence then says how your answers went instead of how often it reached you.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_in_a_row: Option<u32>,
     pub cost_usd: f64,
     /// The manager who set the routine, when they set it and are an agent in the office.
     #[serde(skip_serializing_if = "Option::is_none")]

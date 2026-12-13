@@ -364,14 +364,15 @@ export type RoutineUsage = {
 };
 
 /** One routine and what its runs did since it began, for the sentence under it (weekly reviews too, due checks never).
- *  reachedYou: runs that reached your Inbox; handedOn: runs that handed work to a colleague; asked: runs that asked you
- *  to decide something; approvedInARow: for a routine that asked every time, its newest runs in a row you approved as
- *  recommended; setBy: the agent manager who set it. */
+ *  reachedYou: runs that reached your Inbox; handedOn: runs that handed work to a colleague; failed: runs that failed,
+ *  not counting the usage limit; asked: runs with a card of choices or a list to approve; approvedInARow: set only for a
+ *  routine that asked you every run, its newest runs in a row you approved as recommended; setBy: the agent manager who
+ *  set it. */
 export type RoutineLine = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean; enabled: boolean; review: boolean;
   createdAt: string | null; checksFirst: boolean;
   runs: number; reachedYou: number; handedOn: number; failed: number; lastFailed: boolean;
-  asked: number; approvedInARow: number; costUsd: number; setBy?: string;
+  asked: number; approvedInARow?: number; costUsd: number; setBy?: string;
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */

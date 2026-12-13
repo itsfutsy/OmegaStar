@@ -650,19 +650,27 @@ export function previewTransport(): Transport {
       const e = w.employees.find((x) => x.id === s.employeeId);
       if (!e) return [];
       const rs = w.runs.filter((r) => r.endedAt && r.kind.type === "scheduled" && r.kind.scheduleId === s.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      const broke = (r: Run) => r.state === "failed" || r.state === "lost";
-      const asks = (r: Run) => r.cards.some((c) => c.ask.type !== "news");
+      // The rules the app counts by: a failure the usage limit caused is none, a decision is choices or a list, and a
+      // run reaches you as the Inbox decides it for where the employee sits.
+      const broke = (r: Run) => (r.state === "failed" || r.state === "lost") && !r.limited;
+      const asks = (r: Run) => r.cards.some((c) => c.ask.type === "choices" || c.ask.type === "items");
+      const reaches = (r: Run) => {
+        const quietOk = r.kind.type === "scheduled" && r.kind.quiet && r.state === "succeeded";
+        return r.needsYou.length > 0 || r.denials.length > 0 || r.steered || (!quietOk && (!e.managerId || !!s.review));
+      };
+      const asked = rs.filter(asks).length;
       const manager = s.setByManager ? w.employees.find((x) => x.id === e.managerId) : undefined;
       return [{
         scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, enabled: s.enabled, review: !!s.review,
         createdAt: e.hiredAt, checksFirst: !!s.condition?.trim(),
-        runs: rs.length, reachedYou: rs.filter((r) => !s.quiet || r.cards.length || r.denials.length || broke(r)).length,
+        runs: rs.length, reachedYou: rs.filter(reaches).length,
         handedOn: rs.filter((r) => w.runs.some((x) => x.kind.type === "delegated" && x.kind.parentRunId === r.id)).length,
-        failed: rs.filter(broke).length, lastFailed: !!rs[0] && broke(rs[0]), asked: rs.filter(asks).length, approvedInARow: 0,
+        failed: rs.filter(broke).length, lastFailed: !!rs[0] && broke(rs[0]), asked,
+        ...(rs.length >= 2 && asked === rs.length ? { approvedInARow: 0 } : {}),
         costUsd: Math.round(rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 100) / 100,
         ...(manager ? { setBy: manager.name } : {}),
         // A record kept from before says every count it had: what it leaves out never happened.
-        ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: 0, ...w.routineSince[s.id] } : {}),
+        ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: undefined, ...w.routineSince[s.id] } : {}),
       }];
     }),
     // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you

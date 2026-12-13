@@ -871,10 +871,10 @@ fn the_inbox_query_matches_reaches_you() {
 fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
-    // Ada reports to you, Bo to Ada, and Cy to a manager who is no longer in the office, so to you.
+    // Ada reports to you, Bo to Ada, and Cy to a person in the team who is no agent.
     let ada = employee("Ada", None);
     let bo = employee("Bo", Some(&ada.id));
-    let cy = employee("Cy", Some("gone"));
+    let cy = employee("Cy", Some("person-lena"));
     for e in [&ada, &bo, &cy] {
         db.save_employee(e).unwrap();
     }
@@ -941,6 +941,8 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     insert(&ada, sweep, RunState::Failed, 3, &|_| {});
     insert(&ada, sweep, RunState::Cancelled, 2, &|_| {});
     insert(&ada, sweep, RunState::Lost, 1, &|_| {});
+    // The usage limit stopped one: it ran, but it is no failure.
+    insert(&ada, sweep, RunState::Failed, 10, &|r| r.limited = true);
     insert(&ada, sweep, RunState::Running, 0, &|_| {});
     // Its hand-offs: work delegated and a task handed over count, a question to a colleague does not.
     insert(&bo, triage, RunState::Succeeded, 30, &|_| {});
@@ -954,10 +956,13 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
         h.created_at = parent.created_at;
         assert!(db.insert_run(&h, &h.id).unwrap());
     }
-    // Ada's post reports to you every run; it asked you twice and failed once, not last.
+    // Ada's post reports to you every run; it asked you to decide twice (a question is no decision) and failed
+    // once, not last: the usage limit stopped its newest run.
+    insert(&ada, post, RunState::Succeeded, 4, &|r| r.cards = vec![Card::new("Which studio?", None, None, CardAsk::Question)]);
     insert(&ada, post, RunState::Succeeded, 3, &decide);
     insert(&ada, post, RunState::Failed, 2, &|_| {});
     insert(&ada, post, RunState::Succeeded, 1, &decide);
+    insert(&ada, post, RunState::Failed, 0, &|r| r.limited = true);
     insert(&ada, review, RunState::Succeeded, 1, &|_| {});
     // A due check is no routine's run.
     let mut check = run(&ada, RunKind::Scheduled { schedule_id: "check:c1".into(), slot: t, label: "Check".into(), quiet: true, model: None, effort: None, review: false }, RunState::Succeeded);
@@ -967,6 +972,8 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     insert(&bo, triage, RunState::Succeeded, 3, &decide);
     insert(&bo, triage, RunState::Succeeded, 2, &|r| r.needs_you = vec!["Zoë asked for a refund.".into()]);
     insert(&bo, triage, RunState::Succeeded, 1, &|_| {});
+    // Cy's routine reports to the person Cy reports to, so it reaches you only when it flags something.
+    insert(&cy, digest, RunState::Succeeded, 2, &|r| r.needs_you = vec!["The digest is late.".into()]);
     insert(&cy, digest, RunState::Succeeded, 1, &|_| {});
 
     let lines = db.routine_lines(None).unwrap();
@@ -976,27 +983,29 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     assert_eq!(
         seen,
         vec![
-            ("sweep", [9, 6, 2, 2, 0], true, None),
-            ("post", [3, 3, 0, 1, 2], false, None),
+            ("sweep", [10, 7, 2, 2, 0], true, None),
+            ("post", [5, 5, 0, 1, 2], false, None),
             ("review", [1, 1, 0, 0, 0], false, None),
             ("off", [0, 0, 0, 0, 0], false, None),
             ("triage", [4, 2, 0, 0, 1], false, Some("Ada")),
-            ("cy", [1, 1, 0, 0, 0], false, None),
+            ("cy", [2, 1, 0, 0, 0], false, None),
         ],
-        "every routine in the order it was set up, the one with no runs too; a manager who left sets nothing"
+        "every routine in the order it was set up, the one with no runs too; a person who is no agent sets nothing"
     );
     let triage_line = lines.iter().find(|l| l.schedule_id == "triage").unwrap();
     assert_eq!((triage_line.label.as_str(), triage_line.employee_id.as_str()), ("Zoë's triage", bo.id.as_str()), "a name with an accent reads back whole");
     let sweep_line = lines.iter().find(|l| l.schedule_id == "sweep").unwrap();
-    assert!((sweep_line.cost_usd - 9.0 * 0.25).abs() < 1e-9, "{}", sweep_line.cost_usd);
+    assert!((sweep_line.cost_usd - 10.0 * 0.25).abs() < 1e-9, "{}", sweep_line.cost_usd);
     let off = lines.iter().find(|l| l.schedule_id == "off").unwrap();
     assert!(!off.enabled && off.created_at.is_some() && off.cost_usd == 0.0);
     assert!(lines.iter().find(|l| l.schedule_id == "post").unwrap().checks_first);
     assert_eq!(db.routine_lines(Some(&bo.id)).unwrap().len(), 1);
 
-    // Reached you agrees with the Inbox's own rule, run by run.
+    // Reached you agrees with the Inbox's own rule, run by run, and with its own idea of who reports to you.
+    let top_ids = crate::office::Office::top_ids(&[ada.clone(), bo.clone(), cy.clone()]);
+    assert_eq!(top_ids.len(), 1);
     for l in &lines {
-        let top = l.employee_id != bo.id;
+        let top = top_ids.contains(&l.employee_id);
         let inbox = finished
             .iter()
             .filter(|r| matches!(&r.kind, RunKind::Scheduled { schedule_id, .. } if *schedule_id == l.schedule_id) && threads::reaches_you(r, false, top)).count();

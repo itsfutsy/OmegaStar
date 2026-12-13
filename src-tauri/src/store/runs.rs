@@ -228,7 +228,8 @@ impl Store {
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
-               COALESCE(SUM(CASE WHEN m.id IS NULL THEN r.reach_top ELSE r.reach_below END), 0), COALESCE(SUM(r.handed), 0),
+               COALESCE(SUM(CASE WHEN json_extract(e.data, '$.managerId') IS NULL THEN r.reach_top ELSE r.reach_below END), 0),
+               COALESCE(SUM(r.handed), 0),
                COALESCE(SUM(r.failed), 0), COALESCE(SUM(r.newest AND r.failed), 0), COALESCE(SUM(r.asked), 0), TOTAL(r.cost)
              FROM schedules s
              JOIN employees e ON e.id = s.employee_id AND e.departed_at IS NULL
@@ -236,13 +237,14 @@ impl Store {
              LEFT JOIN (SELECT id, schedule_id, failed, asked, handed, cost,
                           flagged OR steered OR NOT quiet_ok AS reach_top, flagged OR steered OR (NOT quiet_ok AND review) AS reach_below,
                           ROW_NUMBER() OVER (PARTITION BY schedule_id ORDER BY created_at DESC, rowid DESC) = 1 AS newest
-                        FROM (SELECT r.id, r.rowid, r.schedule_id, r.created_at, r.state IN ('failed', 'lost') AS failed,
+                        FROM (SELECT r.id, r.rowid, r.schedule_id, r.created_at,
+                                r.state IN ('failed', 'lost') AND NOT COALESCE(json_extract(r.data, '$.limited'), 0) AS failed,
                                 COALESCE(json_extract(r.data, '$.costUsd'), 0) AS cost,
                                 COALESCE(json_extract(r.data, '$.steered'), 0) AS steered,
                                 COALESCE(json_extract(r.data, '$.kind.review'), 0) AS review,
                                 COALESCE(json_extract(r.data, '$.kind.quiet'), 0) AND r.state = 'succeeded' AS quiet_ok,
                                 COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR COALESCE(json_array_length(r.data, '$.denials'), 0) > 0 AS flagged,
-                                EXISTS (SELECT 1 FROM json_each(r.data, '$.cards') c WHERE json_extract(c.value, '$.ask.type') <> 'news') AS asked,
+                                EXISTS (SELECT 1 FROM json_each(r.data, '$.cards') c WHERE json_extract(c.value, '$.ask.type') IN ('choices', 'items')) AS asked,
                                 EXISTS (SELECT 1 FROM runs h WHERE h.parent_run_id = r.id AND json_valid(h.data)
                                           AND (json_extract(h.data, '$.kind.type') = 'delegated' OR json_extract(h.data, '$.kind.task') = 1)) AS handed
                               FROM runs r
@@ -270,7 +272,7 @@ impl Store {
                 failed: r.get(5)?,
                 last_failed: r.get::<_, i64>(6)? != 0,
                 asked: r.get(7)?,
-                approved_in_a_row: 0,
+                approved_in_a_row: None,
                 cost_usd: r.get(8)?,
             })
         })?;
