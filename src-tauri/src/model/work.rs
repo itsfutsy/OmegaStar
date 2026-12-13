@@ -1,0 +1,112 @@
+//! Pieces of work that outlive the runs that do them.
+
+use super::*;
+use serde::{Deserialize, Serialize};
+
+/// A piece of work an employee tracks across runs (`track_work`). Runs and checks attach to it (`Run::work`,
+/// `Check::work`); who holds what and what it waits on are read from them, never stored here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    pub id: String,
+    /// At most `WORK_TITLE_CHARS` characters.
+    pub title: String,
+    /// The employee who answers for it: only they rename, pass on or close it.
+    pub owner: String,
+    pub state: WorkState,
+    pub created_at: Ts,
+    /// The run that started it.
+    pub run_id: String,
+    #[serde(default)]
+    pub closed_at: Option<Ts>,
+    /// What came of it, in a sentence or two, once closed.
+    #[serde(default)]
+    pub result: Option<String>,
+}
+
+/// Most characters in a piece of work's title.
+pub const WORK_TITLE_CHARS: usize = 80;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkState {
+    Open,
+    Done,
+    Dropped,
+}
+
+impl WorkState {
+    /// As stored and as agents read it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkState::Open => "open",
+            WorkState::Done => "done",
+            WorkState::Dropped => "dropped",
+        }
+    }
+}
+
+/// A piece of work as it stands now, read from what is attached to it, for one employee to read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkView {
+    pub work: Work,
+    /// The owner's name.
+    pub owner: String,
+    /// The reader owns it.
+    pub mine: bool,
+    /// Its hand-offs, newest first.
+    pub steps: Vec<Step>,
+    /// Its open checks and waits, with the name of who set each, soonest due first.
+    pub checks: Vec<(String, Check)>,
+    /// Open cards raised in its runs, one per key, newest first.
+    pub cards: Vec<Card>,
+    /// The latest reports of its finished runs: (who, when, report), newest first.
+    pub reports: Vec<(String, Ts, String)>,
+    /// When anything attached to it last moved.
+    pub touched: Ts,
+}
+
+/// One hand-off in a piece of work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    /// The name of who holds it.
+    pub who: String,
+    /// The first line of what was asked.
+    pub asked: String,
+    pub state: StepState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepState {
+    Queued,
+    Working,
+    Reported,
+    Failed,
+}
+
+impl StepState {
+    /// How a hand-off's run stands.
+    pub fn of(state: RunState) -> StepState {
+        match state {
+            RunState::Queued => StepState::Queued,
+            RunState::Running => StepState::Working,
+            RunState::Succeeded => StepState::Reported,
+            _ => StepState::Failed,
+        }
+    }
+
+    /// As agents read it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepState::Queued => "queued",
+            StepState::Working => "working",
+            StepState::Reported => "reported",
+            StepState::Failed => "failed",
+        }
+    }
+
+    /// Still with whoever holds it.
+    pub fn open(self) -> bool {
+        matches!(self, StepState::Queued | StepState::Working)
+    }
+}

@@ -20,6 +20,7 @@ mod skills;
 mod tidying;
 mod tools;
 mod visuals;
+mod work;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
