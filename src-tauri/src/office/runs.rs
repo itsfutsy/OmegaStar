@@ -532,7 +532,7 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, taught_through, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, handed, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
         }
@@ -629,7 +629,7 @@ impl Office {
             Err(_) => None,
         };
         if matches!(run.kind, RunKind::Tidy { .. }) && run.state == RunState::Succeeded {
-            self.review_tidy(&mut run, taught_through);
+            self.review_tidy(&mut run, handed);
             // What it left, so a file that grows well past it starts the next tidy early (`tidy::due`).
             let slug = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.slug).unwrap_or_default();
             let dir = self.employee_dir(&run.employee_id);
@@ -2024,7 +2024,7 @@ mod tests {
             score: None,
             proposed: None,
             superseded: vec![],
-            taught_through: None,
+            handed: Handed::default(),
             unattended: vec![],
             verdict: false,
             title: None,
@@ -2769,7 +2769,7 @@ mod tests {
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
-        let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.1.clone());
+        let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.text.clone());
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
             fs::write(&claude, format!("#!/bin/sh\n{end}")).unwrap();

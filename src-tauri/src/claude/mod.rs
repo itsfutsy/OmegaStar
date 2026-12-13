@@ -347,8 +347,8 @@ pub struct Watched {
 #[derive(Default)]
 pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
-    /// (when, what they said) in conversations and in Inbox replies, the oldest unchecked first.
-    pub taught: Vec<(Ts, String)>,
+    /// What they said in conversations and in Inbox replies, the oldest unchecked first.
+    pub taught: Vec<Told>,
     /// How many things they said wait to be checked, these included: the rest come in the next tidy.
     pub told: usize,
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
@@ -362,6 +362,15 @@ pub struct TidyBrief {
     /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
     /// review lists them. Empty for an approved tidy.
     pub unattended: Vec<String>,
+}
+
+/// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows
+/// (`tidy::TAUGHT_CHARS`), the file that holds them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub at: Ts,
+    pub text: String,
+    pub whole: Option<PathBuf>,
 }
 
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.

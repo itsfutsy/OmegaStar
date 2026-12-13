@@ -480,8 +480,15 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             if brief.told > brief.taught.len() {
                 b += &format!("These are the oldest {} of {}. The rest come in later tidies, so leave them for then.\n\n", brief.taught.len(), brief.told);
             }
-            for (at, text) in &brief.taught {
-                b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
+            for t in &brief.taught {
+                let said = one_line(&t.text);
+                let shown = match &t.whole {
+                    Some(whole) if said.chars().count() > crate::tidy::TAUGHT_CHARS => {
+                        format!("{} (cut short here: read the whole message in `{}`)", clip(&said, crate::tidy::TAUGHT_CHARS), whole.display())
+                    }
+                    _ => clip(&said, crate::tidy::TAUGHT_CHARS),
+                };
+                b += &format!("- {}: {shown}\n", t.at.with_timezone(&s.zone).format("%Y-%m-%d"));
             }
             b += "\n";
         }
@@ -900,7 +907,7 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     #[test]
     fn a_tidy_handed_part_of_what_you_said_leaves_the_rest_for_the_next() {
         let mut s = snap();
-        let said = |day: &str, text: &str| (format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text.to_string());
+        let said = |day: &str, text: &str| Told { at: format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text: text.to_string(), whole: None };
         s.tidy = Some(TidyBrief { taught: vec![said("02", "Café orders go to Zoë first"), said("03", "Send the 東京 quotes on Fridays")], told: 5, ..Default::default() });
         let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
         let f = frame(&s, &tidy);
@@ -908,6 +915,19 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains(": Café orders go to Zoë first\n") && f.contains(": Send the 東京 quotes on Fridays\n"), "{f}");
         s.tidy.as_mut().unwrap().told = 2;
         assert!(!frame(&s, &tidy).contains("These are the oldest"), "all of it handed over says nothing of a next tidy");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_and_names_where_it_is_whole() {
+        let mut s = snap();
+        let text = format!("{}東京 KEY: copy Bo on the Lyon invoices.", "é".repeat(499));
+        let whole = PathBuf::from("/office/ada/attachments/t1/told-r1.md");
+        let at = "2026-03-02T09:00:00Z".parse::<Ts>().unwrap();
+        s.tidy = Some(TidyBrief { taught: vec![Told { at, text, whole: Some(whole) }], told: 1, ..Default::default() });
+        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let line = f.lines().find(|l| l.starts_with("- 2026-03-")).expect("the message is listed");
+        assert!(line.contains(&format!("{}東...", "é".repeat(499))) && !line.contains("KEY"), "cut at character 500, not in a character: {line}");
+        assert!(line.ends_with("(cut short here: read the whole message in `/office/ada/attachments/t1/told-r1.md`)"), "{line}");
     }
 
     #[test]

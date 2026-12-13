@@ -15,6 +15,10 @@ const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
 /// How many of your words a tidy is handed to check against, oldest first: the rest wait for the next.
 pub const TAUGHT_LIMIT: usize = 40;
+/// How many characters of each of your words a tidy's brief shows: a longer message is kept whole in a file it names.
+pub const TAUGHT_CHARS: usize = 500;
+/// How far back the one-time recovery looks for words of yours an older build's tidies may have skipped (`skipped`).
+const RECOVER_DAYS: i64 = 90;
 
 /// What identifies a finding from one check to the next. A company page finding is the whole page, so it is
 /// told apart by what it found: a page you turned down waits until it has more lines to tidy or grows.
@@ -173,6 +177,52 @@ pub fn due(s: &Situation) -> Option<String> {
 pub fn room_for_a_tidy(usage: &UsageLimits) -> bool {
     let under = |w: &Option<UsageWindow>, limit: f64| w.as_ref().map(|w| w.percent < limit).unwrap_or(true);
     !usage.subscription || (under(&usage.five_hour, HOLD_FIVE_HOUR_PERCENT) && under(&usage.seven_day, HOLD_SEVEN_DAY_PERCENT))
+}
+
+// ---------------------------------------------------------------- what a tidy is handed of what you said
+
+/// A tidy's share of your words: the oldest `TAUGHT_LIMIT` of `fresh` (said since tidies last got through), then as many
+/// of `recovered` (`skipped`) as there is room for, together in the order you said them. Returns them, how many wait
+/// in all, these included, and what to record once the tidy succeeds.
+pub fn batch(mut fresh: Vec<Teaching>, mut recovered: Vec<Teaching>) -> (Vec<Teaching>, usize, Handed) {
+    let told = fresh.len() + recovered.len();
+    fresh.truncate(TAUGHT_LIMIT);
+    recovered.truncate(TAUGHT_LIMIT - fresh.len());
+    let handed = Handed { through: fresh.last().map(TaughtCursor::after), recovered: recovered.iter().map(|s| s.id.clone()).collect() };
+    fresh.append(&mut recovered);
+    fresh.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    (fresh, told, handed)
+}
+
+/// The runs of your words, up to `upto` and from the last `RECOVER_DAYS` before `now`, that tidies under an older build
+/// may have skipped, so they are handed to a tidy once more. Those builds handed each tidy the newest `TAUGHT_LIMIT`
+/// rows said since the last finished tidy of any kind, an approved one included though it is handed none, and only
+/// then dropped blank messages and approval notes from them. They cut each message at `TAUGHT_CHARS`, and later kept
+/// only the time of the last one handed, which loses any said at that same time. So it is what no tidy in `tidies`
+/// (finished, oldest first) was handed under that rule, what was longer than a tidy saw, and what shares its time
+/// with another message or with `upto`. `rows` is every message you sent them, in order, as `Teaching::counts` sees
+/// them before it filters.
+pub fn skipped(rows: &[Teaching], tidies: &[Run], upto: &TaughtCursor, now: Ts) -> Vec<String> {
+    let approved = |r: &Run| matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+    let mut handed: HashSet<&str> = HashSet::new();
+    for (i, t) in tidies.iter().enumerate().filter(|(_, t)| !approved(t)) {
+        let since = tidies[..i].iter().rev().map(|r| r.created_at).find(|at| *at < t.created_at);
+        let until = t.started_at.unwrap_or(t.created_at);
+        let range = rows.iter().filter(|s| since.is_none_or(|since| s.at > since) && s.at <= until);
+        handed.extend(range.rev().take(TAUGHT_LIMIT).map(|s| s.id.as_str()));
+    }
+    let said: Vec<&Teaching> = rows.iter().filter(|s| s.counts()).collect();
+    let mut at_once: BTreeMap<Ts, usize> = BTreeMap::new();
+    for s in &said {
+        *at_once.entry(s.at).or_default() += 1;
+    }
+    let shared = |s: &Teaching| (upto.id.is_none() && s.at == upto.at) || at_once[&s.at] > 1;
+    let from = now - chrono::Duration::days(RECOVER_DAYS);
+    said.into_iter()
+        .filter(|s| upto.covers(s) && s.at >= from)
+        .filter(|s| !handed.contains(s.id.as_str()) || s.text.chars().count() > TAUGHT_CHARS || shared(s))
+        .map(|s| s.id.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------- what was taught is protected
@@ -851,5 +901,18 @@ mod tests {
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovered_words_ride_only_the_room_a_batch_has_left() {
+        let at = |m: i64| "2026-12-01T09:00:00Z".parse::<Ts>().unwrap() + chrono::Duration::minutes(m);
+        let said = |i: i64| Teaching { id: format!("r{i:03}"), at: at(i), text: format!("Rule {i}: Zoë signs off the café rota") };
+        let (handed, told, record) = batch((100..138).map(said).collect(), (0..5).map(said).collect());
+        assert_eq!((handed.len(), told), (TAUGHT_LIMIT, 43), "one batch of 40, of 43 waiting");
+        assert_eq!(handed[0].id, "r000", "in the order you said them");
+        assert_eq!(record.through, Some(TaughtCursor { at: at(137), id: Some("r137".into()) }), "newer words first");
+        assert_eq!(record.recovered, vec!["r000", "r001"], "older ones fill what is left");
+        let (handed, _, record) = batch((100..150).map(said).collect(), (0..5).map(said).collect());
+        assert!(handed.iter().all(|s| s.id.as_str() >= "r100") && record.recovered.is_empty(), "no room, none recovered");
     }
 }

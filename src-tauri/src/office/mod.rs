@@ -141,8 +141,8 @@ struct Active {
     proposed: Option<String>,
     /// For a Tidy run: the taught lines your newer word replaced (`supersede_rule`), which the safety net leaves out.
     superseded: Vec<String>,
-    /// For a Tidy run: when you said the last thing it was handed, so once it succeeds the next tidy starts after it.
-    taught_through: Option<Ts>,
+    /// For a Tidy run: what it was handed of what you said, so once it succeeds the next tidy starts after it.
+    handed: Handed,
     /// For a Tidy run: the rules it was handed that runs wrote with nobody watching, as written and without a taught
     /// or confirmed mark, in the file each was written to, where the safety net lets it remove them.
     unattended: Vec<tidy::Written>,
@@ -394,7 +394,7 @@ impl Office {
             }
             // Finished from its transcript: what a run's end normally does.
             if matches!(run.kind, RunKind::Tidy { .. }) && run.state == RunState::Succeeded {
-                office.review_tidy(&mut run, None);
+                office.review_tidy(&mut run, Handed::default());
                 if let Err(e) = office.db().save_run(&run) {
                     log!("saving run {} failed: {e}", run.id);
                 }
