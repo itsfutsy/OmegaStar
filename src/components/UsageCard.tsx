@@ -37,7 +37,7 @@ function Window({ label, w, now, known, checked, near, other }: {
 /** A limit as the detail shows it: its windows over all accounts, and how to read one account's. */
 type Limit = { label: string; total: UsageWindow; each: (a: AccountUsage) => UsageWindow | null };
 
-/** Windows averaged as the CLI proxy's pool is: full only when every account is, resetting when the first does. */
+/** Model-specific limits are independent of the all-model windows. */
 function average(ws: (UsageWindow | null)[]): UsageWindow | null {
   const seen = ws.filter((w): w is UsageWindow => !!w);
   if (!seen.length) return null;
@@ -64,10 +64,13 @@ const hueOf = (name: string) => [...name].reduce((h, c) => (h * 31 + c.charCodeA
 const hot = (w: UsageWindow) => (w.percent >= 80 ? " ud-hot" : "");
 
 /** One account's share of a limit: its meter fills the tile behind its name, with time left until it resets. */
-function Tile({ a, w, now }: { a: AccountUsage; w: UsageWindow; now: number }) {
+function Tile({ a, w: reported, now }: { a: AccountUsage; w: UsageWindow; now: number }) {
+  const blocked = reported === a.fiveHour && a.blockedByWeek;
+  const w = blocked && a.sevenDay ? a.sevenDay : reported;
   const left = w.resetsAt ? untilShort(w.resetsAt, now) : "";
+  const detail = blocked ? `7-day limit reached · ${pct(reported)} used in 5 hours` : `${pct(w)} used`;
   return (
-    <div className={`ud-tile${hot(w)}`} data-tip={`${a.name}: ${pct(w)} used${w.resetsAt ? ` · ${resetsLabel(w, new Date(now))}` : ""}`}>
+    <div className={`ud-tile${hot(w)}`} data-tip={`${a.name}: ${detail}${w.resetsAt ? ` · ${resetsLabel(w, new Date(now))}` : ""}`}>
       <span className="ud-fill" style={{ width: `${Math.min(100, w.percent)}%` }} />
       <Avatar name={a.name} hue={hueOf(a.name)} size={16} />
       <span className="ud-name">{a.name.split("@")[0]}</span>
