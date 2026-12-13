@@ -1039,7 +1039,7 @@ impl Office {
                 }
             }
         }
-        let changes = own_skills::diff(&before, &after);
+        let mut changes = own_skills::diff(&before, &after);
         // Only a conversation with you may change the company page or what the employee owns; any other run
         // that wrote one has it put back, or only flagged when you changed it too, and never records it. Decided
         // by what this attempt's own calls wrote, so a change made elsewhere meanwhile is never recorded as its own.
@@ -1087,8 +1087,10 @@ impl Office {
             guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         }
         // A run working alone made every skill edit it saw. Beside another run of the employee, an edit is its own only
-        // when its own calls show it (`skills::made_change`), or OmegaStar's tools moved or retired the skill.
+        // when its own calls show it (`skills::made_change`), or OmegaStar's tools moved or retired the skill. Any
+        // other is recorded with no run: no guess from what its shell commands say.
         let alone = !lock(&self.0.active).get(&run.id).is_some_and(|a| a.beside);
+        changes.extend(self.undone_edits(run, &snap.employee_dir, &changes));
         let mut moved: Option<HashSet<String>> = None;
         let mut changes: Vec<Seen> = changes
             .into_iter()
@@ -1096,7 +1098,7 @@ impl Office {
                 let wrote = !alone && {
                     let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
                     moved.get_or_insert_with(|| moved_skills(text)).contains(&c.change.skill)
-                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::made_change(text, &path, &snap.employee_dir, &c))
+                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::made_change(text, &path, &snap.employee_dir))
                 };
                 Seen { own: alone || wrote, wrote, change: c }
             })
@@ -1264,16 +1266,49 @@ pub(super) fn own_changes(changes: &[Seen]) -> impl Iterator<Item = SkillChange>
     changes.iter().filter(|c| c.own).map(|c| c.change.change.clone())
 }
 
-/// Records the skill changes a run saw since `since`, when it started. One already recorded since then is the same
-/// edit seen by another run, so it is never recorded twice: a run whose own calls wrote it only takes the credit.
-/// Any other is recorded once, as the run's when it is its own, else with no run. Call inside a transaction.
+/// Records the skill changes a run saw since `since`, when it started, so each file's history stays one unbroken
+/// chain. It walks back from where the run left the file through the revisions recorded since then (`edit_skill`,
+/// your save in the app, another run's) until, past the run's own, it reaches where the run found the file; revisions
+/// older than that were recorded late by a run that saw them first. Each step on the way that no revision shows (a
+/// shell edit, say) is recorded just before the revision it leads into, or now when it is the last, and so is the
+/// step from where the run found the file when the walk never reaches it. So nothing is recorded twice, and Undo of
+/// the run goes back past its shell edits. Each step is the run's when the change is its own, else has no run; a run
+/// whose own calls wrote the file also takes the credit for a newest revision with no run that already ends there.
+/// Call inside a transaction.
 pub(super) fn record_changes(db: &Store, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
     for c in changes {
-        let fc = &c.change;
-        match db.same_revision(employee_id, &fc.change, fc.before.as_deref(), fc.after.as_deref(), since)? {
-            Some(r) if c.wrote && r.run_id.is_none() => db.credit_revision(&r.id, run_id)?,
-            Some(_) => {}
-            None => db.insert_revision(employee_id, &own_skills::revision(c.change, c.own.then(|| run_id.to_string()), now()))?,
+        let SkillChange { skill, file, .. } = &c.change.change;
+        let recorded = db.file_revisions(employee_id, skill, file, since)?;
+        let mut own_left = recorded.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).count();
+        let mut steps = vec![];
+        let (mut text, mut at) = (c.change.after.clone(), now());
+        let mut found = own_left == 0 && text == c.change.before;
+        for r in recorded.iter().rev() {
+            if found {
+                break;
+            }
+            if r.after != text {
+                steps.push((r.after.clone(), std::mem::replace(&mut text, r.after.clone()), at));
+                if own_left == 0 && text == c.change.before {
+                    found = true;
+                    break;
+                }
+            }
+            own_left -= usize::from(r.run_id.as_deref() == Some(run_id));
+            text = r.before.clone();
+            at = r.at - chrono::Duration::milliseconds(1);
+            found = own_left == 0 && text == c.change.before;
+        }
+        if !found {
+            steps.push((c.change.before.clone(), text, at));
+        }
+        if let Some(r) = recorded.last().filter(|r| c.wrote && r.after == c.change.after && r.run_id.is_none()) {
+            db.credit_revision(&r.id, run_id)?;
+        }
+        for (before, after, at) in steps.into_iter().rev() {
+            if let Some(change) = own_skills::file_change(skill, file, before, after) {
+                db.insert_revision(employee_id, &own_skills::revision(change, c.own.then(|| run_id.to_string()), at))?;
+            }
         }
     }
     Ok(())
@@ -2215,6 +2250,40 @@ mod tests {
         let later = now() + chrono::Duration::seconds(1);
         db.tx(|| record_changes(&db, &e.id, "later", later, seen(edit("one", "two"), true, true))).unwrap();
         assert_eq!(runs_of().len(), 3);
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_recorded_as_it_happened_is_not_recorded_again_when_runs_end() {
+        let (dir, db) = opening_store();
+        let e = fixtures::employee();
+        db.save_employee(&e).unwrap();
+        let since = now() - chrono::Duration::minutes(1);
+        let edit = |before: &str, after: &str| own_skills::FileChange {
+            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: Some(before.into()),
+            after: Some(after.into()),
+        };
+        let history = || db.revisions(&e.id).unwrap().into_iter().map(|r| (r.run_id, r.before, r.after)).collect::<Vec<_>>();
+        let row = |run: Option<&str>, before: &str, after: &str| (run.map(String::from), Some(before.to_string()), Some(after.to_string()));
+        // A conversation changes the file twice with `edit_skill`, each recorded at once as its own.
+        for (before, after) in [("Café → Fridays", "Café → Mondays"), ("Café → Mondays", "Café → Mondays ✓")] {
+            db.insert_revision(&e.id, &own_skills::revision(edit(before, after), Some("talk".into()), now())).unwrap();
+        }
+        // A check beside it ends, having seen the whole change: nothing new.
+        db.tx(|| record_changes(&db, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: false }])).unwrap();
+        // The conversation ends too, working alone by then: still nothing new.
+        db.tx(|| record_changes(&db, &e.id, "talk", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: true }])).unwrap();
+        assert_eq!(history(), vec![row(Some("talk"), "Café → Mondays", "Café → Mondays ✓"), row(Some("talk"), "Café → Fridays", "Café → Mondays")]);
+        // You save it in the app, then a run beside another changes it again with Edit: its row starts where yours ended.
+        db.insert_revision(&e.id, &own_skills::revision(edit("Café → Mondays ✓", "Café → Tuesdays"), None, now())).unwrap();
+        db.tx(|| record_changes(&db, &e.id, "sweep", since, vec![Seen { change: edit("Café → Fridays", "Café → Tuesdays 🍰"), wrote: true, own: true }])).unwrap();
+        assert_eq!(history()[0], row(Some("sweep"), "Café → Tuesdays", "Café → Tuesdays 🍰"));
+        assert_eq!(history().len(), 4);
+        // A change no run's own calls show, seen by a run beside another, is recorded with no run.
+        db.tx(|| record_changes(&db, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Wednesdays"), wrote: false, own: false }])).unwrap();
+        assert_eq!(history()[0], row(None, "Café → Tuesdays 🍰", "Café → Wednesdays"));
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }

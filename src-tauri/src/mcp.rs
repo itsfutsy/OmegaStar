@@ -37,7 +37,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "omega", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
+            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),
@@ -108,6 +108,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "look_result" => office.look_result_tool(&run_id, args),
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
+        "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
@@ -143,6 +144,18 @@ fn tools() -> Value {
             "inputSchema": obj(json!({ "text": { "type": "string", "description": "The whole company page as it should read, in markdown." } }), &["text"]),
         }),
     ];
+    // So is the one that changes a skill file.
+    let edit_skill = json!({
+        "name": "edit_skill",
+        "description": "Change a file in one of your skills, or add one. Send `old` and `new` to swap text that is in the file once, or `text` for the whole file. Your skill history shows the change as this run's.",
+        "inputSchema": obj(json!({
+            "skill": { "type": "string", "description": "The skill's folder name." },
+            "file": { "type": "string", "description": "Path inside the skill folder. Default SKILL.md." },
+            "old": { "type": "string", "description": "Exact text to replace, found once in the file." },
+            "new": { "type": "string", "description": "What goes in its place." },
+            "text": { "type": "string", "description": "The whole file, instead of old and new." }
+        }), &["skill"]),
+    });
     // The wait tools are built apart too, for the same limit.
     let wait_tools = [
         json!({
@@ -477,7 +490,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill]));
     list
 }
 

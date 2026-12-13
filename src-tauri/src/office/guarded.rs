@@ -169,7 +169,7 @@ impl Office {
                 self.save_company_page(&saved()?)?;
             }
             Some(Proposal::Owns) => {
-                record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?))?;
+                record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?), None)?;
             }
             Some(Proposal::Profile(change)) => {
                 // Only what the card shows you: not if the file was edited since, or the profile changed under it.
