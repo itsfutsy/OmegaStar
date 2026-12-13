@@ -981,12 +981,28 @@ const asksYou = (t: Thread) => [t.root, ...t.replies].some((r) => r.cards.some((
 /** Since when the thread has asked you. Mirrors Rust `asked_at` in office/work.rs. */
 const askedAt = (t: Thread) => latestOf([t.root, ...t.replies].filter((r) => r.cards.some((c) => !c.answer)).map((r) => r.endedAt ?? r.createdAt))
   ?? latestFinished(t).endedAt ?? latestFinished(t).createdAt;
-/** What one employee's part is doing by its newest run. Mirrors Rust `part_state` in office/work.rs. */
-function partState(r: Run): WorkPartState {
+/** What one employee's part is doing by its newest run, a block or failure counting until its thread is marked done
+ *  (`done`). Mirrors Rust `part_state` in office/work.rs. */
+function partState(r: Run, done: boolean): WorkPartState {
   if (r.state === "queued" || ((r.state === "failed" || r.state === "lost") && r.limited)) return "queued";
   if (r.state === "running") return "working";
   if (r.state === "cancelled") return "cancelled";
-  return blocked(r) ? "blocked" : broken(r) ? "failed" : "reported";
+  return done ? "reported" : blocked(r) ? "blocked" : broken(r) ? "failed" : "reported";
+}
+
+/** The turns of `t` that belong to piece `id`, as a thread of their own, and whether a later turn belongs to another
+ *  piece. Mirrors Rust `turns_in` in office/work.rs. */
+function turnsIn(t: Thread, id: string): [Thread, boolean] | null {
+  let piece: string | null = null, movedOn = false;
+  const kept: Run[] = [];
+  for (const r of [t.root, ...t.replies]) {
+    piece = r.work ?? piece;
+    if (piece === null || piece === id) {
+      kept.push(r);
+      movedOn = false;
+    } else movedOn = kept.length > 0;
+  }
+  return kept.length ? [{ root: kept[0], replies: kept.slice(1), related: [] }, movedOn] : null;
 }
 
 /** Sample piece of work `id`, read from the runs and checks of `w` that carry its id, each run's thread judged as the
@@ -994,20 +1010,24 @@ function partState(r: Run): WorkPartState {
 function piece(w: World, id: string, title: string, owner: string, closed?: { at: string; result: string }): WorkPiece {
   const runs = w.runs.filter((r) => r.work === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const checks = w.checks.filter((c) => c.work === id && c.state === "open").sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const done = (r: Run) => !!w.runs.find((x) => x.id === rootOf(r))?.archivedAt;
   const parts: WorkPiece["parts"] = [];
   for (const r of runs.filter((x) => x.employeeId !== owner)) {
     const at = parts.findIndex((p) => p.employeeId === r.employeeId);
-    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state: partState(r) });
-    else parts[at] = { employeeId: r.employeeId, runId: r.id, state: partState(r) };
+    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state: partState(r, done(r)) });
+    else parts[at] = { employeeId: r.employeeId, runId: r.id, state: partState(r, done(r)) };
   }
-  const threads: Thread[] = [...new Set(runs.map(rootOf))].flatMap((root) => {
+  const open = [...new Set(runs.map(rootOf))].flatMap((root) => {
     const first = w.runs.find((r) => r.id === root);
     const replies = w.runs.filter((r) => r.id !== root && rootOf(r) === root).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return first && !first.archivedAt ? [{ root: first, replies, related: [] }] : [];
+    const mine = first && !first.archivedAt ? turnsIn({ root: first, replies, related: [] }, id) : null;
+    return mine ? [mine] : [];
   });
-  const blockedAt = latestOf(threads.filter(blockedNow).map((t) => latestFinished(t).endedAt));
-  const asksAt = latestOf(threads.filter(asksYou).map(askedAt));
-  const failedAt = latestOf(threads.filter((t) => broken(latestFinished(t)) && !onItsWay(t)).map((t) => latestFinished(t).endedAt));
+  const current = open.filter(([, movedOn]) => !movedOn).map(([t]) => t);
+  const carded = (t: Thread) => [t.root, ...t.replies].some((r) => r.cards.some((c) => !c.answer));
+  const blockedAt = latestOf(current.filter(blockedNow).map((t) => latestFinished(t).endedAt));
+  const asksAt = latestOf(open.filter(([t, movedOn]) => (movedOn ? carded(t) : asksYou(t))).map(([t]) => askedAt(t)));
+  const failedAt = latestOf(current.filter((t) => broken(latestFinished(t)) && !onItsWay(t)).map((t) => latestFinished(t).endedAt));
   const wait = checks.find((c) => c.wait && !c.wait.arrived), check = checks.find((c) => !c.wait);
   const [stands, since]: [WorkPiece["stands"], string | undefined] = blockedAt ? ["blocked", blockedAt]
     : asksAt ? ["asks", asksAt]

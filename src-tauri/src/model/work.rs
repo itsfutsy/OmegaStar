@@ -118,7 +118,9 @@ pub struct WorkPiece {
     #[serde(flatten)]
     pub work: Work,
     pub stands: Stands,
-    /// Since when it has stood so: when the run that holds it up ended, the wait was set, or the check is due.
+    /// Since when it has stood so. Blocked and Failed: when the newest run that holds it up ended. Asks: when the newest
+    /// turn that asks you ended. Waits: when the wait was set. Checks: when the check is due. Done and Dropped: when it
+    /// was closed. None while Working or Idle.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<Ts>,
     /// What its open wait is for, as the employee who set it wrote it.
@@ -131,7 +133,8 @@ pub struct WorkPiece {
 }
 
 /// Where a piece of work stands, the first that holds of these, top down. Each thread its runs are turns of is judged
-/// as the Inbox judges it, until you mark that thread done. Blocked and Asks hold for a closed piece too.
+/// as the Inbox judges it, on its turns in this piece only, until you mark that thread done. Blocked and Asks hold for
+/// a closed piece too.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Stands {

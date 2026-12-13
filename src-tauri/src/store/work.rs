@@ -24,14 +24,11 @@ pub(super) const TURNS_OF_CLAUSE: &str = "WHERE json_valid(data)
    AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) = ?
  ORDER BY created_at DESC, rowid DESC";
 
-/// The clause after `SELECT data FROM runs` that reads the later turns of `n` conversations by their first runs' ids,
-/// oldest first, which `runs_by_turn_of` serves.
-pub(super) fn turns_of_many_clause(n: usize) -> String {
-    format!(
-        "WHERE json_valid(data) AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) IN ({}) ORDER BY created_at, rowid",
-        marks(n)
-    )
-}
+/// The clause after `SELECT data FROM runs` that reads the later turns of many conversations, by their first runs' ids
+/// bound as one JSON array, oldest first, which `runs_by_turn_of` serves.
+pub(super) const TURNS_OF_MANY_CLAUSE: &str = "WHERE json_valid(data)
+   AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) IN (SELECT value FROM json_each(?))
+ ORDER BY created_at, rowid";
 
 /// The query that reads the open pieces of work `n` runs started, newest first, which `work_by_run` serves.
 pub(super) fn open_work_started_sql(n: usize) -> String {
@@ -105,8 +102,8 @@ impl Store {
         if roots.is_empty() {
             return Ok(vec![]);
         }
-        let p: Vec<&dyn rusqlite::ToSql> = roots.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-        self.runs_where(&turns_of_many_clause(roots.len()), &p)
+        let roots = serde_json::to_string(roots)?;
+        self.runs_where(TURNS_OF_MANY_CLAUSE, &[&roots])
     }
 
     /// The open checks and waits attached to any of these pieces of work, soonest due first.

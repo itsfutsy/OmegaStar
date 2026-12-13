@@ -113,17 +113,39 @@ const FINISHED_SHOWN: u32 = 3;
 const WAITS_ON_CHARS: usize = 120;
 
 /// What employee `r`'s part is doing, as its newest run in the piece says: a run the usage limit stopped is queued
-/// again, since OmegaStar retries it itself.
-fn part_state(r: &Run) -> PartState {
+/// again, since OmegaStar retries it itself. Once you mark its thread done (`done`), a block or a failure in it is no
+/// longer yours, so it reads as reported.
+fn part_state(r: &Run, done: bool) -> PartState {
     match r.state {
         RunState::Queued => PartState::Queued,
         RunState::Running => PartState::Working,
         RunState::Failed | RunState::Lost if r.limited => PartState::Queued,
         RunState::Cancelled => PartState::Cancelled,
-        _ if threads::blocked(r) => PartState::Blocked,
-        _ if threads::broke(r) => PartState::Failed,
+        _ if !done && threads::blocked(r) => PartState::Blocked,
+        _ if !done && threads::broke(r) => PartState::Failed,
         _ => PartState::Reported,
     }
+}
+
+/// The turns of thread `t` that belong to piece of work `work`, as a thread of their own, oldest first: those in it,
+/// those in no piece that follow one in it, and those in no piece before any turn in a piece. With it, whether a later
+/// turn of `t` belongs to another piece, which answers a block, flag or failure the last turn in `work` left. None when
+/// no turn of `t` belongs to `work`.
+fn turns_in(t: &Thread, work: &str) -> Option<(Thread, bool)> {
+    let mut piece: Option<&str> = None;
+    let mut kept = vec![];
+    let mut moved_on = false;
+    for r in std::iter::once(&t.root).chain(&t.replies) {
+        piece = r.work.as_deref().or(piece);
+        if piece.is_none_or(|w| w == work) {
+            kept.push(r.clone());
+            moved_on = false;
+        } else {
+            moved_on = !kept.is_empty();
+        }
+    }
+    let mut kept = kept.into_iter();
+    Some((Thread::new(kept.next()?, kept.collect()), moved_on))
 }
 
 /// Since when thread `t` has asked you something: the newest turn that left a card or news still waiting on you, else
@@ -140,21 +162,25 @@ fn asked_at(t: &Thread) -> Ts {
 
 /// How piece of work `work` stands, from `runs`, its runs oldest first, `held`, the threads those runs are turns of
 /// with every turn in them, and `checks`, its open checks and waits soonest due first. A thread counts until you mark it
-/// done, which archives its first run.
+/// done, which archives its first run, and only by its turns in this piece (`turns_in`).
 fn piece(work: Work, runs: &[&Run], held: &[&Thread], checks: &[&Check]) -> WorkPiece {
+    let done: HashSet<&str> = held.iter().filter(|t| t.root.archived_at.is_some()).map(|t| t.root.id.as_str()).collect();
     let mut parts: Vec<WorkPart> = vec![];
     for r in runs.iter().filter(|r| r.employee_id != work.owner) {
-        let part = WorkPart { employee_id: r.employee_id.clone(), run_id: r.id.clone(), state: part_state(r) };
+        let state = part_state(r, done.contains(r.reply_to().unwrap_or(&r.id)));
+        let part = WorkPart { employee_id: r.employee_id.clone(), run_id: r.id.clone(), state };
         match parts.iter_mut().find(|p| p.employee_id == r.employee_id) {
             Some(p) => *p = part,
             None => parts.push(part),
         }
     }
-    let open = || held.iter().filter(|t| t.root.archived_at.is_none());
-    let ended = |t: &&Thread| threads::latest_finished(t).ended_at;
-    let blocked = open().filter(|t| threads::waits_on_tool(t)).filter_map(ended).max();
-    let asks = open().filter(|t| threads::asks_you(t)).map(|t| asked_at(t)).max();
-    let failed = open().filter(|t| threads::broken(t) && !threads::on_its_way(t)).filter_map(ended).max();
+    let open: Vec<(Thread, bool)> = held.iter().filter(|t| t.root.archived_at.is_none()).filter_map(|t| turns_in(t, &work.id)).collect();
+    let current = || open.iter().filter(|(_, moved_on)| !moved_on).map(|(t, _)| t);
+    let ended = |t: &Thread| threads::latest_finished(t).ended_at;
+    let blocked = current().filter(|t| threads::waits_on_tool(t)).filter_map(ended).max();
+    let carded = |t: &Thread| std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news());
+    let asks = open.iter().filter(|(t, moved_on)| if *moved_on { carded(t) } else { threads::asks_you(t) }).map(|(t, _)| asked_at(t)).max();
+    let failed = current().filter(|t| threads::broken(t) && !threads::on_its_way(t)).filter_map(ended).max();
     let wait = checks.iter().find(|c| c.waiting());
     let check = checks.iter().find(|c| c.wait.is_none());
     let (stands, since) = if let Some(t) = blocked {
@@ -196,15 +222,14 @@ impl Office {
         let ids: Vec<String> = works.iter().map(|w| w.id.clone()).collect();
         let runs = db.runs_in_work(&ids)?;
         let checks = db.open_checks_in_work(&ids)?;
-        // Each run's whole thread, as the Inbox reads it: a first run outside the piece, and turns that came after it
-        // closed, count too.
+        // Each run's whole thread, as the Inbox reads it, first run included wherever it is. `piece` keeps the turns
+        // that belong to each piece.
         let root_of = |r: &Run| r.reply_to().unwrap_or(&r.id).to_string();
-        let mut roots: Vec<String> = runs.iter().map(root_of).collect();
-        roots.sort();
-        roots.dedup();
-        let missing: Vec<String> = roots.iter().filter(|id| !runs.iter().any(|r| &r.id == *id)).cloned().collect();
+        let roots: HashSet<String> = runs.iter().map(root_of).collect();
+        let have: HashSet<&str> = runs.iter().map(|r| r.id.as_str()).collect();
+        let missing: Vec<String> = roots.iter().filter(|id| !have.contains(id.as_str())).cloned().collect();
         let outside = db.runs_by_id(&missing)?;
-        let mut turns = threads::group(db.turns_of(&roots)?);
+        let mut turns = threads::group(db.turns_of(&roots.iter().cloned().collect::<Vec<_>>())?);
         let threads: HashMap<String, Thread> = runs
             .iter()
             .chain(&outside)
@@ -215,8 +240,8 @@ impl Office {
             .into_iter()
             .map(|w| {
                 let mine: Vec<&Run> = runs.iter().filter(|r| r.work.as_deref() == Some(w.id.as_str())).collect();
-                let mut ts: Vec<&Thread> = mine.iter().filter_map(|r| threads.get(&root_of(r))).collect();
-                ts.dedup_by_key(|t| t.root.id.clone());
+                let mut seen = HashSet::new();
+                let ts: Vec<&Thread> = mine.iter().filter_map(|r| threads.get(&root_of(r))).filter(|t| seen.insert(t.root.id.as_str())).collect();
                 let due: Vec<&Check> = checks.iter().filter(|c| c.work.as_deref() == Some(w.id.as_str())).collect();
                 piece(w, &mine, &ts, &due)
             })
@@ -807,6 +832,89 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
     }
 
     #[tokio::test]
+    async fn a_piece_of_work_counts_only_its_own_turns_of_a_conversation() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+        let go = || Card::new("Print the Sommer menu?", None, Some("ask:print".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Print".into()], recommended: 1, details: vec![] });
+
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the spring menu.", RunState::Running, 60, None);
+        let spring = text(&office.track_work_tool(&start.id, &ada, "", "Frühlingsmenü", "").unwrap(), "work");
+        finish(&o.db, &start.id, RunState::Succeeded, "The menu is live.");
+        let mut flagged = saved(&o.db, &start.id);
+        flagged.needs_you = vec!["Two dishes still lack a price.".into()];
+        o.db.save_run(&flagged).unwrap();
+        office.work_done_tool(&ada, &spring, "Live.", false).unwrap();
+        assert_eq!(stands("Frühlingsmenü").stands, Stands::Asks, "a closed piece asks while its last turn flags something");
+
+        let reply = RunKind::Reply { to_run_id: start.id.clone(), label: "Manual run".into(), task: false, card: false };
+        let turn = saved_run(&o.db, &ada, reply, "Now plan the summer menu.", RunState::Running, 0, None);
+        assert_eq!(turn.work, None, "a turn after its piece closed joins none by itself");
+        let summer = text(&office.track_work_tool(&turn.id, &ada, "", "Sommermenü", "").unwrap(), "work");
+        assert_eq!(saved(&o.db, &start.id).work.as_deref(), Some(spring.as_str()), "the first run stays in the closed piece");
+        finish(&o.db, &turn.id, RunState::Succeeded, "Drafted it.");
+        let mut carded = saved(&o.db, &turn.id);
+        carded.cards = vec![go()];
+        o.db.save_run(&carded).unwrap();
+
+        let closed_at = o.db.work(&spring).unwrap().unwrap().closed_at;
+        let p = stands("Frühlingsmenü");
+        assert_eq!((p.stands, p.since, p.runs), (Stands::Done, closed_at, 1), "the later turn answered the flag, and its card is the summer menu's");
+        let p = stands("Sommermenü");
+        assert_eq!((p.stands, p.since, p.runs), (Stands::Asks, carded.ended_at, 1));
+        let asking: Vec<String> = office.work_list().unwrap().into_iter().filter(|p| p.stands == Stands::Asks).map(|p| p.work.id).collect();
+        assert_eq!(asking, vec![summer], "one card asks once");
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_work_judges_each_hand_off_until_you_mark_it_done() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", Some(&ada.id));
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+        let mark_done = |id: &str| {
+            let mut r = saved(&o.db, id);
+            r.archived_at = Some(now());
+            o.db.save_run(&r).unwrap();
+        };
+
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Open the café terrace.", RunState::Running, 60, None);
+        text(&office.track_work_tool(&start.id, &ada, "", "Café terrace", "").unwrap(), "work");
+        let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Book the permit.", Handoff::default()).unwrap(), "runId");
+        let to_cy = text(&office.delegate(&start.id, &ada, "Cy", "Order the chairs.", Handoff::default()).unwrap(), "runId");
+        finish(&o.db, &start.id, RunState::Succeeded, "Handed out the permit and the chairs.");
+        finish(&o.db, &to_bo, RunState::Failed, "");
+        let mut going = saved(&o.db, &to_cy);
+        (going.state, going.started_at) = (RunState::Running, Some(now()));
+        o.db.save_run(&going).unwrap();
+        let p = stands("Café terrace");
+        assert_eq!((p.stands, p.since), (Stands::Failed, saved(&o.db, &to_bo).ended_at), "a failed hand-off needs you while another is at work");
+        let states: Vec<(&str, PartState)> = p.parts.iter().map(|x| (x.employee_id.as_str(), x.state)).collect();
+        assert_eq!(states, vec![(bo.id.as_str(), PartState::Failed), (cy.id.as_str(), PartState::Working)]);
+        mark_done(&to_bo);
+        let p = stands("Café terrace");
+        assert_eq!((p.stands, p.parts[0].state), (Stands::Working, PartState::Reported), "marked done, the failure is no longer yours");
+
+        let r = saved_run(&o.db, &ada, RunKind::Manual, "Renew the lease.", RunState::Running, 30, None);
+        let lease = text(&office.track_work_tool(&r.id, &ada, "", "Lease renewal", "").unwrap(), "work");
+        let signing = text(&office.delegate(&r.id, &ada, "Bo", "Sign the lease.", Handoff::default()).unwrap(), "runId");
+        finish(&o.db, &r.id, RunState::Succeeded, "Asked Bo to sign.");
+        finish(&o.db, &signing, RunState::Succeeded, "The signing tool was refused.");
+        let mut stopped = saved(&o.db, &signing);
+        stopped.denials.push(Denial { tool: "mcp__sign__send".into(), brief: "Send for signing".into(), suggested_rule: "mcp__sign__send".into() });
+        o.db.save_run(&stopped).unwrap();
+        office.work_done_tool(&ada, &lease, "Renewed by hand.", false).unwrap();
+        let p = stands("Lease renewal");
+        assert_eq!((p.stands, p.since, p.parts[0].state), (Stands::Blocked, stopped.ended_at, PartState::Blocked), "a closed piece stays blocked on you");
+        mark_done(&signing);
+        let p = stands("Lease renewal");
+        assert_eq!((p.stands, p.parts[0].state), (Stands::Done, PartState::Reported), "marked done, the hand-off is blocked no longer");
+    }
+
+    #[tokio::test]
     async fn a_piece_of_work_asks_you_while_a_card_or_a_flag_in_it_waits_on_you() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -847,7 +955,6 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let checking = saved_run(&o.db, &ada, RunKind::Manual, "Watch the sign-ups.", RunState::Running, 0, None);
         text(&office.track_work_tool(&checking.id, &ada, "", "Sign-up watch", "").unwrap(), "work");
         let check = office.check_later_tool(&checking.id, &ada, &json!({ "what": "Did sign-ups move?", "how": "Count them.", "inDays": 2 })).unwrap();
-        // A hand-off the usage limit stopped is queued again by itself, and fails nothing.
         let to_bo = text(&office.delegate(&checking.id, &ada, "Bo", "Pull the numbers.", Handoff::default()).unwrap(), "runId");
         finish(&o.db, &checking.id, RunState::Succeeded, "Set a check.");
         finish(&o.db, &to_bo, RunState::Failed, "");
