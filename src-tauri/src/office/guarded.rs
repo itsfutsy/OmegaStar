@@ -192,8 +192,34 @@ impl Office {
         Ok(e)
     }
 
-    /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, or writes the
-    /// employee's saved version (the card's file) into what they own or the company page. You decided, so it stands like
+    /// Puts one of an employee's responsibilities from `before` (None: a new one) to `after` (None: dropped). The caller
+    /// tells the app (`org_changed`) once it lets go of `db`.
+    pub(super) fn put_responsibility(db: &Store, employee_id: &str, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<()> {
+        Self::edit_org(db, |org| {
+            let e = org.employees.iter_mut().find(|x| x.id == employee_id).ok_or_else(|| AppError::not_found("employee not found"))?;
+            let at = before.and_then(|b| e.responsibilities.iter().position(|r| r.id == b.id));
+            match (at, after) {
+                (Some(i), Some(a)) => e.responsibilities[i] = a.clone(),
+                (Some(i), None) => {
+                    e.responsibilities.remove(i);
+                }
+                (None, Some(a)) => e.responsibilities.push(a.clone()),
+                (None, None) => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// The text a card about `e`'s responsibility shows (`cards::duty_text`), each routine by its label.
+    pub(super) fn duty_text(db: &Store, e: &Employee, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<String> {
+        let schedules = db.schedules(&e.id)?;
+        let label = |id: &str| schedules.iter().find(|s| s.id == id).map_or_else(|| id.to_string(), |s| s.label.clone());
+        Ok(cards::duty_text(before, after, label))
+    }
+
+    /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, writes the
+    /// employee's saved version (the card's file) into what they own or the company page, or changes their profile or
+    /// one of their responsibilities exactly as the card shows. You decided, so it stands like
     /// your own edit: a run that changed the same file meanwhile has its change shown to you, not put back over it.
     pub(super) fn carry_out(&self, db: &Store, run: &Run, card: &Card) -> Result<()> {
         let page = own_skills::company_page_path(&self.0.data_dir.join("employees"));
@@ -227,6 +253,21 @@ impl Office {
                     return Err(AppError::conflict(format!("{}'s profile or this update changed since the card went up, so nothing was changed. Answer No and ask them to propose it again.", e.name)));
                 }
                 self.change_profile(db, &run.employee_id, change)?;
+            }
+            Some(Proposal::Responsibility { before, after }) => {
+                // Exactly the words on the card: not if the file was edited since, the responsibility changed under it,
+                // or another took its name.
+                let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                let now = before.as_deref().and_then(|b| e.responsibilities.iter().find(|r| r.id == b.id));
+                let other = |r: &Responsibility| before.as_deref().is_none_or(|b| b.id != r.id);
+                let taken = after.as_deref().is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
+                if now != before.as_deref() || taken || saved()? != Self::duty_text(db, &e, before.as_deref(), after.as_deref())? {
+                    return Err(AppError::conflict(format!(
+                        "{}'s responsibility or this card changed since it went up, so nothing was changed. Answer No and ask them to propose it again.",
+                        e.name
+                    )));
+                }
+                Self::put_responsibility(db, &run.employee_id, before.as_deref(), after.as_deref())?;
             }
             // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
             Some(Proposal::Resume { .. }) | None => {}
