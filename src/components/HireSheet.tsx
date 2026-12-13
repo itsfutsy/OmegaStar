@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { call, errorMessage } from "../api/client";
-import type { EmployeeDraft, HireProposal, SkillInfo } from "../api/types";
-import { refreshOrg, useCatalog, useOrg } from "../lib/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { call, errorMessage, subscribe } from "../api/client";
+import type { EmployeeDraft, HireProposal, HireWay, SkillInfo } from "../api/types";
+import { refreshOrg, useCatalog, useOrg, useProposals } from "../lib/hooks";
 import { toast } from "../lib/toasts";
 import { setDraft } from "../lib/drafts";
 import { openChat } from "../lib/router";
@@ -13,6 +13,8 @@ import { ImageField } from "./ImageField";
 import { Icon } from "./Icon";
 import { Avatar, ErrorNote, SheetHead, SlideOver } from "./ui";
 import { newConversationDraft } from "./conversation/NewConversation";
+import { ChoiceRows } from "./conversation/CardView";
+import { extendeeName, pickedWay, stewardOf, TakesOn, wayOptions } from "./HireWays";
 import "./Sheet.css";
 
 type Template = { id: string; title: string; description: string; objective: string; skills: string[]; firstLesson: string };
@@ -67,8 +69,24 @@ function initialDraft(template: string | null, proposal: HireProposal | null, ca
   return t ? withTemplate(emptyDraft(), t, catalog) : emptyDraft();
 }
 
-/** Hire an employee; with `proposal`, review a hire an employee proposed and approve it, changed or not.
- *  Its form starts from the props when it mounts, so the Shell remounts it (a new `key`) each time it opens. */
+/** Where the sheet is when it opens on "What do you want done?": asking, waiting for the answer, the answer, or the
+ *  ask that failed. `form` is today's hire form on its own. */
+type Phase =
+  | { at: "ask" }
+  | { at: "thinking"; runId: string }
+  | { at: "failed" }
+  | { at: "answer"; p: HireProposal }
+  | { at: "form" };
+
+const ENDED = new Set(["succeeded", "failed", "cancelled", "lost"]);
+
+/** The first line of a proposal's reason, as the hire's one line when it offers nothing else. */
+const firstLine = (t: string) => t.trim().split("\n")[0] ?? "";
+
+/** Hire an employee; with `proposal`, review a hire an employee proposed and approve it, changed or not. Opened on
+ *  its own, it first asks what you want done: whoever reports to you longest answers with a proposal offering
+ *  extending someone's role or a hire, and you pick one. Its form starts from the props when it mounts, so the
+ *  Shell remounts it (a new `key`) each time it opens. */
 export function HireSheet({ open, template, proposal, onClose, returnFocus = null }: {
   open: boolean; template: string | null; proposal: HireProposal | null; onClose: () => void;
   /** Where focus goes back to when it closes (the Inbox's Review and hire). */
@@ -84,8 +102,38 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const [touched, setTouched] = useState(false);
   const [imports, setImports] = useState<string[]>([]);
   const [note, setNote] = useState("");
-  const proposer = proposal ? snap?.employees.find((e) => e.id === proposal.employeeId) : undefined;
+  const [phase, setPhase] = useState<Phase>(proposal || template ? { at: "form" } : { at: "ask" });
+  const [want, setWant] = useState("");
+  const [way, setWay] = useState<HireWay>("hire");
+  const steward = stewardOf(snap);
+  const stewardName = steward ? firstName(steward.name) : "OmegaStar";
+  // Nobody to ask yet: the form, as before.
+  const at = phase.at === "ask" && snap && !steward ? "form" : phase.at;
+  const answer = phase.at === "answer" ? phase.p : null;
+  // The proposal this sheet approves: the one you opened from the Inbox, or the answer to your ask.
+  const target = proposal ?? answer;
+  const proposer = target ? snap?.employees.find((e) => e.id === target.employeeId) : undefined;
   const proposerName = proposer ? firstName(proposer.name) : "They";
+
+  // The answer is the open proposal the ask's run made. It fills the form, and the way starts on the proposer's pick.
+  const all = useProposals();
+  const waiting = phase.at === "thinking" ? phase.runId : null;
+  const arrived = waiting ? all?.find((p) => p.runId === waiting && p.state === "open") : undefined;
+  if (arrived && phase.at === "thinking") {
+    setPhase({ at: "answer", p: arrived });
+    setWay(pickedWay(arrived));
+    setD(initialDraft(null, arrived, catalog.data));
+  }
+  // The run ended without one: the ask failed.
+  useEffect(() => {
+    if (!waiting) return;
+    return subscribe("run:updated", (r) => {
+      if (r.id !== waiting || !ENDED.has(r.state)) return;
+      call("proposals").then((ps) => {
+        if (!ps.some((p) => p.runId === waiting && p.state === "open")) setPhase((cur) => (cur.at === "thinking" && cur.runId === waiting ? { at: "failed" } : cur));
+      }, () => setPhase({ at: "failed" }));
+    });
+  }, [waiting]);
 
   const applyTemplate = (id: string | null) => {
     setTpl(id);
@@ -110,6 +158,35 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     return snap?.employees.find((e) => e.id === draft.managerId)?.name ?? snap?.people.find((p) => p.id === draft.managerId)?.name ?? "";
   }, [draft.managerId, snap]);
   const grantedNames = draft.skills.keys.map((k) => catalog.data?.find((c) => c.id === k)?.name).filter((x): x is string => !!x);
+  const missing = target?.missingSkills ?? [];
+
+  const ask = async () => {
+    const text = want.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const run = await call("ask_hire", { want: text });
+      setPhase(run ? { at: "thinking", runId: run.id } : { at: "form" });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    setBusy(false);
+  };
+
+  const extend = async (p: HireProposal) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const e = await call("extend_proposal", { proposalId: p.id, note: null });
+      refreshOrg();
+      onClose();
+      toast(`${firstName(e.name)} takes on ${p.extend?.after.name ?? "it"} from their next run.`, "ok", { label: "Open", run: () => openChat(e.id) });
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
 
   const submit = async () => {
     setTouched(true);
@@ -120,11 +197,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       const toImport = imports.filter((k) => draft.skills.keys.includes(k));
       const skills = { ...draft.skills, keys: draft.skills.keys.filter((k) => !toImport.includes(k)) };
       const final = { ...draft, skills, name: draft.name.trim(), title: draft.title.trim(), hue, workspaces: draft.workspaces.filter((w) => w.trim()) };
-      if (proposal) {
-        const e = await call("approve_proposal", { proposalId: proposal.id, draft: final, imports: toImport, note: note.trim() || null });
+      if (target) {
+        const e = await call("approve_proposal", { proposalId: target.id, draft: final, imports: toImport, note: note.trim() || null });
         refreshOrg();
         onClose();
-        const briefs = e.managerId === proposal.employeeId ? ` ${proposerName} will brief them.` : "";
+        const briefs = e.managerId === target.employeeId ? ` ${proposerName} will brief them.` : "";
         toast(`${firstName(e.name)} joined ${snap?.company.name ?? "the company"}.${briefs}`, "ok", { label: "Open", run: () => openChat(e.id) });
         return;
       }
@@ -143,9 +220,17 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     }
   };
 
-  // ⌘ or Ctrl+Enter hires (or approves) from anywhere in the sheet.
-  const latestSubmit = useRef(submit);
-  latestSubmit.current = submit;
+  // The sheet's one next step: ask, try again, extend, or hire (or approve).
+  const main = () => {
+    if (at === "ask" || at === "failed") return ask();
+    if (at === "thinking") return;
+    if (answer && way === "extend") return extend(answer);
+    return submit();
+  };
+
+  // ⌘ or Ctrl+Enter takes it from anywhere in the sheet.
+  const latestSubmit = useRef(main);
+  latestSubmit.current = main;
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -157,18 +242,48 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
+  const asked = at !== "form";
+  const extending = !!answer?.extend && way === "extend";
+  const showForm = at === "form" || (at === "answer" && !extending);
+  const ways = answer ? wayOptions(answer, {
+    who: proposerName, extending: answer.extend ? extendeeName(answer.extend, snap) : "", hire: "Hire someone new", hireDetail: firstLine(answer.reason),
+  }) : [];
+  const pick = Math.max(0, ways.findIndex((o) => o.way === way));
+  const mainLabel = busy && at !== "ask" && at !== "failed"
+    ? (extending ? "Extending…" : "Hiring…")
+    : at === "ask" || at === "thinking" ? `Ask ${stewardName}`
+    : at === "failed" ? "Try again"
+    : extending && answer?.extend ? `Extend ${extendeeName(answer.extend, snap)}'s role`
+    : draft.name.trim() ? `${proposal ? "Approve & hire" : "Hire"} ${firstName(draft.name.trim())}` : proposal ? "Approve & hire" : "Hire";
+
   return (
     <SlideOver open={open} onClose={onClose} width={760} label={proposal ? "Review a hire proposal" : "Hire an employee"} returnFocus={returnFocus}>
       <SheetHead
         title={proposal ? `${proposerName}'s hire proposal` : "Hire an employee"}
         lede={proposal
           ? `${proposerName} proposed this hire. Change anything you like, then hire. To say no, close this and press Decline.`
+          : asked ? `Say what you want done. ${stewardName} checks who does what, then suggests giving it to someone or hiring.`
           : "An agent on your Claude Code who works on their own and grows skills as you teach them."}
         onClose={onClose}
       />
-      <div className="sheet-body">
-        <form className="sheet-form" onSubmit={(e) => { e.preventDefault(); void submit(); }} noValidate>
-          {proposal ? (
+      <div className={`sheet-body ${extending ? "sheet-body-one" : ""}`}>
+        <form className="sheet-form" onSubmit={(e) => { e.preventDefault(); void main(); }} noValidate>
+          {asked ? <AskField value={want} onChange={setWant} locked={at === "thinking" || at === "answer"} onAsk={() => void ask()} /> : null}
+          {at === "thinking" ? <p className="status status-live hire-thinking" role="status">{stewardName} is checking who does what now</p> : null}
+          {at === "failed" ? (
+            <div className="hire-failed" role="alert">
+              <b>{stewardName} couldn't answer</b>
+              <p>Checking who does what didn't finish. Nothing was changed.</p>
+            </div>
+          ) : null}
+          {answer ? (
+            <div className="field hire-ways-field">
+              <span className="field-label">{proposerName} suggests</span>
+              <ChoiceRows label={`${proposerName} suggests`} options={ways} pick={pick} onPick={(k) => setWay(ways[k]?.way ?? "hire")} disabled={busy} />
+            </div>
+          ) : null}
+          {extending && answer?.extend ? <TakesOn x={answer.extend} who={extendeeName(answer.extend, snap)} /> : null}
+          {!showForm ? null : proposal ? (
             <div className="sheet-reason">
               <span className="field-label"><Icon name="userPlus" size={12} /> Why {proposerName} proposes it</span>
               <Markdown text={proposal.reason} />
@@ -176,7 +291,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
                 <span className="faint">Also asked for, not in your Claude Code skills: <span className="mono">{proposal.missingSkills.join(", ")}</span>. Install them and grant them later.</span>
               ) : null}
             </div>
-          ) : (
+          ) : answer ? null : (
           <div className="field">
             <span className="field-label">Start from</span>
             <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -190,10 +305,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             </div>
           </div>
           )}
+          {showForm ? <>
           <div className="form-2">
             <label className="field">
               <span className="field-label">Name</span>
-              <input className="input" data-autofocus value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Felix" aria-invalid={nameMissing} />
+              <input className="input" data-autofocus={asked ? undefined : true} value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Felix" aria-invalid={nameMissing} />
               {nameMissing ? <span className="field-error">Every employee needs a name.</span> : null}
             </label>
             <label className="field">
@@ -234,8 +350,19 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
               <textarea className="textarea" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What to focus on first, or why you changed their proposal." />
             </label>
           ) : null}
+          </> : null}
           <button type="submit" hidden />
         </form>
+        {at === "ask" || at === "thinking" || at === "failed" ? (
+          <aside className="sheet-preview sheet-how" aria-label="How this works">
+            <span className="msg-label">How this works</span>
+            <ol className="preview-steps">
+              <li><b>You say what you want done,</b> in your own words.</li>
+              <li><b>{stewardName} checks who does what now,</b> and who has room.</li>
+              <li><b>You pick one of two ways:</b> extend someone's role, or hire someone new. Both can change later.</li>
+            </ol>
+          </aside>
+        ) : showForm ? (
         <aside className="sheet-preview" aria-label="Preview">
           <span className="msg-label">Preview</span>
           <div className="preview-card">
@@ -264,6 +391,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
               <span className="preview-skill preview-skill-role mono">{(draft.name.trim().split(/\s+/)[0] || "role").toLowerCase()}</span>
               {grantedNames.slice(0, 6).map((n) => <span key={n} className="preview-skill mono">{n}</span>)}
               {grantedNames.length > 6 ? <span className="preview-skill">+{grantedNames.length - 6}</span> : null}
+              {missing.map((s) => (
+                <span key={s} className="preview-skill preview-skill-missing mono" title="Not in your Claude Code skills, so it can't be given to them yet">
+                  <Icon name="alert" size={11} />{s}, not installed
+                </span>
+              ))}
             </div>
           </div>
           <ol className="preview-steps">
@@ -273,16 +405,50 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <li><b>Give them a schedule</b> and they run on their own, refining their skills after each run.</li>
           </ol>
         </aside>
+        ) : null}
       </div>
       <footer className="sheet-foot">
         {error ? <ErrorNote text={error} /> : <span className="faint">You can change all of this later.</span>}
         <span className="grow" />
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy} onClick={() => void submit()} aria-keyshortcuts={MOD === "⌘" ? "Meta+Enter" : "Control+Enter"}>
-          {busy ? "Hiring…" : draft.name.trim() ? `${proposal ? "Approve & hire" : "Hire"} ${firstName(draft.name.trim())}` : proposal ? "Approve & hire" : "Hire"}
+        {at === "failed"
+          ? <button className="btn btn-ghost" onClick={() => { setPhase({ at: "form" }); setError(null); }}>Fill in a hire yourself</button>
+          : <button className="btn btn-ghost" onClick={onClose}>Cancel</button>}
+        <button
+          className="btn btn-primary" disabled={busy || at === "thinking" || ((at === "ask" || at === "failed") && !want.trim())}
+          onClick={() => void main()} aria-keyshortcuts={MOD === "⌘" ? "Meta+Enter" : "Control+Enter"}
+        >
+          {mainLabel}
           <span className="kc">{MOD} ↵</span>
         </button>
       </footer>
     </SlideOver>
+  );
+}
+
+/** "What do you want done?": the ask that opens the sheet. Enter asks, Shift+Enter starts a new line. It keeps the
+ *  focus and its words while the answer comes, but can't change them then. */
+function AskField({ value, onChange, locked, onAsk }: { value: string; onChange: (v: string) => void; locked: boolean; onAsk: () => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  // As tall as its words, so a long ask shows whole.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (value) el.style.height = `${el.scrollHeight + 2}px`;
+  }, [value]);
+  return (
+    <label className="field">
+      <span className="field-label">What do you want done?</span>
+      <textarea
+        ref={ref} className="textarea hire-ask" data-autofocus rows={value ? 1 : 2} value={value} readOnly={locked}
+        maxLength={600} onChange={(e) => onChange(e.target.value)}
+        placeholder="One sentence is enough, like “Answer billing questions within a day”"
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (!locked) onAsk();
+        }}
+      />
+    </label>
   );
 }

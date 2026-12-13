@@ -18,6 +18,16 @@
 .hire-why { display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-sm); color: var(--muted); border-radius: var(--r-inner); }
 .hire-why:hover { color: var(--ink); }
 
+/* What someone takes on when their role is extended: one flat list, said once. */
+.takes-on { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.takes-on > .field-label { margin: 0; }
+.takes-on > .hire-dl { margin-top: 2px; }
+.hire-dl b { font-weight: 600; }
+.takes-now { display: block; margin-top: 2px; font-size: var(--t-sm); color: var(--muted); }
+.hire-ways { margin-top: 28px; }
+.hire-ways + .hire-rec { margin-top: 24px; }
+.takes-skills { display: flex; flex-wrap: wrap; gap: 6px; }
+
 /* Declining: the note the proposer reads, in the action bar. */
 .hire-decline { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .hire-decline-acts { display: flex; align-items: center; gap: 8px; }

@@ -743,6 +743,16 @@ export function fullOffice(): World {
     {
       id: "prop-noor", employeeId: "theo", runId: "news-1", draft: noorDraft, missingSkills: ["seo-briefs"], state: "open", note: null, hiredId: null,
       reason: "Most of my runs go on writing help articles and blog posts, so the newsletter and the signup work wait. A writer would take the posts and I'd keep the numbers.",
+      extend: {
+        employeeId: "mae", pick: "hire", close: false, applied: false,
+        why: "Mae takes the help articles. Theo keeps the blog, so it frees only part of his week.",
+        hireWhy: "A writer takes the blog, help articles and newsletter pieces, so Theo keeps the numbers.",
+        after: {
+          id: "resp-articles", name: "Help articles", outcome: "Help articles answer what studio owners ask, so fewer tickets need a reply.",
+          measure: "Tickets answered by an article", skills: ["ticket-triage", "help-centre"], routines: [],
+          decides: "Writing and updating help articles.", asksFirst: "Anything on the blog or in the newsletter.", since: lastDow(2, 10, 24),
+        },
+      },
       createdAt: lastDow(2, 10, 24), resolvedAt: null,
     },
     {
