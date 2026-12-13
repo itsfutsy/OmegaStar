@@ -1091,7 +1091,7 @@ mod tests {
         let text = review_instruction("Pat");
         assert!(text.contains("\n2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.\n"));
         assert!(text.contains("If OmegaStar lists your responsibilities, say how each measure moved."));
-        assert!(text.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.\n"));
+        assert!(text.contains("\n9. Record your number with report_number, with what worked as worked, what didn't as didntWork, the one change you propose for next week as nextChange and any work to stop as stop.\n"));
         assert!(text.ends_with("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach Pat: do not repeat them."));
         assert!(text.contains("If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need."), "the section is only there when tidy is off");
         assert!(text.contains("the number you answer for, your limits, and what you decide alone outside a responsibility."), "a responsibility holds its own decide alone");

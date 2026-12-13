@@ -3,8 +3,8 @@
 
 use super::fixture::Fixture;
 use super::*;
-use crate::fixtures::{saved_run, task};
-use crate::model::{Card, CardAsk, Run, RunKind, RunState};
+use crate::fixtures::{employee_named, saved_run, task};
+use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, Score};
 use crate::store::Store;
 use futures_util::stream::{SplitSink, SplitStream};
 use std::collections::HashMap;
@@ -300,6 +300,61 @@ async fn a_card_in_a_conversation_stays_in_the_phones_inbox_while_its_employee_w
     let check = RunKind::Reply { to_run_id: asks.id.clone(), label: "Book the van".into(), task: true, card: false };
     saved_run(&db, &ada, check, "Your check is due.", RunState::Running, 0, Some(&asks.id));
     assert!(listed(&asks.id), "the card still waits for you while Ada works on a later turn");
+}
+
+#[tokio::test]
+async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_card_is_answered() {
+    let f = Fixture::new("remote-team-week").await;
+    let db = Store::open(&f.dir.join("office.db")).unwrap();
+    let bo = employee_named("Bo");
+    db.save_employee(&bo).unwrap();
+    let ada_review = f.office.run(&f.review).unwrap();
+    let RunKind::Scheduled { slot, .. } = ada_review.kind else { panic!("Ada's review is scheduled") };
+    let bo_kind = RunKind::Scheduled { schedule_id: "review-bo".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+    let mut bo_review = Run::new(&bo.id, bo_kind, "Your weekly review.".into(), ada_review.created_at - chrono::Duration::minutes(1));
+    bo_review.state = RunState::Succeeded;
+    bo_review.ended_at = Some(bo_review.created_at);
+    bo_review.score = Some(Score { metric: "Pots watered".into(), value: "12".into(), change: "+1".into(), worked: "Watered the café's ferns first.".into(), ..Default::default() });
+    assert!(db.insert_run(&bo_review, &bo_review.id).unwrap());
+    let both = [f.review.clone(), bo_review.id.clone()];
+    let ids = |t: &crate::model::Thread| -> Vec<String> {
+        let mut ids: Vec<String> = std::iter::once(t).chain(&t.related).map(|t| t.root.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let mut week = both.to_vec();
+    week.sort();
+    let phone_rows = || f.office.inbox().unwrap().threads.into_iter().filter(|t| ids(t).iter().any(|id| both.contains(id))).collect::<Vec<_>>();
+    let computer = || {
+        let c = f.office.conversations().unwrap();
+        c.threads.into_iter().filter(|t| c.inbox.contains(&t.root.id) && ids(t).iter().any(|id| both.contains(id))).collect::<Vec<_>>()
+    };
+
+    let on_phone = phone_rows();
+    assert_eq!(on_phone.len(), 1, "the week is one row on the phone");
+    assert_eq!(ids(&on_phone[0]), week, "with both reviews in it");
+    let on_computer = computer();
+    assert_eq!(on_computer.len(), 1, "and one row in the Inbox on the computer");
+    assert_eq!(on_computer[0].root.id, on_phone[0].root.id, "the same row, led by the same review");
+
+    let sent = serde_json::to_value(f.office.inbox().unwrap()).unwrap();
+    let row = sent["threads"].as_array().unwrap().iter().find(|t| t["root"]["id"] == on_phone[0].root.id.as_str()).unwrap();
+    let reviews: Vec<&Value> = std::iter::once(row).chain(row["related"].as_array().unwrap()).collect();
+    let ada = reviews.iter().find(|t| t["root"]["id"] == f.review.as_str()).unwrap();
+    assert_eq!(ada["root"]["kind"]["review"], true, "the phone can tell a review from other scheduled work");
+    let score = &ada["root"]["score"];
+    assert_eq!((&score["worked"], &score["didntWork"], &score["lastChange"]), (&json!("Monday's orders all went out by noon."), &json!("Tuesday's two orders waited a day for the site."), &json!("Order the belts a week early.")));
+    let bo_sent = reviews.iter().find(|t| t["root"]["id"] == bo_review.id.as_str()).unwrap();
+    assert_eq!(bo_sent["root"]["score"]["worked"], "Watered the café's ferns first.");
+    assert!(bo_sent["root"]["score"].get("didntWork").is_none(), "a line nobody wrote is left out");
+
+    f.office.answer_card(&f.review, 0, CardReply::Choice { index: 0 }).unwrap();
+    let answer = f.office.run(&f.review).unwrap().cards[0].answer.clone().unwrap();
+    assert_eq!((answer.how, answer.text.as_str()), (AnswerHow::Tapped, "Chose: Pause it."), "the card is answered as any card is");
+    assert!(phone_rows().is_empty(), "with nothing left to answer the week leaves the phone's Inbox");
+    assert!(computer().is_empty(), "and the computer's");
+    let filed = f.office.archived().unwrap().into_iter().find(|t| ids(t).contains(&f.review)).expect("the week is in the Archive");
+    assert_eq!(ids(&filed), week, "still one row with both reviews");
 }
 
 /// What the phone did, newest first, as Settings shows it.
