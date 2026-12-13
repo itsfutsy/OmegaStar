@@ -390,14 +390,15 @@ skill says something different from a line there, or copies one, make it a point
     if !routines.is_empty() {
         b += &format!(
             "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
-nothing or only a fixed line. As a condition, OmegaStar would run that command before each run and start the run only when it \
-prints something. For each one that fits, put it to {ceo} with `propose_changes`: the routine's id, the command exactly as \
-the instruction gives it, and what it prints when the routine would stop. Never set a condition or change a routine in this \
-tidy, and never write a command the instruction does not give: the follow-up {ceo} approves sets it.\n"
+nothing. As a condition, OmegaStar would run that command before each run and start the run only when it \
+prints something. For each one that fits, put it to {ceo} with `propose_changes`: the routine's id and the command exactly as \
+the instruction gives it. Never set a condition or change a routine in this \
+tidy, and never write a command the instruction does not give: the follow-up {ceo} approves sets it. \
+Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing.\n"
         );
         for r in routines {
             let command = crate::upgrade::conditional_command(&r.instruction).unwrap_or_default();
-            b += &format!("  - {} (`{}`) runs `{}`: {}\n", one_line(&r.label), r.id, one_line(command), clip(&one_line(&r.instruction), 300));
+            b += &format!("  - {} (`{}`) runs `{}`: {}\n", one_line(&r.label), r.id, one_line(command), one_line(&r.instruction));
         }
     }
     b += "- **Hand-offs.** Where a skill passes work or news to a colleague (`delegate`, `ask_colleague`), check it gives a \
@@ -797,11 +798,22 @@ mod tests {
             next_fire: None,
         };
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
-        s.tidy = Some(TidyBrief { upgrade: Some(vec![watch]), ..Default::default() });
+        s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
         assert!(f.contains("- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why."), "{f}");
         assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
+        assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
+        assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");
+        let weekly = format!("Run `./orders.sh`. If it prints nothing, stop. {}On Fridays send Pat the weekly summary whatever it prints.", "Otherwise answer each order from Zoë in the café's own words, and file it. ".repeat(5));
+        assert!(weekly.chars().count() > 300);
+        let first = "Run `./orders.sh`. If it prints nothing, stop. But first tell Pat it was quiet.";
+        let listed = |i: &str| Schedule { id: "s8".into(), label: "Orders".into(), instruction: i.into(), ..watch.clone() };
+        for instruction in [weekly.as_str(), first] {
+            s.tidy = Some(TidyBrief { upgrade: Some(vec![listed(instruction)]), ..Default::default() });
+            let f = frame(&s, &tidy(TidyReason::Auto));
+            assert!(f.contains(&format!("  - Orders (`s8`) runs `./orders.sh`: {instruction}\n")), "the whole instruction, later sentences included: {f}");
+        }
         assert!(f.contains("put it to Pat with `propose_changes`") && f.contains("Never set a condition or change a routine in this tidy"), "{f}");
         assert!(f.contains("check it gives a `key` that names the work") && f.contains("pass `quiet`"), "{f}");
         assert!(!f.contains("Lines for one area"), "only the steward moves page lines: {f}");

@@ -78,11 +78,11 @@ impl Upgrades {
 }
 
 /// The command a routine's instruction starts by running, when its next sentence stops the routine on nothing printed
-/// or on one fixed line, and says nothing else: "Run `./new-orders.sh`. If it prints nothing, stop." Such a routine
-/// could have that command as its condition. The only shapes, case-folded, after "Run `cmd`.": "If it prints nothing",
-/// "If there is no output", "If the output is empty" or "If it prints only \"X\"", then ", stop" ending that sentence,
-/// with "here" or "there" at most. Narrow on purpose: a routine left out costs nothing, one listed wrongly costs a
-/// proposal that could skip runs the routine needs.
+/// and says nothing else: "Run `./new-orders.sh`. If it prints nothing, stop." Such a routine could have that command
+/// as its condition, which starts the run only when the command prints something. The only shapes, case-folded, after
+/// "Run `cmd`.": "If it prints nothing", "If there is no output" or "If the output is empty", then ", stop" ending
+/// that sentence, with "here" or "there" at most. Narrow on purpose: a routine left out costs nothing, one listed
+/// wrongly costs a proposal that could skip runs the routine needs.
 pub fn conditional_command(instruction: &str) -> Option<&str> {
     let t = instruction.trim_start();
     let head: String = t.chars().take(5).collect();
@@ -97,25 +97,10 @@ pub fn conditional_command(instruction: &str) -> Option<&str> {
     }
     let next = rest[end + 1..].strip_prefix('.')?.trim_start().to_lowercase();
     let when = next.strip_prefix("if ")?;
-    let after = ["it prints nothing", "there is no output", "the output is empty"].iter().find_map(|w| when.strip_prefix(w)).or_else(|| only_a_line(when))?;
+    let after = ["it prints nothing", "there is no output", "the output is empty"].iter().find_map(|w| when.strip_prefix(w))?;
     let after = after.strip_prefix(',').unwrap_or(after).strip_prefix(" stop")?;
     let after = after.strip_prefix(" here").or_else(|| after.strip_prefix(" there")).unwrap_or(after);
     (after.is_empty() || after.starts_with('.')).then_some(command)
-}
-
-/// What follows "it prints only" and one quoted line (between `"`, `` ` `` or curly quotes, not empty) at the start
-/// of `when`.
-fn only_a_line(when: &str) -> Option<&str> {
-    let quoted = when.strip_prefix("it prints only ")?;
-    let open = quoted.chars().next()?;
-    let close = match open {
-        '"' => '"',
-        '`' => '`',
-        '“' => '”',
-        _ => return None,
-    };
-    let (inside, after) = quoted[open.len_utf8()..].split_once(close)?;
-    (!inside.trim().is_empty() && !inside.contains('\n')).then_some(after)
 }
 
 #[cfg(test)]
@@ -128,9 +113,6 @@ mod tests {
             ("Run `./new-orders.sh`. If it prints nothing, stop.", "./new-orders.sh"),
             ("Run `cd ~/watch && python3 -I watch.py`. If there is no output, stop there. Otherwise act on each line.", "cd ~/watch && python3 -I watch.py"),
             ("run `./café-orders.sh`. if the output is empty, stop", "./café-orders.sh"),
-            ("Run `./zoë.sh`. If it prints only `nichts Neues`, stop.", "./zoë.sh"),
-            ("Run `./orders.sh`. If it prints only “keine Bestellungen”, stop here. Sonst bearbeite jede Zeile.", "./orders.sh"),
-            ("Run `./orders.sh`. If it prints only \"same\" stop.", "./orders.sh"),
         ];
         for (instruction, command) in listed {
             assert_eq!(conditional_command(instruction), Some(command), "{instruction}");
@@ -158,12 +140,15 @@ mod tests {
             "Run `./orders.sh`. If it prints nothing, stop and tell Pat it was quiet.",
             "Run `./errors.sh`. If it prints \"ERROR\", stop.",
             "Run `./orders.sh`. If it prints only \"\", stop.",
+            "Run `./zoë.sh`. If it prints only `nichts Neues`, stop.",
+            "Run `./orders.sh`. If it prints only “keine Bestellungen”, stop here. Sonst bearbeite jede Zeile.",
+            "Run `./orders.sh`. If it prints only \"same\" stop.",
             "Run `./orders.sh`. If it never prints anything, stop.",
             "Run `./orders.sh`. If it prints nothing, stop; otherwise tell Zoë.",
             "Run `./orders.sh`. If it prints nothing, stop, then tell Zoë.",
         ];
         let wrongly: Vec<&str> = left_out.into_iter().filter(|i| conditional_command(i).is_some()).collect();
-        assert!(wrongly.is_empty(), "listed though they do not stop on nothing or only a fixed line: {wrongly:#?}");
+        assert!(wrongly.is_empty(), "listed though they do not stop on nothing printed: {wrongly:#?}");
     }
 
     #[test]
