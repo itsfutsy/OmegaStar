@@ -702,7 +702,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
 
     let at = |mins: i64| Utc::now() - chrono::Duration::minutes(mins);
     let scheduled = |id: &str, mins: i64, ask: CardAsk, answered: bool| {
-        let kind = RunKind::Scheduled { schedule_id: id.into(), slot: at(mins), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: id.into(), slot: at(mins), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut r = run(&ada, kind, RunState::Succeeded);
         r.created_at = at(mins);
         insert(with_card(r, ask, answered))
@@ -801,7 +801,7 @@ fn a_due_check_is_run_once() {
     let to_run = |db: &Store| db.checks_to_run(now).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
     assert_eq!(to_run(&db), vec![due.id.clone()]);
 
-    let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false };
+    let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false, office: false };
     let first = Run::new(&ada.id, kind.clone(), "go".into(), now);
     assert!(db.insert_run(&first, &first.id).unwrap());
     assert!(to_run(&db).is_empty());
@@ -820,11 +820,11 @@ fn every_kind(i: usize) -> Vec<RunKind> {
     vec![
         RunKind::Manual,
         RunKind::Chat,
-        RunKind::Scheduled { schedule_id: format!("loud-{i}"), slot, label: "Sweep".into(), quiet: false, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("quiet-{i}"), slot, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("review-{i}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true },
-        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}short-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}long-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false },
+        RunKind::Scheduled { schedule_id: format!("loud-{i}"), slot, label: "Sweep".into(), quiet: false, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("quiet-{i}"), slot, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("review-{i}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false },
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}short-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}long-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false },
         RunKind::Delegated { parent_run_id: format!("parent-{i}") },
         RunKind::Asked { parent_run_id: format!("parent-{i}"), asked_by: "e0".into(), task: false },
         RunKind::Answered { asked_run_id: format!("asked-{i}"), from: "e0".into(), task: false, chat: false, thread: None },
@@ -924,6 +924,7 @@ fn the_weekly_review_counts() {
         model: None,
         effort: None,
         review,
+        office: false,
     };
     insert(&ada, scheduled("s1", "Sweep", true, false, 1), RunState::Succeeded, 1);
     let mut notified = run(&ada, scheduled("s1", "Sweep", true, false, 2), RunState::Succeeded);
@@ -1048,7 +1049,7 @@ fn a_conversation_with_you_is_found_while_it_runs() {
 
 
 fn sweep(id: &str, label: &str, quiet: bool, review: bool, slot: Ts) -> RunKind {
-    RunKind::Scheduled { schedule_id: id.into(), slot, label: label.into(), quiet, model: None, effort: None, review }
+    RunKind::Scheduled { schedule_id: id.into(), slot, label: label.into(), quiet, model: None, effort: None, review, office: false }
 }
 
 #[test]
@@ -1170,6 +1171,7 @@ fn the_latest_number_and_report_are_found() {
         condition: None,
         set_by_manager: false,
         unattended: false,
+        office: false,
         next_fire: None,
         condition_log: None,
     };

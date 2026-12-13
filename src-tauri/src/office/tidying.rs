@@ -68,6 +68,12 @@ fn removable(db: &Store, employee_id: &str, skills_dir: &Path, rules: &[schedule
     Ok(out.map(|r| r.written.clone()).collect())
 }
 
+/// Who looks after the whole office (the company page, the monthly office review): the longest-serving employee who
+/// reports to you, or the longest-serving one when nobody does. `everyone` is listed as `Store::employees` lists it.
+pub(super) fn steward(everyone: &[Employee]) -> Option<&Employee> {
+    everyone.iter().find(|x| x.manager_id.is_none()).or(everyone.first())
+}
+
 /// When a line was first in a skill file, as far as the kept history shows: at `.0`, or just after it when `.1`.
 /// `(Ts::MIN_UTC, false)` is from before the history begins. A line was there before a run that first wrote at
 /// `start` when its `Since` is at most `(start, false)`.
@@ -400,8 +406,7 @@ impl Office {
         Ok(false)
     }
 
-    /// Whether `e` looks after the company page: the longest-serving employee who reports to you, or the
-    /// longest-serving one when nobody does.
+    /// Whether `e` looks after the company page: the office's steward (`steward`).
     fn is_steward(&self, e: &Employee) -> Result<bool> {
         Ok(self.steward()?.is_some_and(|s| s.id == e.id))
     }
@@ -990,7 +995,7 @@ mod tests {
         let dir = temp_path("tidy-moved");
         let e = Employee { auto_tidy: true, ..fixtures::employee() };
         let t = now();
-        let kind = |id: &str, l: &str| RunKind::Scheduled { schedule_id: id.into(), slot: t, label: l.into(), quiet: true, model: None, effort: None, review: false };
+        let kind = |id: &str, l: &str| RunKind::Scheduled { schedule_id: id.into(), slot: t, label: l.into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut a = Run::new(&e.id, kind("s1", "Inbox sweep"), "go".into(), t - chrono::Duration::hours(3));
         a.state = RunState::Succeeded;
         let mut b = Run::new(&e.id, kind("s2", "Bank check"), "go".into(), t - chrono::Duration::hours(2));
@@ -1059,7 +1064,7 @@ mod tests {
         let mut last = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t - chrono::Duration::days(tidied_days));
         last.state = RunState::Succeeded;
         let routine = |i: usize, minutes: i64| {
-            let kind = RunKind::Scheduled { schedule_id: format!("s{i}"), slot: t, label: format!("Routine {i}"), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: format!("s{i}"), slot: t, label: format!("Routine {i}"), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::minutes(minutes));
             r.state = RunState::Succeeded;
             r
@@ -1112,7 +1117,7 @@ mod tests {
         let dir = temp_path("tidy-unattended");
         let e = Employee { auto_tidy: true, ..fixtures::employee() };
         let t = now();
-        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut sweep = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::hours(2));
         sweep.state = RunState::Succeeded;
         let mut runs = told(&e, 0);

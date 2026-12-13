@@ -81,7 +81,7 @@ mod tests {
         steered.replied_at = Some(now());
         db.save_run(&steered).unwrap();
         let live = saved_run(&db, &ada, RunKind::Manual, "go", RunState::Running, 0, None);
-        let quiet = RunKind::Scheduled { schedule_id: "s".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let quiet = RunKind::Scheduled { schedule_id: "s".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let live_quiet = saved_run(&db, &ada, quiet, "go", RunState::Running, 0, None);
         let live_sub = saved_run(&db, &bo, RunKind::Manual, "go", RunState::Queued, 0, None);
 

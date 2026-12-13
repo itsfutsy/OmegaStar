@@ -11,6 +11,7 @@ mod inbox;
 mod looks;
 mod media;
 mod members;
+mod office_review;
 mod phone;
 mod requests;
 mod runs;
@@ -415,6 +416,9 @@ impl Office {
         }
         if let Err(e) = office.seed_reviews() {
             log!("seeding weekly reviews failed: {e}");
+        }
+        if let Err(e) = office.seed_office_review() {
+            log!("seeding the office review failed: {e}");
         }
         office.0.rt.spawn(crate::mcp::serve(listener, office.clone()));
         office.pump();
@@ -922,7 +926,7 @@ mod tests {
         let refused = json!({ "metric": "Signups", "value": "42", "nextChange": "ö".repeat(201) });
         let transcript = [assistant("Measuring."), report_number("t1", &call), report_number("t2", &refused), result("Number: 42 signups, up 3.", 4)].join("\n");
         let mut r = running();
-        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         settle(&mut r, left(&transcript, None), LOST);
         let score = r.score.unwrap();
         assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
@@ -1018,7 +1022,7 @@ mod tests {
 
     #[test]
     fn only_conversations_and_replies_have_you_in_them() {
-        let scheduled = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let scheduled = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         assert!(!ceo_in(&RunKind::Answered { asked_run_id: "r1".into(), from: "e2".into(), task: false, chat: true, thread: None }));
         assert!(!ceo_in(&RunKind::Answered { asked_run_id: "r1".into(), from: "e2".into(), task: false, chat: false, thread: Some("t1".into()) }));
         assert!(!ceo_in(&scheduled));

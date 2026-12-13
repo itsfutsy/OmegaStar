@@ -31,7 +31,7 @@ pub(super) fn employee(db: &Store, name: &str, manager_id: Option<&str>) -> Empl
 }
 
 pub(super) fn standup(id: &str) -> RunKind {
-    RunKind::Scheduled { schedule_id: id.into(), slot: now(), label: "Stand-up".into(), quiet: false, model: None, effort: None, review: false }
+    RunKind::Scheduled { schedule_id: id.into(), slot: now(), label: "Stand-up".into(), quiet: false, model: None, effort: None, review: false, office: false }
 }
 
 /// The Office on `o`'s store, held for an hour so nothing it queues starts.

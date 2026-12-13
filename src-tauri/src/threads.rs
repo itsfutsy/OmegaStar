@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn a_schedules_failures_still_merge() {
         let failed = |schedule: &str| {
-            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new("e1", kind, "go".into(), chrono::Utc::now());
             r.state = RunState::Failed;
             r
@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn a_routine_needs_you_once_it_fails_three_times_in_a_row() {
         let failed = |limited: bool| {
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new("e1", kind, "go".into(), chrono::Utc::now());
             r.state = RunState::Failed;
             r.limited = limited;
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn a_check_that_worked_for_long_is_not_quiet() {
         let at = chrono::Utc::now();
-        let scheduled = |schedule: &str| RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false };
+        let scheduled = |schedule: &str| RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut check = Run::new("e1", scheduled(&format!("{CHECK_PREFIX}c1")), "go".into(), at);
         check.state = RunState::Succeeded;
         check.duration_ms = Some(CHECK_QUIET_MS);
@@ -810,7 +810,7 @@ mod tests {
     #[test]
     fn a_run_you_wrote_into_reaches_you_and_waits_until_you_mark_it_done() {
         let at = chrono::Utc::now();
-        let routine = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let routine = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let handed = RunKind::Asked { parent_run_id: "r1".into(), asked_by: "e2".into(), task: true };
         for kind in [routine, handed] {
             let mut r = Run::new("e1", kind, "go".into(), at);
@@ -835,7 +835,7 @@ mod tests {
     fn a_review_reaches_you_whoever_its_employee_reports_to() {
         // Wednesday noon UTC falls in the same ISO week in every time zone.
         let slot = "2026-10-14T12:00:00Z".parse::<Ts>().unwrap();
-        let kind = |review: bool| RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review };
+        let kind = |review: bool| RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review, office: false };
         let mut review = Run::new("e2", kind(true), "go".into(), slot);
         review.state = RunState::Succeeded;
         assert!(reaches_you(&review, false, false), "a second-level employee's review");

@@ -1041,7 +1041,7 @@ mod tests {
         // Wednesdays at noon UTC, in ISO weeks 41 and 42 in every time zone.
         let (this_week, next_week) = ("2026-10-07T12:00:00Z".parse::<Ts>().unwrap(), "2026-10-14T12:00:00Z".parse::<Ts>().unwrap());
         let review = |e: &Employee, slot: Ts, state: RunState| {
-            let kind = RunKind::Scheduled { schedule_id: format!("review-{}", e.slug), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+            let kind = RunKind::Scheduled { schedule_id: format!("review-{}", e.slug), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
             let mut r = Run::new(&e.id, kind, "Review your week.".into(), slot);
             r.state = state;
             r.ended_at = Some(slot);
@@ -1096,7 +1096,7 @@ mod tests {
         let review = |slug: &str, flag: bool| {
             let e = employee_named(slug);
             db.save_employee(&e).unwrap();
-            let kind = RunKind::Scheduled { schedule_id: format!("review-{slug}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+            let kind = RunKind::Scheduled { schedule_id: format!("review-{slug}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
             let mut r = Run::new(&e.id, kind, "Review your week.".into(), slot);
             r.state = RunState::Succeeded;
             r.ended_at = Some(slot);
@@ -1126,7 +1126,7 @@ mod tests {
                 let e = employee_named(slug);
                 db.save_employee(&e).unwrap();
                 let at = slot + chrono::Duration::hours(i as i64);
-                let kind = RunKind::Scheduled { schedule_id: format!("review-{slug}"), slot: at, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+                let kind = RunKind::Scheduled { schedule_id: format!("review-{slug}"), slot: at, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
                 let mut r = Run::new(&e.id, kind, "Review your week.".into(), at);
                 r.state = RunState::Succeeded;
                 r.ended_at = Some(at);
@@ -1206,7 +1206,7 @@ mod tests {
         let e = employee_named("Cy");
         let failed = |mins: i64| {
             let at = now() - chrono::Duration::minutes(mins);
-            let kind = RunKind::Scheduled { schedule_id: "sweep".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "sweep".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Failed;
             r.ended_at = Some(at);
@@ -1321,7 +1321,7 @@ mod tests {
         let e = employee_named("Cy");
         db.save_employee(&e).unwrap();
         let check = |id: &str, mins: u64| {
-            let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{id}"), slot: now(), label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{id}"), slot: now(), label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), now());
             r.state = RunState::Succeeded;
             r.ended_at = Some(now());
@@ -1625,7 +1625,7 @@ mod tests {
         db.save_employee(&e).unwrap();
         let sweep = |mins: i64, steered: bool| {
             let at = now() - chrono::Duration::minutes(mins);
-            let kind = RunKind::Scheduled { schedule_id: "sweep".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "sweep".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "Sweep the inbox.".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);

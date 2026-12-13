@@ -139,6 +139,7 @@ impl Office {
             own_skills::install_craft(&skills_dir)?;
             Self::save_org(&db, &before, &after)?;
             Self::seed_review(&db, &e, &ceo_of(&db)?, db.employees()?.len().saturating_sub(1))?;
+            office_review::place_office_review(&db)?;
             e
         };
         if !picked.is_empty() {
@@ -195,9 +196,11 @@ impl Office {
                     org.remove_member(&e.id);
                     Ok(())
                 })?;
-                db.delete_schedules_of(&e.id)?;
                 let at = now();
                 db.depart_employee(&e.id, at)?;
+                // A steward who leaves hands the office review to the next one before their schedules go.
+                office_review::place_office_review(&db)?;
+                db.delete_schedules_of(&e.id)?;
                 for mut w in db.open_work_of(&e.id)? {
                     work::close(&db, &mut w, WorkState::Dropped, work::OWNER_LEFT.into(), &e.id, at)?;
                 }
@@ -915,13 +918,14 @@ mod tests {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };
         db.save_schedule(&schedule("r1", "Weekly review", "30 7 * * 1", true), t).unwrap();
         db.save_schedule(&schedule("s1", "Inbox sweep", "0 * * * *", false), t).unwrap();
         let day = chrono::Duration::days(1);
-        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut review = Run::new(&ada.id, kind, "go".into(), t - day);
         (review.state, review.ended_at) = (RunState::Succeeded, Some(t - day));
         review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), ..Default::default() });

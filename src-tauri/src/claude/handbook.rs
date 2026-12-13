@@ -536,6 +536,7 @@ alone. In a conversation with Pat it stands; from any other run, OmegaStar shows
             condition_log: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
         }];
         s.employee.responsibilities = vec![
@@ -673,6 +674,7 @@ it in your report.\n";
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };

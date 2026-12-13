@@ -788,6 +788,7 @@ mod tests {
             condition: None,
             set_by_manager,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };

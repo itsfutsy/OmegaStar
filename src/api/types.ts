@@ -164,6 +164,7 @@ export type Schedule = {
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
   unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
+  office?: boolean;          // the monthly office review OmegaStar seeds on the steward; saving keeps it as it was
   nextFire: string | null;
   conditionLog?: ConditionLog; // what the condition came to since it was last set; absent without one, or before it first ran
 };
@@ -177,13 +178,13 @@ export type ConditionLog = {
   saved: number;              // slots it printed nothing at, so no run started
   failures: number;           // slots it failed at
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended"> & { id?: string };
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended" | "office"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
   | { type: "manual" }
   | { type: "chat" }   // a turn of the one long chat older builds had; nothing starts one now
-  | { type: "scheduled"; scheduleId: string; slot: string; label: string; quiet: boolean; model?: string | null; effort?: Effort | null; review?: boolean }
+  | { type: "scheduled"; scheduleId: string; slot: string; label: string; quiet: boolean; model?: string | null; effort?: Effort | null; review?: boolean; office?: boolean }
   | { type: "delegated"; parentRunId: string }
   | { type: "asked"; parentRunId: string; askedBy: string; task: boolean }   // a colleague's question or task; askedBy = their employee id
   | { type: "answered"; askedRunId: string; from: string; task: boolean; chat: boolean; thread?: string | null }    // brings an answer or report to an asker whose run had ended; thread: the conversation it came back into, as its next turn; chat: an older build's chat

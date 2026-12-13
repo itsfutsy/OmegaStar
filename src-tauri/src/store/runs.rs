@@ -189,7 +189,7 @@ impl Store {
     }
 
     /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
-    /// busiest first. Reviews and due checks are not routines. A run reached someone when it notified you or handed
+    /// busiest first. Reviews, the office review and due checks are not routines. A run reached someone when it notified you or handed
     /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
     pub fn routine_counts(&self, employee_id: Option<&str>, since: Ts) -> Result<Vec<RoutineUsage>> {
         let mut st = self.conn.prepare(concat!(
@@ -200,7 +200,7 @@ impl Store {
                    FROM runs r
                    WHERE (?1 IS NULL OR r.employee_id = ?1) AND r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), " AND r.created_at >= ?2
                      AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-                     AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0)
+                     AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0)
              GROUP BY schedule_id ORDER BY 5 DESC",
         ))?;
         let rows = st.query_map(params![employee_id, ms(since)], |r| {
@@ -220,8 +220,8 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review or
-    /// a due check is no routine, and a run reached someone when it notified you or handed work to a colleague), or
+    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review, the
+    /// office review or a due check is no routine, and a run reached someone when it notified you or handed work to a colleague), or
     /// None before its first. Counted in the database, so only the three numbers are read.
     pub fn routine_total(&self, employee_id: &str, schedule_id: &str) -> Result<Option<RoutineTotal>> {
         // `+` keeps the employee test off runs_by_employee: the (schedule_id, slot) index reads only this routine's runs.
@@ -231,7 +231,7 @@ impl Store {
                  FROM runs r
                  WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
                    AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-                   AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0",
+                   AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0",
             ),
             params![schedule_id, employee_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -248,7 +248,7 @@ impl Store {
              FROM runs r
              WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
                AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0
+               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0
              ORDER BY r.slot DESC
              LIMIT ?3",
         ))?;
@@ -287,6 +287,50 @@ impl Store {
         ))?;
         let rows = st.query_map([ms(since)], |r| {
             Ok(EmployeeUsage { employee_id: r.get(0)?, runs: r.get(1)?, decisions: r.get(2)?, handoffs: r.get(3)?, failed: r.get(4)?, cost_usd: r.get(5)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hand-offs since `since` from one employee's runs to another's, one count per pair, busiest first.
+    pub fn handoff_counts(&self, since: Ts) -> Result<Vec<HandoffCount>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.employee_id, r.employee_id, SUM(k = 'delegated' OR task), SUM(k = 'asked' AND NOT task), SUM(paused)
+             FROM (SELECT r.parent_run_id, r.employee_id, json_extract(r.data, '$.kind.type') AS k,
+                     COALESCE(json_extract(r.data, '$.kind.task'), 0) AS task, COALESCE(json_extract(r.data, '$.chain') = r.id, 0) AS paused
+                   FROM runs r WHERE r.created_at >= ?1 AND r.parent_run_id IS NOT NULL AND json_valid(r.data)) r
+             JOIN runs p ON p.id = r.parent_run_id
+             WHERE r.k IN ('delegated', 'asked')
+             GROUP BY 1, 2 ORDER BY COUNT(*) DESC, 1, 2",
+        )?;
+        let rows = st.query_map([ms(since)], |r| Ok(HandoffCount { from: r.get(0)?, to: r.get(1)?, tasks: r.get(2)?, questions: r.get(3)?, paused: r.get(4)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many finished routine runs since `since` handed a task to each colleague, per schedule: (schedule id,
+    /// colleague id, runs). Counted as `routine_counts` counts runs, so the two divide.
+    pub fn routine_tasks(&self, since: Ts) -> Result<Vec<(String, String, u32)>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT p.schedule_id, r.employee_id, COUNT(DISTINCT p.id)
+             FROM runs r JOIN runs p ON p.id = r.parent_run_id
+             WHERE r.created_at >= ?1 AND p.created_at >= ?1 AND p.schedule_id IS NOT NULL AND p.schedule_id NOT LIKE ", check_run!(), "
+               AND p.state NOT IN ", active!(), " AND json_valid(r.data)
+               AND (json_extract(r.data, '$.kind.type') = 'delegated' OR (json_extract(r.data, '$.kind.type') = 'asked' AND json_extract(r.data, '$.kind.task') = 1))
+             GROUP BY 1, 2",
+        ))?;
+        let rows = st.query_map([ms(since)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Each employee's finished runs since `since`: how many, the hours from start to end, and the tokens.
+    pub fn employee_time(&self, since: Ts) -> Result<Vec<EmployeeTime>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT employee_id, COUNT(*), TOTAL((julianday(json_extract(data, '$.endedAt')) - julianday(json_extract(data, '$.startedAt'))) * 24),
+               TOTAL((SELECT TOTAL(json_extract(t.value, '$.tokens')) FROM json_each(data, '$.tokens') t))
+             FROM runs WHERE created_at >= ?1 AND state NOT IN ", active!(), " AND json_valid(data)
+             GROUP BY employee_id",
+        ))?;
+        let rows = st.query_map([ms(since)], |r| {
+            Ok(EmployeeTime { employee_id: r.get(0)?, runs: r.get(1)?, hours: r.get::<_, f64>(2)?.max(0.0), tokens: r.get::<_, f64>(3)? as u64 })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
