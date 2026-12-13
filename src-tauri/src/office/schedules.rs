@@ -952,6 +952,7 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         }
     }
     // A condition runs only for an autonomous employee: anyone else's routine starts at every slot, whatever it stores.
+    // A routine the manager set cannot take one at all, so its line says nothing of one.
     let conditions = e.clearance == Clearance::Autonomous;
     let mut any_set = false;
     let routines: Vec<String> = counts
@@ -965,7 +966,7 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
             // A run reported to someone reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
-            let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions).map(|s| s.condition.is_some());
+            let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions && !set).map(|s| s.condition.is_some());
             let history = histories.get(c.schedule_id.as_str()).map(|h| h.line(reached, ceo, condition, &tz)).unwrap_or_default();
             format!("- {}{quiet}: {}{to}: {reached} {}, changed a skill in {}, failed {}{cost}{history}", c.label, runs_text(c.runs), c.reached, c.skill_changed, c.failed)
         })
@@ -1679,6 +1680,11 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
         assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
         assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
+        // The manager cannot give a routine they set a condition, so the line says nothing of one, even when Bo could run it.
+        db.save_employee(&Employee { clearance: Clearance::Autonomous, ..bo.clone() }).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        let set_line = report.lines().find(|l| l.starts_with(&format!("- Daily digest (set by {}): ", ada.name))).expect(&report);
+        assert!(!set_line.contains("condition"), "{set_line}");
         // Managed by a person rather than an agent, the report goes to the CEO.
         let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
         db.save_employee(&theo).unwrap();
