@@ -294,7 +294,7 @@ Your weekly review is the exception: it goes to {ceo}'s Inbox."),
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
 - In a conversation with {ceo} (one they started, or a reply in a thread), {ceo} reads it where they wrote.\n\
 - Work someone handed you (your manager's task, a colleague's question or task) reports back to them, even if their run \
-has ended, and so does a later run that carries it on.\n\
+has ended. So does the run that a check or wait, an answered card or a reply in that work starts later.\n\
 - Everything else (a schedule, a run {ceo} started from the app, a follow-up) goes to {rest}\n\n\
 Write it to that reader, as \"you\". In a conversation, your first sentence answers what {ceo} asked; then at most three \
 short points. When there is more to tell, lay it out in the message itself (headings, a list, a table) or on a `show` page. \
