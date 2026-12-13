@@ -270,14 +270,14 @@ fn tools() -> Value {
     let duty_tools = json!([
         {
             "name": "responsibility",
-            "description": "Record one of your ongoing duties: what it is for, how its success is measured, the skills and routines it uses, what you may decide alone in it and what you ask first. Record one when the person you work for gives you an ongoing duty or changes one. Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one. In a conversation with them it stands at once; from any other run it goes to them on a card that shows decides alone and asks first as they are now and as proposed, and a later call for the same responsibility changes that card. Adding to asksFirst while keeping its old text whole stands at once in any run. After they say no to a card, add what was refused to asksFirst, so you do not ask again.",
+            "description": "Record one of your ongoing duties: what it is for, how its success is measured, the skills and routines it uses, what you may decide alone in it and what you ask first. Record one when the person you work for gives you an ongoing duty or changes one. Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one. In a conversation with them it stands at once; from any other run it goes to them on a card that shows decides alone and asks first as they are now and as proposed, and a later call for the same responsibility changes that card. You have at most 12.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to add a new one; pass the id of one of yours (your handbook lists them under What you own) to change only the fields you pass." },
-                "name": { "type": "string", "description": "What it is, at most 60 characters, e.g. 'Payroll'. Required for a new one." },
+                "name": { "type": "string", "description": "What it is, at most 60 characters with at least one letter or digit, e.g. 'Payroll'. Required for a new one." },
                 "outcome": { "type": "string", "description": "What success looks like, at most 200 characters, e.g. 'Everyone is paid right and on time.' Required for a new one." },
                 "measure": { "type": "string", "description": "Optional. How its success is measured, at most 100 characters, e.g. 'Days late, target 0'. Blank clears it." },
-                "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of the skills it uses. Replaces the list." },
-                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your routines it uses, as schedules lists them. Replaces the list." },
+                "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of your own or granted skills it uses, at most 12. Replaces the list." },
+                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your routines it uses, as schedules lists them, at most 12. Replaces the list." },
                 "decides": { "type": "string", "description": "Optional. What you may decide alone in it, at most 300 characters, written in full as it should read. Blank clears it." },
                 "asksFirst": { "type": "string", "description": "Optional. What you ask the person you work for first, at most 300 characters, written in full as it should read. Blank clears it." }
             }), &[]),
@@ -596,7 +596,9 @@ mod tests {
         assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails."));
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
         assert!(description("responsibility").contains("Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one."));
-        assert!(description("responsibility").contains("a later call for the same responsibility changes that card."));
+        assert!(description("responsibility").contains("from any other run it goes to them on a card"));
+        assert!(description("responsibility").contains("a later call for the same responsibility changes that card. You have at most 12."));
+        assert!(!description("responsibility").contains("stands at once in any run"), "no change skips the card");
         assert!(description("colleagues").contains("Who owns what is on each colleague's responsibilities."));
         assert!(description("update_profile").contains("An ongoing duty is a responsibility instead."));
     }

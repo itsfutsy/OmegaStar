@@ -204,6 +204,9 @@ impl Office {
             if at.is_none() != before.is_none() || taken {
                 return Err(AppError::conflict("That responsibility changed meanwhile, so nothing was changed. Read What you own in your handbook and try again."));
             }
+            if before.is_none() && after.is_some() && e.responsibilities.len() >= cards::DUTIES_MAX {
+                return Err(AppError::invalid(cards::too_many_duties()));
+            }
             match (at, after) {
                 (Some(i), Some(a)) => e.responsibilities[i] = a.clone(),
                 (Some(i), None) => {

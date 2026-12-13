@@ -461,8 +461,26 @@ const DUTY_OUTCOME_CHARS: usize = 200;
 const DUTY_MEASURE_CHARS: usize = 100;
 /// The longest decides-alone or asks-first text a responsibility has.
 const DUTY_RULE_CHARS: usize = 300;
-/// The longest skill name a responsibility lists.
-const DUTY_SKILL_CHARS: usize = 64;
+/// The longest skill name or routine id a responsibility lists.
+const DUTY_SKILL_CHARS: usize = 80;
+/// The most skills, and the most routines, one responsibility lists.
+const DUTY_LIST_MAX: usize = 12;
+/// The most responsibilities one employee has.
+pub const DUTIES_MAX: usize = 12;
+
+/// Why a new responsibility is refused once its employee has DUTIES_MAX.
+pub fn too_many_duties() -> String {
+    format!("You have {DUTIES_MAX} responsibilities, the most one employee has: drop one, or fold this into one you have.")
+}
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+pub fn cut_bytes(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
 
 /// What `responsibility` asks to change: each field given replaces the one stored, a field left out stays as it is, and
 /// a blank measure, decides or asksFirst clears it.
@@ -528,19 +546,26 @@ pub fn duty_change(args: &Value) -> Result<DutyChange> {
         let Some(items) = raw.as_array() else { return Err(AppError::invalid(format!("{k} is a list of names."))) };
         let mut out: Vec<String> = vec![];
         for v in items {
-            let v = v.as_str().map(one_line).unwrap_or_default();
-            if v.is_empty() || v.chars().count() > DUTY_SKILL_CHARS {
-                return Err(AppError::invalid(format!("each of {k} is a name or id of at most {DUTY_SKILL_CHARS} characters.")));
+            let v = v.as_str().map(str::trim).unwrap_or_default();
+            if v.is_empty() || v.contains(char::is_control) || v.chars().count() > DUTY_SKILL_CHARS {
+                return Err(AppError::invalid(format!("each of {k} is one line of at most {DUTY_SKILL_CHARS} characters.")));
             }
-            if !out.contains(&v) {
-                out.push(v);
+            if !out.iter().any(|o| o == v) {
+                out.push(v.to_string());
             }
+        }
+        if out.len() > DUTY_LIST_MAX {
+            return Err(AppError::invalid(format!("A responsibility lists at most {DUTY_LIST_MAX} {k}.")));
         }
         Ok(Some(out))
     };
+    let name = needed("name", DUTY_NAME_CHARS)?;
+    if name.as_deref().is_some_and(|n| duty_slug(n).is_empty()) {
+        return Err(AppError::invalid("name needs at least one letter or digit, so it can be told apart from your other responsibilities."));
+    }
     let change = DutyChange {
         id: args.get("id").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from),
-        name: needed("name", DUTY_NAME_CHARS)?,
+        name,
         outcome: needed("outcome", DUTY_OUTCOME_CHARS)?,
         measure: clearable("measure", DUTY_MEASURE_CHARS)?,
         skills: list("skills")?,
@@ -586,14 +611,6 @@ fn duty_slug(name: &str) -> String {
 /// The key of the card about `slug`'s responsibility called `name`: one card per responsibility.
 pub fn duty_key(slug: &str, name: &str) -> String {
     format!("responsibility:{slug}:{}", duty_slug(name))
-}
-
-/// Whether `after` differs from `before` only by adding to the end of asks first, the old text kept whole in front: a
-/// limit an employee may tighten in any run.
-pub fn only_adds_to_asks_first(before: &Responsibility, after: &Responsibility) -> bool {
-    let (old, new) = (before.asks_first.as_deref().unwrap_or("").trim(), after.asks_first.as_deref().unwrap_or("").trim());
-    let rest = |r: &Responsibility| Responsibility { asks_first: None, ..r.clone() };
-    rest(before) == rest(after) && new.len() > old.len() && new.starts_with(old)
 }
 
 /// What a responsibility card's file shows: the responsibility as proposed, each field changed beside what it is now,
@@ -870,9 +887,6 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::Responsibility { after: Some(_), .. }, true) => "Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: None, .. }, true) => "Used: that responsibility is dropped.".into(),
         (Proposal::Responsibility { after: None, .. }, false) => "Not used: that responsibility stays yours.".into(),
-        (Proposal::Responsibility { .. }, false) => {
-            "Not used. Add what was refused to that responsibility's asksFirst with `responsibility`, so you do not ask again.".into()
-        }
         (_, false) => "Not used.".into(),
     }
 }
