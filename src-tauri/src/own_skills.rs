@@ -384,6 +384,27 @@ pub fn references(employees_dir: &Path) -> BTreeMap<String, String> {
     reference_names(employees_dir).into_iter().filter_map(|n| Some((n.clone(), read_guarded(&dir.join(&n))?))).collect()
 }
 
+/// A shared reference split into its front matter (the opening `---` line through the closing one) and the rest.
+/// Without a closed block at the very top, the front matter is empty and the rest is all of `text`. Pure.
+pub fn front_matter(text: &str) -> (&str, &str) {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|l| l.trim_end() == "---") else { return ("", text) };
+    let mut end = first.len();
+    for line in lines {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return text.split_at(end);
+        }
+    }
+    ("", text)
+}
+
+/// The slug of the employee who keeps a shared reference, from `keeper: <slug>` in its front matter. Pure.
+pub fn reference_keeper(text: &str) -> Option<&str> {
+    let (front, _) = front_matter(text);
+    front.lines().find_map(|l| l.trim().strip_prefix("keeper:")).map(|k| k.trim().trim_matches(['"', '\''])).filter(|k| !k.is_empty())
+}
+
 pub struct FileChange {
     pub change: SkillChange,
     pub before: Option<String>,
@@ -671,6 +692,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-own-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_reference_names_its_keeper_only_in_closed_front_matter_at_the_top() {
+        let kept = "---\nkeeper: zoë\n---\n- Café orders go out Mondays (Zoë, 2 Nov 2026)\n";
+        assert_eq!(front_matter(kept), ("---\nkeeper: zoë\n---\n", "- Café orders go out Mondays (Zoë, 2 Nov 2026)\n"));
+        assert_eq!(reference_keeper(kept), Some("zoë"));
+        assert_eq!(reference_keeper("---\r\nkeeper: \"ada\"\r\n---\r\n- A line.\r\n"), Some("ada"));
+        let open = "---\nkeeper: ada\n- Never closed.\n";
+        assert_eq!(front_matter(open), ("", open), "an unclosed block is content");
+        assert_eq!(reference_keeper(open), None);
+        assert_eq!(reference_keeper("- A line.\n---\nkeeper: ada\n---\n"), None, "only at the very top");
+        assert_eq!(reference_keeper("---\nkeeper:\n---\n"), None, "a blank keeper is none");
     }
 
     #[test]

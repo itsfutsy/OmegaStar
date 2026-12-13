@@ -1041,8 +1041,9 @@ impl Office {
             }
         }
         let mut changes = own_skills::diff(&before, &after);
-        // Only a conversation with you may change the company page or what the employee owns; any other run
-        // that wrote one has it put back, or only flagged when you changed it too, and never records it. Decided
+        // Only a conversation with you may change the company page or what the employee owns, and only that or its
+        // keeper (`guarded::keeper_check`) a shared reference; any other run that wrote one has it put back, or only
+        // flagged when you changed it too, and never records it. Decided
         // by what this attempt's own calls wrote, so a change made elsewhere meanwhile is never recorded as its own.
         let mut guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         let mut transcript_text: Option<String> = None;
@@ -1061,19 +1062,43 @@ impl Office {
             if !ceo_watching(run) {
                 let who = (skill == own_skills::OWN).then_some(snap.employee.id.as_str());
                 let since = run.started_at.unwrap_or(run.created_at);
-                let seen = {
-                    let db = self.db();
-                    db.ceo_conversation_running(who).and_then(|talking| Ok((talking, db.revised_since(skill, file, who, since)?)))
-                };
+                let reference = file.strip_prefix("references/").filter(|_| skill == own_skills::COMPANY);
+                let seen = (|| -> Result<(bool, bool, Option<Option<String>>)> {
+                    let talking = self.db().ceo_conversation_running(who)?;
+                    if reference.is_some() {
+                        let (revised, kept) = self.reference_revised(file, since)?;
+                        return Ok((talking, revised, kept));
+                    }
+                    Ok((talking, self.db().revised_since(skill, file, who, since)?, None))
+                })();
                 // When the store cannot tell, nothing is put back: that could lose your own edit.
-                let (talking, revised) = seen.unwrap_or_else(|err| {
+                let (talking, revised, kept) = seen.unwrap_or_else(|err| {
                     log!("run {}: could not tell whether you were changing {skill}/{file}: {err}", run.id);
-                    (true, true)
+                    (true, true, None)
                 });
+                let was = kept.as_ref().map_or(was, Option::as_ref);
+                if was == is {
+                    continue;
+                }
                 // Saving the page in You writes no revision, so it is asked about here.
                 let saved = file == own_skills::COMPANY_FILE && skill == own_skills::COMPANY && self.company_saved_since(since);
-                let action = guarded::guarded_action(wrote, talking, revised || saved);
+                let mut action = guarded::guarded_action(wrote, talking, revised || saved);
                 let putting_back = action == guarded::GuardedAction::PutBack;
+                let keeper = match reference {
+                    Some(_) if putting_back => guarded::keeper_check(was.map(String::as_str), is.map(String::as_str), &snap.employee),
+                    _ => guarded::KeeperCheck::NotKeeper,
+                };
+                match (keeper, reference, was, is) {
+                    (guarded::KeeperCheck::Keeps, Some(name), Some(was), Some(is)) => {
+                        if let Err(err) = self.tell_reference_change(run, &snap.employee, name, was, is) {
+                            log!("run {}: telling the change to {skill}/{file} failed: {err}", run.id);
+                        }
+                        recorded.push(key.clone());
+                        continue;
+                    }
+                    (guarded::KeeperCheck::Refused(why), ..) => action = guarded::GuardedAction::KeeperRefused(why),
+                    _ => {}
+                }
                 match self.put_back_guarded(run, &snap.employee, &key, was, is, action) {
                     Ok(()) => put_back |= putting_back,
                     Err(err) => log!("run {}: putting back {skill}/{file} failed: {err}", run.id),
@@ -2823,6 +2848,197 @@ mod tests {
         assert_eq!(ran.state, RunState::Succeeded);
         assert!(ran.skill_changes.is_empty(), "{:?}", ran.skill_changes);
         assert!(office.skill_history(&ada.id).unwrap().iter().all(|r| r.run_id.as_deref() != Some(idle.id.as_str())));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An office of Ada, Bo, whose skill points to the shared reference forums.md, and Kofi, whose skills do not. Ada
+    /// keeps the reference when `kept`. Gives back the office, the three, the reference's path and its text.
+    async fn keeper_office(dir: &Path, kept: bool) -> (Office, [Employee; 3], PathBuf, String) {
+        let [ada, bo, kofi] = [fixtures::employee(), employee_named("Bo"), employee_named("Kofi")];
+        let office = claiming_office(dir, &[&ada, &bo, &kofi]).await;
+        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("forums.md");
+        let text = format!("{}# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n", if kept { "---\nkeeper: ada\n---\n" } else { "" });
+        fs::write(&path, &text).unwrap();
+        for (e, skill, says) in [(&bo, "forum-replies", format!("Before a forum reply, read `{}`.\n", path.display())), (&kofi, "supplier-orders", "Order on Mondays.\n".to_string())] {
+            let file = office.skills_dir(&e.id).join(skill).join("SKILL.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, says).unwrap();
+        }
+        (office, [ada, bo, kofi], path, text)
+    }
+
+    /// Shell lines that write each of `files` and say so in the transcript, as a run's own Bash calls.
+    fn writing(files: &[(&Path, &str)]) -> String {
+        let mut script = String::new();
+        for (i, (path, text)) in files.iter().enumerate() {
+            let command = format!("cat > '{}'", path.display());
+            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": command } }] } });
+            script += &format!("{command} <<'REF'\n{text}REF\ncat <<'EOF'\n{call}\nEOF\n");
+        }
+        script
+    }
+
+    /// Makes the office's claude a shell script that runs `script`, then ends as a run that succeeded.
+    #[cfg(unix)]
+    fn fake_claude(office: &Office, dir: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+    }
+
+    /// Runs `e` with nobody watching, its claude writing each of `files` from the shell and saying so in its transcript,
+    /// and gives back the run as saved when it ends.
+    #[cfg(unix)]
+    async fn run_writing(office: &Office, dir: &Path, e: &Employee, files: &[(&Path, &str)]) -> Run {
+        fake_claude(office, dir, &writing(files));
+        let run = queue(office, e, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
+        office.clone().execute(started[0].clone()).await;
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        ran
+    }
+
+    /// The revisions of `e`'s that run `run_id` recorded of the shared reference forums.md.
+    fn reference_revisions(office: &Office, e: &Employee, run_id: &str) -> Vec<SkillRevision> {
+        let history = office.skill_history(&e.id).unwrap();
+        history.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id) && r.change.skill == own_skills::COMPANY && r.change.file == "references/forums.md").collect()
+    }
+
+    /// The cards on any run about a shared reference's change.
+    fn reference_cards(office: &Office) -> Vec<Card> {
+        let runs = office.runs(None, 100).unwrap();
+        runs.into_iter().flat_map(|r| r.cards).filter(|c| c.key.as_deref().is_some_and(|k| k.starts_with("reference:"))).collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_signed_change_to_a_reference_stays_can_be_undone_and_is_news_once_a_day() {
+        let dir = temp_path("keeper-keeps");
+        let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+        let first = format!("{was}- Café threads get a reply within a day (Ada, 9 Dec 2026)\n");
+        let run = run_writing(&office, &dir, &ada, &[(&path, &first)]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), first, "it stays");
+        assert!(!run.needs_you.iter().any(|m| m.contains("put back")), "{:?}", run.needs_you);
+        let revs = reference_revisions(&office, &ada, &run.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(first.as_str()))]);
+        let day = now().with_timezone(&office.settings().unwrap().zone()).format("%Y-%m-%d").to_string();
+        let cards = reference_cards(&office);
+        assert_eq!(cards.len(), 1);
+        let card = &cards[0];
+        assert_eq!((card.message.as_str(), card.key.clone(), &card.ask), ("Ada changed the shared reference forums.md", Some(format!("reference:forums.md:{day}")), &CardAsk::News));
+        assert_eq!(card.why.as_deref(), Some("Ada keeps it and signed each new line, so it stayed. These are today's changes to it."));
+        let rows: Vec<(&str, &str)> = card.brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
+        assert_eq!(rows, [
+            ("Added", "- Café threads get a reply within a day (Ada, 9 Dec 2026)"),
+            ("Told", "Bo, whose skills point to it."),
+            ("Undo", "Open Ada's skills: it is under Changes, where you can undo it."),
+        ]);
+        let news = |e: &Employee| office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect::<Vec<_>>();
+        assert_eq!(news(&bo), ["Ada changed the shared reference forums.md today, which your skills point to. Added: \"- Café threads get a reply within a day (Ada, 9 Dec 2026)\""]);
+        assert!(news(&kofi).is_empty() && news(&ada).is_empty(), "only those whose skills point to it");
+
+        // A second change the same day updates the same row and card, holding all of today's changes.
+        let second = format!("{first}- Zoë answers the café threads (Ada, 9 Dec 2026)\n").replace("- Replies are one line (Ada, 2 Nov 2026)\n", "");
+        let again = run_writing(&office, &dir, &ada, &[(&path, &second)]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), second);
+        let cards = reference_cards(&office);
+        assert_eq!(cards.len(), 1, "one card per reference per day");
+        let rows: Vec<(&str, &str)> = cards[0].brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
+        assert_eq!(rows[..2], [
+            ("Added", "- Café threads get a reply within a day (Ada, 9 Dec 2026)\n- Zoë answers the café threads (Ada, 9 Dec 2026)"),
+            ("Removed", "- Replies are one line (Ada, 2 Nov 2026)"),
+        ]);
+        assert_eq!(news(&bo), ["Ada changed the shared reference forums.md today, which your skills point to. Added: \"- Café threads get a reply within a day (Ada, 9 Dec 2026); - Zoë answers the café threads (Ada, 9 Dec 2026)\" Removed: \"- Replies are one line (Ada, 2 Nov 2026)\""]);
+
+        let undo = reference_revisions(&office, &ada, &again.id);
+        assert_eq!(undo.len(), 1);
+        office.revert_revision(&undo[0].id).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first, "Undo puts it back as it was before that run");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_kept_change_does_not_shield_a_change_another_run_makes_after_it() {
+        let dir = temp_path("keeper-beside");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 2);
+        let kept = format!("{was}- Café threads get a reply within a day (Ada, 9 Dec 2026)\n");
+        let go = dir.join("go");
+        // Bo's run waits until Ada's has ended, then writes over the reference.
+        let bos = writing(&[(&path, &format!("{was}- Café threads can wait (Bo, 9 Dec 2026)\n"))]);
+        let adas = writing(&[(&path, &kept)]);
+        let script = format!("case \"$PWD\" in\n*{}*)\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n{bos};;\n*)\n{adas};;\nesac\n", bo.id, go.display());
+        fake_claude(&office, &dir, &script);
+        let bo_run = queue(&office, &bo, RunKind::Manual, None, RunState::Queued);
+        let ada_run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.len(), 2);
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let bo_going = tokio::spawn(office.clone().execute(pick(&bo_run.id)));
+        office.clone().execute(pick(&ada_run.id)).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept, "Ada's change stays");
+        fs::write(&go, "").unwrap();
+        bo_going.await.unwrap();
+        let ran = office.run(&bo_run.id).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept, "Bo's is put back to Ada's, not kept beside it or put back past it");
+        assert!(ran.needs_you.iter().any(|m| m.starts_with("Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back.")), "{:?}", ran.needs_you);
+        assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_names_its_employee_keeper_of_a_reference_it_edits_has_it_put_back() {
+        let dir = temp_path("keeper-self-named");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
+        let claimed = format!("---\nkeeper: ada\n---\n{was}- Café threads get a reply (Ada, 9 Dec 2026)\n");
+        let fresh = path.with_file_name("cafe.md");
+        let run = run_writing(&office, &dir, &ada, &[(&path, &claimed), (&fresh, "---\nkeeper: ada\n---\n- Zoë's café rule (Ada, 9 Dec 2026)\n")]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(!fresh.exists(), "a new reference has no keeper, so it is taken away");
+        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
+        assert!(run.needs_you.iter().any(|m| m.starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added:")), "{:?}", run.needs_you);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_line_without_their_name_and_date_is_put_back_saying_why() {
+        let dir = temp_path("keeper-unsigned");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let run = run_writing(&office, &dir, &ada, &[(&path, &format!("{was}- Café threads get a reply within a day.\n"))]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
+        assert_eq!(run.needs_you, ["Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. Ada keeps it, but a new line did not end with their name and date, as (Ada, 9 Mar 2026): \"- Café threads get a reply within a day.\" It added: \"- Café threads get a reply within a day.\" If you want this, tell Ada in a conversation."]);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn anyone_but_the_keeper_has_their_change_to_a_reference_put_back_as_before() {
+        let dir = temp_path("keeper-not-bo");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let run = run_writing(&office, &dir, &bo, &[(&path, &format!("{was}- Café threads get a reply (Bo, 9 Dec 2026)\n"))]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(reference_revisions(&office, &bo, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty() && office.db().unread_news(&ada.id).unwrap().is_empty());
+        assert_eq!(run.needs_you, ["Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads get a reply (Bo, 9 Dec 2026)\" If you want this, tell Bo in a conversation."]);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

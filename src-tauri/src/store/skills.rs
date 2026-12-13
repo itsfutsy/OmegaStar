@@ -46,6 +46,17 @@ impl Store {
         Ok(v)
     }
 
+    /// Every employee's revisions of one shared file (the company page or a reference) since `since`, oldest first.
+    pub fn shared_file_revisions(&self, skill: &str, file: &str, since: Ts) -> Result<Vec<SkillRevision>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM skill_revisions WHERE at >= ?1 AND json_valid(data)
+               AND json_extract(data, '$.skill') = ?2 AND json_extract(data, '$.file') = ?3
+             ORDER BY at, rowid",
+        )?;
+        let v = readable("skill_revisions", st.query_map(params![ms(since), skill, file], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// (skill, file) of every file a run's revisions since `since` changed.
     pub fn run_files(&self, employee_id: &str, run_id: &str, since: Ts) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(

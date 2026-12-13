@@ -35,7 +35,7 @@ impl Office {
     /// Handles a run that changed the company page or what its employee owns while you were not in it:
     /// `PutBack` writes `before` back (`None` removes the file) and puts the employee's version to you on a card you can
     /// use with one tap (`propose_guarded`), and `FlagOnly`, or a put-back that removed the file, shows you what it tried
-    /// in one headline. `Leave` does nothing.
+    /// in one headline. `Leave` does nothing. `KeeperRefused` puts back like `PutBack` and says why.
     pub(super) fn put_back_guarded(
         &self,
         run: &Run,
@@ -46,10 +46,11 @@ impl Office {
         action: GuardedAction,
     ) -> Result<()> {
         let (skill, file) = (key.0.as_str(), key.1.as_str());
-        let put_back = match action {
+        let (put_back, refused) = match &action {
             GuardedAction::Leave => return Ok(()),
-            GuardedAction::PutBack => true,
-            GuardedAction::FlagOnly => false,
+            GuardedAction::PutBack => (true, None),
+            GuardedAction::KeeperRefused(why) => (true, Some(why.clone())),
+            GuardedAction::FlagOnly => (false, None),
         };
         // A shared reference changes only with the page, so its put-back is shown, not proposed on its own.
         let reference = file.strip_prefix("references/").filter(|_| skill == own_skills::COMPANY);
@@ -81,7 +82,7 @@ impl Office {
             };
             let added = (!added.is_empty()).then(|| format!("It added: \"{added}\""));
             let removed = (!removed.is_empty()).then(|| format!("It removed: \"{removed}\""));
-            [Some(head), added, removed, Some(tail)].into_iter().flatten().collect()
+            [Some(head), refused, added, removed, Some(tail)].into_iter().flatten().collect()
         } else {
             let text = claude::clip(&claude::one_line(now.map(String::as_str).unwrap_or_default()), 500);
             if put_back {
@@ -91,6 +92,120 @@ impl Office {
             }
         };
         self.flag(&run.id, parts.join(" "));
+        Ok(())
+    }
+
+    /// Tells the change `keeper` made to the shared reference `name` (from `was` to `now`) in a run nobody was watching,
+    /// which stays (`keeper_check`): as news to each colleague whose skills point to it, and to you as a news card. Each
+    /// gets one row per reference per day, holding the lines added and removed since the day's first such change, and
+    /// unseen again when it changes.
+    pub(super) fn tell_reference_change(&self, run: &Run, keeper: &Employee, name: &str, was: &str, now_text: &str) -> Result<()> {
+        let at = now();
+        let tz = self.settings()?.zone();
+        let day = at.with_timezone(&tz).format("%Y-%m-%d").to_string();
+        let file = format!("{}/{name}", own_skills::REFERENCES);
+        let today = self.db().file_revisions(&keeper.id, own_skills::COMPANY, &file, super::handoffs::day_start(at, &tz))?;
+        let employees = self.db().employees()?;
+        let start = today.into_iter().find(|r| self.kept_change(r)).and_then(|r| r.before).unwrap_or_else(|| was.to_string());
+        let (added, removed) = changed_lines(own_skills::front_matter(&start).1, own_skills::front_matter(now_text).1);
+        let points = [format!("{}/{name}", own_skills::REFERENCES), format!("{}\\{name}", own_skills::REFERENCES)];
+        let told: Vec<Employee> = employees
+            .into_iter()
+            .filter(|e| e.id != keeper.id && own_skills::snapshot(&self.skills_dir(&e.id)).values().any(|t| points.iter().any(|p| t.contains(p.as_str()))))
+            .collect();
+        let quote = |ls: &[&str]| claude::clip(&ls.join("; "), 500);
+        let text = [
+            Some(format!("{} changed the shared reference {name} today, which your skills point to.", keeper.name)),
+            (!added.is_empty()).then(|| format!("Added: \"{}\"", quote(&added))),
+            (!removed.is_empty()).then(|| format!("Removed: \"{}\"", quote(&removed))),
+        ];
+        let text = text.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        {
+            let db = self.db();
+            db.tx(|| {
+                for e in &told {
+                    let id = format!("reference:{name}:{day}:{}", e.id);
+                    let news = News { id, employee_id: e.id.clone(), from: keeper.id.clone(), text: text.clone(), created_at: at, read_at: None, read_in: None, sent_in: Some(run.id.clone()), task: None };
+                    db.save_news(&news)?;
+                }
+                Ok(())
+            })?;
+        }
+        let list = |ls: &[&str]| claude::clip(&ls.iter().map(|l| format!("- {}", bare(l))).collect::<Vec<_>>().join("\n"), 1500);
+        let names: Vec<String> = told.iter().map(|e| e.name.clone()).collect();
+        let told = match names.split_last() {
+            None => "Nobody else: no colleague's skills point to it.".to_string(),
+            Some((last, [])) => format!("{last}, whose skills point to it."),
+            Some((last, rest)) => format!("{} and {last}, whose skills point to it.", rest.join(", ")),
+        };
+        let rows = [
+            ("Added", (!added.is_empty()).then(|| list(&added))),
+            ("Removed", (!removed.is_empty()).then(|| list(&removed))),
+            ("Told", Some(told)),
+            ("Undo", Some(format!("Open {}'s skills: it is under Changes, where you can undo it.", keeper.name))),
+        ];
+        let message = claude::clip(&format!("{} changed the shared reference {name}", keeper.name), 80);
+        let why = format!("{} keeps it and signed each new line, so it stayed. These are today's changes to it.", keeper.name);
+        let mut card = Card::new(&message, Some(claude::clip(&why, cards::WHY_CHARS)), Some(format!("reference:{name}:{day}")), CardAsk::News);
+        card.brief = rows.into_iter().filter_map(|(label, text)| Some(BriefRow { label: label.into(), text: text?, shows: None })).collect();
+        self.tell_once(&run.id, keeper, card)
+    }
+
+    /// Whether the shared reference `file` was revised since `since` other than by a keeper's change kept from a run
+    /// nobody was watching, and the text the last kept change left, if one did. A kept change is not yours, so it never
+    /// stops a put-back: a later run's change is checked against it and put back to it.
+    pub(super) fn reference_revised(&self, file: &str, since: Ts) -> Result<(bool, Option<Option<String>>)> {
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        let (mut kept, yours): (Vec<SkillRevision>, Vec<SkillRevision>) = revisions.into_iter().partition(|r| self.kept_change(r));
+        Ok((!yours.is_empty(), kept.pop().map(|r| r.after)))
+    }
+
+    /// Whether revision `r` is a keeper's change kept from a run nobody was watching, the only revision of a shared
+    /// file such a run records.
+    fn kept_change(&self, r: &SkillRevision) -> bool {
+        r.run_id.as_ref().is_some_and(|id| self.run(id).is_ok_and(|run| !super::ceo_watching(&run)))
+    }
+
+    /// Shows you the news `card` once per topic: in place of the news card about the same topic on whichever run has
+    /// it, unseen again and with no new notification, or else on run `run_id` with one. It is OmegaStar's news, not the
+    /// run's own ask, so the run's limit on cards does not hold it back.
+    fn tell_once(&self, run_id: &str, who: &Employee, card: Card) -> Result<()> {
+        let topic = card.topic();
+        let swap = |cards: &mut Vec<Card>, needs_you: &mut Vec<String>| -> bool {
+            let Some(old) = cards.iter_mut().find(|c| matches!(c.ask, CardAsk::News) && c.topic() == topic) else { return false };
+            needs_you.retain(|m| *m != old.message);
+            needs_you.push(card.message.clone());
+            *old = card.clone();
+            true
+        };
+        if lock(&self.0.active).values_mut().any(|a| swap(&mut a.cards, &mut a.needs_you)) {
+            return Ok(());
+        }
+        let runs = match &topic {
+            Some(t) => self.db().topic_runs(t)?,
+            None => vec![],
+        };
+        for mut r in runs.into_iter().rev() {
+            if swap(&mut r.cards, &mut r.needs_you) {
+                r.archived_at = None;
+                self.db().save_run(&r)?;
+                self.sink().run_updated(&r);
+                return Ok(());
+            }
+        }
+        let message = card.message.clone();
+        let pushed = match lock(&self.0.active).get_mut(run_id) {
+            Some(a) => {
+                a.needs_you.push(message.clone());
+                a.cards.push(card.clone());
+                true
+            }
+            None => false,
+        };
+        if !pushed {
+            return self.ask_card(run_id, who, card, false).map(|_| ());
+        }
+        self.sink().notify(&format!("{} needs you", who.name), &message);
         Ok(())
     }
 
@@ -117,6 +232,10 @@ impl Office {
         if text == page.trim() && refs.is_empty() {
             return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
         }
+        let people: BTreeMap<String, String> = self.db().employees()?.into_iter().map(|e| (e.slug, e.name)).collect();
+        if let Some((n, k)) = refs.iter().filter_map(|(n, t)| Some((n, own_skills::reference_keeper(t)?))).find(|(_, k)| !people.contains_key(*k)) {
+            return Err(AppError::invalid(format!("{n} names the keeper \"{k}\", which is no colleague's slug. Use one from colleagues, or leave the keeper out.")));
+        }
         let folder = own_skills::references_dir(&employees);
         let lost = proposal_losses(&page, &refs_now, text, &refs, &lines, &folder.to_string_lossy());
         if !lost.is_empty() {
@@ -141,6 +260,16 @@ impl Office {
         if !lines.is_empty() {
             card.why = Some(claude::clip(&fates_summary(&lines), cards::WHY_CHARS));
             card.brief = fates_brief(&lines);
+        }
+        let keepers: Vec<String> = refs
+            .iter()
+            .filter_map(|(n, t)| {
+                let (was, will) = (refs_now.get(n).and_then(|t| own_skills::reference_keeper(t)), own_skills::reference_keeper(t));
+                (was != will).then(|| will.and_then(|k| people.get(k)).map_or(format!("- {n}: nobody keeps it"), |who| format!("- {n}: {who} keeps it")))
+            })
+            .collect();
+        if !keepers.is_empty() {
+            card.brief.push(BriefRow { label: "Keepers".into(), text: keepers.join("\n"), shows: None });
         }
         self.ask_card(&run.id, caller, card, false)?;
         let ceo = ceo_of(&self.db())?;
@@ -311,9 +440,9 @@ fn heading(line: &str) -> bool {
     line.trim_start().starts_with('#')
 }
 
-/// The lines of a page or reference as proposals compare them, without blank lines and headings.
+/// The lines of a page or reference as proposals compare them, without blank lines, headings and front matter.
 fn bare_lines(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| !heading(l)).map(bare).filter(|l| !l.is_empty()).collect()
+    own_skills::front_matter(text).1.lines().filter(|l| !heading(l)).map(bare).filter(|l| !l.is_empty()).collect()
 }
 
 /// The shared references `page` points to by their path in `folder`. Pure.
@@ -424,6 +553,49 @@ pub(super) enum GuardedAction {
     PutBack,
     /// Shown to you but kept: putting it back could lose your own edit.
     FlagOnly,
+    /// A shared reference's keeper changed it in a way only a conversation may (`keeper_check`): put back, saying why.
+    KeeperRefused(String),
+}
+
+/// What the keeper rule makes of a run's change to a shared reference that would be put back (`keeper_check`).
+#[derive(Debug, PartialEq)]
+pub(super) enum KeeperCheck {
+    /// The run's employee does not keep it, or nobody does: put back as any change with nobody watching.
+    NotKeeper,
+    /// Its keeper changed it as a keeper may: it stays.
+    Keeps,
+    /// Its keeper changed it in a way only a conversation may, for this reason, said to you: put back.
+    Refused(String),
+}
+
+/// Whether `keeper`'s change of a shared reference from `before` to `now` stays. The keeper is the one `before` names
+/// (`own_skills::reference_keeper`), so no run makes itself keeper, and a new reference has none. It stays when the
+/// reference still exists, its front matter is as it was, and every line new to it ends with the keeper's name and a
+/// date (`signed_by`). Pure.
+pub(super) fn keeper_check(before: Option<&str>, now: Option<&str>, keeper: &Employee) -> KeeperCheck {
+    let name = &keeper.name;
+    let Some(before) = before.filter(|b| own_skills::reference_keeper(b) == Some(keeper.slug.as_str())) else { return KeeperCheck::NotKeeper };
+    let Some(now) = now else { return KeeperCheck::Refused(format!("{name} keeps it, but only a conversation deletes it.")) };
+    let ((front_was, body_was), (front_now, body_now)) = (own_skills::front_matter(before), own_skills::front_matter(now));
+    if front_was != front_now {
+        return KeeperCheck::Refused(format!("{name} keeps it, but only a conversation changes its front matter, which names its keeper."));
+    }
+    let had: std::collections::HashSet<&str> = body_was.lines().map(str::trim).collect();
+    match body_now.lines().map(str::trim).find(|l| !l.is_empty() && !had.contains(l) && !signed_by(l, name)) {
+        Some(l) => KeeperCheck::Refused(format!("{name} keeps it, but a new line did not end with their name and date, as ({name}, 9 Mar 2026): \"{}\"", claude::clip(l, 200))),
+        None => KeeperCheck::Keeps,
+    }
+}
+
+/// Whether `line` says something and ends with `(name, date)`, a full stop after it allowed, as company page lines
+/// do. The date reads as "9 Mar 2026" or "9 March 2026". Pure.
+pub(super) fn signed_by(line: &str, name: &str) -> bool {
+    let line = line.trim_end();
+    let line = line.strip_suffix('.').unwrap_or(line);
+    let Some((said, sign)) = line.strip_suffix(')').and_then(|l| l.rsplit_once('(')) else { return false };
+    let Some((who, date)) = sign.split_once(',') else { return false };
+    let dated = ["%d %b %Y", "%d %B %Y"].iter().any(|f| chrono::NaiveDate::parse_from_str(date.trim(), f).is_ok());
+    !said.trim().trim_start_matches(['-', '*']).trim().is_empty() && who.trim() == name && dated
 }
 
 /// Decides by what this run did, not by what else is running. Pure.
@@ -688,6 +860,78 @@ mod tests {
         let flags = &active[&manual.id].needs_you;
         assert!(flags[0].starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back.") && flags[0].ends_with("If you want this, tell Ada in a conversation."), "{flags:?}");
         drop(active);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_keeper_named_before_the_run_may_change_a_reference_and_only_with_signed_lines() {
+        let (ada, bo) = (fixtures::employee(), fixtures::employee_named("Bo"));
+        let kept = "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n";
+        let with = |line: &str| format!("{kept}{line}\n");
+        let signed = with("- Café threads get a reply within a day (Ada, 9 Dec 2026).");
+        assert_eq!(keeper_check(Some(kept), Some(&signed), &ada), KeeperCheck::Keeps);
+        let removed = kept.replace("- Replies are one line (Ada, 2 Nov 2026)\n", "");
+        assert_eq!(keeper_check(Some(kept), Some(&removed), &ada), KeeperCheck::Keeps, "a removed line needs no name");
+
+        assert_eq!(keeper_check(Some(kept), Some(&signed.replace("(Ada,", "(Bo,")), &bo), KeeperCheck::NotKeeper, "Bo does not keep it");
+        let unkept = "# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n";
+        let claimed = format!("---\nkeeper: ada\n---\n{unkept}- Café threads get a reply (Ada, 9 Dec 2026)\n");
+        assert_eq!(keeper_check(Some(unkept), Some(&claimed), &ada), KeeperCheck::NotKeeper, "naming yourself keeper in the run that edits it counts for nothing");
+        assert_eq!(keeper_check(None, Some(&claimed), &ada), KeeperCheck::NotKeeper, "a new reference has no keeper");
+        let other = kept.replace("keeper: ada", "keeper: bo");
+        assert_eq!(keeper_check(Some(&other), Some(&format!("{other}- Café (Ada, 9 Dec 2026)\n")), &ada), KeeperCheck::NotKeeper);
+
+        let refused = |now: Option<&str>| match keeper_check(Some(kept), now, &ada) {
+            KeeperCheck::Refused(why) => why,
+            other => panic!("{other:?}"),
+        };
+        let unsigned = |line: &str| format!("Ada keeps it, but a new line did not end with their name and date, as (Ada, 9 Mar 2026): \"{line}\"");
+        for line in ["- Café threads get a reply within a day.", "- Café threads (Bo, 9 Dec 2026)", "- Café threads (Ada, someday)", "- Café threads (Ada, 9 Dec 2026) and more", "## Zoë's section"] {
+            assert_eq!(refused(Some(&with(line))), unsigned(line));
+        }
+        assert_eq!(refused(Some(&other)), "Ada keeps it, but only a conversation changes its front matter, which names its keeper.");
+        assert_eq!(refused(None), "Ada keeps it, but only a conversation deletes it.");
+    }
+
+    #[test]
+    fn a_signed_line_says_something_and_ends_with_its_writers_name_and_a_real_date() {
+        assert!(signed_by("- Zoë's café rule (Ada, 9 Dec 2026)", "Ada"));
+        assert!(signed_by("Replies are short (Ada, 9 December 2026).", "Ada"));
+        assert!(signed_by("* Bo's rule (Zoë, 1 Jan 2027)", "Zoë"));
+        for line in ["- (Ada, 9 Dec 2026)", "- Rule (Ada, 31 Feb 2026)", "- Rule (Ada 9 Dec 2026)", "- Rule (Adam, 9 Dec 2026)", "- Rule (Ada, 9 Dec 2026) and more", "- Rule"] {
+            assert!(!signed_by(line, "Ada"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_references_front_matter_is_not_a_line_a_tidy_must_account_for() {
+        let folder = "/office/employees/references";
+        let page = format!("# Page\n\n- Cards stay plain.\n- Before a post, read {folder}/posts.md.\n");
+        let now = BTreeMap::from([("posts.md".to_string(), "- Posts go out Mondays, café first.\n".to_string())]);
+        let kept = BTreeMap::from([("posts.md".to_string(), "---\nkeeper: zoë\n---\n- Posts go out Mondays, café first.\n".to_string())]);
+        assert_eq!(proposal_losses(&page, &now, &page, &kept, &[], folder), Vec::<String>::new(), "naming a keeper adds no line");
+        assert_eq!(proposal_losses(&page, &kept, &page, &now, &[], folder), Vec::<String>::new(), "nor does dropping one lose a line");
+        assert_eq!(bare_lines("---\nkeeper: zoë\n---\n# Posts\n\n- Posts go out Mondays.\n"), ["Posts go out Mondays."]);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_names_a_keeper_says_so_on_its_card_and_must_name_a_colleague() {
+        let dir = temp_path("page-keeper");
+        let (office, e, tidy, _) = tidy_office(&dir).await;
+        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("forums.md"), "- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n").unwrap();
+        let page = format!("# Company page\n\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
+        office.save_company_page(&page).unwrap();
+        let propose = |keeper: &str| {
+            let forums = format!("---\nkeeper: {keeper}\n---\n- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n");
+            office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": page, "references": { "forums.md": forums } })).map_err(|err| err.message)
+        };
+        assert_eq!(propose("zoë").unwrap_err(), "forums.md names the keeper \"zoë\", which is no colleague's slug. Use one from colleagues, or leave the keeper out.");
+        propose("ada").unwrap();
+        let card = lock(&office.0.active)[&tidy.id].cards[0].clone();
+        assert_eq!(card.brief, [BriefRow { label: "Keepers".into(), text: "- forums.md: Ada keeps it".into(), shows: None }]);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
