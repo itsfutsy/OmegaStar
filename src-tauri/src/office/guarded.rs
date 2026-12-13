@@ -1821,13 +1821,53 @@ mod tests {
         });
         let page = office.company_page().unwrap().text;
         match saved {
-            Ok(_) => assert!(page.contains(YOU_ADD), "your save is kept, whichever went first: {page}"),
+            Ok(_) => {
+                assert!(page.contains(YOU_ADD), "your save is kept, whichever went first: {page}");
+                if undone {
+                    assert!(page.contains("- Garden tools (Ada, 5 Nov 2026)\n"), "and so is the undo: {page}");
+                }
+            }
             // The undo went first and changed the place you edited: you are told to redo it, and the undo stands.
             Err(e) => {
                 assert!(e.contains("nothing was saved. Copy your edit, press Cancel, and make it again"), "{e}");
-                assert!(undone && page != tidied, "{page}");
+                assert!(undone && page == SELL, "{page}");
             }
         }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_read_the_page_half_written_goes_by_the_page_once_it_is_whole() {
+        let dir = temp_path("undo-half-read");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, SELL).await;
+        let tidied = propose_merge(&office, &e, &tidy);
+        office.answer_card(&tidy.id, 0, USE).unwrap();
+        let rev = office.skill_history(&e.id).unwrap().remove(0);
+        let path = own_skills::company_page_path(&office.0.data_dir.join("employees"));
+        let half = &tidied[..tidied.find("- Garden").unwrap() + 5];
+        fs::write(&path, half).unwrap();
+        assert!(office.revert_revision(&rev.id).is_err(), "the half-written page clashes with the undo");
+        let hang = std::time::Duration::from_secs(60);
+        let (told, editing) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        *lock(&office.0.edit_hook) = Some(Arc::new(move |point| {
+            if point == super::super::skills::EditPoint::Editing {
+                let _ = told.send(());
+                lock(&wait).recv_timeout(hang).expect("the test lets the undo go on");
+            }
+        }));
+        let undo = std::thread::scope(|s| {
+            let undo = s.spawn(|| office.revert_revision(&rev.id));
+            // The undo has read the half-written page and not yet taken the store: the write finishes now.
+            editing.recv_timeout(hang).expect("an undo that read a half-written page goes on to read it again");
+            fs::write(&path, &tidied).unwrap();
+            go.send(()).unwrap();
+            undo.join().unwrap()
+        });
+        assert!(undo.is_ok(), "{undo:?}");
+        assert_eq!(office.company_page().unwrap().text, SELL);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
