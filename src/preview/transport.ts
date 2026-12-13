@@ -17,7 +17,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, tool, type World,
+  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards",
+  "review-cards", "team-week", "team-week-answered", "team-week-first",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -68,6 +68,9 @@ function worldFor(state: State): World {
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
+    case "team-week": return teamWeekOffice("ask");
+    case "team-week-answered": return teamWeekOffice("answered");
+    case "team-week-first": return teamWeekOffice("first");
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
@@ -494,6 +497,17 @@ export function previewTransport(): Transport {
       root.archivedAt = iso(Date.now());
       w.inbox = w.inbox.filter((id) => id !== root.id);
       emitRun(root);
+    }
+    // The week's reviews are one row: once none of them asks anything, the row files itself, as the app does.
+    const lead = Object.entries(w.related).find(([, ids]) => ids.includes(root.id))?.[0];
+    if (lead && w.inbox.includes(lead)) {
+      const week = [lead, ...w.related[lead]].map((id) => threadOf(id));
+      if (!week.some((t) => t.replies.concat(t.root).some((x) => x.cards.some(isOpen)))) {
+        const l = need(lead);
+        l.archivedAt = iso(Date.now());
+        w.inbox = w.inbox.filter((id) => id !== lead);
+        emitRun(l);
+      }
     }
     return [];
   }

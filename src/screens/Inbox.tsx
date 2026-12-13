@@ -132,6 +132,10 @@ export function InboxScreen() {
   const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
+  // Every routine, so the team's week names the one a review asks about.
+  const ids = employees.map((e) => e.id);
+  const routines = useQuery(() => Promise.all(ids.map((id) => call("schedules", { employeeId: id }).catch(() => []))).then((x) => x.flat()), [ids], ["org:changed"]);
+  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: routines.data ?? [] }), [employees, people, routines.data]);
   const [filter, setFilter] = useState<Word | null>(null);
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
@@ -279,7 +283,7 @@ export function InboxScreen() {
   const shownRow = current ? rowOf(current.id) : null;
   const shownIndex = shownRow ? live.findIndex((r) => r.id === shownRow.id) : -1;
   const nextRow = shownIndex >= 0 ? live[shownIndex + 1] ?? null : null;
-  const nextTitle = nextRow ? rowView(nextRow, { employees, people }).title : null;
+  const nextTitle = nextRow ? rowView(nextRow, rowCtx).title : null;
   lastNext.current = nextTitle;
 
   // Your settles leave the list at once; they stay out until the Inbox no longer has them, or come back.
@@ -411,11 +415,11 @@ export function InboxScreen() {
   };
 
   const detailCtx: DetailContext = {
-    employees, people, snap, catalog, actionsFor,
+    ...rowCtx, snap, catalog, actionsFor,
     answerParked: async (run, index, reply) => { await answerCard(run, index, reply, firstName(employees.find((x) => x.id === run.employeeId)?.name ?? "them")); },
     settle: (ids, go) => settle(ids, go),
     alsoFrom: (employeeId, except) => (inboxRows ?? []).filter((r) => r.id !== except && r.kind === "decision" && r.d.run.employeeId === employeeId).map((r) => {
-      const v = rowView(r, { employees, people });
+      const v = rowView(r, rowCtx);
       return { id: r.id, title: v.title, word: v.word, age: v.side };
     }),
     select: (id) => select(id),
@@ -606,7 +610,7 @@ export function InboxScreen() {
           <RowList
             key={`${view}:${activeFilter ?? "all"}:${grouping}`} rows={listed} selId={sel?.id ?? null} held={held.current}
             groupOf={view === "archive" ? (r) => (r.kind === "archived" ? r.day : null) : view === "inbox" ? groupOf : null} counted={view === "inbox"}
-            ctx={{ employees, people }} onSelect={(id) => select(id)}
+            ctx={rowCtx} onSelect={(id) => select(id)}
             onEnter={() => { over.current = true; }}
             onLeave={() => {
               over.current = false;
@@ -659,7 +663,7 @@ export function InboxScreen() {
             </div>
           </>
         ) : <DetailSkeleton />}
-        <p className="sr-only" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, { employees, people }).title}` : ""}</p>
+        <p className="sr-only" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, rowCtx).title}` : ""}</p>
       </section>
     </div>
   );

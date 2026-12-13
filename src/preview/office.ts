@@ -676,12 +676,36 @@ export function fullOffice(): World {
 
   // ---- weekly reviews: everyone's last Friday, one row in the Archive
   const scores: [string, Score, string][] = [
-    ["juniper", { metric: "Open loops", value: "4", change: "-3", note: "Three closed: the waitlist launch, the DNS move, the bank form." }, "A good week. The waitlist launch closed out, and every open loop has a date."],
-    ["otto", { metric: "Uptime", value: "99.98%", change: "+0.02", note: "Eight minutes down during the DNS move." }, "Quiet week apart from the DNS move, which went to plan."],
-    ["rafi", { metric: "Flaky tests", value: "7", change: "-2", note: "Fixed two; seven to go." }, "Fixed two flaky tests; the suite is more honest than it was."],
-    ["mae", { metric: "Answered within a day", value: "92%", change: "+6", note: "The new FAQ answers the most common question." }, "Fewer tickets and faster replies."],
-    ["theo", { metric: "Trial signups", value: "214", change: "+31", note: "The waitlist post did most of it." }, "Best week for signups since launch."],
-    ["ines", { metric: "Payouts reconciled", value: "3 of 5", change: "-2", note: "The bank export stopped on Wednesday." }, "Two days I couldn't reconcile; the bank export is missing."],
+    ["juniper", {
+      metric: "Open loops", value: "4", change: "-3", note: "Three closed: the waitlist launch, the DNS move, the bank form.",
+      worked: "The waitlist launch, the DNS move and the bank form all closed this week. Each had one owner and a date from the start, and I checked in with each owner on Tuesday and Thursday mornings.",
+      didntWork: "The staging database upgrade sat five days waiting on your yes, and I only raised it again on Thursday. Rafi's flaky tests are still open with no date because they wait on that upgrade.",
+      nextChange: "Put any card that has waited more than two days into the Monday report, with what it holds up, so a slow yes shows up early in the week instead of at the end when it's already late.",
+      stop: "Stop chasing Rafi's flaky tests as their own loop. They wait on the staging upgrade, so I'll track them as one loop with it and you'll get one card about it a week instead of two.",
+      lastChange: "Give every open loop a date by Wednesday, and say in the Monday report which ones slipped.",
+    }, "A good week. The waitlist launch closed out, and every open loop has a date."],
+    ["otto", { metric: "Uptime", value: "99.98%", change: "+0.02", note: "Eight minutes down during the DNS move.", nextChange: "Keep things as they are." }, "Quiet week apart from the DNS move, which went to plan."],
+    ["rafi", {
+      metric: "Flaky tests", value: "7", change: "-2", note: "Fixed two; seven to go.",
+      worked: "Running each flaky test fifty times overnight found the two timing bugs.", didntWork: "The other seven only fail on the shared staging database.",
+      nextChange: "Quarantine the worst three so they stop hiding real failures.", lastChange: "Run every flaky test fifty times overnight to find the real cause.",
+    }, "Fixed two flaky tests; the suite is more honest than it was."],
+    ["mae", {
+      metric: "Answered within a day", value: "92%", change: "+6", note: "The new FAQ answers the most common question.",
+      worked: "The FAQ on moving a class took a third of the week's tickets off the queue.", didntWork: "Weekend tickets still wait until Monday.",
+      nextChange: "Answer weekend tickets on Saturday at noon.", lastChange: "Write the FAQ on moving a class.",
+    }, "Fewer tickets and faster replies."],
+    ["theo", {
+      metric: "Trial signups", value: "214", change: "+31", note: "The waitlist post did most of it.",
+      worked: "The waitlist post brought in 90 signups on its own.", didntWork: "The pricing page test ended even, so it told us nothing.",
+      nextChange: "Send the waitlist post to the newsletter list on Tuesday.", lastChange: "Post the waitlist launch on the blog on Monday.",
+    }, "Best week for signups since launch."],
+    ["ines", {
+      metric: "Payouts reconciled", value: "3 of 5", change: "-2", note: "The bank export stopped on Wednesday.",
+      worked: "Monday and Tuesday matched in full.", didntWork: "The bank export stopped on Wednesday, so Wednesday and Thursday couldn't be matched.",
+      nextChange: "Ask the bank to turn the export back on, then match the two missing days.", stop: "Turn off the daily Reconcile payouts until the bank export is back.",
+      lastChange: "Match refunds as well as payouts.",
+    }, "Two days I couldn't reconcile; the bank export is missing."],
   ];
   for (const [emp, score, summary] of scores) {
     const s = w.schedules.find((x) => x.employeeId === emp && x.review)!;
@@ -945,6 +969,31 @@ export function inboxMoreOffice(): World {
     end: ago(22), mins: 5, summary: filed,
     denials: [{ tool: "mcp__linear__create_issue", brief: "Create \"Flaky: booking/waitlist-promotes-next-in-line\" in Fernbrook QA", suggestedRule: "mcp__linear__create_issue" }],
   }), [init(9), ...tool("l1", "Read", "test-results/flaky.json", "7 tests"), ...tool("l2", "mcp__linear__create_issue", "Flaky: booking/waitlist-promotes-next-in-line", "Blocked: not allowed", false), said(filed)]);
+  return w;
+}
+
+/** The team's week: everyone's Friday review as one row. `ask` puts Ines's question about her failing routine on her
+ *  review, so the row waits in the Inbox; `answered` has it answered, so the row is back in the Archive; `first` gives
+ *  Ines no number yet, her first review, with nothing to ask. */
+export function teamWeekOffice(how: "ask" | "answered" | "first"): World {
+  const w = fullOffice();
+  const ines = w.runs.find((r) => r.id === "review-ines")!;
+  if (how === "first") {
+    Object.assign(ines, {
+      score: null,
+      summary: "I propose one: payouts reconciled by the next morning, out of all the week's payouts.\n\nI took over the receipts backlog and filed all of it. There's no bank feed yet, so I matched payouts by hand from the exports you sent.",
+    });
+    return w;
+  }
+  const stop = card("Turn off the daily Reconcile payouts until the bank export is back?", { type: "choices", choices: ["Stop until it's back", "Keep it running"], recommended: 0, details: [] },
+    { why: "It has failed its last 3 runs, and each failure is another row here.", key: "ask:stop-reconcile-payouts" });
+  if (how === "answered") stop.answer = { at: lastDow(1, 8, 2), how: "tapped", text: "Chose: Stop until it's back.", held: false };
+  Object.assign(ines, { cards: [stop], needsYou: how === "ask" ? [stop.message] : [] });
+  if (how === "ask") {
+    w.archive = w.archive.filter((id) => id !== "review-juniper");
+    w.open.unshift("review-juniper");
+    w.inbox.unshift("review-juniper");
+  }
   return w;
 }
 
