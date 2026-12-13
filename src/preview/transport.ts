@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "work", "work-twelve",
+  "review-cards", "work", "work-twelve", "work-loading",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -68,7 +68,7 @@ function worldFor(state: State): World {
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
-    case "work": return workOffice();
+    case "work": case "work-loading": return workOffice();
     case "work-twelve": return workOffice(true);
     default: {
       const w = fullOffice();
@@ -971,6 +971,7 @@ export function previewTransport(): Transport {
       if (state === "error-boot" && name === "setup_status") throw BOOT_ERROR;
       if (state === "error" && name !== "setup_status") throw OFFICE_ERROR;
       if (state === "thread-error" && name === "thread") throw THREAD_ERROR;
+      if (state === "work-loading" && name === "work_list") return never();
       if (state === "slow-saves" && SAVES.includes(name)) await wait(1500);
       if (state === "failed-saves" && SAVES.includes(name)) { await wait(600); throw SAVE_ERROR; }
       await wait(0);

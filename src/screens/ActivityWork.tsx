@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { EmployeeView, WorkPartState, WorkPiece, WorkStands } from "../api/types";
 import { firstName, shortAge, timeOrDay } from "../lib/format";
 import { useNow } from "../lib/hooks";
@@ -13,7 +13,7 @@ const SHOWN_OPEN = 8;
 type Tone = "attn" | "live" | "ok" | "quiet";
 
 /** Where a piece stands, as the one or two words the menu shows beside its title, and their colour. */
-export function standsWord(stands: WorkStands): { word: string; tone: Tone } {
+function standsWord(stands: WorkStands): { word: string; tone: Tone } {
   switch (stands) {
     case "blocked": return { word: "Blocked", tone: "attn" };
     case "asks": return { word: "Asks you", tone: "attn" };
@@ -34,10 +34,11 @@ const PART_WORD: Record<WorkPartState, { word: string; tone: Tone }> = {
   working: { word: "working", tone: "live" },
   reported: { word: "reported", tone: "quiet" },
   queued: { word: "up next", tone: "quiet" },
+  cancelled: { word: "cancelled", tone: "quiet" },
 };
 
 /** A day as words after "started" or "Done": "today", "yesterday", "Monday" within the week, else "on 3 November". */
-export function dayWords(iso: string, now = Date.now()): string {
+function dayWords(iso: string, now = Date.now()): string {
   const d = new Date(iso);
   const start = (t: number) => new Date(t).setHours(0, 0, 0, 0);
   const days = Math.round((start(now) - start(d.getTime())) / 86_400_000);
@@ -49,10 +50,10 @@ export function dayWords(iso: string, now = Date.now()): string {
 
 /** One piece of work as a choice in the Everyone menu: its owner, its whole title cut only by the menu's edge, and
  *  where it stands in that state's colour. */
-function PieceItem({ w, owner, picked, onPick }: { w: WorkPiece; owner?: EmployeeView; picked: boolean; onPick: (id: string) => void }) {
+function PieceItem({ w, owner, picked, onPick, ref }: { w: WorkPiece; owner?: EmployeeView; picked: boolean; onPick: (id: string) => void; ref?: (el: HTMLButtonElement | null) => void }) {
   const { word, tone } = standsWord(w.stands);
   return (
-    <button type="button" role="menuitemradio" className="menu-item act-work-item" aria-checked={picked} title={w.title} onClick={() => onPick(w.id)}>
+    <button ref={ref} type="button" role="menuitemradio" className="menu-item act-work-item" aria-checked={picked} title={w.title} onClick={() => onPick(w.id)}>
       <span className="act-who-mark">{picked ? <Icon name="check" size={13} /> : null}</span>
       {owner ? <Avatar name={owner.name} hue={owner.hue} image={owner.image} size={18} /> : null}
       <span className="act-work-title">{w.title}</span>
@@ -67,6 +68,9 @@ function PieceItem({ w, owner, picked, onPick }: { w: WorkPiece; owner?: Employe
  */
 export function WorkMenu({ work, picked, employees, onPick }: { work: WorkPiece[]; picked: string | null; employees: EmployeeView[]; onPick: (id: string) => void }) {
   const [more, setMore] = useState(false);
+  // Pressing "N more open" moves focus to the first piece it shows, as the row itself goes.
+  const reveal = useRef(false);
+  const firstMore = (el: HTMLButtonElement | null) => { if (el && reveal.current) { reveal.current = false; el.focus(); } };
   const open = work.filter((w) => w.state === "open");
   const closed = work.filter((w) => w.state !== "open");
   // A piece picked from the folded rest stays in sight when the menu opens again.
@@ -81,9 +85,9 @@ export function WorkMenu({ work, picked, employees, onPick }: { work: WorkPiece[
       {!work.length ? (
         <p className="act-menu-empty">None yet. When you ask an employee for something that takes more than one run, it shows here and you can see just its runs.</p>
       ) : null}
-      {shown.map((w) => <PieceItem key={w.id} w={w} owner={owner(w)} picked={picked === w.id} onPick={onPick} />)}
+      {shown.map((w, i) => <PieceItem key={w.id} w={w} owner={owner(w)} picked={picked === w.id} onPick={onPick} ref={i === SHOWN_OPEN ? firstMore : undefined} />)}
       {all ? null : (
-        <button type="button" role="menuitem" className="menu-item act-work-more" onClick={() => setMore(true)}>
+        <button type="button" role="menuitem" className="menu-item act-work-more" onClick={() => { reveal.current = true; setMore(true); }}>
           <span className="act-who-mark" />{open.length - SHOWN_OPEN} more open<Icon name="chevronRight" size={13} />
         </button>
       )}

@@ -310,11 +310,11 @@ export type Check = {
 };
 /** A piece of work as the Activity page lists it: open, or closed in the last week. */
 export type WorkStands = "blocked" | "asks" | "working" | "failed" | "waits" | "checks" | "idle" | "done" | "dropped";
-export type WorkPartState = "queued" | "working" | "reported" | "blocked" | "failed";
+export type WorkPartState = "queued" | "working" | "reported" | "blocked" | "failed" | "cancelled"; // queued too when the usage limit stopped it, as OmegaStar retries it
 export type WorkPiece = {
   id: string; title: string; owner: string; state: "open" | "done" | "dropped"; createdAt: string; runId: string;
   closedAt: string | null; result: string | null;
-  stands: WorkStands;  // where it stands: the first of these that holds, top down
+  stands: WorkStands;  // where it stands: the first of these that holds, top down. Blocked and asks hold for a closed piece too
   since?: string;      // since when: the stopping run ended, the wait was set, the check is due, or it closed
   waitsOn?: string;    // what its open wait is for, when it stands "waits"
   parts: { employeeId: string; runId: string; state: WorkPartState }[]; // everyone but its owner with a run in it, by their newest run there

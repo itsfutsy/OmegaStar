@@ -63,6 +63,8 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   // The open pieces and those finished this week: one small read, kept fresh as runs and checks change.
   const work = useQuery(() => call("work_list"), [], ["run:updated", "org:changed"]);
   const picked = piece ? work.data?.find((w) => w.id === piece) ?? null : null;
+  // A picked piece that left the list (closed long ago, or one of many finished) puts the picker back on Everyone.
+  if (piece !== null && work.data && !picked) setPiece(null);
   const hired = !snap || employees.length > 0;
   const [page, wide] = useWide(WIDE);
 
@@ -92,7 +94,7 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   return (
     <div ref={page} className="activity" data-column={column}>
       <PageHeader title="Activity">
-        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={view === "runs" ? work.data ?? [] : null} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} edge={views} loading={!snap} /> : null}
+        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} onRuns={view === "runs"} work={work.data} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} edge={views} loading={!snap} /> : null}
         <div ref={views} className="seg" role="group" aria-label="Show">
           <button aria-pressed={view === "runs"} onClick={() => go("runs")}>Runs</button>
           <button aria-pressed={view === "numbers"} onClick={() => go("numbers")}>Numbers</button>
@@ -112,11 +114,11 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
 }
 
 /** Whose activity: a quiet control that fits its words, opening a menu of everyone and, on Runs, each piece of work
- *  (`work` is null on the other views, where a foot line says where the pieces are). With a piece picked it shows the
+ *  once `work` has loaded (on the other views a foot line says where the pieces are). With a piece picked it shows the
  *  piece's owner and its title on one line, cut by the room there is, with the whole title on hover. The menu's right
  *  edge lines up with `edge`. */
-function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, edge, loading }: {
-  who: string | null; piece: WorkPiece | null; work: WorkPiece[] | null; employees: EmployeeView[];
+function WhoPicker({ who, piece, onRuns, work, employees, onPick, onPickPiece, edge, loading }: {
+  who: string | null; piece: WorkPiece | null; onRuns: boolean; work: WorkPiece[] | undefined; employees: EmployeeView[];
   onPick: (id: string | null) => void; onPickPiece: (id: string) => void; edge: RefObject<HTMLElement | null>; loading: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -144,9 +146,9 @@ function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, edge, loa
               <Avatar name={e.name} hue={e.hue} image={e.image} size={18} />{e.name}
             </button>
           ))}
-          {work ? <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} /> : (
+          {!onRuns ? (
             <><div className="menu-sep" /><p className="act-menu-foot">Pieces of work show under Runs.</p></>
-          )}
+          ) : work ? <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} /> : null}
         </div>
       </Popover>
     </>

@@ -4,8 +4,9 @@
 import type {
   AccountUsage, AppSettings, BackupStatus, Card, CardAsk, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
   OriginalSkill, OwnSkill, Person, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
-  SkillRevision, StagedImport, UsageLimits, Watch, WorkPartState, WorkPiece,
+  SkillRevision, StagedImport, Thread, UsageLimits, Watch, WorkPartState, WorkPiece,
 } from "../api/types";
+import { blocked, blockedNow, broken, flags, lastReply, latestFinished, proposalWaits } from "../lib/threads";
 
 // ---------------------------------------------------------------- time
 
@@ -970,33 +971,49 @@ export function liveMoreOffice(): World {
   return w;
 }
 
-/** Stopped by a permission and waiting for your approval. Mirrors Rust `stopped` in office/work.rs. */
-const stopped = (r: Run) => r.state === "succeeded" && r.denials.length > 0 && r.kind.type !== "tidy";
-/** Broke for a reason you can act on. Mirrors Rust `broke` in office/work.rs. */
-const broke = (r: Run) => (r.state === "failed" || r.state === "lost") && !r.limited;
 const latestOf = (times: (string | null)[]) => times.filter((t): t is string => !!t).sort().pop();
+/** The first run of the conversation `r` is a turn of, or `r` itself. Mirrors Rust `Run::reply_to`. */
+const rootOf = (r: Run) => (r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" && r.kind.thread ? r.kind.thread : r.id);
+/** A later turn of the thread is queued or running. Mirrors Rust `threads::on_its_way`. */
+const onItsWay = (t: Thread) => { const r = lastReply(t); return !!r && !r.endedAt; };
+/** The thread asks you something. Mirrors Rust `threads::asks_you`. */
+const asksYou = (t: Thread) => [t.root, ...t.replies].some((r) => r.cards.some((c) => !c.answer)) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
+/** Since when the thread has asked you. Mirrors Rust `asked_at` in office/work.rs. */
+const askedAt = (t: Thread) => latestOf([t.root, ...t.replies].filter((r) => r.cards.some((c) => !c.answer)).map((r) => r.endedAt ?? r.createdAt))
+  ?? latestFinished(t).endedAt ?? latestFinished(t).createdAt;
+/** What one employee's part is doing by its newest run. Mirrors Rust `part_state` in office/work.rs. */
+function partState(r: Run): WorkPartState {
+  if (r.state === "queued" || ((r.state === "failed" || r.state === "lost") && r.limited)) return "queued";
+  if (r.state === "running") return "working";
+  if (r.state === "cancelled") return "cancelled";
+  return blocked(r) ? "blocked" : broken(r) ? "failed" : "reported";
+}
 
-/** Sample piece of work `id`, read from the runs and checks of `w` that carry its id, as Rust `piece` reads it. */
+/** Sample piece of work `id`, read from the runs and checks of `w` that carry its id, each run's thread judged as the
+ *  Inbox judges it until marked done, as Rust `piece` reads it. */
 function piece(w: World, id: string, title: string, owner: string, closed?: { at: string; result: string }): WorkPiece {
   const runs = w.runs.filter((r) => r.work === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const checks = w.checks.filter((c) => c.work === id && c.state === "open").sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   const parts: WorkPiece["parts"] = [];
   for (const r of runs.filter((x) => x.employeeId !== owner)) {
-    const state: WorkPartState = r.state === "queued" ? "queued" : r.state === "running" ? "working" : stopped(r) ? "blocked" : broke(r) ? "failed" : "reported";
     const at = parts.findIndex((p) => p.employeeId === r.employeeId);
-    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state });
-    else parts[at] = { employeeId: r.employeeId, runId: r.id, state };
+    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state: partState(r) });
+    else parts[at] = { employeeId: r.employeeId, runId: r.id, state: partState(r) };
   }
-  const latest = runs.filter((r) => !r.archivedAt && !runs.some((x) => x.employeeId === r.employeeId && x.createdAt > r.createdAt));
-  const blockedAt = latestOf(latest.filter(stopped).map((r) => r.endedAt));
-  const failedAt = latestOf(latest.filter(broke).map((r) => r.endedAt));
-  const cardAt = latestOf(runs.filter((r) => !r.archivedAt && r.cards.some((c) => c.answer === null && c.ask.type !== "news")).map((r) => r.endedAt ?? r.createdAt));
+  const threads: Thread[] = [...new Set(runs.map(rootOf))].flatMap((root) => {
+    const first = w.runs.find((r) => r.id === root);
+    const replies = w.runs.filter((r) => r.id !== root && rootOf(r) === root).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return first && !first.archivedAt ? [{ root: first, replies, related: [] }] : [];
+  });
+  const blockedAt = latestOf(threads.filter(blockedNow).map((t) => latestFinished(t).endedAt));
+  const asksAt = latestOf(threads.filter(asksYou).map(askedAt));
+  const failedAt = latestOf(threads.filter((t) => broken(latestFinished(t)) && !onItsWay(t)).map((t) => latestFinished(t).endedAt));
   const wait = checks.find((c) => c.wait && !c.wait.arrived), check = checks.find((c) => !c.wait);
-  const [stands, since]: [WorkPiece["stands"], string | undefined] = closed ? ["done", closed.at]
-    : blockedAt ? ["blocked", blockedAt]
-    : cardAt ? ["asks", cardAt]
-    : runs.some((r) => r.state === "queued" || r.state === "running") ? ["working", undefined]
+  const [stands, since]: [WorkPiece["stands"], string | undefined] = blockedAt ? ["blocked", blockedAt]
+    : asksAt ? ["asks", asksAt]
+    : closed ? ["done", closed.at]
     : failedAt ? ["failed", failedAt]
+    : runs.some((r) => r.state === "queued" || r.state === "running") ? ["working", undefined]
     : wait ? ["waits", wait.createdAt]
     : check ? ["checks", check.dueAt]
     : ["idle", undefined];
@@ -1008,14 +1025,15 @@ function piece(w: World, id: string, title: string, owner: string, closed?: { at
 
 /** What needs you first, then the newest, then the closed ones, as Rust `work_list` orders them. */
 function workOrder(pieces: WorkPiece[]): WorkPiece[] {
-  const rank = (p: WorkPiece) => (["blocked", "asks", "failed"].includes(p.stands) ? 0 : p.state === "open" ? 1 : 2);
+  const rank = (p: WorkPiece) => (p.state !== "open" ? 2 : ["blocked", "asks", "failed"].includes(p.stands) ? 0 : 1);
   return [...pieces].sort((a, b) => rank(a) - rank(b) || (a.state === "open" ? b.createdAt.localeCompare(a.createdAt) : (b.closedAt ?? "").localeCompare(a.closedAt ?? "")));
 }
 
 /**
  * The busy office with pieces of work: the March price change held up by Theo's blocked run, the new app version
  * waiting on Apple, the payouts failing, the reminders move with four hand-offs and one failed, and the waitlist
- * launch done yesterday. With `twelve`, eight more open pieces, so the list runs past what the menu shows at once.
+ * launch done yesterday. With `twelve`, eight more open pieces, so the list runs past what the menu shows at once, and
+ * a newsletter done today whose card is still open.
  */
 export function workOffice(twelve = false): World {
   const w = fullOffice();
@@ -1070,7 +1088,12 @@ export function workOffice(twelve = false): World {
       id: "chk-w3", employeeId: "ines", what: "Lena's answer on the annual-plan question", how: "Look in the inbox for her reply.",
       dueAt: onDay(1, 9), state: "open", createdAt: onDay(-2, 10, 20), runId: "nudge-1", closedAt: null, result: null, wait: { arrived: null }, work: "w-lena",
     });
+    put(mk("newsletter-1", "mae", { type: "manual" }, "Send the March studio newsletter.", {
+      end: onDay(0, 9, 20), mins: 7, work: "w-news", summary: "Sent the March newsletter to every studio.",
+      cards: [card("Send a short follow-up to the studios that didn't open it?", { type: "choices", choices: ["Send it Friday", "Leave it"], recommended: 0, details: [] }, { key: "ask:newsletter:follow-up" })],
+    }));
     pieces.push(
+      piece(w, "w-news", "March studio newsletter", "mae", { at: onDay(0, 9, 30), result: "The March newsletter went to every studio." }),
       piece(w, "w-refund", "Refund policy rewrite", "mae"),
       piece(w, "w-widget", "Booking widget on the new Safari", "rafi"),
       piece(w, "w-welcome", "Welcome email for new studios", "mae"),
