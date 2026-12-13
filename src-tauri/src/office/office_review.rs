@@ -255,7 +255,7 @@ impl Office {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{acme, employee_named, open_office, task, temp_dir};
+    use crate::fixtures::{acme, employee_named, open_office, person, task, temp_dir};
 
     /// Ada, who reports to you, then Bo and Cy, who report to her, then Zoë, who reports to you: hired a day apart in
     /// that order, so Ada is the steward.
@@ -618,6 +618,23 @@ mod tests {
         office.db().save_employee(&kofi).unwrap();
         place_office_review(&office.db()).unwrap();
         assert_eq!(office_reviews(&office).iter().map(|(s, _)| s.employee_id.clone()).collect::<Vec<_>>(), vec![kofi.id.clone()], "the next hire gets it again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn removing_a_person_moves_the_office_review_to_whoever_reports_to_you_now() {
+        let (dir, db, [ada, ..]) = counted_office("office-review-person");
+        let lena = Person { name: "Lena".into(), ..person() };
+        db.save_person(&lena).unwrap();
+        let ed = Employee { manager_id: Some(lena.id.clone()), hired_at: ada.hired_at - chrono::Duration::days(1), ..employee_named("Ed") };
+        db.save_employee(&ed).unwrap();
+        drop(db);
+        let office = open_office(&dir).await;
+        let holder = |office: &Office| office_reviews(office).iter().map(|(s, _)| s.employee_id.clone()).collect::<Vec<_>>();
+        assert_eq!(holder(&office), vec![ada.id.clone()], "Ed reports to Lena, so Ada is the steward");
+        office.remove_person(&lena.id).unwrap();
+        assert_eq!(holder(&office), vec![ed.id.clone()], "Ed reports to you now and has served longest");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

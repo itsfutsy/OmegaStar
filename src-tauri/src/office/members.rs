@@ -12,8 +12,9 @@ impl Office {
         Ok((before, after, out))
     }
 
-    /// Saves every company, employee and person row a plan changed or added. Members the plan
-    /// removed are left to the caller, which keeps their rows for history.
+    /// Saves every company, employee and person row a plan changed or added, and keeps the office review on whoever
+    /// is steward after the change. Members the plan removed are left to the caller, which keeps their rows for
+    /// history and places the review again once a departing employee's row is marked.
     fn save_org(db: &Store, before: &Org, after: &Org) -> Result<()> {
         db.tx(|| {
             if after.company != before.company {
@@ -25,7 +26,7 @@ impl Office {
             for p in after.people.iter().filter(|p| !before.people.contains(p)) {
                 db.save_person(p)?;
             }
-            Ok(())
+            office_review::place_office_review(db)
         })
     }
 
@@ -139,7 +140,6 @@ impl Office {
             own_skills::install_craft(&skills_dir)?;
             Self::save_org(&db, &before, &after)?;
             Self::seed_review(&db, &e, &ceo_of(&db)?, db.employees()?.len().saturating_sub(1))?;
-            office_review::place_office_review(&db)?;
             e
         };
         if !picked.is_empty() {
@@ -161,7 +161,6 @@ impl Office {
                 org.employees.push(e.clone());
                 Ok(())
             })?;
-            office_review::place_office_review(&db)?;
             e
         };
         self.sink().org_changed();
