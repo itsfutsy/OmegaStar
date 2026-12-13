@@ -63,16 +63,16 @@ impl Office {
         let path = own_skills::recorded_path(&dir, skill, file)?;
         let _file = self.0.skill_files.hold(&path, || self.edit_point(EditPoint::Waiting));
         let read = fs::read_to_string(&path).ok();
-        let mut text = change(read.as_deref())?;
+        // Read before the store, so it may catch another writer's write half done: a refusal stands only once the
+        // read below agrees.
+        let early = change(read.as_deref());
         self.edit_point(EditPoint::Editing);
         let db = self.db();
         // The company page and shared references are also written under `company_writing` alone (a keeper's
         // `edit_reference`, a carried card), so take it after the store and before the read the write trusts.
         let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
         let now = fs::read_to_string(&path).ok();
-        if now != read {
-            text = change(now.as_deref())?;
-        }
+        let text = if now == read { early } else { change(now.as_deref()) }?;
         let rev = record(&db, &dir, employee_id, skill, file, text.as_deref(), run_id)?;
         Ok((rev, text))
     }
