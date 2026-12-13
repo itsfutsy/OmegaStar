@@ -103,15 +103,21 @@ impl Store {
             .collect();
         v.sort_by_key(|c| std::cmp::Reverse(c.answer.as_ref().map(|a| a.at)));
         // One Not now reaches every run waiting on the same chore: the employee hears it once, and not at all once they
-        // raised that chore again since, which settles it either way.
-        let raised = self.runs_where(
-            concat!("WHERE employee_id = ? AND created_at > ? AND json_valid(data)
-               AND EXISTS (SELECT 1 FROM ", cards!(), " WHERE json_extract(c.value, '$.ask.type') = 'chore')"),
-            &[&employee_id, &since.timestamp_millis()],
+        // raised that chore again, which settles it either way: a chore card on its topic still waiting, or answered after.
+        // Only a run made up to a day before `since` could have raised one after a Not now that came after `since`.
+        let later = self.runs_where(
+            concat!("WHERE employee_id = ? AND json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.ask.type') = 'chore'
+                             AND (json_extract(c.value, '$.answer') IS NULL OR json_extract(c.value, '$.answer.at') > ?))
+               AND created_at > ?"),
+            &[&employee_id, &after.as_str(), &(since - chrono::Duration::days(1)).timestamp_millis()],
         )?;
         let raised_since = |c: &Card| {
-            let at = c.answer.as_ref().map(|a| a.at);
-            raised.iter().any(|r| Some(r.created_at) > at && r.cards.iter().any(|x| matches!(x.ask, CardAsk::Chore { .. }) && x.topic() == c.topic()))
+            let Some(at) = c.answer.as_ref().map(|a| a.at) else { return false };
+            later.iter().flat_map(|r| &r.cards).any(|x| {
+                matches!(x.ask, CardAsk::Chore { .. }) && x.topic() == c.topic() && x.answer.as_ref().is_none_or(|a| a.at > at)
+            })
         };
         let mut chores = HashSet::new();
         v.retain(|c| !matches!(c.ask, CardAsk::Chore { .. }) || (!raised_since(c) && chores.insert(c.topic())));

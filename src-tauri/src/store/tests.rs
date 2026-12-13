@@ -432,12 +432,17 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
     assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
-    // Raising the same chore again settles the old Not now, however the new one went.
-    let mut again = run(&ada, RunKind::Manual, RunState::Succeeded);
-    again.cards = vec![Card::new("Sign in to the bank, please?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None })];
-    assert!(db.insert_run(&again, "s4").unwrap());
+    // Raising the same chore again settles the old Not now, however the new one went, even in a run made before it.
+    let mut again = card("Sign in to the bank, please?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Tapped, 1, false);
+    other.cards.push(again.clone());
+    db.save_run(&other).unwrap();
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "{found:?}");
+    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
+    again.answer = None;
+    other.cards[1] = again;
+    db.save_run(&other).unwrap();
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 
     drop(db);
