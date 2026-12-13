@@ -370,11 +370,29 @@ pub struct ReferenceChanges {
     pub deleted: bool,
 }
 
-/// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
+/// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings,
+/// and for a shared reference the lines moved under another heading.
 #[derive(Debug, Default, PartialEq)]
 pub struct PageChanges {
     pub gone: Vec<String>,
     pub new: Vec<String>,
+    pub moved: Vec<MovedLine>,
+}
+
+impl PageChanges {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.gone.is_empty() && self.new.is_empty() && self.moved.is_empty()
+    }
+}
+
+/// A line of a shared reference now under another heading, with the heading it left and the one it is under now, as
+/// written, empty for the top of the file.
+#[derive(Debug, PartialEq)]
+pub struct MovedLine {
+    pub line: String,
+    pub from: String,
+    pub to: String,
 }
 
 pub struct Invocation {

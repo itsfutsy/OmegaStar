@@ -112,7 +112,7 @@ impl Office {
                     (Some(_), None) => None,
                     (Some(text), Some(before)) => {
                         let c = super::guarded::reference_changes(&before, text);
-                        if c.gone.is_empty() && c.new.is_empty() {
+                        if c.is_empty() {
                             return None;
                         }
                         Some(c)
@@ -159,7 +159,7 @@ impl Office {
         };
         let waited = at - since >= chrono::Duration::days(REWORDING_WAIT_DAYS);
         let dir = own_skills::references_dir(&self.0.data_dir.join("employees"));
-        let edited = |name: &str| fs::metadata(dir.join(name)).and_then(|m| m.modified()).is_ok_and(|t| Ts::from(t) > since);
+        let edited = |name: &str| fs::metadata(dir.join(name)).ok().and_then(|m| last_changed(&m)).is_some_and(|t| t > since);
         Ok(self
             .changes_from(&e.id, kept.as_ref().map(|(d, _)| d.as_path()))?
             .into_iter()
@@ -239,7 +239,7 @@ impl Office {
         let before = tidies.iter().filter(|r| r.id != run.id && r.state == RunState::Succeeded).find_map(|r| fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok());
         Ok(before.map(|before| {
             let (new, gone) = super::guarded::changed_lines(&before, &now);
-            claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect() }
+            claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect(), moved: vec![] }
         }))
     }
 
@@ -517,6 +517,22 @@ impl Office {
     }
 }
 
+/// When a file last changed: the later of its modified time and the time its inode changed (unix) or it was created
+/// (Windows), so a file copied in with its old modified time kept still counts as changed when it arrived.
+fn last_changed(m: &fs::Metadata) -> Option<Ts> {
+    let modified = m.modified().ok().map(Ts::from);
+    #[cfg(unix)]
+    let arrived = {
+        use std::os::unix::fs::MetadataExt;
+        Ts::from_timestamp(m.ctime(), u32::try_from(m.ctime_nsec()).unwrap_or(0))
+    };
+    #[cfg(windows)]
+    let arrived = m.created().ok().map(Ts::from);
+    #[cfg(not(any(unix, windows)))]
+    let arrived = None;
+    modified.max(arrived)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,14 +682,14 @@ mod tests {
 
         page("- The app is out on Android.\n- Prices are in euros, café included.\n");
         let mut second = tidy(TidyReason::Auto);
-        assert_eq!(changes(&second), Some(claude::PageChanges { gone: lines(&["- The app is in beta on Android."]), new: lines(&["- The app is out on Android."]) }));
+        assert_eq!(changes(&second), Some(claude::PageChanges { gone: lines(&["- The app is in beta on Android."]), new: lines(&["- The app is out on Android."]), moved: vec![] }));
         succeed(&mut second);
 
         let mut approved = tidy(TidyReason::Approved);
         assert_eq!(changes(&approved), None, "an approved tidy only carries out its plan");
         succeed(&mut approved);
         page("- The app is out on Android.\n- Prices are in euros, café included.\n- Orders ship from Lyon.\n");
-        assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]) }), "since the last tidy that checked the page");
+        assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]), moved: vec![] }), "since the last tidy that checked the page");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1088,7 +1104,7 @@ mod tests {
         reference(&office, "public-copy.md", &text("- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)\n- Prices are in euros.\n"));
         assert!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Approved), true).references.is_empty(), "an approved tidy only carries out its plan");
         let changed = brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true).references;
-        let want = claude::PageChanges { gone: lines(&["-   Say café,  never cafe (Zoë, 9 Dec 2026)"]), new: lines(&["- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)"]) };
+        let want = claude::PageChanges { gone: lines(&["-   Say café,  never cafe (Zoë, 9 Dec 2026)"]), new: lines(&["- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)"]), moved: vec![] };
         assert_eq!(changed, vec![claude::ReferenceChanges { name: "public-copy.md".into(), changes: Some(want), deleted: false }], "since the last tidy that checked it");
         assert_eq!(brief_and_end(&office, &kofi, tidy(&kofi, TidyReason::Auto), true).references, vec![], "nor is Kofi told of it");
         drop(office);
@@ -1201,7 +1217,7 @@ mod tests {
 
         let brief = brief_and_end(&office, &users[1], queued[1].clone(), true);
         let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let want = claude::PageChanges { gone: lines(&[MENU_WAS]), new: lines(&[MENU_REWORDED, "- Orders ship from Zürich on Mondays."]) };
+        let want = claude::PageChanges { gone: lines(&[MENU_WAS]), new: lines(&[MENU_REWORDED, "- Orders ship from Zürich on Mondays."]), moved: vec![] };
         assert_eq!(brief.references, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }], "the rewording is still shown at the next tidy");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -1325,11 +1341,81 @@ mod tests {
         reference(&office, "say.md", "# Menu words\n\n## Never say\n\n- Crème brûlée.\n\n## Always say\n\n- Creme brulee.\n");
         let queued = ticked(&office, &ada, day(0)).expect("headings swapped over their lines");
         let told = tidied_on(&office, &ada, queued, day(0));
-        let both = vec!["- Crème brûlée.".to_string(), "- Creme brulee.".to_string()];
-        assert_eq!(told, vec![claude::ReferenceChanges { name: "say.md".into(), changes: Some(claude::PageChanges { gone: both.clone(), new: both }), deleted: false }]);
+        let moved = |line: &str, from: &str, to: &str| claude::MovedLine { line: line.into(), from: from.into(), to: to.into() };
+        let swapped = vec![moved("- Crème brûlée.", "Always say", "Never say"), moved("- Creme brulee.", "Never say", "Always say")];
+        assert_eq!(told, vec![claude::ReferenceChanges { name: "say.md".into(), changes: Some(claude::PageChanges { moved: swapped, ..Default::default() }), deleted: false }]);
 
         reference(&office, "say.md", &say("- Crème brûlée.\n- Creme brulee.\n", ""));
         assert!(ticked(&office, &ada, day(8)).is_some(), "a line moved to another section");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `menu-words.md` with `MENU_WAS` under the heading `always` and a line under `never`, then a shell block whose
+    /// comment is `comment`.
+    fn sectioned(always: &str, never: &str, comment: &str) -> String {
+        menu_words(&format!("{always}\n\n{MENU_WAS}\n\n{never}\n\n- Creme brulee.\n\n## Build\n\n```sh\n{comment}\nmake menu\n```\n"))
+    }
+
+    #[tokio::test]
+    async fn a_reference_heading_restyled_or_with_a_typo_fixed_starts_no_tidy_but_a_line_moved_between_sections_does() {
+        let dir = temp_path("tidy-reference-headings");
+        let day = |n| now() + chrono::Duration::days(n);
+        let (office, users, kofi) = menu_office(&dir).await;
+        reference(&office, "menu-words.md", &sectioned("## Always say", "## Never say", "# build the menu"));
+        for e in &users {
+            tidied_on(&office, e, tidy_from(&office, e, 8), day(-8));
+        }
+        assert_eq!(office.tidy_tick(day(0)).unwrap(), 0, "each tidy kept a copy of the sections");
+
+        for (text, why) in [
+            (sectioned("### Always say", "### Never say", "# build the menu"), "headings one level down"),
+            (sectioned("## Allways say", "## Never say", "# build the menu"), "a typo in a heading"),
+            (sectioned("## Always say", "## Never say", "# build the menu now"), "a comment in a code block reworded"),
+        ] {
+            reference(&office, "menu-words.md", &text);
+            assert_eq!(office.tidy_tick(day(0)).unwrap(), 0, "{why} starts no tidy for the five who use it");
+        }
+
+        reference(&office, "menu-words.md", &menu_words(&format!("## Always say\n\n{MENU_WAS}\n- Creme brulee.\n\n## Never say\n\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n")));
+        assert_eq!(office.tidy_tick(day(0)).unwrap(), 5, "a line moved to another section starts a tidy for each of the five at once");
+        let moved = |line: &str, from: &str, to: &str| claude::MovedLine { line: line.into(), from: from.into(), to: to.into() };
+        for e in &users {
+            let queued = office.db().tidy_runs(&e.id).unwrap().remove(0);
+            assert_eq!(queued.prompt, MENU_PROMPT);
+            let told = tidied_on(&office, e, queued, day(0));
+            let want = claude::PageChanges { moved: vec![moved("- Creme brulee.", "Never say", "Always say")], ..Default::default() };
+            assert_eq!(told, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }], "{}", e.name);
+        }
+
+        reference(&office, "menu-words.md", &menu_words(&format!("## Never say\n\n{MENU_WAS}\n- Creme brulee.\n\n## Always say\n\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n")));
+        assert_eq!(office.tidy_tick(day(8)).unwrap(), 5, "headings swapped over their lines");
+        let queued = office.db().tidy_runs(&users[0].id).unwrap().remove(0);
+        let told = tidied_on(&office, &users[0], queued, day(8));
+        let want = claude::PageChanges { moved: vec![moved(MENU_WAS, "Always say", "Never say"), moved("- Creme brulee.", "Always say", "Never say")], ..Default::default() };
+        assert_eq!(told, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }]);
+        assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi does not use it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reference_copied_in_with_its_old_modified_time_kept_still_reaches_a_user_with_no_copy() {
+        let dir = temp_path("tidy-reference-restored");
+        let day = |n| now() + chrono::Duration::days(n);
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let office = held(&dir, &ada, &[]).await;
+        let mut old = tidy_from(&office, &ada, 10);
+        old.state = RunState::Succeeded;
+        old.started_at = Some(day(-10));
+        office.db().save_run(&old).unwrap();
+        let pricing = reference(&office, "pricing.md", "# Pricing\n\n- Prices are in pounds, never in euros, said Zoë.\n");
+        role_skill(&office, &ada, &format!("- Before you quote, read `{pricing}`."));
+        edited_on(&pricing, day(-50));
+        assert_eq!(office.tidy_tick(day(19)).unwrap(), 0, "with no copy, it waits for the last tidy to be 30 days old");
+        let queued = ticked(&office, &ada, day(20)).expect("restored after the last tidy, though its modified time is older");
+        assert_eq!(queued.prompt, "Tidy your skills and notes: the shared reference pricing.md you use changed since your last tidy.");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

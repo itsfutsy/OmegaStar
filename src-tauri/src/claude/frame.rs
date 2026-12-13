@@ -467,6 +467,14 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
                             b += "\n";
                         }
                     }
+                    if !c.moved.is_empty() {
+                        b += &format!("{path}, moved under another heading:\n");
+                        let heading = |h: &str| if h.is_empty() { "the top".to_string() } else { format!("\"{}\"", clip(h, 120)) };
+                        for m in &c.moved {
+                            b += &format!("- {} (from {} to {})\n", clip(crate::cards::page_bullet(&m.line).unwrap_or(&m.line), 500), heading(&m.from), heading(&m.to));
+                        }
+                        b += "\n";
+                    }
                 }
             }
         }
@@ -736,7 +744,7 @@ mod tests {
     fn a_tidy_hunts_down_old_copies_of_a_changed_page_line() {
         let mut s = snap();
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
-        let changes = PageChanges { gone: vec!["- The app is in beta on Android (Pat, 2 Nov 2026).".into()], new: vec!["- The app is out on Android, so never say beta: café owners read it (Pat, 30 Nov 2026).".into()] };
+        let changes = PageChanges { gone: vec!["- The app is in beta on Android (Pat, 2 Nov 2026).".into()], new: vec!["- The app is out on Android, so never say beta: café owners read it (Pat, 30 Nov 2026).".into()], moved: vec![] };
         s.tidy = Some(TidyBrief { page_changes: Some(changes), ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## What changed on the company page since your last tidy\n\nNo longer on the page:\n- The app is in beta on Android (Pat, 2 Nov 2026).\n\nNew on the page:\n- The app is out on Android, so never say beta: café owners read it (Pat, 30 Nov 2026).\n\n"), "{f}");
@@ -754,7 +762,10 @@ mod tests {
         let mut s = snap();
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap()).display().to_string();
-        let changes = PageChanges { gone: vec!["- Say café, never cafe (Pat, 3 Nov 2026)".into()], new: vec!["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)".into()] };
+        let changes = PageChanges { gone: vec!["- Say café, never cafe (Pat, 3 Nov 2026)".into()], new: vec!["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)".into()], moved: vec![
+            MovedLine { line: "- Never say beta.".into(), from: "Words to avoid".into(), to: "Café menus".into() },
+            MovedLine { line: "- Prices are in euros.".into(), from: "".into(), to: "Prices".into() },
+        ] };
         let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes), deleted: false }, ReferenceChanges { name: "orders.md".into(), changes: None, deleted: false }, ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }];
         s.tidy = Some(TidyBrief { references, ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
@@ -763,6 +774,7 @@ mod tests {
 Where your skills copy a line no longer in a reference, or say something a new line changes, correct your copy or make it a pointer to the reference.\n\n\
 `{refs}/public-copy.md`, no longer in it:\n- Say café, never cafe (Pat, 3 Nov 2026)\n\n\
 `{refs}/public-copy.md`, new in it:\n- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)\n\n\
+`{refs}/public-copy.md`, moved under another heading:\n- Never say beta. (from \"Words to avoid\" to \"Café menus\")\n- Prices are in euros. (from the top to \"Prices\")\n\n\
 OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n\
 `{refs}/menu.md` was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"
         );
