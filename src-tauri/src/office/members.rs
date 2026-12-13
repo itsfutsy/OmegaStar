@@ -357,6 +357,7 @@ impl Office {
                 return Err(match err.code {
                     crate::error::ErrorCode::Conflict => AppError::conflict("Their responsibilities changed since this was proposed, so nothing was changed."),
                     crate::error::ErrorCode::Invalid => AppError::invalid("They already have the most responsibilities one employee can have, so nothing was changed."),
+                    crate::error::ErrorCode::NotFound => AppError::not_found("They have left the team, so their role can't be extended. Nothing was changed."),
                     _ => err,
                 });
             }
@@ -495,17 +496,35 @@ fn hire_ask_outcome(run: &Run, proposals: Vec<HireProposal>) -> HireAsk {
     match run.state {
         RunState::Queued | RunState::Running => HireAsk::Working,
         RunState::Succeeded => HireAsk::Answered {
-            line: run.summary.as_deref().and_then(|t| t.lines().rev().map(str::trim).find(|l| !l.is_empty())).map(str::to_string),
+            line: run.summary.as_deref().and_then(|t| t.lines().rev().map(plain_line).find(|l| !l.is_empty())),
         },
         RunState::Failed | RunState::Cancelled | RunState::Lost => HireAsk::Failed,
     }
+}
+
+/// A line of markdown as plain words: without its heading, quote or list mark, emphasis or code marks, and each link
+/// as its words. Pure.
+fn plain_line(line: &str) -> String {
+    let marks: &[char] = &['#', '>', '-', '*', '+', ' '];
+    let mut rest = line.trim().trim_start_matches(marks);
+    let mut out = String::with_capacity(rest.len());
+    while let Some(open) = rest.find('[') {
+        let words = &rest[open + 1..];
+        let Some((text, tail)) = words.split_once("](") else { break };
+        let Some((_, after)) = tail.split_once(')') else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(text);
+        rest = after;
+    }
+    out.push_str(rest);
+    threads::unmark(&out).trim().to_string()
 }
 
 /// What the steward is told when you ask from the Hire sheet. Pure.
 fn ask_hire_instruction(want: &str, ceo: &str) -> String {
     format!(
         "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
-Work out who should do this. `colleagues` lists who owns what, and `team` who has room. \
+Work out who should do this. `colleagues` lists everyone and what they own. \
 When someone already covers it as their role reads now, propose nothing and finish with one line that says who covers it. \
 Otherwise call `propose_hire` once, now, with the hire you would make. When someone already does something close, \
 add `extend` with that person and what they would take on, and set its pick to the way you recommend. \
@@ -674,7 +693,14 @@ mod tests {
         assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
         assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
         assert!(run.prompt.contains("propose nothing and finish with one line that says who covers it"));
+        assert!(run.prompt.contains("`colleagues` lists everyone and what they own."), "{}", run.prompt);
+        assert!(!run.prompt.contains("`team`") && !run.prompt.contains("room"), "team lists only the steward's own reports: {}", run.prompt);
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Working, "held, so still waiting");
+        // A run that ends at once (no Claude Code, a spawn error) can end before the sheet listens: asked then, it says failed.
+        let mut ended = office.db().run(&run.id).unwrap().unwrap().run;
+        (ended.state, ended.ended_at) = (RunState::Failed, Some(now()));
+        office.db().save_run(&ended).unwrap();
+        assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Failed);
         assert_eq!(office.hire_ask("nope").unwrap_err().message, "run not found");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -693,6 +719,12 @@ mod tests {
         let covered = run(RunState::Succeeded, Some("Checked the team.\n\nMae already answers billing questions, so nobody new is needed.\n\n"));
         assert_eq!(hire_ask_outcome(&covered, vec![]), HireAsk::Answered { line: Some("Mae already answers billing questions, so nobody new is needed.".into()) });
         assert_eq!(hire_ask_outcome(&run(RunState::Succeeded, None), vec![]), HireAsk::Answered { line: None });
+        let marked = run(RunState::Succeeded, Some("Checked.\n\n- **Mae** already covers `billing` in [Facturation à l'étranger](https://example.com/duty), so nobody new is needed.\n"));
+        assert_eq!(
+            hire_ask_outcome(&marked, vec![]),
+            HireAsk::Answered { line: Some("Mae already covers billing in Facturation à l'étranger, so nobody new is needed.".into()) },
+            "plain words, as the sheet shows them"
+        );
         for state in [RunState::Failed, RunState::Cancelled, RunState::Lost] {
             assert_eq!(hire_ask_outcome(&run(state, None), vec![]), HireAsk::Failed, "{state:?}");
         }

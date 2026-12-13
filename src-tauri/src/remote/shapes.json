@@ -432,6 +432,14 @@
           "skills": []
         },
         "applied": "boolean",
+        "before": {
+          "id": "string",
+          "name": "string",
+          "outcome": "string",
+          "routines": [],
+          "since": "string",
+          "skills": []
+        },
         "close": "boolean",
         "employeeId": "string",
         "hireWhy": "string",

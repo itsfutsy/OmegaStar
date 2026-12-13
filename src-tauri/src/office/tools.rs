@@ -622,6 +622,21 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         }
     }
 
+    /// Every skill name `e` may be given work under: their own skills, then the catalog skills granted to them, each
+    /// once, in order.
+    fn skill_names(&self, e: &Employee) -> Vec<String> {
+        let mut own: Vec<String> = own_skills::own_skill_names(&self.skills_dir(&e.id)).into_iter().collect();
+        own.sort();
+        let granted = self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).map(|g| g.name);
+        let mut names: Vec<String> = Vec::new();
+        for n in own.into_iter().chain(granted) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        names
+    }
+
     /// The first of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
     fn unknown_skill<'a>(&self, e: &Employee, skills: &'a [String]) -> Option<&'a String> {
         let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
@@ -998,14 +1013,24 @@ you as a new run. Never create the hire any other way."
         }
         let everyone = self.db().employees()?;
         let e = find_employee(&everyone, &who)
-            .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `team` lists them.")))?
+            .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `colleagues` lists them.")))?
             .clone();
         if let Some(k) = change.skills.as_deref().and_then(|s| self.unknown_skill(&e, s)) {
-            return Err(AppError::invalid(format!("`{k}` is not one of {}'s skills: name only skills they have.", e.name)));
+            let theirs = self.skill_names(&e);
+            return Err(AppError::invalid(if theirs.is_empty() {
+                format!("`{k}` is not one of {}'s skills, and they have none yet: leave skills out.", e.name)
+            } else {
+                format!("`{k}` is not one of {}'s skills. Name only theirs: {}.", e.name, theirs.join(", "))
+            }));
         }
         let before = match &change.id {
             Some(id) => Some(e.responsibilities.iter().find(|r| &r.id == id).cloned().ok_or_else(|| {
-                AppError::invalid(format!("{} has no responsibility with id `{id}`. Leave id out to give them a new one.", e.name))
+                let theirs: Vec<String> = e.responsibilities.iter().map(|r| format!("`{}` ({})", r.id, r.name)).collect();
+                AppError::invalid(if theirs.is_empty() {
+                    format!("{} has no responsibilities yet. Leave id out to give them a new one.", e.name)
+                } else {
+                    format!("{} has no responsibility with id `{id}`. Theirs are {}. Leave id out to give them a new one.", e.name, theirs.join(", "))
+                })
             })?),
             None if e.responsibilities.len() >= cards::DUTIES_MAX => {
                 return Err(AppError::invalid(format!("{} already has {} responsibilities, the most one employee has.", e.name, cards::DUTIES_MAX)))
@@ -2039,9 +2064,17 @@ mod tests {
         let (office, _told) = told_office(&o).await;
         let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
         let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
-        assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `team` lists them.");
-        assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Leave id out to give them a new one.");
-        assert_eq!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["made-up"] })), "`made-up` is not one of Mae's skills: name only skills they have.");
+        assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `colleagues` lists them.");
+        assert_eq!(refused("Juniper", json!({ "id": "nope", "outcome": "More." })), "Juniper has no responsibilities yet. Leave id out to give them a new one.");
+        assert_eq!(refused("Juniper", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Juniper's skills, and they have none yet: leave skills out.");
+        // The refusal names what is valid, since `colleagues` shows neither ids nor skills.
+        assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Theirs are `support` (Support). Leave id out to give them a new one.");
+        fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
+        fs::create_dir_all(office.skills_dir(&mae.id).join("help-centre")).unwrap();
+        assert_eq!(
+            refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["made-up"] })),
+            "`made-up` is not one of Mae's skills. Name only theirs: help-centre, remboursements-été."
+        );
         assert_eq!(refused("Mae", json!({ "name": "support!", "outcome": "Done." })), "Mae already has a responsibility named \"Support\" (id `support`): pass its id to widen it.");
         assert!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "routines": ["s1"] })).starts_with("Leave routines out"));
         assert!(office.my_proposals(&juniper).unwrap()["proposals"].as_array().unwrap().is_empty(), "nothing is proposed when it is refused");
@@ -2056,6 +2089,10 @@ mod tests {
         assert_eq!(err, "Their responsibilities changed since this was proposed, so nothing was changed.");
         assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
         assert_eq!(duties(&o, &mae), vec![changed]);
+        // Mae leaves before it is answered: a plain message, and it stays open to hire or decline.
+        office.let_go(&mae.id).unwrap();
+        assert_eq!(office.extend_proposal(&p.id, None).unwrap_err().message, "They have left the team, so their role can't be extended. Nothing was changed.");
+        assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
 
         // Without extend, the proposal and its answer are today's.
         office.withdraw_proposal_tool(&juniper, &p.id).unwrap();
