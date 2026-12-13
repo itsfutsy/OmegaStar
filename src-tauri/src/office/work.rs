@@ -9,15 +9,25 @@ const RESULT_CHARS: usize = 500;
 const ASKED_CHARS: usize = 150;
 /// What `track_work` and `my_work` say when the calling run stays in the piece of work it was already in.
 const STAYS: &str = "This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to this one.";
+/// What `my_work` and the `work` argument say when the caller names a piece of work that is not theirs to join.
+const NOT_YOURS: &str = "That piece of work is not yours and you hold no hand-off in it: my_work() lists yours.";
 
-/// The open piece of work `id` names, for a hand-off or a check to join. None when `id` is empty.
-pub(super) fn named_work(db: &Store, id: &str) -> Result<Option<String>> {
+/// Whether employee `me` may open or join piece of work `work`: they own it, or hold a hand-off in it still queued or
+/// running.
+fn may_join(db: &Store, me: &str, work: &Work) -> Result<bool> {
+    Ok(work.owner == me || held(db, me)?.contains(&work.id))
+}
+
+/// The open piece of work `id` names, for a hand-off or a check of employee `me` to join, when it is theirs to join.
+/// None when `id` is empty.
+pub(super) fn named_work(db: &Store, me: &str, id: &str) -> Result<Option<String>> {
     let id = id.trim();
     if id.is_empty() {
         return Ok(None);
     }
     match db.work(id)? {
-        Some(w) if w.state == WorkState::Open => Ok(Some(w.id)),
+        Some(w) if w.state == WorkState::Open && may_join(db, me, &w)? => Ok(Some(w.id)),
+        Some(w) if w.state == WorkState::Open => Err(AppError::invalid(NOT_YOURS)),
         _ => Err(AppError::invalid(format!("'{id}' is not an open piece of work: my_work() lists yours."))),
     }
 }
@@ -180,8 +190,8 @@ impl Office {
             return Ok(json!({ "work": lines.join("\n") }));
         }
         let work = db.work(id.trim())?.ok_or_else(|| AppError::not_found(format!("'{}' is not a piece of work: my_work() lists yours.", id.trim())))?;
-        if work.owner != caller.id && !held(&db, &caller.id)?.contains(&work.id) {
-            return Err(AppError::invalid("That piece of work is not yours and you hold no hand-off in it: my_work() lists yours."));
+        if !may_join(&db, &caller.id, &work)? {
+            return Err(AppError::invalid(NOT_YOURS));
         }
         let open = work.state == WorkState::Open;
         let stays = open
@@ -538,5 +548,47 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let again = office.track_work_tool(&run.id, &ada, "", "Café menu, winter", "").unwrap();
         assert_eq!(text(&again, "note"), "Started. Hand-offs, checks and waits from this run join it by themselves.");
         assert_eq!(saved(&o.db, &run.id).work, Some(text(&again, "work")));
+    }
+
+    #[tokio::test]
+    async fn naming_a_piece_of_work_you_neither_own_nor_hold_creates_nothing() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let dee = employee(&o.db, "Dee", Some(&cy.id));
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the spring menu.", RunState::Running, 60, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&start.id, &ada, "", "Spring menu", "").unwrap(), "work");
+        office.delegate(&start.id, &ada, "Bo", "Price the new dishes.", Handoff::default()).unwrap();
+        let inside = || (o.db.runs_in_work(std::slice::from_ref(&id)).unwrap().len(), o.db.open_checks_in_work(std::slice::from_ref(&id)).unwrap().len());
+        let before = inside();
+        let refusal = "That piece of work is not yours and you hold no hand-off in it: my_work() lists yours.";
+
+        let cy_run = saved_run(&o.db, &cy, RunKind::Manual, "Restock.", RunState::Running, 0, None);
+        let how = Handoff { work: &id, ..Handoff::default() };
+        let check = office.check_later_tool(&cy_run.id, &cy, &json!({ "what": "Is the flour in?", "how": "Ask the shop.", "inDays": 2, "work": id }));
+        assert_eq!(check.unwrap_err().message, refusal, "check_later");
+        let wait = office.wait_for_tool(&cy_run.id, &cy, &json!({ "waitingFor": "The flour order", "how": "Look in the mail.", "inDays": 2, "work": id }));
+        assert_eq!(wait.unwrap_err().message, refusal, "wait_for");
+        assert!(o.db.checks(&cy.id, None).unwrap().is_empty());
+        let asked = office.ask_colleague(&cy_run.id, &cy, "Ada", "Which dishes need flour?", "question", how);
+        assert_eq!(asked.unwrap_err().message, refusal, "ask_colleague");
+        let handed = office.delegate(&cy_run.id, &cy, "Dee", "Order the flour.", how);
+        assert_eq!(handed.unwrap_err().message, refusal, "delegate");
+        assert!(o.db.active_runs_of(&dee.id).unwrap().is_empty());
+        assert_eq!(o.db.active_runs_of(&ada.id).unwrap().len(), 1, "only Ada's own run");
+
+        // Moving a check of Cy's own into it is refused too, and leaves the check as it was.
+        let own = office.check_later_tool(&cy_run.id, &cy, &json!({ "what": "Is the flour in?", "how": "Ask the shop.", "inDays": 2 })).unwrap();
+        let moved = office.check_later_tool(&cy_run.id, &cy, &json!({ "id": text(&own["check"], "id"), "work": id }));
+        assert_eq!(moved.unwrap_err().message, refusal);
+        assert_eq!(o.db.check(&text(&own["check"], "id")).unwrap().unwrap().work, None);
+        assert_eq!(inside(), before, "nothing joined the piece");
+
+        // Bo holds a hand-off in it, so may name it from any run.
+        let bo_run = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let bo_check = office.check_later_tool(&bo_run.id, &bo, &json!({ "what": "Are the prices in?", "how": "Open the sheet.", "inDays": 1, "work": id })).unwrap();
+        assert_eq!(bo_check["check"]["work"], json!(id));
     }
 }

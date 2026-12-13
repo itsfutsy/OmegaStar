@@ -62,7 +62,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
 const KEY_ARG: &str = "Optional. A few words that say which hand-off this is, so a repeat joins it, e.g. 'store-listing:android'. While a hand-off of yours to them with the same key is queued or running, this joins it: no second run, and you get its run id back.";
 
 /// The `work` argument of the hand-off and check tools.
-const WORK_ARG: &str = "Optional. Which piece of work it belongs to, by its work id. Left out, it joins this run's.";
+const WORK_ARG: &str = "Optional. Which piece of work it belongs to, by its work id: one you own or hold a hand-off in. Left out, it joins this run's.";
 
 /// The `quiet` argument of `delegate` and `ask_colleague`.
 const QUIET_ARG: &str = "Optional. true when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails. await_reports still returns it.";

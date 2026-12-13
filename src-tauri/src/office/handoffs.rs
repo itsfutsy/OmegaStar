@@ -55,7 +55,7 @@ impl Office {
         let key = handoff_key(how.key);
         let (report, run, joined, ahead, place) = {
             let db = self.db();
-            let work = super::work::named_work(&db, how.work)?;
+            let work = super::work::named_work(&db, &caller.id, how.work)?;
             let reports: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
             let report = find_employee(&reports, to)
                 .ok_or_else(|| AppError::invalid(format!("'{to}' is not one of your direct reports. Call team() for the list.")))?
@@ -132,7 +132,7 @@ impl Office {
         let key = handoff_key(how.key);
         let (colleague, run, joined, ahead, place) = {
             let db = self.db();
-            let work = super::work::named_work(&db, how.work)?;
+            let work = super::work::named_work(&db, &caller.id, how.work)?;
             let others: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.id != caller.id).collect();
             let colleague = colleague_in(&others, to)?;
             let (up, chain) = chain_up(&db, caller_run)?;

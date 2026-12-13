@@ -283,7 +283,7 @@ impl Office {
         }
         let (c, said) = {
             let db = self.db();
-            let named = super::work::named_work(&db, &text("work"))?;
+            let named = super::work::named_work(&db, &caller.id, &text("work"))?;
             match id {
                 Some(id) => {
                     let mine = db.check(id)?.filter(|c| c.employee_id == caller.id);
@@ -400,7 +400,7 @@ impl Office {
             .ok_or_else(|| AppError::invalid("give inDays or at: the day you will chase it, or give up on it, if it has not come by then"))?;
         let (c, moved) = {
             let db = self.db();
-            let named = super::work::named_work(&db, &text("work"))?;
+            let named = super::work::named_work(&db, &caller.id, &text("work"))?;
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
