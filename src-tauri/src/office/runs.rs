@@ -1027,9 +1027,11 @@ impl Office {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
             // already put back, so it is a line in the Archive rather than something for you to do.
             if *reason != TidyReason::Approved {
-                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it.
-                let superseded = lock(&self.0.active).get(&run.id).map(|a| a.superseded.clone()).unwrap_or_default();
-                let lost = tidy::dropped(&before, &after, &superseded);
+                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it. So
+                // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
+                let (superseded, unattended) =
+                    lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
+                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
                 let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost).unwrap_or_default() };
                 let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
                 if replaced > 0 {
@@ -1375,11 +1377,13 @@ struct Ended {
     tokens: Vec<ModelTokens>,
 }
 
-/// What you did to a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
-/// its thread (`reply_to_run`). Kept when its end saves that copy over `stored`. Pure.
-fn keep_yours(run: &mut Run, stored: &Run) {
+/// What changed in a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
+/// its thread (`reply_to_run`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that
+/// copy over `stored`. Pure.
+pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
+    run.work = stored.work.clone().or(run.work.take());
 }
 
 /// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
@@ -1671,7 +1675,7 @@ pub(super) fn takes_opening(kind: &RunKind) -> bool {
 /// What a run's opening note is made from, read under the store lock: `waiting_on`, `notes`, and what
 /// `handoffs::catch_up` adds are left for the caller. `None` unless `takes_opening`. A resumed conversation, and a
 /// quiet routine, get only what is new since their last turn.
-fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<claude::Opening>> {
+pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<claude::Opening>> {
     if !takes_opening(&run.kind) {
         return Ok(None);
     }
@@ -1730,6 +1734,15 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
             r.cards.into_iter().filter(Card::is_open).map(move |c| (at, c)).collect::<Vec<_>>()
         })
         .collect();
+    // Work in hand is left out of a note with since, so only the attached piece is read.
+    let mut works = if since.is_none() { super::work::in_hand(db, &e.id)? } else { vec![] };
+    let attached_id = run.work.clone().or(db.run(&run.id)?.and_then(|r| r.run.work));
+    if let Some(w) = attached_id.as_deref().filter(|w| !works.iter().any(|x| x.id == *w)).map(|w| db.work(w)).transpose()?.flatten() {
+        works.push(w);
+    }
+    let (attached, mut in_hand): (Vec<WorkView>, Vec<WorkView>) =
+        super::work::views(db, employees, &e.id, &run.id, works)?.into_iter().partition(|v| Some(&v.work.id) == attached_id.as_ref());
+    in_hand.sort_by_key(|v| std::cmp::Reverse(v.touched));
     Ok(Some(claude::Opening {
         now,
         since,
@@ -1753,6 +1766,8 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
             .filter(|c| c.employee_id != e.id)
             .filter_map(|c| Some((employees.iter().find(|x| x.id == c.employee_id)?.name.clone(), c)))
             .collect(),
+        in_hand,
+        attached: attached.into_iter().next(),
     }))
 }
 
@@ -1937,6 +1952,7 @@ mod tests {
             proposed: None,
             superseded: vec![],
             taught_through: None,
+            unattended: vec![],
             verdict: false,
             title: None,
             asked: false,
@@ -2446,6 +2462,7 @@ mod tests {
                 result: None,
                 pr: None,
                 wait,
+                work: None,
             };
             db.save_check(&c).unwrap();
             c
@@ -2703,6 +2720,7 @@ mod tests {
             result: None,
             pr: None,
             wait: Some(Wait::default()),
+            work: None,
         };
         office.db().save_check(&wait).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });

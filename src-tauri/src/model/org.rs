@@ -142,6 +142,33 @@ pub struct Employee {
     /// its own, so an older build reading this employee never shares a session with another.
     pub chat_session: String,
     pub hired_at: Ts,
+    /// Their ongoing duties (`responsibility`), each with what they may decide alone and must ask first. Only the office
+    /// tools change them: a save from the app keeps the stored list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub responsibilities: Vec<Responsibility>,
+}
+
+/// An ongoing duty an employee owns: what it is for, how its success is measured, the skills and routines it uses, and
+/// what they may decide alone in it and must ask first. `decides` is approved by you, in a conversation or on its card.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Responsibility {
+    pub id: String,
+    pub name: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<String>,
+    /// Names of the skills it uses.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Ids of the employee's own schedules it uses. One that no longer exists is dropped when read.
+    #[serde(default)]
+    pub routines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decides: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_first: Option<String>,
+    pub since: Ts,
 }
 
 /// An employee's workspace folders as the full paths their runs use, blanks left out. `~` is this computer's home
@@ -184,7 +211,9 @@ impl EmployeeDraft {
         check_face(&self.name, self.hue, self.image.as_deref())
     }
 
-    pub fn into_employee(self, id: String, slug: String, chat_session: String, hired_at: Ts) -> Employee {
+    /// The employee this draft describes, with what no draft holds taken as given: their id, slug, chat session, hire
+    /// date and the responsibilities stored for them (none for a hire).
+    pub fn into_employee(self, id: String, slug: String, chat_session: String, hired_at: Ts, responsibilities: Vec<Responsibility>) -> Employee {
         Employee {
             id,
             slug,
@@ -206,6 +235,7 @@ impl EmployeeDraft {
             project: self.project.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
             chat_session,
             hired_at,
+            responsibilities,
         }
     }
 }
@@ -471,8 +501,31 @@ pub struct OrgSnapshot {
     pub company: Company,
     pub employees: Vec<EmployeeView>,
     pub people: Vec<PersonView>,
-    /// The sidebar asks you, once, to star OmegaStar on GitHub (see `Store::star_ask_due`).
-    pub star_ask: bool,
+    /// The sidebar's one-time asks that are due, in the order it shows them (see `Store::due_asks`).
+    pub asks: Vec<SidebarAsk>,
+}
+
+/// A one-time ask in the sidebar, once you have sent enough messages of your own. It shows one at a time, in this
+/// order, and once you answer one it never comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarAsk {
+    /// Get the OmegaStar app for your phone.
+    Phone,
+    /// Star OmegaStar on GitHub.
+    Star,
+}
+
+impl SidebarAsk {
+    pub const ALL: [SidebarAsk; 2] = [SidebarAsk::Phone, SidebarAsk::Star];
+
+    /// The meta key that keeps where the ask stands.
+    pub fn key(self) -> &'static str {
+        match self {
+            SidebarAsk::Phone => "phone_ask",
+            SidebarAsk::Star => "star_ask",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -533,7 +586,7 @@ mod tests {
     #[test]
     fn tidy_on_its_own_is_on_unless_turned_off() {
         let draft = ada_draft();
-        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now());
+        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]);
         let mut draft = serde_json::to_value(draft).unwrap();
         let mut employee = serde_json::to_value(employee).unwrap();
         assert!(!serde_json::from_value::<EmployeeDraft>(draft.clone()).unwrap().auto_tidy, "an explicit off stays off");
@@ -547,7 +600,7 @@ mod tests {
     #[test]
     fn browser_control_is_on_unless_turned_off() {
         let draft = ada_draft();
-        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now());
+        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]);
         let mut draft = serde_json::to_value(draft).unwrap();
         let mut employee = serde_json::to_value(employee).unwrap();
         assert!(!serde_json::from_value::<EmployeeDraft>(draft.clone()).unwrap().browser, "an explicit off stays off");
@@ -560,7 +613,7 @@ mod tests {
 
     #[test]
     fn a_project_is_kept_trimmed_and_a_blank_one_means_their_managers() {
-        let hire = |project: &str| EmployeeDraft { project: Some(project.into()), ..ada_draft() }.into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now()).project;
+        let hire = |project: &str| EmployeeDraft { project: Some(project.into()), ..ada_draft() }.into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]).project;
         assert_eq!(hire("  Redwood "), Some("Redwood".into()));
         assert_eq!(hire("   "), None);
         let mut saved = serde_json::to_value(fixtures::employee()).unwrap();

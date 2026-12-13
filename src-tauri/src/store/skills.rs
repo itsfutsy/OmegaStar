@@ -152,6 +152,17 @@ impl Store {
         Ok(v)
     }
 
+    /// Hands `each` every revision OmegaStar keeps of the employee's own skills, oldest first, by any run or by hand,
+    /// one at a time, so the whole history is never in memory at once.
+    pub fn each_revision(&self, employee_id: &str, each: impl FnMut(SkillRevision)) -> Result<()> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM skill_revisions WHERE employee_id = ?1 AND json_valid(data)
+               AND json_extract(data, '$.skill') NOT LIKE '@%' ORDER BY at, rowid",
+        )?;
+        each_readable("skill_revisions", st.query_map(params![employee_id], |r| from_row(r, 0))?, each)?;
+        Ok(())
+    }
+
     /// (skill, file, when) of every edit since `since`, without the file texts.
     pub fn edits_since(&self, employee_id: &str, since: Ts) -> Result<Vec<(String, String, Ts)>> {
         let mut st = self.conn.prepare(

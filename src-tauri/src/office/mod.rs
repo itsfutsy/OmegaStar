@@ -20,6 +20,7 @@ mod skills;
 mod tidying;
 mod tools;
 mod visuals;
+mod work;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
@@ -142,6 +143,9 @@ struct Active {
     superseded: Vec<String>,
     /// For a Tidy run: when you said the last thing it was handed, so once it succeeds the next tidy starts after it.
     taught_through: Option<Ts>,
+    /// For a Tidy run: the rules it was handed that runs wrote with nobody watching, as written and without a taught
+    /// or confirmed mark, in the file each was written to, where the safety net lets it remove them.
+    unattended: Vec<tidy::Written>,
     /// For a reply check or nudge: it recorded its finding with `check_result`.
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.
@@ -705,9 +709,8 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.needs_you = cards.iter().map(|c| c.message.clone()).collect();
             run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
-                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").last().and_then(|c| {
-                    Some(Score { metric: text(c, "metric")?, value: text(c, "value")?, change: text(c, "change").unwrap_or_default(), note: text(c, "note").unwrap_or_default() })
-                });
+                // Its last call the tool took: one it refused is not stored.
+                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
             }
             if matches!(run.kind, RunKind::Tidy { .. }) {
                 run.proposed = claude::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
@@ -882,6 +885,25 @@ mod tests {
         assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
+    }
+
+    #[test]
+    fn a_review_left_behind_keeps_the_number_it_recorded() {
+        let call = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": "Send Zoë's digest at 9 am", "stop": "The Friday scan" });
+        let report_number = |id: &str, input: &Value| {
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "model": "claude-sonnet-4-5",
+                "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__report_number", "input": input }] } })
+            .to_string()
+        };
+        // Its last call the tool refused, a proposal past 200 characters, is not what it recorded.
+        let refused = json!({ "metric": "Signups", "value": "42", "nextChange": "ö".repeat(201) });
+        let transcript = [assistant("Measuring."), report_number("t1", &call), report_number("t2", &refused), result("Number: 42 signups, up 3.", 4)].join("\n");
+        let mut r = running();
+        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        settle(&mut r, left(&transcript, None), LOST);
+        let score = r.score.unwrap();
+        assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("Send Zoë's digest at 9 am", "The Friday scan"));
     }
 
     #[test]

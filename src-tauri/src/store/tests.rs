@@ -201,6 +201,67 @@ fn unreadable_running_rows_are_lost() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The plan SQLite picks for `sql` with `n` values bound, one line per step.
+fn plan(db: &Store, sql: &str, n: usize) -> String {
+    let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let values = vec!["w"; n];
+    let rows = st.query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(3)).unwrap();
+    rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n")
+}
+
+#[test]
+fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_opening() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let mut joined = run(&ada, RunKind::Manual, RunState::Succeeded);
+    joined.work = Some("w1".into());
+    let other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    assert!(db.insert_run(&joined, &joined.id).unwrap());
+    assert!(db.insert_run(&other, &other.id).unwrap());
+    let check = Check {
+        id: "c1".into(),
+        employee_id: ada.id.clone(),
+        what: "Is the café menu printed?".into(),
+        how: "Ask the printer.".into(),
+        due_at: Utc::now(),
+        state: CheckState::Open,
+        created_at: Utc::now(),
+        run_id: None,
+        closed_at: None,
+        result: None,
+        pr: None,
+        wait: None,
+        work: Some("w1".into()),
+    };
+    db.save_check(&check).unwrap();
+    let bad = uuid::Uuid::new_v4().to_string();
+    raw(&db, &ada, &bad, "succeeded", &bad, "not json");
+    db.conn
+        .execute("INSERT INTO checks(id, employee_id, state, due_at, created_at, data) VALUES ('c2', ?1, 'open', 0, 0, 'not json')", [&ada.id])
+        .unwrap();
+    db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
+    db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
+    drop(db);
+
+    let db = Store::open(&path).unwrap();
+    let runs_sql = format!("SELECT data FROM runs {}", work::runs_in_work_clause(2));
+    assert!(plan(&db, &runs_sql, 2).contains("USING INDEX runs_by_work"), "{}", plan(&db, &runs_sql, 2));
+    let checks_sql = work::open_checks_in_work_sql(2);
+    assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
+    let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
+    assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
+    let started_sql = work::open_work_started_sql(2);
+    assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
+    let w = vec!["w1".to_string(), "w2".to_string()];
+    assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
+    assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_old_office_still_opens() {
     let dir = temp_dir();
@@ -694,6 +755,7 @@ fn a_due_check_is_run_once() {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         };
         db.save_check(&c).unwrap();
         c
@@ -990,16 +1052,17 @@ fn usage_counts_what_runs_did_and_cost() {
     insert(&bo, sweep("s2", "Digest", false, false, at(7)), RunState::Succeeded, 7, None, &|_| {});
 
     let round = |c: f64| (c * 100.0).round() / 100.0;
-    let routines: Vec<(String, String, u32, u32, u32, u32, f64)> = db
+    // Runs, reached someone, changed a skill, failed and useful, in that order.
+    let routines: Vec<(String, String, [u32; 5], f64)> = db
         .routine_counts(None, since)
         .unwrap()
         .into_iter()
-        .map(|c| (c.schedule_id, c.employee_id, c.runs, c.reached, c.failed, c.useful, round(c.cost_usd)))
+        .map(|c| (c.schedule_id, c.employee_id, [c.runs, c.reached, c.skill_changed, c.failed, c.useful], round(c.cost_usd)))
         .collect();
     assert_eq!(
         routines,
-        vec![("s1".to_string(), ada.id.clone(), 4, 1, 1, 3, 0.6), ("s2".to_string(), bo.id.clone(), 1, 0, 0, 0, 0.0)],
-        "the review is not a routine; the hand-off, the skill change and the failure did something"
+        vec![("s1".to_string(), ada.id.clone(), [4, 1, 1, 1, 3], 0.6), ("s2".to_string(), bo.id.clone(), [1, 0, 0, 0, 0], 0.0)],
+        "the review is not a routine; each count under its own name: the hand-off reached someone, one run changed a skill, one failed"
     );
     assert_eq!(db.routine_counts(Some(&bo.id), since).unwrap().len(), 1);
 
@@ -1085,11 +1148,18 @@ fn the_latest_number_and_report_are_found() {
         r.id
     };
     assert_eq!(db.latest_score(&ada.id).unwrap(), None);
-    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), change: String::new(), note: String::new() };
+    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), ..Default::default() };
     insert(sweep("r1", "Weekly review", false, true, hours(24 * 14)), 24 * 14, &|r| r.score = Some(score("30")));
-    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(score("42")));
+    let proposed = Score { next_change: "Send Zoë's digest at 9 am".into(), stop: "The Friday scan".into(), ..score("42") };
+    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(proposed.clone()));
     insert(sweep("r1", "Weekly review", false, true, hours(2)), 2, &|_| {});
-    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(score("42")), "the newest review that recorded one");
+    assert_eq!(
+        db.latest_score(&ada.id).unwrap(),
+        Some((Ts::from_timestamp_millis(hours(24 * 7).timestamp_millis()).unwrap(), proposed.clone())),
+        "the newest review that recorded one, when, and what it proposed"
+    );
+    let older: Score = serde_json::from_value(serde_json::json!({ "metric": "Signups", "value": "30", "change": "" })).unwrap();
+    assert_eq!(older, score("30"), "a number an older build stored proposed nothing");
 
     let since = hours(24 * 30);
     let report = insert(RunKind::Manual, 10, &|r| r.summary = Some("Paused both campaigns.".into()));
@@ -1207,7 +1277,7 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), note: String::new() });
+    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), ..Default::default() });
     let mut made = vec![];
     for (who, days, s) in [
         (&ada, 7, score("Signups", "42", "+12")),
@@ -1254,7 +1324,8 @@ fn reply_to(to: &str) -> RunKind {
 }
 
 #[test]
-fn the_star_ask_comes_due_at_your_thirtieth_own_message_and_never_returns_once_answered() {
+fn the_sidebar_asks_come_due_at_your_thirtieth_own_message_and_never_return_once_answered() {
+    use SidebarAsk::{Phone, Star};
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
@@ -1275,58 +1346,81 @@ fn the_star_ask_comes_due_at_your_thirtieth_own_message_and_never_returns_once_a
         message(&db, &ada, fixtures::scheduled(&format!("s{i}"), false), false);
         message(&db, &ada, RunKind::Delegated { parent_run_id: "r0".into() }, false);
     }
-    assert!(!db.star_ask_due().unwrap(), "29 of your own messages, and runs OmegaStar wrote or that are not conversations, do not count");
+    assert_eq!(db.due_asks().unwrap(), vec![], "29 of your own messages, and runs OmegaStar wrote or that are not conversations, do not count");
 
     message(&db, &ada, reply_to("r0"), false);
-    assert!(db.star_ask_due().unwrap(), "the 30th message of your own");
+    assert_eq!(db.due_asks().unwrap(), vec![Phone, Star], "the 30th message of your own, the phone app first");
 
-    db.answer_star_ask().unwrap();
-    assert!(!db.star_ask_due().unwrap(), "answered");
-    db.answer_star_ask().unwrap();
+    db.answer_ask(Phone).unwrap();
+    assert_eq!(db.due_asks().unwrap(), vec![Star], "the star waits for the phone app's answer");
+    db.answer_ask(Star).unwrap();
+    db.answer_ask(Star).unwrap();
     for _ in 0..40 {
         message(&db, &ada, reply_to("r0"), false);
     }
-    assert!(!db.star_ask_due().unwrap(), "answering twice and 40 more messages leave it answered");
+    assert_eq!(db.due_asks().unwrap(), vec![], "answering twice and 40 more messages leave both answered");
 
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert!(!db.star_ask_due().unwrap(), "still answered after the office reopens");
+    assert_eq!(db.due_asks().unwrap(), vec![], "still answered after the office reopens");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Writes 30 messages of yours as an older build did, which counts nothing when it writes a run.
+fn old_messages(db: &Store, ada: &Employee) {
+    for i in 0..30 {
+        let mut v = serde_json::to_value(run(ada, fixtures::task("Book the venue"), RunState::Succeeded)).unwrap();
+        v.as_object_mut().unwrap().remove("omegaWrote");
+        raw(db, ada, &format!("old-{i}"), "succeeded", &format!("old-{i}"), &v.to_string());
+    }
+}
+
 #[test]
-fn messages_sent_before_the_star_ask_existed_count_when_the_office_opens() {
+fn messages_sent_before_the_asks_existed_count_when_the_office_opens() {
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
-    for i in 0..30 {
-        let mut v = serde_json::to_value(run(&ada, fixtures::task("Book the venue"), RunState::Succeeded)).unwrap();
-        v.as_object_mut().unwrap().remove("omegaWrote");
-        raw(&db, &ada, &format!("old-{i}"), "succeeded", &format!("old-{i}"), &v.to_string());
-    }
-    assert!(!db.star_ask_due().unwrap(), "rows an older build wrote are only counted when the office opens");
+    old_messages(&db, &ada);
+    assert_eq!(db.due_asks().unwrap(), vec![], "rows an older build wrote are only counted when the office opens");
 
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert!(db.star_ask_due().unwrap(), "30 messages from an older build make it due straight after updating");
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone, SidebarAsk::Star], "30 messages from an older build make both due straight after updating");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn answering_the_star_ask_before_it_is_due_keeps_it_away() {
+fn an_office_that_answered_the_star_gets_the_phone_app_ask_straight_after_updating() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    old_messages(&db, &ada);
+    db.answer_ask(SidebarAsk::Star).unwrap();
+
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn answering_an_ask_before_it_is_due_keeps_it_away() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
-    db.answer_star_ask().unwrap();
+    db.answer_ask(SidebarAsk::Star).unwrap();
     for _ in 0..30 {
         message(&db, &ada, fixtures::task("Book the venue"), false);
     }
-    assert!(!db.star_ask_due().unwrap());
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
