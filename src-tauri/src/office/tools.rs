@@ -439,6 +439,7 @@ impl Office {
             .collect();
         rows.append(&mut card.brief);
         rows.truncate(*cards::BRIEF_ROWS.end());
+        let rows_shown: Vec<String> = rows.iter().map(|r| r.text.clone()).collect();
         card.brief = rows;
         #[cfg(test)]
         if let Some(hook) = lock(&self.0.line_checked).clone() {
@@ -457,11 +458,17 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             self.withdraw(caller, key, AnswerHow::Replaced, "", None)?;
             note.push_str(&format!(" It takes the place of your earlier line on this: \"{line}\"."));
         }
+        let shown = |line: &str| {
+            let start: String = line.chars().take(100).collect();
+            rows_shown.iter().any(|text| text.contains(&start))
+        };
         for (who, line) in &conflicts {
-            note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". Your card names it, so {ceo} sees both and decides."));
+            let named = if shown(line) { format!("Your card names it, so {ceo} sees both and decides.") } else { format!("Your card has no room to name it, and both wait for {ceo}.") };
+            note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". {named}"));
         }
         for line in &close {
-            note.push_str(&format!(" Your card also shows {ceo} this close line on the page: \"{line}\". If yours takes its place, propose it again with that line in replaces."));
+            let showing = if shown(line) { format!("Your card also shows {ceo} this close line on the page") } else { "This close line is on the page".to_string() };
+            note.push_str(&format!(" {showing}: \"{line}\". If yours takes its place, propose it again with that line in replaces."));
         }
         Ok(json!({ "notified": notified, "note": note }))
     }
@@ -1472,6 +1479,32 @@ mod tests {
             office.answer_card(&ra.id, 0, CardReply::Choice { index: 0 }).unwrap();
             assert_eq!(waiting_lines(&o, &rb), [opposite], "approving {first} leaves the opposite waiting");
         }
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn the_note_names_on_the_card_only_the_lines_the_card_has_room_for() {
+        let o = office();
+        let (office, _told) = told_office(&o).await;
+        let days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+        for (i, day) in days.iter().enumerate() {
+            let who = employee(&o.db, &format!("Colleague {i}"), None);
+            let run = saved_run(&o.db, &who, standup(&format!("c{i}")), "Plan the posts.", RunState::Succeeded, 5, None);
+            office.propose_company_line_tool(&run.id, &who, &json!({ "section": "How things work here", "line": format!("Publish Instagram posts on {day}."), "why": "Asked twice this week." })).unwrap();
+        }
+        let ada = employee(&o.db, "Ada", None);
+        let ra = saved_run(&o.db, &ada, standup("s1"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let v = office.propose_company_line_tool(&ra.id, &ada, &json!({ "section": "How things work here", "line": "Publish Instagram posts on Sundays.", "why": "Asked twice this week." })).unwrap();
+        let note = v["note"].as_str().unwrap();
+        let card = saved(&o.db, &ra.id).cards.remove(0);
+        assert_eq!(card.brief.len(), 5, "{:?}", card.brief);
+        for day in days {
+            let line = format!("\"Publish Instagram posts on {day}.\"");
+            let on_card = card.brief.iter().any(|r| r.text.contains(&line));
+            let said = if on_card { "Your card names it, so Pat sees both and decides." } else { "Your card has no room to name it, and both wait for Pat." };
+            assert!(note.contains(&format!("{line}. {said}")), "{day}: {note}");
+        }
+        assert_eq!(note.matches("no room").count(), 1, "{note}");
         drop(office);
     }
 

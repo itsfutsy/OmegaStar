@@ -568,7 +568,11 @@ const AMOUNTS: &[&str] = &[
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
     "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "dozen", "once", "twice", "half", "double", "daily", "weekly",
     "fortnightly", "monthly", "quarterly", "yearly", "annually", "hourly", "nightly", "weekday", "weekdays", "weekend", "weekends", "first", "last",
+    "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "am", "pm", "noon", "midnight", "morning", "afternoon",
+    "evening", "night",
 ];
+/// Units of time, compared in one spelling ("days" is "day").
+const UNITS: [&str; 7] = ["minute", "hour", "day", "week", "fortnight", "month", "year"];
 /// Words that turn a line round, each with the way it turns it: "t" is what is left of "don't" once the apostrophe
 /// splits it.
 const POLARITY: [(&str, &str); 12] = [
@@ -582,8 +586,8 @@ const OPENERS: &[&str] = &[
     "you", "your", "they", "their", "it", "its", "this", "that", "these", "those", "there", "and", "or", "but", "so", "as", "with", "please",
 ];
 
-/// `word` as lines are compared: lowercased, a weekday in one spelling ("Mondays" and "Mon" are "monday"), a word
-/// that turns the line round as the way it turns it ("never" and "don't" are "not").
+/// `word` as lines are compared: lowercased, a weekday or unit of time in one spelling ("Mondays" and "Mon" are
+/// "monday", "days" is "day"), a word that turns the line round as the way it turns it ("never" and "don't" are "not").
 fn canonical(word: &str) -> String {
     let lower = word.to_lowercase();
     if let Some((_, way)) = POLARITY.iter().find(|(w, _)| *w == lower) {
@@ -591,7 +595,10 @@ fn canonical(word: &str) -> String {
     }
     let capital = word.chars().next().is_some_and(char::is_uppercase);
     let day = WEEKDAYS.iter().position(|d| lower == *d || lower.strip_suffix('s') == Some(d)).or_else(|| capital.then(|| SHORT_DAYS.iter().find(|(s, _)| lower == *s).map(|(_, d)| *d)).flatten());
-    day.map_or(lower, |d| WEEKDAYS[d].to_string())
+    if let Some(d) = day {
+        return WEEKDAYS[d].to_string();
+    }
+    UNITS.iter().find(|u| lower == **u || lower.strip_suffix('s') == Some(u)).map_or(lower, |u| (*u).to_string())
 }
 
 /// Each word of `line` without its provenance (`tidy::body`), in order, with whether it opens a sentence and whether it
@@ -618,7 +625,7 @@ fn detail(word: &str, opens: bool, address: bool) -> Option<Detail> {
     if POLARITY.iter().any(|(w, _)| *w == lower) {
         return Some(Detail::Polarity);
     }
-    if word.chars().any(char::is_numeric) || AMOUNTS.contains(&lower.as_str()) || canonical(word) != lower || WEEKDAYS.contains(&lower.as_str()) || month {
+    if word.chars().any(char::is_numeric) || AMOUNTS.contains(&lower.as_str()) || canonical(word) != lower || WEEKDAYS.contains(&lower.as_str()) || UNITS.contains(&lower.as_str()) || month {
         return Some(Detail::Value);
     }
     if CONDITIONS.contains(&lower.as_str()) {
@@ -1408,6 +1415,12 @@ mod tests {
             ("Le loyer de 1 200 € est payé à Zoë.", "Le loyer de 1 300 € est payé à Zoë.", Relation::Conflicts),
             ("Keep fifteen days of logs.", "Keep sixty days of logs.", Relation::Conflicts),
             ("Keep a dozen backups.", "Keep twenty backups.", Relation::Conflicts),
+            ("Reply to support mail within a day.", "Reply to support mail within a week.", Relation::Conflicts),
+            ("Reply to support mail within two days.", "Reply to support mail within two weeks.", Relation::Conflicts),
+            ("The standup starts at 9 am every weekday.", "The standup starts at 9 pm every weekday.", Relation::Conflicts),
+            ("Payroll runs on the second Tuesday of each month.", "Payroll runs on the third Tuesday of each month.", Relation::Conflicts),
+            ("Send the digest every morning to the team.", "Send the digest every evening to the team.", Relation::Conflicts),
+            ("Reply to support mail within a day.", "Reply to all support mail within a day.", Relation::Repeats),
             ("No posts go out on Sunday.", "Posts go out on Sunday.", Relation::Conflicts),
             ("Never post from the personal LinkedIn account.", "Always post from the personal LinkedIn account.", Relation::Conflicts),
             ("Do not merge on Fridays.", "Merge on Fridays.", Relation::Conflicts),
