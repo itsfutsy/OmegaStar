@@ -471,8 +471,31 @@ pub struct OrgSnapshot {
     pub company: Company,
     pub employees: Vec<EmployeeView>,
     pub people: Vec<PersonView>,
-    /// The sidebar asks you, once, to star OmegaStar on GitHub (see `Store::star_ask_due`).
-    pub star_ask: bool,
+    /// The sidebar's one-time asks that are due, in the order it shows them (see `Store::due_asks`).
+    pub asks: Vec<SidebarAsk>,
+}
+
+/// A one-time ask in the sidebar, once you have sent enough messages of your own. It shows one at a time, in this
+/// order, and once you answer one it never comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarAsk {
+    /// Get the OmegaStar app for your phone.
+    Phone,
+    /// Star OmegaStar on GitHub.
+    Star,
+}
+
+impl SidebarAsk {
+    pub const ALL: [SidebarAsk; 2] = [SidebarAsk::Phone, SidebarAsk::Star];
+
+    /// The meta key that keeps where the ask stands.
+    pub fn key(self) -> &'static str {
+        match self {
+            SidebarAsk::Phone => "phone_ask",
+            SidebarAsk::Star => "star_ask",
+        }
+    }
 }
 
 #[cfg(test)]
