@@ -288,6 +288,14 @@
         "since": "string"
       }
     ],
+    "routines": [
+      {
+        "card": "number",
+        "label": "string",
+        "ownerId": "string",
+        "runId": "string"
+      }
+    ],
     "threads": [
       {
         "related": [],
@@ -320,7 +328,7 @@
                 }
               ],
               "edited": "boolean",
-              "file": "string",
+              "file": "null|string",
               "files": [],
               "images": [
                 "string"
@@ -355,11 +363,17 @@
           "key": "null",
           "kind": {
             "context": "string",
+            "effort": "null",
             "from": "null",
             "label": "string",
+            "model": "null",
             "plan": "null",
+            "quiet": "boolean",
             "reason": "string",
+            "review": "boolean",
+            "scheduleId": "string",
             "signature": [],
+            "slot": "string",
             "type": "string"
           },
           "limitRetries": "number",
@@ -379,7 +393,17 @@
           "reports": [],
           "restarted": "boolean",
           "restarts": "number",
-          "score": "null",
+          "score": {
+            "change": "string",
+            "didntWork": "string",
+            "lastChange": "string",
+            "metric": "string",
+            "nextChange": "string",
+            "note": "string",
+            "stop": "string",
+            "value": "string",
+            "worked": "string"
+          },
           "skillChanges": [],
           "startedAt": "null",
           "state": "string",

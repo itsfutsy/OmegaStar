@@ -1085,10 +1085,25 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         if !review {
             return Err(AppError::invalid("report_number is for your weekly review."));
         }
+        let score = Score { last_change: self.last_change(caller_run)?, ..score };
         let mut active = lock(&self.0.active);
         let a = active.get_mut(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
         a.score = Some(score);
         Ok(json!({ "recorded": true }))
+    }
+
+    /// The change the employee of `review_run` proposed in their review the week before, as the Inbox shows it as
+    /// "Last week": empty when they proposed none, or when their newest number is older than ten days, so an old
+    /// proposal never passes for last week's.
+    fn last_change(&self, review_run: &str) -> Result<String> {
+        let db = self.db();
+        let Some(run) = db.run(review_run)?.map(|r| r.run) else { return Ok(String::new()) };
+        let RunKind::Scheduled { slot: this, .. } = run.kind else { return Ok(String::new()) };
+        // An earlier attempt of this same review may have stored its number already: only an earlier week's counts.
+        Ok(match db.score_before(&run.employee_id, this)? {
+            Some((slot, last)) if this - slot <= chrono::Duration::days(10) => last.next_change,
+            _ => String::new(),
+        })
     }
 
     /// Your Claude Code skill catalog, for choosing the skills a proposed hire needs.
@@ -1500,6 +1515,9 @@ pub(super) fn score_from(args: &Value) -> Result<Score> {
         note: text("note", 100)?,
         next_change: text("nextChange", 200)?,
         stop: text("stop", 200)?,
+        worked: text("worked", 200)?,
+        didnt_work: text("didntWork", 200)?,
+        last_change: String::new(),
     };
     if score.metric.is_empty() || score.value.is_empty() {
         return Err(AppError::invalid("Give the metric and its value, e.g. metric 'Open support tickets', value '0'."));
@@ -3000,6 +3018,48 @@ mod tests {
         office.report_number_tool(&review.id, &without).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("", ""), "both are optional");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_review_records_what_worked_and_what_didnt_beside_the_change_it_proposed_last_week() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let at = now();
+        let review = Schedule {
+            id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+        };
+        o.db.save_schedule(&review, at).unwrap();
+        let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let mut before = saved_run(&o.db, &ada, week(at - chrono::Duration::days(7)), "Your weekly review.", RunState::Succeeded, 60 * 24 * 7, None);
+        before.score = Some(Score { metric: "Signups".into(), value: "39".into(), next_change: "Send Zoë's digest at 9 am".into(), ..Default::default() });
+        o.db.save_run(&before).unwrap();
+        let this = saved_run(&o.db, &ada, week(at), "Your weekly review.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&office.0.active).insert(this.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+
+        let args = json!({ "metric": "Signups", "value": "42", "change": "+3", "worked": " The café newsletter \n", "didntWork": "Zoë's ads ran dry", "lastChange": "made up" });
+        office.report_number_tool(&this.id, &args).unwrap();
+        let score = lock(&office.0.active)[&this.id].score.clone().unwrap();
+        assert_eq!((score.worked.as_str(), score.didnt_work.as_str()), ("The café newsletter", "Zoë's ads ran dry"));
+        assert_eq!(score.last_change, "Send Zoë's digest at 9 am", "what last week's review proposed, as OmegaStar found it");
+        let longer = json!({ "metric": "Signups", "value": "42", "change": "+3", "didntWork": "é".repeat(201) });
+        assert_eq!(office.report_number_tool(&this.id, &longer).unwrap_err().message, "didntWork is at most 200 characters.");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_first_review_has_no_change_from_last_week() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let review = saved_run(&o.db, &ada, kind, "Your weekly review.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&office.0.active).insert(review.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        office.report_number_tool(&review.id, &json!({ "metric": "Signups", "value": "42", "change": "first count" })).unwrap();
+        let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
+        assert_eq!((score.worked.as_str(), score.didnt_work.as_str(), score.last_change.as_str()), ("", "", ""));
         drop(office);
     }
 

@@ -18,7 +18,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, tool, workOffice, type World,
+  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, workOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -33,7 +33,8 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "responsibility-change", "work", "work-twelve", "work-loading",
+  "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
+  "responsibility-change", "work", "work-twelve", "work-loading",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -69,6 +70,13 @@ function worldFor(state: State): World {
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
+    case "team-week": return teamWeekOffice("ask");
+    case "team-week-two": return teamWeekOffice("two");
+    case "team-week-shared": return teamWeekOffice("shared");
+    case "team-week-news": return teamWeekOffice("news");
+    case "team-week-long": return teamWeekOffice("long");
+    case "team-week-answered": return teamWeekOffice("answered");
+    case "team-week-first": return teamWeekOffice("first");
     case "responsibility-change": return responsibilityChangeOffice();
     case "work": case "work-loading": return workOffice();
     case "work-twelve": return workOffice(true);
@@ -499,6 +507,17 @@ export function previewTransport(): Transport {
       w.inbox = w.inbox.filter((id) => id !== root.id);
       emitRun(root);
     }
+    // The week's reviews are one row: once none of them asks anything, the row files itself, as the app does.
+    const lead = Object.entries(w.related).find(([, ids]) => ids.includes(root.id))?.[0];
+    if (lead && w.inbox.includes(lead)) {
+      const week = [lead, ...w.related[lead]].map((id) => threadOf(id));
+      if (!week.some((t) => t.replies.concat(t.root).some((x) => x.cards.some(isOpen)))) {
+        const l = need(lead);
+        l.archivedAt = iso(Date.now());
+        w.inbox = w.inbox.filter((id) => id !== lead);
+        emitRun(l);
+      }
+    }
     return [];
   }
 
@@ -741,11 +760,15 @@ export function previewTransport(): Transport {
     },
     archived: () => {
       const roots = new Set([...w.archive, ...w.open.filter((id) => byId(id)?.archivedAt)]);
-      return [...roots].filter(byId).map((id) => threadOf(id)).sort((a, b) => archiveAt(b).localeCompare(archiveAt(a)));
+      const threads = [...roots].filter(byId).map((id) => threadOf(id)).sort((a, b) => archiveAt(b).localeCompare(archiveAt(a)));
+      // Rust's `answered_review_routines`: the routine of each card you answered on a weekly review, news left out.
+      const answered = (r: { runId: string; card: number }) => { const c = byId(r.runId)?.cards[r.card]; return !!c?.answer && c.ask.type !== "news"; };
+      return { threads, routines: (w.cardRoutines ?? []).filter(answered) };
     },
     conversations: () => {
       const threads = w.open.filter((id) => byId(id) && !byId(id)!.archivedAt).map((id) => threadOf(id)).sort((a, b) => activityAt(b).localeCompare(activityAt(a)));
-      return { threads, inbox: w.inbox.filter((id) => threads.some((t) => t.root.id === id)) };
+      const open = (r: { runId: string; card: number }) => { const c = byId(r.runId)?.cards[r.card]; return !!c && !c.answer; };
+      return { threads, inbox: w.inbox.filter((id) => threads.some((t) => t.root.id === id)), routines: (w.cardRoutines ?? []).filter(open) };
     },
     thread: ({ runId }) => threadOf(rootOf(need(runId)), false),
     set_archived: ({ runId, archived }) => {

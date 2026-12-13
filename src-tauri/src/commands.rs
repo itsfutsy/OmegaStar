@@ -276,8 +276,8 @@ pub async fn run_detail(office: O<'_>, run_id: String) -> Result<RunDetail> {
 }
 
 #[tauri::command]
-pub async fn archived(office: O<'_>) -> Result<Vec<Thread>> {
-    office.archived()
+pub async fn archived(office: O<'_>) -> Result<Archive> {
+    office.archive()
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 //! An invented office for the remote tests and the `remote_e2e` harness: Pat's company Acme, Ada the tester, Sam the
-//! bookkeeper, one Inbox item of each kind the phone acts on, and backups that have failed for days, so the Inbox
+//! bookkeeper, one Inbox item of each kind the phone acts on (Ada's weekly review among them, its number recorded
+//! and a card on it), and backups that have failed for days, so the Inbox
 //! has its alert. Held for an hour, so nothing it queues starts.
 
 use super::api::{self, Kind, Ops, Request};
@@ -35,6 +36,9 @@ pub struct Fixture {
     pub done: String,
     /// A conversation you started that Ada answered, with nothing open.
     pub answered: String,
+    /// Ada's weekly review: her number with what worked, what didn't and next week's change, and a card asking to
+    /// pause her Nightly stock count, a routine with no run in the Inbox.
+    pub review: String,
     /// Ada's open proposals: Cy's and Dee's hires, Eve's, which offers giving Ada a new responsibility instead, and
     /// Fay's, which offers widening the one Ada has.
     pub proposals: [String; 4],
@@ -173,7 +177,45 @@ impl Fixture {
         let done = finished(&ada, RunKind::Manual, "Water the plants.", RunState::Succeeded);
         let answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
 
-        for r in [&carded, &blocked, &tidy, &failed, &done, &answered] {
+        let reviewed = RunKind::Scheduled { schedule_id: "review-ada".into(), slot: chrono::Utc::now() - chrono::Duration::minutes(30), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let mut review = finished(&ada, reviewed, "Your weekly review.", RunState::Succeeded);
+        review.score = Some(Score {
+            metric: "Orders sent on time".into(),
+            value: "18 of 20".into(),
+            change: "-2".into(),
+            note: "The supplier site was down on Tuesday.".into(),
+            next_change: "Order on Monday, before the supplier's busy days.".into(),
+            stop: "Pause the nightly stock count until the scanner is fixed.".into(),
+            worked: "Monday's orders all went out by noon.".into(),
+            didnt_work: "Tuesday's two orders waited a day for the site.".into(),
+            last_change: "Order the belts a week early.".into(),
+        });
+        review.cards = vec![Card::new("Pause the nightly stock count until the scanner is fixed?", Some("It has failed three nights running.".into()), None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
+        review.needs_you = vec!["Pause the nightly stock count until the scanner is fixed?".into()];
+
+        let stock_count = Schedule {
+            id: "stock-count-ada".into(),
+            employee_id: ada.id.clone(),
+            label: "Nightly stock count".into(),
+            cron: "0 23 * * *".into(),
+            instruction: "Count the stock.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::CatchUp,
+            quiet: true,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager: false,
+            unattended: false,
+            condition_log: None,
+            next_fire: None,
+        };
+        db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
+
+        for r in [&carded, &blocked, &tidy, &failed, &done, &answered, &review] {
             assert!(db.insert_run(r, &r.id).unwrap());
         }
         let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee"), extend_proposal(&ada, "Eve"), widen_proposal(&ada, "Fay")];
@@ -193,6 +235,7 @@ impl Fixture {
             failed: failed.id,
             done: done.id,
             answered: answered.id,
+            review: review.id,
             proposals: proposals.map(|p| p.id),
         }
     }

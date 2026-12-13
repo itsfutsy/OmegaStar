@@ -28,7 +28,7 @@ const FAILURES_WITHIN_MS = 2 * 3_600_000;
 const scheduled = (x: Thread): boolean => x.root.kind.type === "scheduled";
 
 /** A run's cards its employee has yet to hear about: open, or answered and held back until the rest are. */
-const unsent = (run: Run): OpenCard[] =>
+export const unsent = (run: Run): OpenCard[] =>
   run.cards.flatMap((card, index) => (!card.answer || card.answer.held ? [{ run, index, card }] : []));
 
 /** What a row waits on you for, newest first. Mirrors Rust `threads::needs_you`: cards anywhere, and what each

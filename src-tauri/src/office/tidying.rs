@@ -1556,7 +1556,7 @@ mod tests {
         stopped.needs_you.clear();
         let office = held(&dir, &e, &[&stopped]).await;
         assert!(office.conversations().unwrap().inbox.is_empty(), "it never brought the proposal to you");
-        let archived: Vec<String> = office.archived().unwrap().into_iter().map(|t| t.root.id).collect();
+        let archived: Vec<String> = office.archive().unwrap().threads.into_iter().map(|t| t.root.id).collect();
         assert_eq!(archived, vec![stopped.id.clone()], "so it is in the Archive, not lost between the two");
         drop(office);
         let _ = fs::remove_dir_all(&dir);

@@ -122,7 +122,7 @@ export function InboxScreen() {
   const view: InboxView = route.page === "inbox" ? route.view ?? "inbox" : "inbox";
   const routeItem = route.page === "inbox" ? route.item ?? null : null;
   const { snap } = useOrg();
-  const { items, ctx, error } = useStatuses();
+  const { items, ctx, routines, error } = useStatuses();
   const allProposals = useProposals();
   const catalog = useSkillScan().catalog ?? undefined;
   const pending = usePending();
@@ -132,6 +132,9 @@ export function InboxScreen() {
   const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
+  // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
+  const shownRoutines = view === "archive" ? archive.data?.routines : routines;
+  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
   const [filter, setFilter] = useState<Word | null>(null);
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
@@ -189,7 +192,7 @@ export function InboxScreen() {
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
-    : snap && archive.data ? archive.data.flatMap((t: Thread): Row[] => {
+    : snap && archive.data ? archive.data.threads.flatMap((t: Thread): Row[] => {
       const item = toItem(t, snap, false, ctx);
       return item ? [{ kind: "archived", id: t.root.id, item, day: dayHeading(archiveAt(item.thread)) }] : [];
     }) : null;
@@ -276,7 +279,7 @@ export function InboxScreen() {
   const shownRow = current ? rowOf(current.id) : null;
   const shownIndex = shownRow ? live.findIndex((r) => r.id === shownRow.id) : -1;
   const nextRow = shownIndex >= 0 ? live[shownIndex + 1] ?? null : null;
-  const nextTitle = nextRow ? rowView(nextRow, { employees, people }).title : null;
+  const nextTitle = nextRow ? rowView(nextRow, rowCtx).title : null;
   lastNext.current = nextTitle;
 
   // Your settles leave the list at once; they stay out until the Inbox no longer has them, or come back.
@@ -408,11 +411,11 @@ export function InboxScreen() {
   };
 
   const detailCtx: DetailContext = {
-    employees, people, snap, catalog, actionsFor,
+    ...rowCtx, snap, catalog, actionsFor,
     answerParked: async (run, index, reply) => { await answerCard(run, index, reply, firstName(employees.find((x) => x.id === run.employeeId)?.name ?? "them")); },
     settle: (ids, go) => settle(ids, go),
     alsoFrom: (employeeId, except) => (inboxRows ?? []).filter((r) => r.id !== except && r.kind === "decision" && r.d.run.employeeId === employeeId).map((r) => {
-      const v = rowView(r, { employees, people });
+      const v = rowView(r, rowCtx);
       return { id: r.id, title: v.title, word: v.word, age: v.side };
     }),
     select: (id) => select(id),
@@ -557,7 +560,7 @@ export function InboxScreen() {
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
-      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.length ?? null }} onPick={pickView}
+      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.threads.length ?? null }} onPick={pickView}
         lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} /> : null} />
     </header>
   );
@@ -603,7 +606,7 @@ export function InboxScreen() {
           <RowList
             key={`${view}:${activeFilter ?? "all"}:${grouping}`} rows={listed} selId={sel?.id ?? null} held={held.current}
             groupOf={view === "archive" ? (r) => (r.kind === "archived" ? r.day : null) : view === "inbox" ? groupOf : null} counted={view === "inbox"}
-            ctx={{ employees, people }} onSelect={(id) => select(id)}
+            ctx={rowCtx} onSelect={(id) => select(id)}
             onEnter={() => { over.current = true; }}
             onLeave={() => {
               over.current = false;
@@ -656,7 +659,7 @@ export function InboxScreen() {
             </div>
           </>
         ) : <DetailSkeleton />}
-        <p className="sr-only" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, { employees, people }).title}` : ""}</p>
+        <p className="sr-only" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, rowCtx).title}` : ""}</p>
       </section>
     </div>
   );

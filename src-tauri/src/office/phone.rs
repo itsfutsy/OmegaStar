@@ -118,6 +118,10 @@ pub struct InboxView {
     pub threads: Vec<Thread>,
     /// What OmegaStar itself needs you for (`Office::alerts`), listed before the threads.
     pub alerts: Vec<Alert>,
+    /// The routine each weekly review's open card names (`threads::review_routines`), so the phone can say whose
+    /// routine a yes is about. Left out when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<threads::CardRoutine>,
 }
 
 impl Office {
@@ -127,10 +131,12 @@ impl Office {
     /// a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its
     /// own window (`lib/marks.ts`), so that row is listed all the same.
     pub fn inbox(&self) -> Result<InboxView> {
-        let Conversations { threads, inbox } = self.conversations()?;
+        let Conversations { threads, inbox, mut routines } = self.conversations()?;
         let filed: HashSet<String> = inbox.into_iter().collect();
-        let threads = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
-        Ok(InboxView { threads, alerts: self.alerts()? })
+        let threads: Vec<Thread> = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
+        let sent: HashSet<&str> = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies)).map(|r| r.id.as_str()).collect();
+        routines.retain(|r| sent.contains(r.run_id.as_str()));
+        Ok(InboxView { threads, alerts: self.alerts()?, routines })
     }
 
     /// The company's name, as pairing tells the phone.
