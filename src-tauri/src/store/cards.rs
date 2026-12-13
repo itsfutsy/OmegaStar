@@ -74,25 +74,53 @@ impl Store {
     /// An employee's decision and item cards you answered after `since` (a tap, your own words or No), newest first,
     /// leaving out the runs of `session`, which heard them already, and answers still held back for their run. Your own
     /// words count only from when this build first opened the office: an older build put one typed reply on every card
-    /// open in its thread, so an answer typed before then may not be about its card at all.
+    /// open in its thread, so an answer typed before then may not be about its card at all. A chore you pressed Not now
+    /// on is in it too, from any session: that sends the run nothing, so this is the only way the employee learns it.
     pub fn answered_cards(&self, employee_id: &str, since: Ts, session: &str) -> Result<Vec<Card>> {
         let typed_since = self.meta::<Ts>("typed_answers_since")?.unwrap_or(since);
         // The stored times compare as text: a second's leeway keeps every later one, and the exact test is below.
         let after = serde_json::to_value(since - chrono::Duration::seconds(1))?;
-        let runs = self.runs_where(
-            concat!("WHERE employee_id = ? AND session != ? AND json_valid(data)
+        let runs = self.records_where(
+            concat!("WHERE employee_id = ? AND json_valid(data)
                AND EXISTS (SELECT 1 FROM ", cards!(), "
-                           WHERE json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected') AND json_extract(c.value, '$.answer.at') > ?)"),
-            &[&employee_id, &session, &after.as_str()],
+                           WHERE json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected', 'dismissed') AND json_extract(c.value, '$.answer.at') > ?)"),
+            &[&employee_id, &after.as_str()],
         )?;
         let mut v: Vec<Card> = runs
             .into_iter()
-            .flat_map(|r| r.cards)
-            .filter(|c| !matches!(c.ask, CardAsk::Chore { .. }))
-            .filter(|c| c.answer.as_ref().is_some_and(|a| matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected) && !a.held && a.at > since))
-            .filter(|c| c.answer.as_ref().is_some_and(|a| a.how != AnswerHow::Typed || a.at > typed_since))
+            .flat_map(|r| {
+                let heard = r.session == session;
+                r.run.cards.into_iter().filter(move |c| {
+                    let Some(a) = c.answer.as_ref().filter(|a| !a.held && a.at > since) else { return false };
+                    match (&c.ask, a.how) {
+                        (CardAsk::Chore { .. }, how) => how == AnswerHow::Dismissed,
+                        (_, AnswerHow::Tapped | AnswerHow::Rejected) => !heard,
+                        (_, AnswerHow::Typed) => !heard && a.at > typed_since,
+                        _ => false,
+                    }
+                })
+            })
             .collect();
         v.sort_by_key(|c| std::cmp::Reverse(c.answer.as_ref().map(|a| a.at)));
+        // One Not now reaches every run waiting on the same chore: the employee hears it once, and not at all once they
+        // raised that chore again, which settles it either way: a chore card on its topic still waiting, or answered after.
+        // Only a run made up to a day before `since` could have raised one after a Not now that came after `since`.
+        let later = self.runs_where(
+            concat!("WHERE employee_id = ? AND json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.ask.type') = 'chore'
+                             AND (json_extract(c.value, '$.answer') IS NULL OR json_extract(c.value, '$.answer.at') > ?))
+               AND created_at > ?"),
+            &[&employee_id, &after.as_str(), &(since - chrono::Duration::days(1)).timestamp_millis()],
+        )?;
+        let raised_since = |c: &Card| {
+            let Some(at) = c.answer.as_ref().map(|a| a.at) else { return false };
+            later.iter().flat_map(|r| &r.cards).any(|x| {
+                matches!(x.ask, CardAsk::Chore { .. }) && x.topic() == c.topic() && x.answer.as_ref().is_none_or(|a| a.at > at)
+            })
+        };
+        let mut chores = HashSet::new();
+        v.retain(|c| !matches!(c.ask, CardAsk::Chore { .. }) || (!raised_since(c) && chores.insert(c.topic())));
         Ok(v)
     }
 

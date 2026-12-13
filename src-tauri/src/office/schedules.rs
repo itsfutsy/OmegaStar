@@ -13,14 +13,20 @@ const PR_WATCH_DAYS: i64 = 30;
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
 impl Office {
-    fn with_next_fire(mut s: Schedule, settings: &AppSettings) -> Schedule {
+    /// `s` as it is shown: with its next slot, and what its condition came to since it was set.
+    fn shown(db: &Store, mut s: Schedule, settings: &AppSettings) -> Result<Schedule> {
         s.next_fire = if s.enabled { next_slot(&s, &settings.watch.hours, now(), &settings.zone()) } else { None };
-        s
+        s.condition_log = match &s.condition {
+            Some(c) => db.condition_log(&s.id, c)?,
+            None => None,
+        };
+        Ok(s)
     }
 
     pub fn schedules(&self, employee_id: &str) -> Result<Vec<Schedule>> {
         let settings = self.settings()?;
-        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &settings)).collect())
+        let db = self.db();
+        db.schedules(employee_id)?.into_iter().map(|s| Self::shown(&db, s, &settings)).collect()
     }
 
     pub fn save_schedule(&self, d: ScheduleDraft) -> Result<Schedule> {
@@ -32,8 +38,10 @@ impl Office {
                 Some(id) => Some(db.schedule(id)?.ok_or_else(|| AppError::not_found("schedule not found"))?),
                 None => None,
             };
-            // Re-timing the weekly review keeps it the review.
+            // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
+            let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
+            let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -49,19 +57,30 @@ impl Office {
                 review,
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+                set_by_manager,
+                unattended,
                 next_fire: None,
+                condition_log: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
             // slots that passed before the edit.
+            // A new, changed or removed condition counts from nothing.
+            let recount = existing.as_ref().is_some_and(|(old, _)| old.condition != s.condition);
             let last = match existing {
                 Some((old, last)) if old.cron == s.cron && (old.enabled || !s.enabled) => last,
                 _ => now(),
             };
-            db.save_schedule(&s, last)?;
+            db.tx(|| {
+                if recount {
+                    db.forget_condition(&s.id)?;
+                }
+                db.save_schedule(&s, last)
+            })?;
             s
         };
         self.sink().org_changed();
-        Ok(Self::with_next_fire(s, &self.settings()?))
+        let settings = self.settings()?;
+        Self::shown(&self.db(), s, &settings)
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
@@ -123,7 +142,10 @@ impl Office {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         db.save_schedule(&s, now())
     }
@@ -164,6 +186,9 @@ impl Office {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
+                if routine_cap_reached(&db, &s, &e, now, &tz)? {
+                    continue;
+                }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
@@ -599,6 +624,37 @@ impl Office {
     }
 }
 
+/// A routine as its employee reads it in the `schedules` and `schedule` tools: what its condition came to is one line,
+/// `conditionResults`, and a routine without a condition has neither.
+pub(super) fn for_agent(s: &Schedule, tz: &chrono_tz::Tz) -> Result<Value> {
+    let mut v = serde_json::to_value(s)?;
+    if let Some(o) = v.as_object_mut() {
+        o.remove("conditionLog");
+        if s.condition.is_some() {
+            o.insert("conditionResults".into(), condition_line(s.condition_log.as_ref(), tz).into());
+        }
+    }
+    Ok(v)
+}
+
+/// What a routine's condition came to, in one line for its employee.
+fn condition_line(log: Option<&ConditionLog>, tz: &chrono_tz::Tz) -> String {
+    let Some(l) = log else { return "Its condition has not run yet.".into() };
+    let what = match l.last_outcome {
+        ConditionOutcome::Nothing => "printed nothing, so no run started",
+        ConditionOutcome::Started => "printed something, so the run started",
+        ConditionOutcome::Failed => "failed, so the run started",
+    };
+    let count = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let last = l.last_failure.as_ref().map(|f| format!(" Last failure: {f}.")).unwrap_or_default();
+    format!(
+        "Its condition last ran {} and {what}. Since it was set: {}, {}.{last}",
+        l.last_at.with_timezone(tz).format("%Y-%m-%d %-I:%M %P"),
+        count(l.saved, "run saved", "runs saved"),
+        count(l.failures, "failure", "failures")
+    )
+}
+
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
 /// has left or already has a check run queued or running (`busy`). Dates read in the office's zone `tz`. Pure.
 fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts, tz: &chrono_tz::Tz) -> Vec<Run> {
@@ -826,6 +882,27 @@ End with at most three lines. The first opens with your number."
     )
 }
 
+/// Whether the scheduler skips a slot of `s` at `now`: a routine `e`'s manager, an agent, set or made to fire more
+/// with nobody watching, on an office day (`tz`) when `TASKS_PER_DAY` runs of `e`'s manager-set routines have already
+/// started, unless you are watching a conversation with either of them (`ceo_watching_running`). A removed routine's runs count too: it can no longer
+/// say who set it, so its runs count toward the limit rather than escape it.
+fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chrono_tz::Tz) -> Result<bool> {
+    if !(s.set_by_manager && s.unattended) {
+        return Ok(false);
+    }
+    let Some(manager) = e.manager_id.as_deref().map(|m| db.employee(m)).transpose()?.flatten() else { return Ok(false) };
+    let theirs = db.schedules(&e.id)?;
+    let started = db
+        .routine_runs_since(&e.id, handoffs::day_start(now, tz))?
+        .iter()
+        .filter(|id| theirs.iter().find(|t| &&t.id == id).is_none_or(|t| t.set_by_manager))
+        .count();
+    if started < handoffs::TASKS_PER_DAY as usize {
+        return Ok(false);
+    }
+    Ok(!db.ceo_watching_running(Some(&manager.id))? && !db.ceo_watching_running(Some(&e.id))?)
+}
+
 /// The instruction a schedule's run at `slot` is given. A weekly review keeps its stored instruction, so
 /// an employee's own edit of it stands, and gets what OmegaStar counted over the week before it.
 fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<String> {
@@ -876,30 +953,46 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         sections.push(format!("Your responsibilities and their measures. Say how each measure moved:\n{}", duties.join("\n")));
     }
 
-    // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
-    let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
+    // A routine's report goes to the agent who manages the employee, or else to the CEO (the handbook's Your report).
+    let manager = match &e.manager_id {
+        Some(m) => db.employee(m)?.map(|x| x.name),
+        None => None,
+    };
+    let reader = manager.as_deref().unwrap_or(ceo);
+    let reported = format!(", each reported to {reader}");
+    // A routine the manager set is theirs to change, so the line says so and the review sends the change to them.
+    let set_by_manager: HashSet<String> = match &manager {
+        Some(_) => db.schedules(&e.id)?.into_iter().filter(|s| s.set_by_manager).map(|s| s.id).collect(),
+        None => HashSet::new(),
+    };
+    let mut any_set = false;
     let routines: Vec<String> = db
         .routine_counts(Some(&e.id), since)?
         .into_iter()
         .map(|c| {
             let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
-            let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
-            // A run reported to the CEO reaches them already, so its count says what it did besides.
+            let set = set_by_manager.contains(&c.schedule_id);
+            any_set |= set;
+            let tags: Vec<String> = [c.quiet.then(|| "quiet".to_string()), set.then(|| format!("set by {reader}"))].into_iter().flatten().collect();
+            let quiet = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+            let to = if c.quiet { "" } else { reported.as_str() };
+            // A run reported to someone reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
             format!("- {}{quiet}: {runs}{to}: {reached} {}, changed a skill in {}, failed {}{cost}", c.label, c.reached, c.skill_changed, c.failed)
         })
         .collect();
     if !routines.is_empty() {
-        // A routine reported to the CEO reaches them with every run: only the others are asked whether they reach anyone.
-        let (every, other) = if reported.is_empty() {
-            (String::new(), String::new())
+        // A routine reported to someone reaches them with every run: only the quiet ones are asked whether they reach anyone.
+        let (every, other) = (format!(" Every run of a routine reported to {reader} reaches them."), format!(" not reported to {reader}"));
+        let theirs = if any_set {
+            format!(" Only {reader} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.")
         } else {
-            (format!(" Every run of a routine reported to {ceo} reaches them."), format!(" not reported to {ceo}"))
+            String::new()
         };
         sections.push(format!(
             "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
-For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
+For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.{theirs}",
             routines.join("\n")
         ));
     }
@@ -1210,7 +1303,10 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
         assert_eq!(slot_prompt(&db, &review(" "), &bo, t).unwrap(), review_instruction("Pat"));
@@ -1224,7 +1320,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[test]
-    fn only_a_top_level_employees_routine_is_said_to_report_to_the_ceo() {
+    fn a_routine_is_said_to_report_to_whoever_reads_its_runs() {
         let dir = temp_dir("brief-report");
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_company(&acme()).unwrap();
@@ -1245,10 +1341,26 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n"), "{top}");
         assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
         assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
+        // A report's routine reports to the agent who manages them, who sees it at the start of their next run.
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
-        assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0\n"), "{report}");
-        assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
-        assert!(report.contains("For each routine that rarely reaches anyone"), "{report}");
+        let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0\n", ada.name);
+        assert!(report.contains(&line), "{report}");
+        assert!(!report.contains("reported to Pat"), "{report}");
+        assert!(!report.contains("Only "), "Bo's own routine is Bo's to change: {report}");
+        // A routine the manager set is theirs to change, so the review sends the change to them.
+        db.save_schedule(&Schedule { id: "digest-bo".into(), label: "Daily digest".into(), quiet: false, set_by_manager: true, ..routine(&bo.id, "0 9 * * *") }, t).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
+        assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
+        // Managed by a person rather than an agent, the report goes to the CEO.
+        let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
+        db.save_employee(&theo).unwrap();
+        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+        let mut r = Run::new(&theo.id, kind, "go".into(), t);
+        r.state = RunState::Succeeded;
+        r.ended_at = Some(t);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        assert!(review_brief(&db, &theo, "Pat", since).unwrap().contains("- Daily digest: 1 run, each reported to Pat: "));
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -1388,7 +1500,10 @@ Your responsibilities and their measures. Say how each measure moved:\n\
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
+            condition_log: None,
         }
     }
 
@@ -1949,6 +2064,163 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// What `office` shows for routine s1's condition (`Schedule::condition_log`).
+    fn log_of(office: &Office, ada: &Employee) -> Option<ConditionLog> {
+        office.schedules(&ada.id).unwrap().into_iter().find(|s| s.id == "s1").unwrap().condition_log
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_nothing_counts_each_run_it_saved() {
+        let (office, dir, ada) = watch("printf ' \\n'").await;
+        assert_eq!(log_of(&office, &ada), None, "it has not run yet");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let first = log_of(&office, &ada).expect("the condition's result is kept");
+        assert_eq!((first.last_outcome, first.saved, first.failures, first.last_failure.as_deref()), (ConditionOutcome::Nothing, 1, 0, None));
+        office.tick(nine() + chrono::Duration::minutes(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "a slot is counted once however often the scheduler passes");
+        let next = nine() + chrono::Duration::days(1);
+        office.tick(next).unwrap();
+        office.polled().await;
+        let second = log_of(&office, &ada).unwrap();
+        assert_eq!((second.last_outcome, second.saved, second.failures), (ConditionOutcome::Nothing, 2, 0));
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "no run was queued");
+
+        drop(office);
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), Some(second.clone()), "the record survives a restart");
+        drop(office);
+        rusqlite::Connection::open(dir.join("office.db")).unwrap().execute_batch("DROP TABLE condition_results").unwrap();
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), None, "an office from an older build opens with no record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failing_condition_counts_its_failures_and_says_why_without_what_it_printed() {
+        let (office, dir, ada) = watch("echo 'no such file: ünïcode.txt'; echo 'token=Zoë' >&2; exit 3").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Failed, 0, 1));
+        assert_eq!(log.last_failure.as_deref(), Some("it stopped with exit code 3"));
+        let stored = serde_json::to_string(&log).unwrap();
+        assert!(!stored.contains("ünïcode") && !stored.contains("Zoë") && !stored.contains("Do the routine anyway"), "{stored}");
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1, "the run is still queued");
+        assert!(runs[0].prompt.contains("exit code 3. Do the routine anyway") && runs[0].prompt.contains("token=Zoë"), "{}", runs[0].prompt);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_starts_its_run_and_saves_nothing() {
+        let (office, dir, ada) = watch("if [ -f seen ]; then echo 'Nouvelle commande: crème'; else touch seen; fi").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Started, 1, 0), "the earlier saved run still counts");
+        assert_eq!(office.db().recent_runs(Some(&ada.id), 10).unwrap().len(), 1);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn changing_or_removing_a_condition_starts_its_count_again() {
+        let (office, dir, ada) = watch("true").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+        office.save_schedule(ScheduleDraft { label: "Inbox sweep, café".into(), condition: Some("  true\n".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "the same condition, written with spaces, keeps its count");
+        let saved = office.save_schedule(ScheduleDraft { condition: Some("test -f nothing".into()), ..draft.clone() }).unwrap();
+        assert_eq!(saved.condition_log, None, "a changed condition starts again");
+        assert_eq!(log_of(&office, &ada), None);
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "changing it back does not bring the old count back");
+
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.save_schedule(ScheduleDraft { condition: None, ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "no condition, nothing to show");
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "setting it again starts from nothing");
+
+        office.tick(nine() + chrono::Duration::days(2)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.delete_schedule("s1").unwrap();
+        office.db().save_schedule(&Schedule { condition: Some("true".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "deleting the routine deleted its record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A condition that waits on a pipe in Ada's folder until `release` opens it; the routine changes meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_condition_that_settles_after_its_routine_changed_records_nothing() {
+        for change in ["condition", "disabled", "deleted"] {
+            let (office, dir, ada) = watch("cat gate >/dev/null").await;
+            let gate = office.employee_dir(&ada.id).join("gate");
+            assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+            office.tick(nine()).unwrap();
+            let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+            match change {
+                "condition" => drop(office.save_schedule(ScheduleDraft { condition: Some("cat gate".into()), ..draft }).unwrap()),
+                "disabled" => drop(office.save_schedule(ScheduleDraft { enabled: false, ..draft }).unwrap()),
+                _ => office.delete_schedule("s1").unwrap(),
+            }
+            let release = std::thread::spawn(move || fs::write(gate, b"").unwrap());
+            office.polled().await;
+            release.join().unwrap();
+            let kept = office.db().schedule("s1").unwrap().is_some();
+            let left = if kept { log_of(&office, &ada) } else { None };
+            assert_eq!(left, None, "{change}: what the old condition came to is not counted");
+            if change == "deleted" {
+                office.db().save_schedule(&Schedule { condition: Some("cat gate >/dev/null".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+                assert_eq!(log_of(&office, &ada), None, "nothing was kept for the deleted routine");
+            }
+
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_schedules_tool_shows_one_line_for_a_routine_with_a_condition() {
+        let (office, dir, ada) = watch("exit 2").await;
+        office.db().save_schedule(&Schedule { id: "s2".into(), label: "Résumé".into(), ..routine(&ada.id, "0 10 * * *") }, nine()).unwrap();
+        let listed = |office: &Office| office.my_schedules(&ada).unwrap()["schedules"].as_array().unwrap().clone();
+        let of = |list: &[Value], id: &str| list.iter().find(|s| s["id"] == id).unwrap().clone();
+        let before = listed(&office);
+        assert_eq!(of(&before, "s1")["conditionResults"], "Its condition has not run yet.");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let after = listed(&office);
+        let at = log_of(&office, &ada).unwrap().last_at.format("%Y-%m-%d %-I:%M %P");
+        assert_eq!(
+            of(&after, "s1")["conditionResults"],
+            format!("Its condition last ran {at} and failed, so the run started. Since it was set: 0 runs saved, 1 failure. Last failure: it stopped with exit code 2.")
+        );
+        assert!(of(&after, "s1").get("conditionLog").is_none(), "the line stands in for the record");
+        let plain = of(&after, "s2");
+        assert!(plain.get("conditionResults").is_none() && plain.get("conditionLog").is_none(), "nothing extra without a condition: {plain}");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_daily_9am_schedule_fires_at_9am_on_the_office_clock() {
         let ada = employee_named("ada");
@@ -2172,7 +2444,7 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let ada = employee_named("ada");
         let (office, dir) = held_office_with(&ada).await;
         let run = crate::fixtures::saved_run(&office.db(), &ada, RunKind::Manual, "Ship it.", RunState::Running, 0, None);
-        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "").unwrap()["work"].clone();
+        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "", &[], "").unwrap()["work"].clone();
         let set = office.wake_on_pr_tool(&FakeGh::says(Ok(None)), &run.id, &ada, PR).await.unwrap();
         assert_eq!(set["check"]["work"], id);
         drop(office);

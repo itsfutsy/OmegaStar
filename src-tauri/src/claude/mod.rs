@@ -347,13 +347,16 @@ pub struct Watched {
 #[derive(Default)]
 pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
-    /// (when, what they said) in conversations and in Inbox replies, the oldest unchecked first.
-    pub taught: Vec<(Ts, String)>,
+    /// What they said in conversations and in Inbox replies, the oldest unchecked first.
+    pub taught: Vec<Told>,
     /// How many things they said wait to be checked, these included: the rest come in the next tidy.
     pub told: usize,
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
     /// rewrites the whole family into that form.
     pub restructure: bool,
+    /// The employee is due version 2 of the office upgrade (`crate::upgrade`): this tidy checks their skills against
+    /// shared knowledge, sizes, routines and hand-offs once. Holds the routines that could run on a condition.
+    pub upgrade: Option<Vec<Schedule>>,
     /// What the health check found on the company page, when this tidy also proposes a tidied page.
     pub page: Option<Vec<HealthFinding>>,
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
@@ -376,6 +379,15 @@ pub struct ReferenceChanges {
     pub changes: Option<Vec<ReferenceHunk>>,
     /// Whether it was renamed or deleted since the last tidy kept a copy, so the skills point to a file no longer there.
     pub deleted: bool,
+}
+
+/// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows
+/// (`tidy::TAUGHT_CHARS`), the file that holds them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub at: Ts,
+    pub text: String,
+    pub whole: Option<PathBuf>,
 }
 
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
@@ -723,6 +735,16 @@ mod tests {
         assert!(note.contains(frame_text), "{note}");
         assert_eq!(body, "Archive it.");
         assert_eq!(reply.prompt, "Archive it.", "the note is never written into the prompt");
+
+        // A turn OmegaStar wrote from a button Pat pressed (Retry) never reads as Pat's message.
+        let pressed = Run { omega_wrote: true, ..reply.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &pressed);
+        let (note, _) = inv.stdin.split_once("</omega-star>\n\n").unwrap();
+        assert!(!note.contains(frame_text) && !note.contains("face to face"), "{note}");
+        assert!(note.contains("OmegaStar wrote the message below in the thread on your report 'Inbox sweep' after Pat pressed a button in the app. Pat typed nothing"), "{note}");
+        let card = Run { kind: RunKind::Reply { to_run_id: "r0".into(), label: "Inbox sweep".into(), task: false, card: true }, ..pressed.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
+        assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
 
         let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);
