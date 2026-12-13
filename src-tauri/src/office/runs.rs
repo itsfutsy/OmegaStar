@@ -99,6 +99,15 @@ impl Office {
         self.db().recent_runs(employee_id, limit.clamp(1, 1000))
     }
 
+    /// The newest `limit` runs in piece of work `work`, newest first, whoever ran them, for the Activity page when a
+    /// piece is picked.
+    pub fn work_runs(&self, work: &str, limit: u32) -> Result<Vec<Run>> {
+        let mut runs = self.db().runs_in_work(&[work.to_string()])?;
+        runs.reverse();
+        runs.truncate(limit.clamp(1, 1000) as usize);
+        Ok(runs)
+    }
+
     /// The newest runs whose instruction, report or a card's question contains `query`, for the command palette.
     pub fn search_runs(&self, query: &str, limit: u32) -> Result<Vec<Run>> {
         self.db().search_runs(query, limit.clamp(1, 200))

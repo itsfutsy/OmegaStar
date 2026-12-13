@@ -110,3 +110,63 @@ impl StepState {
         matches!(self, StepState::Queued | StepState::Working)
     }
 }
+
+/// A piece of work as the Activity page lists it: open, or closed lately, with where it stands and who has a part in it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkPiece {
+    #[serde(flatten)]
+    pub work: Work,
+    pub stands: Stands,
+    /// Since when it has stood so: when the run that holds it up ended, the wait was set, or the check is due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Ts>,
+    /// What its open wait is for, as the employee who set it wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_on: Option<String>,
+    /// Everyone but its owner with a run in it, by their newest run there, in the order they first joined.
+    pub parts: Vec<WorkPart>,
+    /// How many runs it has had.
+    pub runs: usize,
+}
+
+/// Where a piece of work stands, the first that holds of these, top down.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Stands {
+    /// A run in it was stopped by a permission and waits for your approval.
+    Blocked,
+    /// A card raised in it waits for your answer.
+    Asks,
+    /// A run in it is queued or running.
+    Working,
+    /// A run in it failed and nobody has run since.
+    Failed,
+    /// It waits for something from outside the office (`wait_for`).
+    Waits,
+    /// Its next step is a check on a later date.
+    Checks,
+    /// Open with nothing moving or due.
+    Idle,
+    Done,
+    Dropped,
+}
+
+/// One colleague's part in a piece of work: their newest run in it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkPart {
+    pub employee_id: String,
+    pub run_id: String,
+    pub state: PartState,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PartState {
+    Queued,
+    Working,
+    Reported,
+    Blocked,
+    Failed,
+}

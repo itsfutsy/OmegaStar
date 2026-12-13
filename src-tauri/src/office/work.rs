@@ -105,7 +105,100 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
         .collect())
 }
 
+/// How many days a closed piece of work stays on the Activity page's list.
+const FINISHED_DAYS: i64 = 7;
+/// Most closed pieces of work on the Activity page's list.
+const FINISHED_SHOWN: u32 = 3;
+/// Most characters of what a piece of work waits on, on the Activity page.
+const WAITS_ON_CHARS: usize = 120;
+
+/// Run `r` was stopped by a permission and waits for your approval, as the Activity page's Needs you reads it.
+fn stopped(r: &Run) -> bool {
+    r.state == RunState::Succeeded && !r.denials.is_empty() && !matches!(r.kind, RunKind::Tidy { .. })
+}
+
+/// Run `r` broke for a reason you can act on: not the usage limit, which OmegaStar waits out itself.
+fn broke(r: &Run) -> bool {
+    matches!(r.state, RunState::Failed | RunState::Lost) && !r.limited
+}
+
+/// How piece of work `work` stands, from `runs`, its runs oldest first, and `checks`, its open checks and waits soonest
+/// due first.
+fn piece(work: Work, runs: &[&Run], checks: &[&Check]) -> WorkPiece {
+    let mut parts: Vec<WorkPart> = vec![];
+    for r in runs.iter().filter(|r| r.employee_id != work.owner) {
+        let state = match r.state {
+            RunState::Queued => PartState::Queued,
+            RunState::Running => PartState::Working,
+            _ if stopped(r) => PartState::Blocked,
+            _ if broke(r) => PartState::Failed,
+            _ => PartState::Reported,
+        };
+        let part = WorkPart { employee_id: r.employee_id.clone(), run_id: r.id.clone(), state };
+        match parts.iter_mut().find(|p| p.employee_id == r.employee_id) {
+            Some(p) => *p = part,
+            None => parts.push(part),
+        }
+    }
+    // A run stops or fails the piece until its employee runs in it again.
+    let latest: Vec<&Run> = runs.iter().filter(|r| !runs.iter().any(|x| x.employee_id == r.employee_id && x.created_at > r.created_at)).copied().collect();
+    let ended = |f: fn(&Run) -> bool| latest.iter().filter(|r| r.archived_at.is_none() && f(r)).filter_map(|r| r.ended_at).max();
+    let card = runs.iter().filter(|r| r.archived_at.is_none() && r.cards.iter().any(Card::is_open)).map(|r| r.ended_at.unwrap_or(r.created_at)).max();
+    let wait = checks.iter().find(|c| c.waiting());
+    let check = checks.iter().find(|c| c.wait.is_none());
+    let (stands, since) = match work.state {
+        WorkState::Done => (Stands::Done, work.closed_at),
+        WorkState::Dropped => (Stands::Dropped, work.closed_at),
+        WorkState::Open => {
+            if let Some(t) = ended(stopped) {
+                (Stands::Blocked, Some(t))
+            } else if card.is_some() {
+                (Stands::Asks, card)
+            } else if runs.iter().any(|r| matches!(r.state, RunState::Queued | RunState::Running)) {
+                (Stands::Working, None)
+            } else if let Some(t) = ended(broke) {
+                (Stands::Failed, Some(t))
+            } else if let Some(c) = wait {
+                (Stands::Waits, Some(c.created_at))
+            } else if let Some(c) = check {
+                (Stands::Checks, Some(c.due_at))
+            } else {
+                (Stands::Idle, None)
+            }
+        }
+    };
+    let waits_on = (stands == Stands::Waits).then(|| wait.map(|c| claude::clip(&claude::one_line(&c.what), WAITS_ON_CHARS))).flatten();
+    WorkPiece { stands, since, waits_on, parts, runs: runs.len(), work }
+}
+
 impl Office {
+    /// The open pieces of work and those closed in the last week, for the Activity page: those that need you first,
+    /// then the rest, each newest first, and the closed ones last. Reads every run and check in them in one pass.
+    pub fn work_list(&self) -> Result<Vec<WorkPiece>> {
+        let db = self.db();
+        let since = now() - chrono::Duration::days(FINISHED_DAYS);
+        let mut works = db.open_works()?;
+        works.reverse();
+        works.extend(db.closed_works(FINISHED_SHOWN)?.into_iter().filter(|w| w.closed_at.is_some_and(|t| t >= since)));
+        let ids: Vec<String> = works.iter().map(|w| w.id.clone()).collect();
+        let runs = db.runs_in_work(&ids)?;
+        let checks = db.open_checks_in_work(&ids)?;
+        let mut pieces: Vec<WorkPiece> = works
+            .into_iter()
+            .map(|w| {
+                let mine: Vec<&Run> = runs.iter().filter(|r| r.work.as_deref() == Some(w.id.as_str())).collect();
+                let held: Vec<&Check> = checks.iter().filter(|c| c.work.as_deref() == Some(w.id.as_str())).collect();
+                piece(w, &mine, &held)
+            })
+            .collect();
+        pieces.sort_by_key(|p| match p.stands {
+            Stands::Blocked | Stands::Asks | Stands::Failed => 0,
+            Stands::Done | Stands::Dropped => 2,
+            _ => 1,
+        });
+        Ok(pieces)
+    }
+
     /// Starts a piece of work owned by the caller and puts the calling run in it, unless it is in one already. A run
     /// still in a piece it closed stays in it, and what it makes from now on joins the new one (`Store::default_work`).
     /// With `id`, its owner renames it (`title`) or passes it to a colleague (`owner`), which wakes nobody.
@@ -613,5 +706,70 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let bo_run = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let bo_check = office.check_later_tool(&bo_run.id, &bo, &json!({ "what": "Are the prices in?", "how": "Open the sheet.", "inDays": 1, "work": id })).unwrap();
         assert_eq!(bo_check["check"]["work"], json!(id));
+    }
+
+    #[tokio::test]
+    async fn the_activity_page_lists_each_piece_of_work_with_where_it_stands() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+
+        // A piece with a hand-off working, then stopped by a permission, then handed on again.
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the price change.", RunState::Running, 60, None);
+        let prices = text(&office.track_work_tool(&start.id, &ada, "", "Price change", "").unwrap(), "work");
+        let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Draft the email.", Handoff::default()).unwrap(), "runId");
+        let p = stands("Price change");
+        assert_eq!((p.stands, p.since), (Stands::Working, None));
+        assert_eq!(p.parts, vec![WorkPart { employee_id: bo.id.clone(), run_id: to_bo.clone(), state: PartState::Queued }], "the owner is not a part");
+        finish(&o.db, &to_bo, RunState::Succeeded, "Wrote it, but the newsletter tool was refused.");
+        let mut stopped = saved(&o.db, &to_bo);
+        stopped.denials.push(Denial { tool: "mcp__newsletter__create".into(), brief: "Create the draft".into(), suggested_rule: "mcp__newsletter__create".into() });
+        o.db.save_run(&stopped).unwrap();
+        let to_cy = text(&office.ask_colleague(&start.id, &ada, "Cy", "Check the billing.", "task", Handoff::default()).unwrap(), "runId");
+        let p = stands("Price change");
+        assert_eq!((p.stands, p.since), (Stands::Blocked, stopped.ended_at), "waiting on you beats a hand-off at work");
+        let states: Vec<(String, PartState)> = p.parts.iter().map(|x| (x.employee_id.clone(), x.state)).collect();
+        assert_eq!(states, vec![(bo.id.clone(), PartState::Blocked), (cy.id.clone(), PartState::Queued)]);
+        assert_eq!(p.runs, 3);
+        let picked: Vec<String> = office.work_runs(&prices, 10).unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(picked, vec![to_cy.clone(), to_bo.clone(), start.id.clone()], "a picked piece shows its runs, newest first, whoever ran them");
+        assert_eq!(office.work_runs(&prices, 1).unwrap().len(), 1);
+
+        // Bo runs in it again and reports: nothing waits on you any more, and Cy is still at work.
+        let mut again = saved_run(&o.db, &bo, RunKind::Manual, "Try the draft again.", RunState::Succeeded, 0, None);
+        again.work = Some(prices.clone());
+        o.db.save_run(&again).unwrap();
+        assert_eq!(stands("Price change").stands, Stands::Working);
+
+        // A piece that waits on something from outside, written in any language, cut by characters.
+        let other = saved_run(&o.db, &ada, RunKind::Manual, "Quote the Zürich studio.", RunState::Running, 0, None);
+        office.track_work_tool(&other.id, &ada, "", "Jahrespreis für Zoë", "").unwrap();
+        let what = format!("Antwort von Zoë über den Jahrespreis {}", "ü".repeat(200));
+        office.wait_for_tool(&other.id, &ada, &json!({ "waitingFor": what, "how": "Look in the mail.", "inDays": 3 })).unwrap();
+        finish(&o.db, &other.id, RunState::Succeeded, "Sent the quote.");
+        let p = stands("Jahrespreis für Zoë");
+        assert_eq!(p.stands, Stands::Waits);
+        assert_eq!(p.waits_on, Some(format!("{}...", what.chars().take(WAITS_ON_CHARS).collect::<String>())));
+        assert!(p.since.is_some());
+
+        // A piece whose only run failed, one done today and one done a fortnight ago.
+        let broken = saved_run(&o.db, &cy, RunKind::Manual, "Reconcile.", RunState::Running, 0, None);
+        office.track_work_tool(&broken.id, &cy, "", "Reconcile payouts", "").unwrap();
+        finish(&o.db, &broken.id, RunState::Failed, "");
+        for (title, days) in [("Waitlist launch", 0), ("Old launch", 14)] {
+            let r = saved_run(&o.db, &ada, RunKind::Manual, "Launch.", RunState::Running, 0, None);
+            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "").unwrap(), "work");
+            office.work_done_tool(&ada, &id, "Live.", false).unwrap();
+            let mut w = o.db.work(&id).unwrap().unwrap();
+            w.closed_at = Some(now() - chrono::Duration::days(days));
+            o.db.save_work(&w).unwrap();
+        }
+
+        let list: Vec<(String, Stands)> = office.work_list().unwrap().into_iter().map(|p| (p.work.title, p.stands)).collect();
+        let want = [("Reconcile payouts", Stands::Failed), ("Jahrespreis für Zoë", Stands::Waits), ("Price change", Stands::Working), ("Waitlist launch", Stands::Done)];
+        assert_eq!(list, want.map(|(t, s)| (t.to_string(), s)).to_vec(), "what needs you first, then the newest, then closed this week");
     }
 }

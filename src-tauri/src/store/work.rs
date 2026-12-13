@@ -55,6 +55,22 @@ impl Store {
         Ok(v)
     }
 
+    /// Every open piece of work, oldest first.
+    pub fn open_works(&self) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE state = 'open' ORDER BY created_at")?;
+        let v = readable("work", st.query_map([], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// The `limit` pieces of work closed last, done or dropped, newest first.
+    pub fn closed_works(&self, limit: u32) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM work WHERE state != 'open' AND json_valid(data) ORDER BY json_extract(data, '$.closedAt') DESC, rowid DESC LIMIT ?",
+        )?;
+        let v = readable("work", st.query_map([limit], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// The pieces of work with these ids, oldest first.
     pub fn works(&self, ids: &[String]) -> Result<Vec<Work>> {
         if ids.is_empty() {
