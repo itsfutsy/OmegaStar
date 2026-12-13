@@ -4,8 +4,17 @@ use super::*;
 
 impl Store {
     /// Inserts a queued run. Returns false when an equivalent run already exists (same schedule slot,
-    /// or a follow-up for the same request): that unique constraint is the claim.
+    /// or a follow-up for the same request): that unique constraint is the claim. A run with no piece of work
+    /// takes one from where it came (`inherited_work`).
     pub fn insert_run(&self, run: &Run, session: &str) -> Result<bool> {
+        let inherited;
+        let run = match run.work {
+            None => {
+                inherited = Run { work: self.inherited_work(run)?, ..run.clone() };
+                &inherited
+            }
+            Some(_) => run,
+        };
         let (schedule_id, slot) = match &run.kind {
             RunKind::Scheduled { schedule_id, slot, .. } => (Some(schedule_id.as_str()), Some(ms(*slot))),
             _ => (None, None),

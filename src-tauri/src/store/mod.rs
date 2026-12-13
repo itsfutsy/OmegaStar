@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
+CREATE TABLE IF NOT EXISTS work(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
 "#;
 
@@ -125,6 +129,7 @@ mod org;
 mod requests;
 mod runs;
 mod skills;
+mod work;
 #[cfg(test)]
 mod tests;
 

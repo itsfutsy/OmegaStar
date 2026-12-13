@@ -1,0 +1,89 @@
+//! Pieces of work, and what is attached to them.
+
+use super::*;
+use rusqlite::params_from_iter;
+
+/// `?, ?, ?` for `n` values in an `IN (...)`.
+fn marks(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+impl Store {
+    /// Saves a piece of work, new or changed.
+    pub fn save_work(&self, w: &Work) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO work(id, owner, state, created_at, data) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET owner = ?2, state = ?3, data = ?5",
+            params![w.id, w.owner, w.state.as_str(), ms(w.created_at), to_json(w)?],
+        )?;
+        Ok(())
+    }
+
+    /// The piece of work with this id.
+    pub fn work(&self, id: &str) -> Result<Option<Work>> {
+        Ok(self.conn.query_row("SELECT data FROM work WHERE id = ?", [id], |r| from_row(r, 0)).optional()?)
+    }
+
+    /// The open pieces of work `owner` answers for, oldest first.
+    pub fn open_work_of(&self, owner: &str) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE owner = ? AND state = 'open' ORDER BY created_at")?;
+        let v = readable("work", st.query_map([owner], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// The pieces of work with these ids, oldest first.
+    pub fn works(&self, ids: &[String]) -> Result<Vec<Work>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut st = self.conn.prepare(&format!("SELECT data FROM work WHERE id IN ({}) ORDER BY created_at", marks(ids.len())))?;
+        let v = readable("work", st.query_map(params_from_iter(ids), |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// Every run attached to any of these pieces of work, oldest first, in one read.
+    pub fn runs_in_work(&self, ids: &[String]) -> Result<Vec<Run>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let clause = format!("WHERE json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY created_at, rowid", marks(ids.len()));
+        let p: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        self.runs_where(&clause, &p)
+    }
+
+    /// The open checks and waits attached to any of these pieces of work, soonest due first.
+    pub fn open_checks_in_work(&self, ids: &[String]) -> Result<Vec<Check>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut st = self.conn.prepare(&format!(
+            "SELECT data FROM checks WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY due_at",
+            marks(ids.len())
+        ))?;
+        let v = readable("checks", st.query_map(params_from_iter(ids), |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// The piece of work a new run takes from where it came, when nothing set one: the check it brings back, the
+    /// conversation it is a turn of, for an answer the run that asked, then the run it was handed from. None for a
+    /// run that brings held reports, which may each belong to different work.
+    pub(super) fn inherited_work(&self, run: &Run) -> Result<Option<String>> {
+        if !run.reports.is_empty() {
+            return Ok(None);
+        }
+        let of_run = |id: &str| -> Result<Option<String>> { Ok(self.run(id)?.and_then(|r| r.run.work)) };
+        if let Some(w) = run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work) {
+            return Ok(Some(w));
+        }
+        if let Some(w) = run.reply_to().map(of_run).transpose()?.flatten() {
+            return Ok(Some(w));
+        }
+        if let RunKind::Answered { asked_run_id, .. } = &run.kind {
+            let asker = self.run(asked_run_id)?.and_then(|r| r.run.parent_run_id().map(String::from));
+            if let Some(w) = asker.as_deref().map(of_run).transpose()?.flatten() {
+                return Ok(Some(w));
+            }
+        }
+        Ok(run.upstream().map(of_run).transpose()?.flatten())
+    }
+}

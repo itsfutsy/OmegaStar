@@ -14,6 +14,7 @@ mod runs;
 mod schedules;
 mod settings;
 mod skills;
+mod work;
 
 pub use card::*;
 pub use org::*;
@@ -22,6 +23,7 @@ pub use runs::*;
 pub use schedules::*;
 pub use settings::*;
 pub use skills::*;
+pub use work::*;
 
 pub type Ts = DateTime<Utc>;
 // Re-exported so `model::*` also brings the error every command returns.

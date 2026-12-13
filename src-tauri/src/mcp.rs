@@ -59,14 +59,18 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
 }
 
 /// The `key` argument of `delegate` and `ask_colleague`.
-const KEY_ARG: &str = "Optional. A few words naming the work, e.g. 'store-listing:android'. While a hand-off of yours to them with the same key is queued or running, this joins it: no second run, and you get its run id back.";
+const KEY_ARG: &str = "Optional. A few words that say which hand-off this is, so a repeat joins it, e.g. 'store-listing:android'. While a hand-off of yours to them with the same key is queued or running, this joins it: no second run, and you get its run id back.";
+
+/// The `work` argument of the hand-off and check tools.
+const WORK_ARG: &str = "Optional. Which piece of work it belongs to, by its work id. Left out, it joins this run's.";
 
 /// The `quiet` argument of `delegate` and `ask_colleague`.
 const QUIET_ARG: &str = "Optional. true when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails. await_reports still returns it.";
 
-/// The `key` and `quiet` a hand-off tool was called with.
+/// The `key`, `quiet` and `work` a hand-off tool was called with.
 fn handoff(args: &Value) -> Handoff<'_> {
-    Handoff { key: args.get("key").and_then(Value::as_str).unwrap_or(""), quiet: args.get("quiet").and_then(Value::as_bool).unwrap_or(false) }
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+    Handoff { key: s("key"), quiet: args.get("quiet").and_then(Value::as_bool).unwrap_or(false), work: s("work") }
 }
 
 async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<Value, AppError> {
@@ -123,6 +127,9 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
+        "track_work" => office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner")),
+        "my_work" => office.my_work_tool(&run_id, &me, s("id")),
+        "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
     }
 }
@@ -179,6 +186,32 @@ fn tools() -> Value {
             "text": { "type": "string", "description": "The whole file, instead of old and new." }
         }), &["skill"]),
     });
+    // The work tools are built apart too, for the same limit.
+    let work_tools = [
+        json!({
+            "name": "track_work",
+            "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague.",
+            "inputSchema": obj(json!({
+                "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing'. Required to start one." },
+                "id": { "type": "string", "description": "Omit to start a piece of work; pass a work id of yours to change it." },
+                "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." }
+            }), &[]),
+        }),
+        json!({
+            "name": "my_work",
+            "description": "Without id, your work in hand, a line each. With id, the piece of work in full (its hand-offs with who holds each and their state, what it waits on and its last reports), and this run and its thread join it.",
+            "inputSchema": obj(json!({ "id": { "type": "string", "description": "A work id, from Work in hand or my_work()." } }), &[]),
+        }),
+        json!({
+            "name": "work_done",
+            "description": "Close a piece of work you own, as done, or as dropped. Hand-offs, checks and waits still open in it carry on.",
+            "inputSchema": obj(json!({
+                "id": { "type": "string", "description": "The work id." },
+                "result": { "type": "string", "description": "What came of it, in a sentence or two (at most 500 characters)." },
+                "dropped": { "type": "boolean", "description": "true when it was given up, not finished." }
+            }), &["id", "result"]),
+        }),
+    ];
     // The wait tools are built apart too, for the same limit.
     let wait_tools = [
         json!({
@@ -189,7 +222,8 @@ fn tools() -> Value {
                 "how": { "type": "string", "description": "How you will look for it yourself, what you will do when it comes, and what you will do if the date passes without it." },
                 "inDays": { "type": "number", "description": "Days from now until the day you will chase it or give up on it (0 to 180, fractions allowed: 0.04 is about an hour). Give this or at: there is no default." },
                 "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At most 180 days away." },
-                "look": { "type": "boolean", "description": "Whether OmegaStar also looks for it now and then, as how says (default true). Pass false when a colleague's routine already reads that place, or when it cannot be looked for without the person you work for, such as a page behind their own sign-in." }
+                "look": { "type": "boolean", "description": "Whether OmegaStar also looks for it now and then, as how says (default true). Pass false when a colleague's routine already reads that place, or when it cannot be looked for without the person you work for, such as a page behind their own sign-in." },
+                "work": { "type": "string", "description": WORK_ARG }
             }), &["waitingFor", "how"]),
         }),
         json!({
@@ -368,7 +402,8 @@ fn tools() -> Value {
                 "what": { "type": "string", "description": "What you will find out, in one sentence. Required for a new check." },
                 "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold. Required for a new check." },
                 "inDays": { "type": "number", "description": "Days from now until it is worth checking (0 to 180, fractions allowed: 0.04 is about an hour; default 7 for a new check)." },
-                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At most 180 days away." }
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At most 180 days away." },
+                "work": { "type": "string", "description": WORK_ARG }
             }), &[]),
         },
         {
@@ -416,7 +451,8 @@ fn tools() -> Value {
                 "to": { "type": "string", "description": "The report's name, slug or id." },
                 "task": { "type": "string", "description": "What to do, why, and what done looks like." },
                 "key": { "type": "string", "description": KEY_ARG },
-                "quiet": { "type": "boolean", "description": QUIET_ARG }
+                "quiet": { "type": "boolean", "description": QUIET_ARG },
+                "work": { "type": "string", "description": WORK_ARG }
             }), &["to", "task"]),
         },
         {
@@ -432,7 +468,8 @@ fn tools() -> Value {
                 "kind": { "type": "string", "enum": ["question", "task", "info"], "description": "question (default): they answer and change nothing. task: they do the work, e.g. set something up once it is approved, or act on news you pass on. info: news that needs no answer and no work; it starts no run. When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it." },
                 "question": { "type": "string", "description": "The question, task or news, self-contained: they see nothing of your run. For a task, what done looks like and who approved it." },
                 "key": { "type": "string", "description": KEY_ARG },
-                "quiet": { "type": "boolean", "description": QUIET_ARG }
+                "quiet": { "type": "boolean", "description": QUIET_ARG },
+                "work": { "type": "string", "description": WORK_ARG }
             }), &["to", "question"]),
         },
         {
@@ -518,7 +555,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill]));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill]));
     list
 }
 

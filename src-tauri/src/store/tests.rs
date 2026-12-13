@@ -693,6 +693,7 @@ fn a_due_check_is_run_once() {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         };
         db.save_check(&c).unwrap();
         c

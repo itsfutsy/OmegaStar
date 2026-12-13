@@ -278,11 +278,12 @@ impl Office {
         }
         let at = now();
         let wanted = due_from(args, at, &self.settings()?.zone())?;
-        if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() {
-            return Err(AppError::invalid("pass what, how, inDays or at with the id: only what you pass changes"));
+        if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() && text("work").is_empty() {
+            return Err(AppError::invalid("pass what, how, inDays, at or work with the id: only what you pass changes"));
         }
         let (c, said) = {
             let db = self.db();
+            let named = super::work::named_work(&db, &text("work"))?;
             match id {
                 Some(id) => {
                     let mine = db.check(id)?.filter(|c| c.employee_id == caller.id);
@@ -304,6 +305,7 @@ impl Office {
                     }
                     let passed = wanted.is_none() && c.due_at <= at;
                     c.due_at = wanted.unwrap_or(c.due_at);
+                    c.work = named.or(c.work);
                     db.save_check(&c)?;
                     let said = if passed {
                         "Only what you passed changed, and it keeps its id. Its due date has already passed: once that date's run is done, it comes back only if you pass inDays or at. "
@@ -319,7 +321,7 @@ impl Office {
                     let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
                     match open.iter().find(|c| c.pr.is_none() && c.wait.is_none() && Some(&c.id) != doing.as_ref() && same_check(&c.what, &what)) {
                         Some(c) => {
-                            let c = Check { due_at, ..c.clone() };
+                            let c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
                             db.save_check(&c)?;
                             (c, "You already had this check open, so it moved to the new date instead of adding another. ")
                         }
@@ -340,6 +342,7 @@ impl Office {
                                 result: None,
                                 pr: None,
                                 wait: None,
+                                work: named.or(db.run(run_id)?.and_then(|r| r.run.work)),
                             };
                             db.save_check(&c)?;
                             (c, "")
@@ -397,10 +400,11 @@ impl Office {
             .ok_or_else(|| AppError::invalid("give inDays or at: the day you will chase it, or give up on it, if it has not come by then"))?;
         let (c, moved) = {
             let db = self.db();
+            let named = super::work::named_work(&db, &text("work"))?;
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
-                    let mut c = Check { due_at, ..c.clone() };
+                    let mut c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
                     if let (Some(look), Some(w)) = (look, c.wait.as_mut()) {
                         w.look = look;
                     }
@@ -424,6 +428,7 @@ impl Office {
                         result: None,
                         pr: None,
                         wait: Some(Wait { look: look.unwrap_or(true), ..Wait::default() }),
+                        work: named.or(db.run(run_id)?.and_then(|r| r.run.work)),
                     };
                     db.save_check(&c)?;
                     (c, false)
@@ -541,6 +546,7 @@ impl Office {
                 result: None,
                 pr: Some(PrWatch { url: pr.url(), ended: None }),
                 wait: None,
+                work: None,
             };
             db.save_check(&c)?;
             c
@@ -943,6 +949,7 @@ mod tests {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         }
     }
 
@@ -1425,7 +1432,7 @@ mod tests {
         let like = office.check_later_tool("run-1", &ada, &json!({ "what": watch.what.clone(), "how": "Open it on GitHub", "inDays": 3 })).unwrap();
         assert_ne!(like["check"]["id"], json!(watch.id));
         for nothing in [json!({}), json!({ "what": " ", "how": "" })] {
-            assert_eq!(change(&mine.id, nothing).message, "pass what, how, inDays or at with the id: only what you pass changes");
+            assert_eq!(change(&mine.id, nothing).message, "pass what, how, inDays, at or work with the id: only what you pass changes");
         }
         for c in [&mine, &theirs, &done, &dropped, &watch, &ended] {
             assert_eq!(office.db().check(&c.id).unwrap().unwrap(), *c, "{} is as it was", c.what);
