@@ -310,6 +310,8 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
+/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
 };
@@ -547,7 +549,7 @@ export type Commands = {
   approve_tidy: { args: { runId: string }; ret: Run };
   tidy_runs: { args: { employeeId: string }; ret: Run[] };
   read_skill_file: { args: { employeeId: string; skill: string; file: string }; ret: string };
-  save_skill_file: { args: { employeeId: string; skill: string; file: string; text: string }; ret: SkillRevision | null };
+  save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };
   /** Your own edit: saved as is, with no revision. */
   save_company_page: { args: { text: string }; ret: CompanyPage };
@@ -557,7 +559,7 @@ export type Commands = {
   import_skills: { args: { employeeId: string; skillIds: string[] }; ret: Run };
   staged_imports: { args: { employeeId: string }; ret: StagedImport[] };
   organize: { args: { employeeId: string }; ret: Run };
-  revert_run: { args: { runId: string }; ret: number };
+  revert_run: { args: { runId: string }; ret: RunUndone };
   import_originals: { args: { runId: string }; ret: OriginalSkill[] };
   remove_originals: { args: { runId: string; names: string[] }; ret: string[] };
   settle_originals: { args: { runId: string }; ret: Run };

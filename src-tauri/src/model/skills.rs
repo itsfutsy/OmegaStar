@@ -194,6 +194,23 @@ pub struct CompanyPage {
     pub findings: Vec<HealthFinding>,
 }
 
+/// What undoing a run did: how many files it put back, and the files it left as they are because the place the run
+/// changed has changed again since, so putting it back would lose that newer change.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunUndone {
+    pub undone: u32,
+    pub kept: Vec<SkillFileRef>,
+}
+
+/// One recorded file, by skill (or recorded folder such as `@own`) and path inside it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFileRef {
+    pub skill: String,
+    pub file: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRevision {

@@ -2,7 +2,7 @@
 //! to either.
 
 use super::*;
-use super::skills::record;
+use super::skills::{record, SkillEdit};
 use crate::cards;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -227,7 +227,7 @@ impl Office {
                 "{ceo} is in this conversation, so change the reference directly. A `keeper:` line you write changes nothing: to hand it on, send `keeper` on its own with `edit_reference`."
             )));
         }
-        let edit = super::skills::SkillEdit::from_args(args)?;
+        let edit = SkillEdit::from_args(args)?;
         let since = run.started_at.unwrap_or(run.created_at);
         let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
         if on_disk.is_none() {
@@ -245,8 +245,8 @@ impl Office {
         let lf = |t: &str| t.replace("\r\n", "\n");
         let base = lf(&accepted);
         let wanted = match edit {
-            super::skills::SkillEdit::Whole(text) => lf(text),
-            super::skills::SkillEdit::Replace { old, new } => super::skills::SkillEdit::Replace { old: &lf(old), new: &lf(new) }.apply(&base, name)?,
+            SkillEdit::Whole { text, .. } => lf(text),
+            SkillEdit::Replace { old, new } => SkillEdit::Replace { old: &lf(old), new: &lf(new) }.apply(name, Some(&base))?,
         };
         if own_skills::front_matter(&wanted).0.trim_end() != own_skills::front_matter(&base).0.trim_end() {
             return Err(AppError::invalid(format!("Leave the front matter of {name} as it is: only a conversation with {ceo} changes who keeps it.")));
