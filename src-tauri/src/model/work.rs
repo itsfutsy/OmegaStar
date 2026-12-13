@@ -27,6 +27,28 @@ pub struct Work {
 /// Most characters in a piece of work's title.
 pub const WORK_TITLE_CHARS: usize = 80;
 
+/// A colleague told once, as news, when a piece of work closes (`track_work` with `waiting`). One per employee per
+/// piece, kept in its own table beside the piece.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiter {
+    pub work_id: String,
+    /// The employee who waits.
+    pub employee_id: String,
+    /// The employee who said they wait.
+    pub added_by: String,
+    pub added_at: Ts,
+    /// What they wait for, in one line, at most `WAITING_FOR_CHARS` characters.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// When they were told it closed, set in the write that closes it, so a restart neither loses nor repeats it.
+    #[serde(default)]
+    pub delivered_at: Option<Ts>,
+}
+
+/// Most characters in what a colleague waits for on a piece of work.
+pub const WAITING_FOR_CHARS: usize = 150;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkState {
@@ -62,6 +84,8 @@ pub struct WorkView {
     pub cards: Vec<Card>,
     /// The latest reports of its finished runs: (who, when, report), newest first.
     pub reports: Vec<(String, Ts, String)>,
+    /// The colleagues told when it closes, by name, oldest first, each with what they wait for.
+    pub waiters: Vec<(String, Waiter)>,
     /// When anything attached to it last moved.
     pub touched: Ts,
 }

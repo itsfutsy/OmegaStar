@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS work(
 );
 CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
 CREATE INDEX IF NOT EXISTS work_by_run ON work(json_extract(data, '$.runId')) WHERE json_valid(data);
+CREATE TABLE IF NOT EXISTS waiters(
+  work_id TEXT NOT NULL, employee_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(work_id, employee_id)
+);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
 CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
