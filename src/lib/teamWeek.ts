@@ -31,7 +31,8 @@ const cardText = (c: Card): string => {
 };
 
 /** The routine a review's card is about: the longest routine name the card says, the asker's own first. A weekly
- *  review never counts, since every card in the week comes from one. Null when it names none. */
+ *  review never counts, since every card in the week comes from one. Null when it names none. The phone gets the same
+ *  pick from the computer (`threads::review_routines`). */
 export function routineOf(card: Card, askerId: string, routines: Schedule[], employees: EmployeeView[]): Routine | null {
   const text = cardText(card);
   const named = routines

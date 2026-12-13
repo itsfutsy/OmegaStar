@@ -357,6 +357,22 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
     assert_eq!(ids(&filed), week, "still one row with both reviews");
 }
 
+#[tokio::test]
+async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_inbox() {
+    let f = Fixture::new("remote-stop-line").await;
+    let inbox = f.office.inbox().unwrap();
+    let runs = || inbox.threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));
+    assert!(runs().any(|r| r.id == f.review), "Ada's review is in the phone's Inbox");
+    assert!(!runs().any(|r| matches!(&r.kind, RunKind::Scheduled { schedule_id, .. } if schedule_id == "stock-count-ada")), "and no run of the routine it asks to pause");
+
+    let sent = serde_json::to_value(&inbox).unwrap();
+    assert_eq!(sent["routines"], json!([{ "runId": f.review, "card": 0, "label": "Nightly stock count", "ownerId": f.ada }]), "the phone gets the routine's name and who runs it");
+
+    f.office.answer_card(&f.review, 0, CardReply::Choice { index: 0 }).unwrap();
+    let sent = serde_json::to_value(f.office.inbox().unwrap()).unwrap();
+    assert!(sent.get("routines").is_none(), "once the card is answered there is nothing to name");
+}
+
 /// What the phone did, newest first, as Settings shows it.
 fn activity(remote: &Remote) -> Vec<String> {
     remote.status().activity.into_iter().map(|a| a.what).collect()

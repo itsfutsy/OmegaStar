@@ -37,7 +37,7 @@ pub struct Fixture {
     /// A conversation you started that Ada answered, with nothing open.
     pub answered: String,
     /// Ada's weekly review: her number with what worked, what didn't and next week's change, and a card asking to
-    /// pause one of her routines.
+    /// pause her Nightly stock count, a routine with no run in the Inbox.
     pub review: String,
     /// Ada's open proposals to hire Cy and Dee.
     pub proposals: [String; 2],
@@ -134,6 +134,25 @@ impl Fixture {
         });
         review.cards = vec![Card::new("Pause the nightly stock count until the scanner is fixed?", Some("It has failed three nights running.".into()), None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
         review.needs_you = vec!["Pause the nightly stock count until the scanner is fixed?".into()];
+
+        let stock_count = Schedule {
+            id: "stock-count-ada".into(),
+            employee_id: ada.id.clone(),
+            label: "Nightly stock count".into(),
+            cron: "0 23 * * *".into(),
+            instruction: "Count the stock.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::CatchUp,
+            quiet: true,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            next_fire: None,
+        };
+        db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
 
         for r in [&carded, &blocked, &tidy, &failed, &done, &answered, &review] {
             assert!(db.insert_run(r, &r.id).unwrap());

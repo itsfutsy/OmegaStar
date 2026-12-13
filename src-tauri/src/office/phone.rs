@@ -118,6 +118,10 @@ pub struct InboxView {
     pub threads: Vec<Thread>,
     /// What OmegaStar itself needs you for (`Office::alerts`), listed before the threads.
     pub alerts: Vec<Alert>,
+    /// The routine each weekly review's open card names (`threads::review_routines`), so the phone can say whose
+    /// routine a yes is about. Left out when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<threads::CardRoutine>,
 }
 
 impl Office {
@@ -129,8 +133,10 @@ impl Office {
     pub fn inbox(&self) -> Result<InboxView> {
         let Conversations { threads, inbox } = self.conversations()?;
         let filed: HashSet<String> = inbox.into_iter().collect();
-        let threads = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
-        Ok(InboxView { threads, alerts: self.alerts()? })
+        let threads: Vec<Thread> = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
+        let schedules: Vec<Schedule> = self.db().all_schedules()?.into_iter().map(|(s, _)| s).collect();
+        let routines = threads::review_routines(&threads, &schedules);
+        Ok(InboxView { threads, alerts: self.alerts()?, routines })
     }
 
     /// The company's name, as pairing tells the phone.

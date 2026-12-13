@@ -250,6 +250,14 @@
         "since": "string"
       }
     ],
+    "routines": [
+      {
+        "card": "number",
+        "label": "string",
+        "ownerId": "string",
+        "runId": "string"
+      }
+    ],
     "threads": [
       {
         "related": [],
