@@ -194,20 +194,22 @@ impl Office {
         Ok(applied(found.as_ref(), revisions.into_iter().map(|r| (r.before, r.after))))
     }
 
-    /// The keeper the shared reference `file` names on disk, and in the text each run nobody is watching found when it
-    /// started, for each that found it. So a keeper line written directly by one run gives no other run the tool.
-    fn keepers_found(&self, file: &str) -> Vec<Option<String>> {
-        let disk = fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok();
-        let found: Vec<String> = lock(&self.0.active).values().filter_map(|a| a.references.as_ref()?.get(file).cloned()).collect();
-        disk.into_iter().chain(found).map(|t| own_skills::reference_keeper(&t)).collect()
+    /// The shared reference `file` as its latest recorded revision left it, which is the only place its keeper is read
+    /// from. Each recorded revision of a shared reference is one you made (in a conversation, by saving it, with a tidy's
+    /// card or an undo) or a keeper's `edit_reference`: no other run's direct write is ever recorded, so a keeper line
+    /// written directly names nobody, even while it stays on disk. `None` when none is recorded or the latest removed it.
+    fn recorded_reference(&self, file: &str) -> Result<Option<String>> {
+        Ok(self.db().last_shared_file_revision(own_skills::COMPANY, file)?.and_then(|r| r.after))
     }
 
     /// `edit_reference` for the caller's run nobody is watching: changes the shared reference `name` that the caller
-    /// keeps, as its run accepts it (`accepted_reference`), so another run's direct write never makes anyone its keeper.
-    /// OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in place of any it
-    /// had (`signed`), writes it, records it as the run's change from the accepted text to the new one, and tells it
-    /// (`tell_reference_change`). Its front matter stays as it is, so a keeper never hands it on. Another run's direct
-    /// write still on disk stays there for that run's own guard to put back (`merged`).
+    /// keeps by its latest recorded revision (`recorded_reference`), so a keeper line written directly never makes
+    /// anyone its keeper. The change starts from the text the run accepts (`accepted_reference`) under the recorded
+    /// front matter. OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in
+    /// place of any it had (`signed`), writes it, records it as the run's change from the accepted text to the new one,
+    /// and tells it (`tell_reference_change`). Its front matter stays as recorded, so a keeper never hands it on.
+    /// Another run's direct write still on disk, a delete included, stays there for that run's own guard to put back
+    /// and flag (`merged`).
     pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let run = self.run(caller_run)?;
         let ceo = ceo_of(&self.db())?;
@@ -221,12 +223,10 @@ impl Office {
         let edit = super::skills::SkillEdit::from_args(args)?;
         let file = format!("{}/{name}", own_skills::REFERENCES);
         let since = run.started_at.unwrap_or(run.created_at);
-        let Some(base) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
-        let keeper = own_skills::reference_keeper(&base);
+        let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
+        let recorded = self.recorded_reference(&file)?;
+        let keeper = recorded.as_deref().and_then(own_skills::reference_keeper);
         let slug = Some(caller.slug.to_lowercase());
-        if keeper == slug && self.keepers_found(&file).iter().any(|k| *k != slug) {
-            return Err(AppError::invalid(format!("{name} names another keeper on disk or in a run working now, so this run cannot change it.")));
-        }
         if keeper != slug {
             let who = keeper.and_then(|k| self.db().employees().ok()?.into_iter().find(|e| e.slug.to_lowercase() == k));
             return Err(AppError::invalid(match who {
@@ -234,6 +234,7 @@ impl Office {
                 None => format!("Nobody keeps {name}, so only a conversation with {ceo} changes it."),
             }));
         }
+        let base = with_front_matter(&accepted, own_skills::front_matter(recorded.as_deref().unwrap_or_default()).0);
         let crlf = base.contains("\r\n");
         let lf = |t: &str| t.replace("\r\n", "\n");
         let base_lf = lf(&base);
@@ -252,12 +253,16 @@ impl Office {
         let path = own_skills::recorded_path(&self.employee_dir(&caller.id), own_skills::COMPANY, &file)?;
         let disk = fs::read_to_string(&path).ok();
         let write = match disk.as_deref() {
-            Some(d) if d != base => merged(&base_lf, &kept, &lf(d)),
-            _ => kept.clone(),
+            // Another run deleted it: that run's guard puts it back with this change in it, and flags the delete.
+            None => None,
+            Some(d) if d != base => Some(merged(&base_lf, &kept, &lf(d))),
+            Some(_) => Some(kept.clone()),
         };
         let crlf_of = |t: String| if crlf { t.replace('\n', "\r\n") } else { t };
         let kept = crlf_of(kept);
-        own_skills::write_recorded(&path, own_skills::COMPANY, Some(&crlf_of(write)))?;
+        if let Some(write) = write {
+            own_skills::write_recorded(&path, own_skills::COMPANY, Some(&crlf_of(write)))?;
+        }
         let change = own_skills::file_change(own_skills::COMPANY, &file, Some(base.clone()), Some(kept.clone()));
         if let Some(change) = change {
             self.db().insert_revision(&caller.id, &own_skills::revision(change, Some(caller_run.to_string()), now()))?;
@@ -712,6 +717,18 @@ fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
         }
     }
     out
+}
+
+/// `text` under the front matter `front` in place of its own, in `text`'s line endings; `text` as it is when the two
+/// differ only in line endings. So a keeper line written directly into the text a run found is never recorded. Pure.
+fn with_front_matter(text: &str, front: &str) -> String {
+    let (own, body) = own_skills::front_matter(text);
+    let lf = |t: &str| t.replace("\r\n", "\n");
+    if lf(own) == lf(front) {
+        return text.to_string();
+    }
+    let front = if text.contains("\r\n") { lf(front).replace('\n', "\r\n") } else { lf(front) };
+    format!("{front}{body}")
 }
 
 /// What goes on disk when a keeper changes `base` to `kept` while the file holds `disk`: `kept`, less the lines of
