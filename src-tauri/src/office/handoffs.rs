@@ -581,7 +581,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
             continue; // you stopped it
         }
         if c.quiet && c.state == RunState::Succeeded {
-            leave_report(db, &c, &parent.run.employee_id, at)?;
+            leave_report(db, &c, &parent.run.employee_id, report_to(db, &c, &parent.run.employee_id, at)?, at)?;
         } else if held(db, &c, &parent)? {
             hold(db, &ceo, &c, &parent, at)?;
         } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
@@ -609,10 +609,9 @@ fn held(db: &Store, handed: &Run, parent: &RunRecord) -> Result<bool> {
     Ok(matches!(handed.kind, RunKind::Delegated { .. }) && parent.run.kind.lane() == Lane::Work && super::conversation_of(db, &parent.run)?.is_none())
 }
 
-/// Leaves a quiet hand-off's report for its asker `to` as news (`News::task`): it tops their next run's opening note
-/// with the held reports and starts no run.
-fn leave_report(db: &Store, handed: &Run, to: &str, at: Ts) -> Result<()> {
-    let text = report_to(db, handed, to, at)?;
+/// Leaves `text`, a report on a quiet hand-off, for its asker `to` as news (`News::task`): it tops their next run's
+/// opening note with the held reports and starts no run.
+fn leave_report(db: &Store, handed: &Run, to: &str, text: String, at: Ts) -> Result<()> {
     db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.to_string(), from: handed.employee_id.clone(), text, created_at: at, read_at: None, read_in: None, sent_in: None, task: Some(handed.prompt.clone()) })
 }
 
@@ -685,7 +684,8 @@ fn redeliver(db: &Store, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
 
 /// The run that brings what came of `ended` to whoever handed its work over, when `ended` carried on that work after
 /// its first report (`handed_origin`): a check, wait or pull request watch set in it came due, or you answered a card
-/// or replied. It says so above the report, and they get it once, as `ended` ends once. None for a run you stopped,
+/// or replied. It says so above the report, and they get it once, as `ended` ends once; after a quiet hand-off, one
+/// that succeeded is left for their next run instead (`leave_report`). None for a run you stopped,
 /// a check's run that leaves its check or a new one open (it moved the date, and the run that closes the last one
 /// brings the result), and work nobody handed over.
 fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
@@ -712,7 +712,12 @@ fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, 
         _ => format!("{ceo} replied to {from} on it"),
     };
     let note = format!("This follows their earlier report: {what} and {from} carried on.");
-    answered_run(db, ceo, &handed, &parent, &report_to(db, ended, &parent.run.employee_id, at)?, Some(&note))
+    let report = report_to(db, ended, &parent.run.employee_id, at)?;
+    if handed.quiet && ended.state == RunState::Succeeded {
+        leave_report(db, &handed, &parent.run.employee_id, format!("{note}\n\n{report}"), at)?;
+        return Ok(None);
+    }
+    answered_run(db, ceo, &handed, &parent, &report, Some(&note))
 }
 
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
@@ -1772,6 +1777,34 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let due = due_answers(&o.db, &failed).unwrap();
         assert_eq!(due.len(), 1);
         assert!(matches!(&due[0].0.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == failed.id));
+    }
+
+    #[test]
+    fn a_follow_up_of_a_quiet_handoff_starts_no_run_and_tops_the_next_one() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let cy = employee(&o.db, "Cy", None);
+        let employees = vec![ada.clone(), cy.clone()];
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
+        let child = quietly(&o.db, saved_run(&o.db, &cy, asked(&parent, true), "Count the tins.", RunState::Succeeded, 20, None));
+        due_answers(&o.db, &child).unwrap();
+        check_in(&o.db, &cy, "c1", &child, CheckState::Done);
+        let done = saved_run(&o.db, &cy, check_run("c1", 10), "Check.", RunState::Succeeded, 10, None);
+        assert!(due_answers(&o.db, &done).unwrap().is_empty());
+        assert!(o.db.active_runs_of(&ada.id).unwrap().is_empty(), "no run");
+
+        let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let held = caught_up(&o.db, &employees, &next).held;
+        assert_eq!(held.len(), 2, "{held:?}");
+        let (from, task, text) = &held[1];
+        assert_eq!((from.as_str(), task.as_str()), ("Cy", "Count the tins."));
+        assert_eq!(text, "This follows their earlier report: a check Cy set came due (Try the café build on both phones) and Cy carried on.\n\nCy did it.");
+
+        let reply = RunKind::Reply { to_run_id: child.id.clone(), label: "Count the tins.".into(), task: false, card: false };
+        let failed = saved_run(&o.db, &cy, reply, "Go on.", RunState::Failed, 5, None);
+        let due = due_answers(&o.db, &failed).unwrap();
+        assert_eq!(due.len(), 1, "a follow-up that failed still starts a run");
+        assert!(matches!(&due[0].0.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == child.id));
     }
 
     #[tokio::test]
