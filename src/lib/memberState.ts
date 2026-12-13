@@ -32,16 +32,19 @@ export function numberParts(n: string | null): { metric: string; value: string; 
   const base = (open < 0 ? t : t.slice(0, open)).trim();
   const cut = base.lastIndexOf(" ");
   const [metric, value] = cut > 0 ? [base.slice(0, cut), base.slice(cut + 1)] : ["", base];
-  const m = open < 0 ? null : /^([+\-−]?)\s*(.*)$/.exec(t.slice(open + 1, -1).trim());
-  let change: string | null = null;
-  if (m && m[2] && !/^0+([.,]0+)?%?$/.test(m[2])) {
-    change = m[1] === "-" || m[1] === "−" ? `down ${m[2]}` : m[1] === "+" || /^\d/.test(m[2]) ? `up ${m[2]}` : m[2];
-  }
-  return { metric, value, change };
+  return { metric, value, change: open < 0 ? null : moveWords(t.slice(open + 1, -1)) };
+}
+
+/** How a number moved, in words, from what its bracket says: "+3" is "up 3", "-2" "down 2", a bare figure is up, and
+ *  words ("first count") stay as written. Null when it did not move. */
+export function moveWords(change: string): string | null {
+  const m = /^([+\-−]?)\s*(.*)$/.exec(change.trim());
+  if (!m || !m[2] || /^0+([.,]0+)?%?$/.test(m[2])) return null;
+  return m[1] === "-" || m[1] === "−" ? `down ${m[2]}` : m[1] === "+" || /^\d/.test(m[2]) ? `up ${m[2]}` : m[2];
 }
 
 /** Where the bracket group that ends `t` opens, or -1 when `t` does not end in a balanced one. */
-export function closingGroupStart(t: string): number {
+function closingGroupStart(t: string): number {
   if (!t.endsWith(")")) return -1;
   let depth = 0;
   for (let i = t.length - 1; i >= 0; i--) {

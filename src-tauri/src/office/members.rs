@@ -74,8 +74,10 @@ impl Office {
             Dated { text: format!("{kind}: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at }
         });
         let report = db.last_report(&e.id, now - chrono::Duration::days(REPORT_DAYS))?;
+        let score = db.latest_score(&e.id)?.map(|(_, s)| s);
         let status = EmployeeStatus {
-            number: db.latest_score(&e.id)?.map(|(_, s)| number(&s)),
+            number: score.as_ref().map(number),
+            score,
             last_report: report.and_then(|r| Some(Dated { text: headline(r.summary.as_deref()?)?, at: r.ended_at.unwrap_or(r.created_at) })),
             next: slots.into_iter().chain(check).min_by_key(|d| d.at),
         };
@@ -634,6 +636,7 @@ mod tests {
         let v = Office::presence(&db, &ada, t, false).unwrap();
         let hour = schedules::next_slot(&schedule("s1", "Inbox sweep", "0 * * * *", false), &BusinessHours::default(), t, &Utc).unwrap();
         assert_eq!(v.status.number.as_deref(), Some("Signups 42 (+3)"));
+        assert_eq!(v.status.score.as_ref().map(|s| (s.metric.as_str(), s.value.as_str(), s.change.as_str())), Some(("Signups", "42", "+3")));
         assert_eq!(v.status.last_report, Some(Dated { text: "Paused both campaigns.".into(), at: t - chrono::Duration::hours(1) }));
         assert_eq!((v.next_fire, v.status.next), (Some(hour), Some(Dated { text: "Inbox sweep".into(), at: hour })), "the next whole hour");
 

@@ -520,6 +520,7 @@ pub fn run() {
             commands::open_asks,
             commands::week_reviews,
             commands::employee_skills,
+            commands::waiting_duties,
             commands::skill_health,
             commands::tidy,
             commands::approve_tidy,

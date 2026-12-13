@@ -1,15 +1,14 @@
 import { useState } from "react";
 import { call } from "../../api/client";
-import type { EmployeeView, Responsibility, Schedule } from "../../api/types";
-import { changeWords, firstName, officeClock, whenShort } from "../../lib/format";
-import { useConversations, useQuery } from "../../lib/hooks";
-import { changeSentence, measureFigure, sinceDay, waitingChanges, type WaitingChange } from "../../lib/responsibilities";
+import type { EmployeeView, Responsibility, Schedule, WaitingDuty } from "../../api/types";
+import { firstName, officeClock, whenShort } from "../../lib/format";
+import { useQuery } from "../../lib/hooks";
+import { changeFor, changeSentence, measureFigure, sameDay, sinceDay } from "../../lib/responsibilities";
 import { openChat, openInbox, openMember } from "../../lib/router";
+import { threadFocus } from "../../lib/threads";
 import { Icon } from "../Icon";
 import { Section } from "../ui";
 import "./Responsibilities.css";
-
-const DAY_MS = 86_400_000;
 
 /**
  * What the employee looks after, at the top of their Profile tab. Each responsibility leads with its name and outcome,
@@ -23,30 +22,30 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
   const scheds = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const skills = useQuery(() => call("employee_skills", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
-  const convos = useConversations();
+  const waiting = useQuery(() => call("waiting_duties", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
   const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
 
-  const waits = waitingChanges(convos.data?.threads ?? [], e.id);
+  const waits = waiting.data ?? [];
   const ids = new Set(list.map((r) => r.id));
   // New ones, and changes to a responsibility no longer on the list, wait above it.
-  const loose = waits.filter((w) => !w.forId || !ids.has(w.forId));
+  const loose = waits.filter((w) => !ids.has(changeFor(w) ?? ""));
   const byId = new Map((scheds.data ?? []).map((s) => [s.id, s]));
   const own = new Set((skills.data ?? []).map((s) => s.name));
   const zone = officeClock(settings.data?.timeZone)?.zone;
   const fold = list.length > 1;
   // One is always open; of two or three the first is; four or more start folded. A waiting change opens its own.
   const isOpen = (r: Responsibility, i: number) =>
-    !fold || (toggled.get(r.id) ?? (waits.some((w) => w.forId === r.id) || (i === 0 && list.length <= 3)));
+    !fold || (toggled.get(r.id) ?? (waits.some((w) => changeFor(w) === r.id) || (i === 0 && list.length <= 3)));
   const toggle = (r: Responsibility, i: number) => setToggled((m) => new Map(m).set(r.id, !isOpen(r, i)));
 
   const message = list.length || loose.length
     ? <button className="linkish rs-msg" onClick={() => openChat(e.id, null)}><Icon name="chat" size={12} /> Message {name} to add or change one</button>
     : null;
-  const hiredToday = Date.now() - Date.parse(e.hiredAt) < DAY_MS;
+  const hiredToday = sameDay(e.hiredAt, new Date(), zone);
 
   return (
     <Section title="Responsibilities" count={list.length > 1 ? list.length : null} action={message} className="rsp-sec">
-      {loose.map((w) => <Waiting key={`${w.run.id}:${w.card.key}`} w={w} name={name} />)}
+      {loose.map((w) => <Waiting key={`${w.runId}:${w.index}`} w={w} e={e} inRow={false} />)}
       {list.length ? (
         <div className="rsp-list">
           {list.map((r, i) => {
@@ -67,14 +66,14 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
                   ))}
                 </span>
               ) : null,
-              <span key="since" className="rs-foot-item">Since {sinceDay(r.since)}</span>,
+              <span key="since" className="rs-foot-item">Since {sinceDay(r.since, zone)}</span>,
             ];
             return (
               <article key={r.id} className={`rsp${open ? " is-open" : ""}${fold ? " can-fold" : ""}`}>
                 {/* The whole line opens and closes it; the name is the button a keyboard and screen reader use. */}
                 <div className="rsp-row" onClick={fold ? (ev) => { if (!(ev.target as Element).closest(".rs-sched")) toggle(r, i); } : undefined}>
                   {fold ? (
-                    <button className="rsp-toggle" aria-expanded={open} onClick={(ev) => { ev.stopPropagation(); toggle(r, i); }}>
+                    <button className="rsp-toggle" aria-expanded={open} aria-controls={`rsp-body-${r.id}`} onClick={(ev) => { ev.stopPropagation(); toggle(r, i); }}>
                       <span className="rsp-chev"><Icon name={open ? "chevronDown" : "chevronRight"} size={14} /></span>
                       <Head r={r} />
                     </button>
@@ -85,8 +84,8 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
                   </div>
                 </div>
                 {open ? (
-                  <div className="rsp-body">
-                    {waits.filter((w) => w.forId === r.id).map((w) => <Waiting key={w.run.id + w.card.message} w={w} name={name} />)}
+                  <div className="rsp-body" id={`rsp-body-${r.id}`}>
+                    {waits.filter((w) => changeFor(w) === r.id).map((w) => <Waiting key={`${w.runId}:${w.index}`} w={w} e={e} inRow />)}
                     <div className="rs-cols">
                       <div><h4 className="rs-k">Decides alone</h4><p>{r.decides?.trim() || `Nothing yet: ${name} asks you`}</p></div>
                       <div><h4 className="rs-k">Asks you first</h4><p>{r.asksFirst?.trim() || `Nothing beyond ${name}'s limits`}</p></div>
@@ -119,15 +118,17 @@ function Head({ r }: { r: Responsibility }) {
 }
 
 /** The measure's words, with the figure from their latest weekly number when that number counts exactly this, or
- *  "no number yet" when it counts something else. */
+ *  "no number yet" when it counts something else. A long measure gives way to the outcome, cut short with its full
+ *  words on hover. */
 function Measure({ e, r }: { e: EmployeeView; r: Responsibility }) {
-  if (!r.measure?.trim()) return <span className="rs-measure rs-none">No measure yet</span>;
-  const fig = measureFigure(e.status.number, r.measure);
+  const words = r.measure?.trim();
+  if (!words) return <span className="rs-measure rs-none">No measure yet</span>;
+  const fig = measureFigure(e.status.score, words);
   return (
-    <span className="rs-measure">
-      <span className="rs-m-label">{r.measure.trim()}</span>
+    <span className="rs-measure" title={words}>
+      <span className="rs-m-label">{words}</span>
       {fig
-        ? <> <b className="num">{fig.value}</b>{fig.change ? <span className="rs-m-change">, {changeWords(fig.change)}</span> : null}</>
+        ? <> <b className="num">{fig.value}</b>{fig.change ? <span className="rs-m-change">, {fig.change}</span> : null}</>
         : <> <span className="rs-m-none">no number yet</span></>}
     </span>
   );
@@ -135,7 +136,7 @@ function Measure({ e, r }: { e: EmployeeView; r: Responsibility }) {
 
 /** A routine by name and when it next runs; it opens the schedule on the Work tab. */
 function Routine({ e, s, zone }: { e: EmployeeView; s: Schedule; zone?: string }) {
-  const when = !s.enabled ? "off" : s.nextFire ? whenShort(s.nextFire, undefined, zone) : "paused";
+  const when = !s.enabled ? "Off" : s.nextFire ? whenShort(s.nextFire, undefined, zone) : "Paused";
   return (
     <button className="rs-sched" onClick={() => openMember(e.id, "work", `sched~${s.id}`)}>
       <Icon name="clock" size={12} />
@@ -145,12 +146,17 @@ function Routine({ e, s, zone }: { e: EmployeeView; s: Schedule; zone?: string }
   );
 }
 
-/** A change waiting on its card, said in one line, with Review to open that card in the Inbox or its Later list. */
-function Waiting({ w, name }: { w: WaitingChange; name: string }) {
-  const review = () => openInbox(w.later ? "snoozed" : "inbox", w.card.parked ? w.run.id : `${w.run.id}:cards`);
+/** A change waiting on its card, said in one line, with Review to open that card where it is: the Inbox while it is
+ *  open, the Later list once parked, and its thread while it is put off until it comes back (Later lists only parked
+ *  cards). `inRow`: shown inside the responsibility it changes. */
+function Waiting({ w, e, inRow }: { w: WaitingDuty; e: EmployeeView; inRow: boolean }) {
+  const review = () =>
+    w.wait === "open" ? openInbox("inbox", `${w.runId}:cards`)
+      : w.wait === "parked" ? openInbox("snoozed", w.runId)
+      : openChat(e.id, threadFocus(w.threadId));
   return (
     <div className="rs-wait">
-      <span className="rs-wait-text">{changeSentence(name, w)}</span>
+      <span className="rs-wait-text">{changeSentence(firstName(e.name), w, inRow)}</span>
       <button className="btn btn-sm" onClick={review}>Review</button>
     </div>
   );

@@ -349,7 +349,12 @@ export function fullOffice(): World {
         skills: ["planning", "price-changes"], routines: ["j-board"],
         decides: "The layout, and which numbers lead.", asksFirst: "Every word, before it goes to Harriet." }),
     ],
-    ines: [duty("books-ready", "Books ready for Lena", "Every month closes within five working days, with nothing for Lena to chase.", -22, { measure: "Payouts reconciled" })],
+    ines: [
+      duty("books-ready", "Books ready for Lena", "Every month closes within five working days, with nothing for Lena to chase.", -22, { measure: "Payouts reconciled" }),
+      // The longest a measure gets is 100 characters: it must give way to the outcome, never run over it.
+      duty("supplier-bills", "Supplier bills", "Every supplier is paid on time, and nobody pays a bill twice.", -9, {
+        measure: "Supplier bills matched to a purchase order and paid on their due date, with no late fee this month" }),
+    ],
     theo: [
       duty("trial-signups", "Trial signups", "More studios start a free trial each month, without discounts.", -38, {
         measure: "Trial signups", skills: ["pricing-page"], decides: "Which page to test next.", asksFirst: "Any discount, coupon or free month." }),
@@ -800,13 +805,16 @@ export function fullOffice(): World {
 
   // ---- how each is doing
   const R = (id: string) => w.runs.find((r) => r.id === id)!;
+  // As Rust's status: the weekly number as recorded, and joined as the strip reads it.
+  const scored = (metric: string, value: string, change: string) =>
+    ({ number: `${metric} ${value} (${change})`, score: { metric, value, change, note: "" } });
   w.status = {
-    juniper: { number: "Open loops 4 (-3)", lastReport: { text: "On track. One open item: the staging database upgrade.", at: R("monday-1").endedAt! }, next: { text: "Weekly review", at: nextDow(5, 16) } },
-    otto: { number: "Uptime 99.98% (+0.02)", lastReport: { text: "Backups restored cleanly; staging needs Postgres 16.", at: R("pg-1").endedAt! }, next: { text: "Certificate and uptime check", at: nextAt(7) } },
-    rafi: { number: "Flaky tests 7 (-2)", lastReport: { text: "405 of 412 passed; 7 flaky.", at: R("flaky-1").endedAt! }, next: { text: "Nightly regression sweep", at: nextAt(1) } },
-    mae: { number: "Answered within a day 92% (+6)", lastReport: { text: "14 new tickets overnight, 1 needs you.", at: R("triage-1").endedAt! }, next: { text: "Morning ticket triage", at: nextAt(9) } },
-    theo: { number: "Trial signups 214 (+31)", lastReport: { text: "The November newsletter is drafted.", at: R("news-1").endedAt! }, next: { text: "Newsletter draft", at: nextDow(2, 10) } },
-    ines: { number: "Payouts reconciled 3 of 5 (-2)", lastReport: { text: "October is closed apart from one payment.", at: R("close-1").endedAt! }, next: { text: "Check whether Lena replied", at: ahead(34) } },
+    juniper: { ...scored("Open loops", "4", "-3"), lastReport: { text: "On track. One open item: the staging database upgrade.", at: R("monday-1").endedAt! }, next: { text: "Weekly review", at: nextDow(5, 16) } },
+    otto: { ...scored("Uptime", "99.98%", "+0.02"), lastReport: { text: "Backups restored cleanly; staging needs Postgres 16.", at: R("pg-1").endedAt! }, next: { text: "Certificate and uptime check", at: nextAt(7) } },
+    rafi: { ...scored("Flaky tests", "7", "-2"), lastReport: { text: "405 of 412 passed; 7 flaky.", at: R("flaky-1").endedAt! }, next: { text: "Nightly regression sweep", at: nextAt(1) } },
+    mae: { ...scored("Answered within a day", "92%", "+6"), lastReport: { text: "14 new tickets overnight, 1 needs you.", at: R("triage-1").endedAt! }, next: { text: "Morning ticket triage", at: nextAt(9) } },
+    theo: { ...scored("Trial signups", "214", "+31"), lastReport: { text: "The November newsletter is drafted.", at: R("news-1").endedAt! }, next: { text: "Newsletter draft", at: nextDow(2, 10) } },
+    ines: { ...scored("Payouts reconciled", "3 of 5", "-2"), lastReport: { text: "October is closed apart from one payment.", at: R("close-1").endedAt! }, next: { text: "Check whether Lena replied", at: ahead(34) } },
   };
 
   // ---- skills

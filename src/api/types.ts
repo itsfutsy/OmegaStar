@@ -44,9 +44,10 @@ export type EmployeeView = Employee & {
   lastWorkedAt: string | null;        // when they last finished anything, in either lane
   status: EmployeeStatus;
 };
-/** How an employee is doing at a glance: number is their latest weekly review's, as "metric value (change)";
- *  lastReport is the first line of their last finished report; next is their next schedule slot or soonest open check. */
-export type EmployeeStatus = { number: string | null; lastReport: Dated | null; next: Dated | null };
+/** How an employee is doing at a glance: number is their latest weekly review's, as "metric value (change)", and score
+ *  that number as recorded; lastReport is the first line of their last finished report; next is their next schedule
+ *  slot or soonest open check. */
+export type EmployeeStatus = { number: string | null; score: Score | null; lastReport: Dated | null; next: Dated | null };
 /** A line of text and the time it is about. */
 export type Dated = { text: string; at: string };
 
@@ -227,6 +228,14 @@ export type Card = {
   proposal: Proposal | null;
   brief: BriefRow[];
   edited: boolean;
+};
+/** A change to one of an employee's responsibilities still waiting on its card, for their Profile: card `index` of run
+ *  `runId`, in the thread `threadId` starts, from `before` (null: a new one) to `after` (null: dropped). wait: open in
+ *  the Inbox, put off with Later (back at `backAt`), or parked in the Later list. */
+export type WaitingDuty = {
+  runId: string; threadId: string; index: number;
+  before: Responsibility | null; after: Responsibility | null;
+  wait: "open" | "later" | "parked"; backAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
@@ -538,6 +547,7 @@ export type Commands = {
   /** Weekly reviews from the last eight days, oldest first. */
   week_reviews: { args: Record<string, never>; ret: Run[] };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
+  waiting_duties: { args: { employeeId: string }; ret: WaitingDuty[] };
   skill_health: { args: { employeeId: string }; ret: SkillHealth };
   checks: { args: { employeeId: string }; ret: Check[] };
   drop_check: { args: { checkId: string }; ret: Check };

@@ -300,6 +300,8 @@ pub struct EmployeeView {
 pub struct EmployeeStatus {
     /// Their latest weekly review's number, as "metric value (change)".
     pub number: Option<String>,
+    /// That number as the review recorded it, so a responsibility's measure matches its metric exactly. Desktop only.
+    pub score: Option<Score>,
     /// The first line of their last finished report, and when it finished.
     pub last_report: Option<Dated>,
     /// What they do next: their next schedule slot's label or their soonest open check, and when.

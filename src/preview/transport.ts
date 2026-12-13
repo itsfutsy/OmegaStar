@@ -293,7 +293,7 @@ export function previewTransport(): Transport {
     return {
       ...e, live, lastRun, working: live.filter((r) => r.state === "running").length,
       presence: live.some((r) => r.state === "running") ? "working" : live.length ? "queued" : attention ? "attention" : "idle",
-      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, lastReport: null, next: null },
+      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, score: null, lastReport: null, next: null },
     };
   }
   function snapshot(): OrgSnapshot {
@@ -772,6 +772,15 @@ export function previewTransport(): Transport {
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
+    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked), archived runs included.
+    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
+      r.cards.flatMap((c, index) => {
+        const p = c.proposal;
+        const wait = c.parked ? "parked" as const : !c.answer ? "open" as const : c.backAt ? "later" as const : null;
+        if (p?.type !== "responsibility" || !wait) return [];
+        const threadId = r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" ? r.kind.thread ?? r.id : r.id;
+        return [{ runId: r.id, threadId, index, before: p.before ?? null, after: p.after ?? null, wait, backAt: c.backAt }];
+      })),
     skill_health: ({ employeeId }) => w.health[employeeId] ?? { findings: [] },
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {

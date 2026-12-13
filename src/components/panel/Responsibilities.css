@@ -11,8 +11,8 @@
 .rsp-toggle:focus-visible { box-shadow: none; }
 @supports not selector(:has(*)) { .rsp-toggle:focus-visible { box-shadow: var(--focus); } }
 /* A folded outcome keeps 58% of the line, room for two lines at 960 wide, so the measure and routine give way first.
-   Open, the outcome wraps freely and the measure and routine keep their words. */
-.rsp-toggle { flex: 1 1 0; min-width: 40%; display: flex; align-items: flex-start; gap: 10px; text-align: left; }
+   Open, the outcome keeps at least half, and a measure up to its 100 characters is cut short past that. */
+.rsp-toggle { flex: 1 1 0; min-width: 50%; display: flex; align-items: flex-start; gap: 10px; text-align: left; }
 .rsp.can-fold:not(.is-open) .rsp-toggle { min-width: 58%; }
 .rsp-chev { flex: none; display: flex; width: 14px; margin: 3px 0 0; color: var(--muted); }
 .rsp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
