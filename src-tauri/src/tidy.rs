@@ -420,10 +420,19 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
+/// A rule line as a run wrote it, in the skill and file it wrote it to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub skill: String,
+    pub file: String,
+    pub line: String,
+}
+
 /// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
-/// may remove (`may_go`, word for word): the ones the person's newer word replaced, and unmarked rules runs wrote
-/// with nobody watching that it was handed.
-pub fn dropped(before: &Snapshot, after: &Snapshot, may_go: &[String]) -> Vec<Taught> {
+/// may remove: the ones the person's newer word replaced (`superseded`, word for word, wherever they are), and
+/// unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in the file the run wrote
+/// them to, so a copy a run made never lets the person's own line go.
+pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unattended: &[Written]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -431,7 +440,8 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, may_go: &[String]) -> Vec<Ta
             continue;
         }
         for (heading, line) in taught_lines(text) {
-            if !family.keeps(&line) && !family.near(&line) && !may_go.contains(&line) {
+            let written_here = unattended.iter().any(|w| w.skill == *skill && w.file == *file && w.line == line);
+            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) && !written_here {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -528,15 +538,15 @@ mod tests {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         // Seven of the ten words stay: under a clause's bar, over a near-duplicate's.
         let reworded = ROLE.replace("Send the weekly supplier summary to finance every Friday morning", "Send the weekly supplier summary to finance each Monday afternoon");
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)]), &[]).is_empty());
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)]), &[], &[]).is_empty());
 
         let moved = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
         let facts = "# Facts\n\n- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n";
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[]).is_empty(), "a line moved into facts.md stays put");
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[], &[]).is_empty(), "a line moved into facts.md stays put");
 
         let old = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (Ada, 4 and 5 Nov 2026)\n")]);
         let marked = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (taught 2026-11-05)\n")]);
-        assert!(dropped(&old, &marked, &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
+        assert!(dropped(&old, &marked, &[], &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
     }
 
     #[test]
@@ -545,10 +555,10 @@ mod tests {
         let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{long}\n"))]);
         let parts = ["- The weekly café newsletter is written on Monday with the three newest recipes.", "- Have Zoë check the photos and prices.", "- Send it to subscribers on Tuesday morning from the shop account (taught 2026-10-01)"];
         let split = |parts: &[&str]| snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{}\n", parts.join("\n")))]);
-        assert!(dropped(&before, &split(&parts), &[]).is_empty(), "a rule split into three lines is still there");
+        assert!(dropped(&before, &split(&parts), &[], &[]).is_empty(), "a rule split into three lines is still there");
         for gone in 0..parts.len() {
             let fewer: Vec<&str> = parts.iter().enumerate().filter(|(i, _)| *i != gone).map(|(_, p)| *p).collect();
-            assert_eq!(lines(&dropped(&before, &split(&fewer), &[])), vec![long], "without {}", parts[gone]);
+            assert_eq!(lines(&dropped(&before, &split(&fewer), &[], &[])), vec![long], "without {}", parts[gone]);
         }
     }
 
@@ -558,20 +568,20 @@ mod tests {
         let others = "- Orders that come in before noon go out the same day in the van\n- The blue crates hold the éclair trays and the spare boxes for the market\n";
         let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{rule}\n{others}"))]);
         let after = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{others}"))]);
-        assert_eq!(lines(&dropped(&before, &after, &[])), vec![rule]);
+        assert_eq!(lines(&dropped(&before, &after, &[], &[])), vec![rule]);
     }
 
     #[test]
     fn deleted_taught_lines_are_restored() {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         let without_confirmed = ROLE.replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", "");
-        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]), &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
+        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]), &[], &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
 
         let marked = "# Ada\n\n## Notes\n\nRoute receipts to Bo on the first of each month (confirmed by Ada 2026-10-03)\n";
-        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")]), &[]).len(), 1, "a confirmed mark protects a line under any heading");
+        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")]), &[], &[]).len(), 1, "a confirmed mark protects a line under any heading");
 
         let gone = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
-        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[]);
+        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[], &[]);
         assert_eq!(lines(&lost), vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)"]);
 
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
@@ -610,7 +620,7 @@ mod tests {
 
         let after = snap(&[("ada", "SKILL.md", &ROLE.replace("finance every Friday morning (taught 2026-10-01)", "Maren on Mondays (taught 2026-11-02)").replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", ""))]);
         let replaced = supersede(rule, newer, &before, &told, "").unwrap();
-        assert_eq!(lines(&dropped(&before, &after, &replaced)), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
+        assert_eq!(lines(&dropped(&before, &after, &replaced, &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
         assert!(!still_there(&after, &replaced[0]) && still_there(&before, &replaced[0]));
     }
 

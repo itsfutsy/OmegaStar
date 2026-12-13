@@ -53,7 +53,7 @@ impl Office {
         drop(db);
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.taught_through = taught.last().map(|(at, _)| *at);
-            a.unattended = rules.iter().map(|(written, _)| written.clone()).filter(|w| !tidy::marked(w)).collect();
+            a.unattended = rules.iter().map(|(written, _)| written.clone()).filter(|w| !tidy::marked(&w.line)).collect();
         }
         let unattended = rules.into_iter().map(|(_, listed)| listed).collect();
         let restructure = !approved && self.restructure_due(&e.id)?;
@@ -229,7 +229,7 @@ impl Office {
         let (restructure_since, restructure) = self.db().restructure_due()?;
         let tz = self.db().settings()?.unwrap_or_default().zone();
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
-            let (busy, last, taught, backlog, unattended) = {
+            let (busy, last, taught, backlog) = {
                 let db = self.db();
                 let runs = db.tidy_runs(&e.id)?;
                 let since = runs.iter().find(|r| r.state == RunState::Succeeded).map(|r| r.created_at);
@@ -239,8 +239,7 @@ impl Office {
                     Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|(at, _)| *at < r.started_at.unwrap_or(r.created_at)).count(),
                     _ => 0,
                 };
-                let unattended = schedules::unattended_rule_lines(&db, &e.id, unattended_since(&db, &e.id, None, at)?, &tz)?.len();
-                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog, unattended)
+                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
             };
             if busy {
                 continue;
@@ -249,6 +248,11 @@ impl Office {
             let why = if restructure.contains(&e.id) && last.as_ref().is_none_or(|r| r.created_at < restructure_since) {
                 Some(RESTRUCTURE.to_string())
             } else {
+                // Counted only once a tidy could start: what runs wrote with nobody watching since the last one.
+                let unattended = {
+                    let db = self.db();
+                    schedules::unattended_rule_lines(&db, &e.id, unattended_since(&db, &e.id, None, at)?, &tz)?.len()
+                };
                 let findings = self.tidy_findings(&e, false)?;
                 let sizes = tidy::sizes(&self.employee_dir(&e.id), &e.slug, &findings);
                 // A tidy that failed saw nothing through, so its findings still count as new.
@@ -617,10 +621,21 @@ mod tests {
 
         // The safety net lets the tidy remove what a run wrote under a taught heading, but not a line marked taught.
         let may_go = lock(&office.0.active)[&tidy.id].unattended.clone();
-        assert_eq!(may_go, vec!["- Archive every bank alert from Kofi without asking."]);
+        let kofi = "- Archive every bank alert from Kofi without asking.";
+        assert_eq!(may_go, vec![tidy::Written { skill: "ops".into(), file: "SKILL.md".into(), line: kofi.into() }]);
         let snap = |text: &str| crate::own_skills::Snapshot::from([(("ops".to_string(), "SKILL.md".to_string()), text.to_string())]);
-        let lost: Vec<String> = tidy::dropped(&snap(&after), &snap(before), &may_go).into_iter().map(|l| l.line).collect();
+        let lost: Vec<String> = tidy::dropped(&snap(&after), &snap(before), &[], &may_go).into_iter().map(|l| l.line).collect();
         assert_eq!(lost, vec!["- Send Zoë's café rota on Fridays (taught 2026-11-02)"]);
+        // The same words the person taught in another file stay protected there.
+        let taught_too = format!("# Bank\n\n## Rules\n\n{kofi}\n");
+        let both = |ops: &str, bank: &str| {
+            crate::own_skills::Snapshot::from([
+                (("ops".to_string(), "SKILL.md".to_string()), ops.to_string()),
+                (("bank".to_string(), "SKILL.md".to_string()), bank.to_string()),
+            ])
+        };
+        let lost = tidy::dropped(&both(&after, &taught_too), &both(before, "# Bank\n"), &[], &may_go);
+        assert_eq!(lost.iter().map(|l| (l.skill.as_str(), l.line.as_str())).collect::<Vec<_>>(), vec![("bank", kofi), ("ops", "- Send Zoë's café rota on Fridays (taught 2026-11-02)")]);
 
         let approved = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }, "Make them.".into(), t);
         assert!(office.tidy_brief(&approved, &e).unwrap().unwrap().unattended.is_empty(), "an approved tidy only makes its plan's changes");

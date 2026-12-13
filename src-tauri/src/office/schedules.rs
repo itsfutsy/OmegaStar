@@ -848,14 +848,16 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     let quote = |s: &str| claude::clip(&claude::one_line(s), 200);
     let mut sections = vec![];
 
-    if let Some(last) = db.latest_score(&e.id)? {
+    if let Some((slot, last)) = db.latest_score(&e.id)? {
         let said: Vec<String> = [("The change you proposed", &last.next_change), ("Work to stop", &last.stop)]
             .into_iter()
             .filter(|(_, text)| !text.trim().is_empty())
             .map(|(label, text)| format!("- {label}: \"{}\"", quote(text)))
             .collect();
         if !said.is_empty() {
-            sections.push(format!("Last week you said:\n{}", said.join("\n")));
+            // A week with no number recorded leaves an older proposal, which says its day rather than passing for last week's.
+            let when = if at - slot <= chrono::Duration::days(10) { "Last week".to_string() } else { format!("On {}", day(slot)) };
+            sections.push(format!("{when} you said:\n{}", said.join("\n")));
         }
     }
 
@@ -927,9 +929,9 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
 }
 
 /// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first, each as (the line as
-/// written, the line listed): the listed line gives its skill, file, the run that wrote it and the day, read in `tz`.
+/// written where it was written, the line listed): the listed line gives its skill, file, the run that wrote it and the day, read in `tz`.
 /// The weekly review lists them for an employee who does not tidy on their own, and the tidy for one who does.
-pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<(String, String)>> {
+pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<(tidy::Written, String)>> {
     let mut rules = vec![];
     for (rev, run) in db.unattended_revisions(employee_id, since)? {
         let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
@@ -937,7 +939,7 @@ pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz
             let when = rev.at.with_timezone(tz).format("%A");
             let rule = claude::clip(&claude::one_line(&line), 200);
             let listed = format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind));
-            rules.push((line, listed));
+            rules.push((tidy::Written { skill: rev.change.skill.clone(), file: rev.change.file.clone(), line }, listed));
         }
     }
     Ok(rules)
@@ -1280,6 +1282,18 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         assert!(!quiet_week.contains("Last week you said"), "{quiet_week}");
         let none = Employee { responsibilities: vec![], ..ada.clone() };
         assert_eq!(review_brief(&db, &none, "Pat", since).unwrap(), "", "nothing to say");
+
+        // A week that recorded no number leaves an older proposal, which gives its day.
+        let earlier = since - chrono::Duration::days(14);
+        let old_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: earlier, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let mut old = Run::new(&ada.id, old_kind, "Your weekly review.".into(), earlier);
+        old.state = RunState::Succeeded;
+        old.score = Some(Score { metric: "Days late".into(), value: "3".into(), stop: "The Monday bank recount".into(), ..Default::default() });
+        assert!(db.insert_run(&old, &old.id).unwrap());
+        last.score = None;
+        db.save_run(&last).unwrap();
+        let older = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(older.contains(&format!("On {} you said:\n- Work to stop: \"The Monday bank recount\"", earlier.format("%A %-d %B"))), "{older}");
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

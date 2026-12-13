@@ -75,7 +75,7 @@ impl Office {
         });
         let report = db.last_report(&e.id, now - chrono::Duration::days(REPORT_DAYS))?;
         let status = EmployeeStatus {
-            number: db.latest_score(&e.id)?.map(|s| number(&s)),
+            number: db.latest_score(&e.id)?.map(|(_, s)| number(&s)),
             last_report: report.and_then(|r| Some(Dated { text: headline(r.summary.as_deref()?)?, at: r.ended_at.unwrap_or(r.created_at) })),
             next: slots.into_iter().chain(check).min_by_key(|d| d.at),
         };

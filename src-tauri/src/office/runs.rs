@@ -1028,8 +1028,7 @@ impl Office {
                 // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
                 let (superseded, unattended) =
                     lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
-                let may_go: Vec<String> = superseded.iter().chain(&unattended).cloned().collect();
-                let lost = tidy::dropped(&before, &after, &may_go);
+                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
                 let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost).unwrap_or_default() };
                 let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
                 if replaced > 0 {

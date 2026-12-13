@@ -835,24 +835,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
 
     /// Records the number the caller's weekly review measured, for your team's scoreboard. Only in a weekly review.
     pub fn report_number_tool(&self, caller_run: &str, args: &Value) -> Result<Value> {
-        let text = |k: &str, max: usize| -> Result<String> {
-            let v = args.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
-            if v.chars().count() > max {
-                return Err(AppError::invalid(format!("{k} is at most {max} characters.")));
-            }
-            Ok(claude::one_line(v))
-        };
-        let score = Score {
-            metric: text("metric", 40)?,
-            value: text("value", 20)?,
-            change: text("change", 30)?,
-            note: text("note", 100)?,
-            next_change: text("nextChange", 200)?,
-            stop: text("stop", 200)?,
-        };
-        if score.metric.is_empty() || score.value.is_empty() {
-            return Err(AppError::invalid("Give the metric and its value, e.g. metric 'Open support tickets', value '0'."));
-        }
+        let score = score_from(args)?;
         let review = self.db().run(caller_run)?.is_some_and(|r| matches!(r.run.kind, RunKind::Scheduled { review: true, .. }));
         if !review {
             return Err(AppError::invalid("report_number is for your weekly review."));
@@ -1154,6 +1137,31 @@ fn effort_arg(v: &str) -> Result<Option<Effort>> {
         "" | "default" => Ok(None),
         v => serde_json::from_value(json!(v)).map(Some).map_err(|_| AppError::invalid("effort must be low, medium, high, xhigh or max")),
     }
+}
+
+/// The number `report_number` was given, as the tool takes it: trimmed, on one line, each field within its length in
+/// chars, with a metric and a value. The settle step reads a run's last call through it too, so a call the tool
+/// refused is never stored.
+pub(super) fn score_from(args: &Value) -> Result<Score> {
+    let text = |k: &str, max: usize| -> Result<String> {
+        let v = args.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if v.chars().count() > max {
+            return Err(AppError::invalid(format!("{k} is at most {max} characters.")));
+        }
+        Ok(claude::one_line(v))
+    };
+    let score = Score {
+        metric: text("metric", 40)?,
+        value: text("value", 20)?,
+        change: text("change", 30)?,
+        note: text("note", 100)?,
+        next_change: text("nextChange", 200)?,
+        stop: text("stop", 200)?,
+    };
+    if score.metric.is_empty() || score.value.is_empty() {
+        return Err(AppError::invalid("Give the metric and its value, e.g. metric 'Open support tickets', value '0'."));
+    }
+    Ok(score)
 }
 
 #[cfg(test)]

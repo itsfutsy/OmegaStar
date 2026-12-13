@@ -1048,7 +1048,11 @@ fn the_latest_number_and_report_are_found() {
     let proposed = Score { next_change: "Send Zoë's digest at 9 am".into(), stop: "The Friday scan".into(), ..score("42") };
     insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(proposed.clone()));
     insert(sweep("r1", "Weekly review", false, true, hours(2)), 2, &|_| {});
-    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(proposed.clone()), "the newest review that recorded one, with what it proposed");
+    assert_eq!(
+        db.latest_score(&ada.id).unwrap(),
+        Some((Ts::from_timestamp_millis(hours(24 * 7).timestamp_millis()).unwrap(), proposed.clone())),
+        "the newest review that recorded one, when, and what it proposed"
+    );
     let older: Score = serde_json::from_value(serde_json::json!({ "metric": "Signups", "value": "30", "change": "" })).unwrap();
     assert_eq!(older, score("30"), "a number an older build stored proposed nothing");
 
