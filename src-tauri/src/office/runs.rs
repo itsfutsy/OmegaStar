@@ -526,7 +526,7 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, taught_through, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
         }
@@ -623,7 +623,7 @@ impl Office {
             Err(_) => None,
         };
         if matches!(run.kind, RunKind::Tidy { .. }) && run.state == RunState::Succeeded {
-            self.review_tidy(&mut run);
+            self.review_tidy(&mut run, taught_through);
             // What it left, so a file that grows well past it starts the next tidy early (`tidy::due`).
             let slug = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.slug).unwrap_or_default();
             let dir = self.employee_dir(&run.employee_id);
@@ -1921,6 +1921,7 @@ mod tests {
             score: None,
             proposed: None,
             superseded: vec![],
+            taught_through: None,
             verdict: false,
             title: None,
             asked: false,
@@ -2629,6 +2630,38 @@ mod tests {
         let ended = office.run(&run.id).unwrap();
         assert_eq!(ended.state, RunState::Succeeded);
         assert!(ended.steered, "its report waits for your answer");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tidy_moves_past_what_it_was_handed_only_once_it_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path("tidy-moves-on");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let first = now() - chrono::Duration::days(1);
+        for i in 0..45 {
+            let mut r = Run::new(&ada.id, RunKind::Chat, format!("Rule {i}"), first + chrono::Duration::minutes(i));
+            r.state = RunState::Succeeded;
+            assert!(office.db().insert_run(&r, &r.id).unwrap());
+        }
+        let claude = dir.join("claude");
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
+        let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.1.clone());
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
+        for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
+            fs::write(&claude, format!("#!/bin/sh\n{end}")).unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            let run = queue(&office, &ada, tidy(), None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            office.clone().execute(started[0].clone()).await;
+            assert_eq!(office.run(&run.id).unwrap().state, state);
+            assert_eq!(next().as_deref(), Some(then));
+        }
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

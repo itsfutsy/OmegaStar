@@ -23,12 +23,17 @@ impl Office {
         }
         // An overdue check is work of its own, not something for the tidy to do.
         let findings = self.skill_health(&e.id)?.findings.into_iter().filter(|f| f.kind != HealthKind::OverdueCheck).collect();
-        let db = self.db();
-        // What you taught since the last tidy that got as far as confirming it.
-        let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
-        let taught = db.taught_since(&e.id, last.as_ref().map(|r| r.created_at), tidy::TAUGHT_LIMIT)?;
-        drop(db);
         let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+        let db = self.db();
+        let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
+        // What you taught that no finished tidy was handed yet, oldest first: what does not fit waits for the next.
+        let mut taught = if approved { vec![] } else { db.unreviewed(&e.id, last.as_ref().map(|r| r.created_at))? };
+        let told = taught.len();
+        taught.truncate(tidy::TAUGHT_LIMIT);
+        drop(db);
+        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+            a.taught_through = taught.last().map(|(at, _)| *at);
+        }
         let restructure = !approved && self.restructure_due(&e.id)?;
         // The page's findings the last tidy already saw were put to you then, so a change you turned down is not
         // proposed again until the page has something new.
@@ -40,7 +45,7 @@ impl Office {
             Some(found) if !approved && (restructure || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
             _ => None,
         };
-        Ok(Some(claude::TidyBrief { findings, taught, restructure, page }))
+        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page }))
     }
 
     /// Whether `employee_id` is still due the tidy that rewrites their skills as how things are now.
@@ -79,11 +84,17 @@ impl Office {
 
     /// A finished tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
     /// did is in the Archive, and every change can be reverted. It also rewrote the employee's skills as how things
-    /// are now, unless it was an approved one, which only makes the changes you approved.
-    pub(super) fn review_tidy(&self, run: &mut Run) {
+    /// are now, unless it was an approved one, which only makes the changes you approved. What you said up to
+    /// `taught_through` was in front of it, so the next tidy starts after that.
+    pub(super) fn review_tidy(&self, run: &mut Run, taught_through: Option<Ts>) {
         if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
             if let Err(e) = self.db().restructured(&run.employee_id) {
                 log!("recording that {}'s skills were restructured failed: {e}", run.employee_id);
+            }
+        }
+        if let Some(at) = taught_through {
+            if let Err(e) = self.db().reviewed(&run.employee_id, at) {
+                log!("recording what {}'s tidy checked failed: {e}", run.employee_id);
             }
         }
         if run.proposed.is_some() {
@@ -178,11 +189,17 @@ impl Office {
         let employees = self.db().employees()?;
         let (restructure_since, restructure) = self.db().restructure_due()?;
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
-            let (busy, last, taught) = {
+            let (busy, last, taught, backlog) = {
                 let db = self.db();
                 let runs = db.tidy_runs(&e.id)?;
                 let since = runs.iter().find(|r| r.state == RunState::Succeeded).map(|r| r.created_at);
-                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), db.taught_since(&e.id, since, tidy::TAUGHT_LIMIT)?.len())
+                let taught = db.unreviewed(&e.id, since)?;
+                // What the last tidy you did not approve had no room for, once it finished: one that failed is not retried at once.
+                let backlog = match runs.iter().find(|r| !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })) {
+                    Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|(at, _)| *at < r.started_at.unwrap_or(r.created_at)).count(),
+                    _ => 0,
+                };
+                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
             };
             if busy {
                 continue;
@@ -199,7 +216,7 @@ impl Office {
                     _ => vec![],
                 };
                 let situation =
-                    tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, slug: &e.slug, sizes: &sizes };
+                    tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, backlog, slug: &e.slug, sizes: &sizes };
                 tidy::due(&situation)
             };
             if let Some(why) = why {
@@ -248,7 +265,7 @@ impl Office {
         }
         let (told, ceo) = {
             let db = self.db();
-            (db.taught_since(&caller.employee_id, None, TOLD_LIMIT)?, ceo_of(&db)?)
+            (db.taught_since(&caller.employee_id, None, Some(TOLD_LIMIT))?, ceo_of(&db)?)
         };
         let skills_dir = self.skills_dir(&caller.employee_id);
         let before = own_skills::load_snapshot(&self.run_dir(caller_run).join(BEFORE_SNAPSHOT)).unwrap_or_else(|| own_skills::snapshot(&skills_dir));
@@ -403,7 +420,7 @@ mod tests {
         assert!(theirs.restructure && theirs.page.is_none());
 
         first.state = RunState::Succeeded;
-        office.review_tidy(&mut first);
+        office.review_tidy(&mut first, None);
         assert!(!office.tidy_brief(&first, &ada).unwrap().unwrap().restructure, "done once it succeeds");
         assert!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.is_none(), "a page with nothing to tidy waits");
         office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n").unwrap();
@@ -445,6 +462,111 @@ mod tests {
         start(&office, &approved);
         let refused = office.supersede_rule_tool(&approved.id, rule, "send the weekly supplier summary to Maren on Mondays").unwrap_err();
         assert_eq!(refused.message, "supersede_rule is only for a tidy run that has not been approved yet");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `n` things you told `e`, a minute apart and ending an hour ago, and the tidy that finished a week before them.
+    fn told(e: &Employee, n: usize) -> Vec<Run> {
+        let first = now() - chrono::Duration::minutes(60 + n as i64);
+        let mut before = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), first - chrono::Duration::days(8));
+        before.state = RunState::Succeeded;
+        let said = (0..n).map(|i| {
+            let mut r = Run::new(&e.id, RunKind::Chat, rule(i), first + chrono::Duration::minutes(i as i64));
+            r.state = RunState::Succeeded;
+            r
+        });
+        std::iter::once(before).chain(said).collect()
+    }
+
+    /// The `i`th thing `told` says.
+    fn rule(i: usize) -> String {
+        format!("Rule {i}: send Zoë the café rota")
+    }
+
+    /// The tidy the auto-tidy tick queues for `e` at `at`, if it queues one.
+    fn ticked(office: &Office, e: &Employee, at: Ts) -> Option<Run> {
+        (office.tidy_tick(at).unwrap() == 1).then(|| office.db().tidy_runs(&e.id).unwrap().remove(0))
+    }
+
+    /// Works `tidy` to its end as a run does, finishing it or failing it. Returns what it was handed of what you said.
+    fn tidy_once(office: &Office, e: &Employee, tidy: Run, succeeds: bool) -> Vec<String> {
+        brief_and_end(office, e, tidy, succeeds).taught.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// Works `tidy` to its end as a run does, finishing it or failing it. Returns the brief it worked from.
+    fn brief_and_end(office: &Office, e: &Employee, mut tidy: Run, succeeds: bool) -> claude::TidyBrief {
+        tidy.state = RunState::Running;
+        tidy.started_at = Some(now());
+        office.db().save_run(&tidy).unwrap();
+        start(office, &tidy);
+        let brief = office.tidy_brief(&tidy, e).unwrap().unwrap();
+        let a = lock(&office.0.active).remove(&tidy.id).unwrap();
+        tidy.state = if succeeds { RunState::Succeeded } else { RunState::Failed };
+        tidy.ended_at = Some(now());
+        if succeeds {
+            office.review_tidy(&mut tidy, a.taught_through);
+        }
+        office.db().save_run(&tidy).unwrap();
+        brief
+    }
+
+    #[tokio::test]
+    async fn a_busy_weeks_teaching_is_handed_over_oldest_first_until_none_is_left() {
+        let dir = temp_path("tidy-backlog");
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let said = told(&e, 95);
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        let first = ticked(&office, &e, now()).expect("a week on, what you taught starts one");
+        assert_eq!(first.prompt, "Tidy your skills and notes: 95 things you were told to confirm were taught into your skills.");
+        let brief = brief_and_end(&office, &e, first, true);
+        assert_eq!(brief.told, 95, "it is told how many wait in all");
+        let mut handed: Vec<String> = brief.taught.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(handed, (0..40).map(rule).collect::<Vec<_>>(), "the oldest first");
+        let second = ticked(&office, &e, now()).expect("the rest skip the week's wait");
+        assert_eq!(second.prompt, "Tidy your skills and notes: 55 things you were told before your last tidy to confirm were taught into your skills.");
+        handed.extend(tidy_once(&office, &e, second, true));
+        let third = ticked(&office, &e, now()).expect("and again while any are left");
+        handed.extend(tidy_once(&office, &e, third, true));
+        assert_eq!(handed, (0..95).map(rule).collect::<Vec<_>>(), "every one once, in order");
+        assert!(ticked(&office, &e, now()).is_none(), "none left, so the next waits the week");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_fails_leaves_its_batch_for_the_next() {
+        let dir = temp_path("tidy-backlog-failed");
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let said = told(&e, 95);
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        let first = ticked(&office, &e, now()).unwrap();
+        assert_eq!(tidy_once(&office, &e, first, true), (0..40).map(rule).collect::<Vec<_>>());
+        let failed = ticked(&office, &e, now()).unwrap();
+        assert_eq!(tidy_once(&office, &e, failed, false), (40..80).map(rule).collect::<Vec<_>>());
+        assert!(ticked(&office, &e, now()).is_none(), "a tidy that failed is not retried at once");
+        let later = ticked(&office, &e, now() + chrono::Duration::days(8)).expect("a week on");
+        assert_eq!(tidy_once(&office, &e, later, true), (40..80).map(rule).collect::<Vec<_>>(), "the failed batch again");
+        let last = ticked(&office, &e, now()).unwrap();
+        assert_eq!(tidy_once(&office, &e, last, true), (80..95).map(rule).collect::<Vec<_>>());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_weeks_teaching_is_handed_over_in_one_tidy() {
+        let dir = temp_path("tidy-quiet");
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let said = told(&e, 10);
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        let first = ticked(&office, &e, now()).unwrap();
+        assert_eq!(tidy_once(&office, &e, first, true), (0..10).map(rule).collect::<Vec<_>>());
+        assert!(ticked(&office, &e, now()).is_none(), "the next waits the week, as before");
+        let mut more = Run::new(&e.id, RunKind::Chat, "Cc Zoë on café orders.".into(), now());
+        more.state = RunState::Succeeded;
+        office.db().insert_run(&more, &more.id).unwrap();
+        let next = ticked(&office, &e, now() + chrono::Duration::days(8)).unwrap();
+        assert_eq!(tidy_once(&office, &e, next, true), vec!["Cc Zoë on café orders.".to_string()], "only what came after");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

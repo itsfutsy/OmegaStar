@@ -140,7 +140,7 @@ fn an_unreadable_row_is_left_out() {
     assert!(!db.has_run_for("req-1", RequestRun::Nudge).unwrap());
     assert!(db.active_run_for("req-1", RequestRun::Nudge).unwrap().is_none());
     assert!(db.tidy_runs(&ada.id).unwrap().is_empty());
-    assert!(db.taught_since(&ada.id, None, 10).unwrap().is_empty());
+    assert!(db.taught_since(&ada.id, None, Some(10)).unwrap().is_empty());
     // And the hand-off queries.
     assert!(db.replaced_cards(&ada.id, Utc::now() - chrono::Duration::days(1)).unwrap().is_empty());
     raw(&db, &ada, "bad-handoff", "succeeded", "s-bad", "not json");
@@ -412,7 +412,7 @@ fn taught_since_keeps_only_your_own_words() {
     answer.omega_wrote = true;
     db.insert_run(&answer, &report.id).unwrap();
 
-    let taught: Vec<String> = db.taught_since(&ada.id, None, 10).unwrap().into_iter().map(|(_, t)| t).collect();
+    let taught: Vec<String> = db.taught_since(&ada.id, None, Some(10)).unwrap().into_iter().map(|(_, t)| t).collect();
     assert_eq!(taught.len(), 1, "{taught:?}");
     assert!(taught[0].ends_with("Try the other folder."));
 
