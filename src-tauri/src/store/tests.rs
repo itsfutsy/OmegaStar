@@ -242,7 +242,8 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     db.conn
         .execute("INSERT INTO checks(id, employee_id, state, due_at, created_at, data) VALUES ('c2', ?1, 'open', 0, 0, 'not json')", [&ada.id])
         .unwrap();
-    db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work;").unwrap();
+    db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
+    db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
     drop(db);
 
     let db = Store::open(&path).unwrap();
@@ -250,8 +251,10 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(plan(&db, &runs_sql, 2).contains("USING INDEX runs_by_work"), "{}", plan(&db, &runs_sql, 2));
     let checks_sql = work::open_checks_in_work_sql(2);
     assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
-    let turn_sql = work::conversation_work_sql(2);
-    assert!(plan(&db, &turn_sql, 5).contains("SEARCH runs USING INDEX runs_by_work"), "{}", plan(&db, &turn_sql, 5));
+    let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
+    assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
+    let started_sql = work::open_work_started_sql(2);
+    assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
     assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);

@@ -43,6 +43,7 @@ CREATE INDEX IF NOT EXISTS runs_by_employee ON runs(employee_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent_run_id);
 CREATE INDEX IF NOT EXISTS runs_by_work ON runs(json_extract(data, '$.work')) WHERE json_valid(data);
+CREATE INDEX IF NOT EXISTS runs_by_turn_of ON runs(coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread'))) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, person_id TEXT NOT NULL, employee_id TEXT NOT NULL, state TEXT NOT NULL,
   created_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS work(
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
+CREATE INDEX IF NOT EXISTS work_by_run ON work(json_extract(data, '$.runId')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
 "#;
 

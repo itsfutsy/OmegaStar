@@ -342,7 +342,7 @@ impl Office {
                                 result: None,
                                 pr: None,
                                 wait: None,
-                                work: named.or(db.run(run_id)?.and_then(|r| r.run.work)),
+                                work: named.or(db.default_work(run_id)?),
                             };
                             db.save_check(&c)?;
                             (c, "")
@@ -428,7 +428,7 @@ impl Office {
                         result: None,
                         pr: None,
                         wait: Some(Wait { look: look.unwrap_or(true), ..Wait::default() }),
-                        work: named.or(db.run(run_id)?.and_then(|r| r.run.work)),
+                        work: named.or(db.default_work(run_id)?),
                     };
                     db.save_check(&c)?;
                     (c, false)
@@ -546,7 +546,7 @@ impl Office {
                 result: None,
                 pr: Some(PrWatch { url: pr.url(), ended: None }),
                 wait: None,
-                work: db.run(run_id)?.and_then(|r| r.run.work),
+                work: db.default_work(run_id)?,
             };
             db.save_check(&c)?;
             c

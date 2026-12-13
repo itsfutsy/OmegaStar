@@ -18,13 +18,16 @@ pub(super) fn open_checks_in_work_sql(n: usize) -> String {
     format!("SELECT data FROM checks WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY due_at", marks(n))
 }
 
-/// The query that reads the piece of work of the newest run in a conversation, among `n` open pieces, which
-/// `runs_by_work` serves.
-pub(super) fn conversation_work_sql(n: usize) -> String {
+/// The clause after `SELECT data FROM runs` that reads the later turns of a conversation, newest first, by its first
+/// run's id, which `runs_by_turn_of` serves.
+pub(super) const TURNS_OF_CLAUSE: &str = "WHERE json_valid(data)
+   AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) = ?
+ ORDER BY created_at DESC, rowid DESC";
+
+/// The query that reads the open pieces of work `n` runs started, newest first, which `work_by_run` serves.
+pub(super) fn open_work_started_sql(n: usize) -> String {
     format!(
-        "SELECT json_extract(data, '$.work') FROM runs WHERE json_valid(data) AND json_extract(data, '$.work') IN ({})
-           AND (id = ? OR json_extract(data, '$.kind.toRunId') = ? OR json_extract(data, '$.kind.thread') = ?)
-         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        "SELECT data FROM work WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.runId') IN ({}) ORDER BY created_at DESC, rowid DESC",
         marks(n)
     )
 }
@@ -81,44 +84,66 @@ impl Store {
         Ok(v)
     }
 
-    /// The open piece of work of the newest turn that has one in the conversation that starts with run `root`, the
-    /// first run included. Reads the runs of the open pieces through `runs_by_work`, never every run.
-    pub(super) fn open_work_in_conversation(&self, root: &str) -> Result<Option<String>> {
-        let mut st = self.conn.prepare("SELECT id FROM work WHERE state = 'open'")?;
-        let open: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        if open.is_empty() {
+    /// The piece of work what runs `turns`, newest first, make or bring back joins when nothing names one: the first
+    /// one's own piece while it is open, else the newest open piece it started, then the same for the next. A closed
+    /// piece is never the answer, so nothing new joins one by itself.
+    fn default_work_of(&self, turns: &[Run]) -> Result<Option<String>> {
+        if turns.is_empty() {
             return Ok(None);
         }
-        Ok(self.conn.query_row(&conversation_work_sql(open.len()), params_from_iter(open.iter().map(String::as_str).chain([root; 3])), |r| r.get(0)).optional()?)
+        let held: Vec<String> = turns.iter().filter_map(|r| r.work.clone()).collect();
+        let open: HashSet<String> = self.works(&held)?.into_iter().filter(|w| w.state == WorkState::Open).map(|w| w.id).collect();
+        let ids: Vec<&str> = turns.iter().map(|r| r.id.as_str()).collect();
+        let mut st = self.conn.prepare(&open_work_started_sql(ids.len()))?;
+        let started: Vec<Work> = readable("work", st.query_map(params_from_iter(&ids), |r| from_row(r, 0))?)?;
+        for turn in turns {
+            if let Some(w) = turn.work.as_ref().filter(|w| open.contains(*w)) {
+                return Ok(Some(w.clone()));
+            }
+            if let Some(w) = started.iter().find(|w| w.run_id == turn.id) {
+                return Ok(Some(w.id.clone()));
+            }
+        }
+        Ok(None)
     }
 
-    /// The open piece of work a new run takes from where it came, when nothing set one: the check it brings back, the
-    /// newest turn in an open piece of the conversation it is a turn of, for an answer the run that asked, then the run
-    /// it was handed from. A closed piece is skipped. None for a run that brings held reports, which may each belong to
-    /// different work.
+    /// The piece of work what run `run_id` makes joins when nothing names one (`default_work_of`).
+    pub fn default_work(&self, run_id: &str) -> Result<Option<String>> {
+        match self.run(run_id)? {
+            Some(r) => self.default_work_of(&[r.run]),
+            None => Ok(None),
+        }
+    }
+
+    /// The piece of work the next turn of the conversation that starts with run `root` joins: `default_work_of` its
+    /// turns, newest first, the first run last. Reads only this conversation's turns.
+    fn conversation_work(&self, root: &str) -> Result<Option<String>> {
+        let mut turns = self.runs_where(TURNS_OF_CLAUSE, &[&root])?;
+        turns.extend(self.run(root)?.map(|r| r.run));
+        self.default_work_of(&turns)
+    }
+
+    /// The open piece of work a new run takes from where it came, when nothing set one: the check it brings back while
+    /// its piece is open, then the default piece (`default_work_of`) of the conversation it is a turn of, of the run that
+    /// asked for an answer, or of the run it was handed from. None for a run that brings held reports, which may each
+    /// belong to different work.
     pub(super) fn inherited_work(&self, run: &Run) -> Result<Option<String>> {
         if !run.reports.is_empty() {
             return Ok(None);
         }
-        let open = |w: Option<String>| -> Result<Option<String>> {
-            Ok(match w {
-                Some(id) if self.work(&id)?.is_some_and(|w| w.state == WorkState::Open) => Some(id),
-                _ => None,
-            })
-        };
-        let of_run = |id: &str| -> Result<Option<String>> { open(self.run(id)?.and_then(|r| r.run.work)) };
-        if let Some(w) = open(run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work))? {
-            return Ok(Some(w));
+        let checked = run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work);
+        if let Some(w) = checked.map(|id| self.work(&id)).transpose()?.flatten().filter(|w| w.state == WorkState::Open) {
+            return Ok(Some(w.id));
         }
-        if let Some(w) = run.reply_to().map(|root| self.open_work_in_conversation(root)).transpose()?.flatten() {
+        if let Some(w) = run.reply_to().map(|root| self.conversation_work(root)).transpose()?.flatten() {
             return Ok(Some(w));
         }
         if let RunKind::Answered { asked_run_id, .. } = &run.kind {
             let asker = self.run(asked_run_id)?.and_then(|r| r.run.parent_run_id().map(String::from));
-            if let Some(w) = asker.as_deref().map(of_run).transpose()?.flatten() {
+            if let Some(w) = asker.as_deref().map(|id| self.default_work(id)).transpose()?.flatten() {
                 return Ok(Some(w));
             }
         }
-        Ok(run.upstream().map(of_run).transpose()?.flatten())
+        Ok(run.upstream().map(|id| self.default_work(id)).transpose()?.flatten())
     }
 }
