@@ -14,6 +14,11 @@ const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been
 impl Office {
     pub(super) fn enqueue(&self, run: Run, session: String) -> Result<Run> {
         self.db().insert_run(&run, &session)?;
+        self.queued(run)
+    }
+
+    /// Tells the app about `run`, just put in the queue, starts what can start, and returns `run` as the store now has it.
+    pub(super) fn queued(&self, run: Run) -> Result<Run> {
         self.sink().run_updated(&run);
         self.pump();
         self.sink().org_changed();
@@ -1405,11 +1410,16 @@ struct Ended {
 }
 
 /// What changed in a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
-/// its thread (`reply_to_run`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that
-/// copy over `stored`. Pure.
+/// its thread (`reply_to_run`), a repeat hand-off joined it and gave it a key or made its report start a run
+/// (`handoffs::join`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that copy over
+/// `stored`. Pure.
 pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
+    run.quiet &= stored.quiet;
+    if run.key.is_none() {
+        run.key.clone_from(&stored.key);
+    }
     run.work = stored.work.clone().or(run.work.take());
 }
 
@@ -2260,6 +2270,18 @@ mod tests {
         let mut later = Run { replied_at: Some(at + chrono::Duration::minutes(1)), ..taken };
         keep_yours(&mut later, &stored);
         assert_eq!(later.replied_at, Some(at + chrono::Duration::minutes(1)), "the newer reply");
+    }
+
+    #[test]
+    fn a_runs_end_keeps_what_a_repeat_handoff_gave_it_while_it_worked() {
+        let taken = Run { quiet: true, ..Run::new("e1", RunKind::Delegated { parent_run_id: "p1".into() }, "Count the tins.".into(), now()) };
+        let stored = Run { quiet: false, key: Some("tins".into()), ..taken.clone() };
+        let mut ended = taken.clone();
+        keep_yours(&mut ended, &stored);
+        assert_eq!((ended.quiet, ended.key.as_deref()), (false, Some("tins")), "its report starts a run, and repeats find it by key");
+        let mut keyed = Run { key: Some("stock".into()), ..taken.clone() };
+        keep_yours(&mut keyed, &taken);
+        assert_eq!((keyed.quiet, keyed.key.as_deref()), (true, Some("stock")));
     }
 
     #[tokio::test]
