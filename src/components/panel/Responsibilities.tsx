@@ -88,8 +88,8 @@ export function Responsibilities({ e }: { e: EmployeeView }) {
                   <div className="rsp-body">
                     {waits.filter((w) => w.forId === r.id).map((w) => <Waiting key={w.run.id + w.card.message} w={w} name={name} />)}
                     <div className="rs-cols">
-                      <div><h4 className="rs-k">Decides alone</h4><p>{r.decides?.trim() || <span className="rs-unset">Nothing yet: {name} asks you</span>}</p></div>
-                      <div><h4 className="rs-k">Asks you first</h4><p>{r.asksFirst?.trim() || <span className="rs-unset">Nothing beyond {name}'s limits</span>}</p></div>
+                      <div><h4 className="rs-k">Decides alone</h4><p>{r.decides?.trim() || `Nothing yet: ${name} asks you`}</p></div>
+                      <div><h4 className="rs-k">Asks you first</h4><p>{r.asksFirst?.trim() || `Nothing beyond ${name}'s limits`}</p></div>
                     </div>
                     <p className="rs-foot">{foot}</p>
                   </div>
@@ -118,14 +118,17 @@ function Head({ r }: { r: Responsibility }) {
   );
 }
 
-/** The measure's words, with the figure from their latest weekly number when that number counts exactly this. */
+/** The measure's words, with the figure from their latest weekly number when that number counts exactly this, or
+ *  "no number yet" when it counts something else. */
 function Measure({ e, r }: { e: EmployeeView; r: Responsibility }) {
   if (!r.measure?.trim()) return <span className="rs-measure rs-none">No measure yet</span>;
   const fig = measureFigure(e.status.number, r.measure);
   return (
     <span className="rs-measure">
       <span className="rs-m-label">{r.measure.trim()}</span>
-      {fig ? <> <b className="num">{fig.value}</b>{fig.change ? <span className="rs-m-change">, {changeWords(fig.change)}</span> : null}</> : null}
+      {fig
+        ? <> <b className="num">{fig.value}</b>{fig.change ? <span className="rs-m-change">, {changeWords(fig.change)}</span> : null}</>
+        : <> <span className="rs-m-none">no number yet</span></>}
     </span>
   );
 }

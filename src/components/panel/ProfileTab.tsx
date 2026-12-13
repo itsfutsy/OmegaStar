@@ -139,6 +139,13 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
   );
 }
 
+/** The limits file as the section shows it: a heading that opens the file ("What Juniper owns") is dropped, since the
+ *  section's title already names it. The rest stays as written, and a file that is only a heading keeps it. */
+function limitsBody(text: string): string {
+  const rest = text.replace(/^\s*#{1,6}[ \t]+[^\n]*(\n|$)/, "");
+  return rest.trim() ? rest : text;
+}
+
 /** The employee's limits, across every responsibility: the number they answer for and what they never do alone. A
  *  file in their folder (`what-you-own.md`) that every run reads, recorded so Undo works. */
 function Limits({ e, name }: { e: EmployeeView; name: string }) {
@@ -188,7 +195,7 @@ function Limits({ e, name }: { e: EmployeeView; name: string }) {
           </div>
         </>
       ) : q.data?.trim() ? (
-        <div className="fileview-doc"><Markdown text={q.data} /></div>
+        <div className="fileview-doc"><Markdown text={limitsBody(q.data)} /></div>
       ) : q.data !== undefined ? (
         <span className="muted" style={{ fontSize: "var(--t-sm)" }}>Not set yet. {name} proposes it in their first weekly review.</span>
       ) : null}
