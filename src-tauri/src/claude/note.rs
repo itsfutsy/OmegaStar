@@ -193,10 +193,13 @@ fn waits(o: &Opening, resume: bool, tz: &chrono_tz::Tz) -> (String, Vec<String>)
     (format!("{which}. If one turns up in this run, hand it over with `arrived`, whoever ends up dealing with it:"), lines)
 }
 
-/// Most lines in "Work in hand", and most hand-offs, checks and cards in one piece of work's full state.
+/// Most lines in "Work in hand".
 const IN_HAND_LINES: usize = 8;
+/// Most hand-offs one piece of work's full state lists.
 const STEP_LINES: usize = 8;
+/// Most open cards one piece of work's full state lists.
 const WORK_CARD_LINES: usize = 8;
+/// Most open checks and waits one piece of work's full state lists.
 const CHECK_LINES: usize = 8;
 /// Most reports one piece of work's full state quotes.
 const WORK_REPORTS: usize = 3;

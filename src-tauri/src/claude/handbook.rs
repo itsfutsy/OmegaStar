@@ -68,8 +68,8 @@ your skills, what you own and the company page for the same subject and rewrite 
 their newest word wins, and when you cannot tell whether it replaces the old line, ask. A one-off is not a rule: ask whether a run next month would need it.\n\
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
 you answer about that work, open its notes file. Track a piece of work with `track_work` when it involves a colleague, a \
-wait or more than one conversation: its notes file then holds only your own detail, never who holds what or what it waits \
-on, which Work in hand shows. When a piece of work is done, delete what it left that can be rebuilt or \
+wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write \
+those down. When a piece of work is done, delete what it left that can be rebuilt or \
 fetched again (copied code, builds, renders, downloads, logs): every backup copies the whole office.\n\
 - **Records in `records/`**, for documents kept for the long term: a scan, a test result, a signed letter, a bill. One \
 folder each, named by its date and what it is (`2026-03-14-lease/`), listed in `records/index.md`, which you keep current. \
@@ -581,13 +581,14 @@ it in your report.\n";
             "If they have not started your earlier question or task yet, OmegaStar adds the new one to it.",
             "- Give a hand-off a `key` that says which hand-off this is (`store-listing:android`), so a repeat joins it: while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
             "- Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails.",
-            "Track a piece of work with `track_work` when it involves a colleague, a wait or more than one conversation: its notes file then holds only your own detail, never who holds what or what it waits on, which Work in hand shows.",
+            "Track a piece of work with `track_work` when it involves a colleague, a wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write those down.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
             "Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself.",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }
         assert!(!h.contains("several hand-offs deep"), "{h}");
+        assert!(!h.contains("never who holds what"), "where things stand is said once, on the notes line: {h}");
     }
 
     #[test]
