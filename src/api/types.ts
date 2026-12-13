@@ -24,8 +24,15 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  responsibilities?: Responsibility[];      // their ongoing duties; only their office tools change them, so a save keeps them
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "responsibilities">;
+/** An ongoing duty an employee owns. routines: ids of their own schedules. decides: what they may decide alone in it. */
+export type Responsibility = {
+  id: string; name: string; outcome: string; measure?: string;
+  skills: string[]; routines: string[];
+  decides?: string; asksFirst?: string; since: string;
+};
 
 export type Presence = "idle" | "working" | "queued" | "attention";
 export type EmployeeView = Employee & {
@@ -112,8 +119,11 @@ export type HireProposal = {
   createdAt: string; resolvedAt: string | null;
 };
 
-/** `starAsk`: the sidebar asks you, once, to star OmegaStar on GitHub (after enough messages of your own, until you answer). */
-export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; starAsk: boolean };
+/** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
+ *  it shows them. */
+export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; asks: SidebarAsk[] };
+/** A one-time ask in the sidebar: get the OmegaStar phone app, or star OmegaStar on GitHub. */
+export type SidebarAsk = "phone" | "star";
 
 export type SkillSource = "user" | "synced" | "plugin";
 export type SkillInfo = {
@@ -195,12 +205,14 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
- *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
+ *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. responsibility: one of
+ *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
   | { type: "resume"; helpers: string[] }
-  | { type: "profile"; title?: string; description?: string; objective?: string };
+  | { type: "profile"; title?: string; description?: string; objective?: string }
+  | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
@@ -434,10 +446,14 @@ export type UsageLimits = {
   heldForRateLimit: boolean;   // the hold is a rate limit's, which eases then
   accountIssue: { message: string; signedInAs: string | null } | null;   // routines wait for the right account
   proxyIssue: string | null;   // why the CLI proxy could not report its accounts' usage
-  accounts: AccountUsage[];    // a CLI proxy's accounts one by one, which the windows above average; empty without one
+  accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
 };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
-export type AccountUsage = { name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; modelWeeks: { model: string; window: UsageWindow }[] };
+export type AccountUsage = {
+  name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
+  blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
+  modelWeeks: { model: string; window: UsageWindow }[];
+};
 
 export type ApiError = { code: string; message: string };
 
@@ -450,8 +466,8 @@ export type Commands = {
   /** Claude Code's own model list for the signed-in account. */
   models: { args: Record<string, never>; ret: ModelOption[] };
   org: { args: Record<string, never>; ret: OrgSnapshot };
-  /** You starred OmegaStar or said no thanks: the sidebar's ask never comes back. */
-  answer_star_ask: { args: Record<string, never>; ret: null };
+  /** You took the sidebar's ask up or said no thanks: it never comes back. */
+  answer_ask: { args: { ask: SidebarAsk }; ret: null };
   skill_catalog: { args: Record<string, never>; ret: SkillInfo[] };
   skill_sources: { args: Record<string, never>; ret: SkillSources };
   hire: { args: { draft: EmployeeDraft; imports: string[] }; ret: Employee };

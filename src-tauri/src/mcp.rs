@@ -102,6 +102,8 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
+        "responsibility" => office.responsibility_tool(&run_id, &me, args),
+        "drop_responsibility" => office.drop_responsibility_tool(&run_id, &me, args),
         "report_number" => office.report_number_tool(&run_id, args),
         "catalog" => office.catalog_tool(),
         "propose_hire" => office.propose_hire_tool(&run_id, &me, args),
@@ -276,6 +278,31 @@ fn tools() -> Value {
         }),
         &["message"],
     );
+    // Built apart, so the list stays within json!'s recursion limit.
+    let duty_tools = json!([
+        {
+            "name": "responsibility",
+            "description": "Record one of your ongoing duties: what it is for, how its success is measured, the skills and routines it uses, what you may decide alone in it and what you ask first. Record one when the person you work for gives you an ongoing duty or changes one. Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one. In a conversation with them it stands at once; from any other run it goes to them on a card that shows decides alone and asks first as they are now and as proposed, and a later call for the same responsibility changes that card. You have at most 12.",
+            "inputSchema": obj(json!({
+                "id": { "type": "string", "description": "Omit to add a new one; pass the id of one of yours (your handbook lists them under What you own) to change only the fields you pass." },
+                "name": { "type": "string", "description": "What it is, at most 60 characters with at least one letter or digit, e.g. 'Payroll'. Required for a new one." },
+                "outcome": { "type": "string", "description": "What success looks like, at most 200 characters, e.g. 'Everyone is paid right and on time.' Required for a new one." },
+                "measure": { "type": "string", "description": "Optional. How its success is measured, at most 100 characters, e.g. 'Days late, target 0'. Blank clears it." },
+                "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of your own or granted skills it uses, at most 12. Replaces the list." },
+                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your routines it uses, as schedules lists them, at most 12. Replaces the list." },
+                "decides": { "type": "string", "description": "Optional. What you may decide alone in it, at most 300 characters, written in full as it should read. Blank clears it." },
+                "asksFirst": { "type": "string", "description": "Optional. What you ask the person you work for first, at most 300 characters, written in full as it should read. Blank clears it." }
+            }), &[]),
+        },
+        {
+            "name": "drop_responsibility",
+            "description": "Drop one of your responsibilities when it is no longer yours. In a conversation with the person you work for it goes at once; from any other run it goes to them on a card first.",
+            "inputSchema": obj(json!({
+                "id": { "type": "string", "description": "The responsibility's id, as your handbook lists it under What you own." },
+                "reason": { "type": "string", "description": "Why, in at most 140 characters." }
+            }), &["id", "reason"]),
+        }
+    ]);
     let mut list = json!([
         {
             "name": "schedules",
@@ -350,7 +377,7 @@ fn tools() -> Value {
         },
         {
             "name": "update_profile",
-            "description": "Change your own profile: your title, the description under it, or your objective, which head your handbook. Use it when the person you work for gives you a new title, role or responsibility, or asks you to fix your profile. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
+            "description": "Change your own profile: your title, the description under it, or your objective, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. An ongoing duty is a responsibility instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "Optional. Your job title, at most 60 characters, e.g. 'Member of technical staff'." },
                 "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." },
@@ -418,7 +445,7 @@ fn tools() -> Value {
         },
         {
             "name": "team",
-            "description": "List your direct reports (agents) with title, objective, presence, their last run summary and how many tasks you handed them today (tasksToday, at most tasksPerDay).",
+            "description": "List your direct reports (agents) with title, objective, the names of the responsibilities they own, presence, their last run summary and how many tasks you handed them today (tasksToday, at most tasksPerDay).",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -433,7 +460,7 @@ fn tools() -> Value {
         },
         {
             "name": "colleagues",
-            "description": "List every other agent in the company with title, objective, description, who they report to and presence.",
+            "description": "List every other agent in the company with title, objective, description, the names of the responsibilities they own, who they report to and presence. Who owns what is on each colleague's responsibilities.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -530,7 +557,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill, edit_reference]));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools).chain([edit_skill, edit_reference]).chain(duty_tools.as_array().cloned().unwrap_or_default()));
     list
 }
 
@@ -580,6 +607,12 @@ mod tests {
         }
         assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails."));
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
+        assert!(description("responsibility").contains("Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one."));
+        assert!(description("responsibility").contains("from any other run it goes to them on a card"));
+        assert!(description("responsibility").contains("a later call for the same responsibility changes that card. You have at most 12."));
+        assert!(!description("responsibility").contains("stands at once in any run"), "no change skips the card");
+        assert!(description("colleagues").contains("Who owns what is on each colleague's responsibilities."));
+        assert!(description("update_profile").contains("An ongoing duty is a responsibility instead."));
     }
 
     #[test]
