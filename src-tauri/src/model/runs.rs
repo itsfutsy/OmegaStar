@@ -238,8 +238,9 @@ fn cards_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<V
     })
 }
 
-/// The number an employee answers for, as their weekly review measured it (`report_number`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// The number an employee answers for, as their weekly review measured it (`report_number`), with what the review
+/// proposes for next week, which the next review shows back.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Score {
     /// What is counted, e.g. "Open support tickets".
@@ -249,6 +250,21 @@ pub struct Score {
     /// Against last week, e.g. "+3%", "down 1", "first count".
     pub change: String,
     #[serde(default)]
+    pub note: String,
+    /// The one change the review proposes for next week, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_change: String,
+    /// The work the review proposes to stop, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stop: String,
+}
+
+/// A follow-up report a hand-off owes its asker: the run that carried the work on after the first report, which ended
+/// while the asker's run still worked, and the line saying how it carried on. It goes once the asker's run ends.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Owed {
+    pub run_id: String,
     pub note: String,
 }
 
@@ -386,6 +402,14 @@ pub struct Run {
     /// stopped none.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
+    /// For a delegated or asked run: follow-ups that ended while its asker's run still worked, in the order they ended.
+    /// The asker's run takes them when it ends (`handoffs::due_answers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
+    /// The piece of work it belongs to (`Work::id`): set when it is queued from where it came (`Store::insert_run`),
+    /// or when it starts or opens one (`track_work`, `my_work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
 }
 
 impl Run {
@@ -438,6 +462,8 @@ impl Run {
             key: None,
             quiet: false,
             loose_ends: None,
+            owed: vec![],
+            work: None,
         }
     }
 
@@ -722,8 +748,11 @@ pub struct RoutineUsage {
     pub runs: u32,
     /// Runs that reached someone: notified you or handed work to a colleague.
     pub reached: u32,
+    /// Runs that changed one of the employee's skills.
+    pub skill_changed: u32,
     pub failed: u32,
-    /// Runs that did something: reached someone, changed a skill or failed. The rest did nothing.
+    /// Runs that reached someone, changed a skill or failed, counted once each. Agent text gives the three counts
+    /// under their own names instead.
     pub useful: u32,
     pub cost_usd: f64,
 }
@@ -770,8 +799,10 @@ mod tests {
         run.as_object_mut().unwrap().remove("cards");
         run["kind"].as_object_mut().unwrap().remove("card");
         run.as_object_mut().unwrap().remove("looseEnds");
+        run.as_object_mut().unwrap().remove("owed");
         let run: Run = serde_json::from_value(run).unwrap();
         assert!(run.cards.is_empty());
+        assert!(run.owed.is_empty(), "an older run owes nothing");
         assert_eq!(run.loose_ends, None, "an older run finished with nothing left");
         assert_eq!(run.kind, RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false });
     }

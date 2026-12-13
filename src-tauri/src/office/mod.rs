@@ -20,6 +20,7 @@ mod skills;
 mod tidying;
 mod tools;
 mod visuals;
+mod work;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
@@ -140,8 +141,11 @@ struct Active {
     proposed: Option<String>,
     /// For a Tidy run: the taught lines your newer word replaced (`supersede_rule`), which the safety net leaves out.
     superseded: Vec<String>,
-    /// For a Tidy run: when you said the last thing it was handed, so once it succeeds the next tidy starts after it.
-    taught_through: Option<Ts>,
+    /// For a Tidy run: what it was handed of what you said, so once it succeeds the next tidy starts after it.
+    handed: Handed,
+    /// For a Tidy run: the rules it was handed that runs wrote with nobody watching, as written and without a taught
+    /// or confirmed mark, in the file each was written to, where the safety net lets it remove them.
+    unattended: Vec<tidy::Written>,
     /// For a reply check or nudge: it recorded its finding with `check_result`.
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.
@@ -160,9 +164,10 @@ struct Active {
     references: Option<BTreeMap<String, String>>,
 }
 
-/// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
-/// `account` or `active`; a function that needs both takes the store first, or releases the other
-/// lock before taking the store. No subprocess runs while the store mutex is held.
+/// Lock order: `company_lines` comes before everything, then a skill file's lock (`skill_files`), then the store
+/// mutex (`Office::db()`), then `company_writing`. Never take an earlier one while holding a later one. Never call
+/// `db()` while holding `usage`, `account` or `active`; a function that needs both takes the store first, or releases
+/// the other lock before taking the store. No subprocess runs while the store mutex is held.
 struct Inner {
     data_dir: PathBuf,
     db: Mutex<Store>,
@@ -193,6 +198,12 @@ struct Inner {
     closing: AtomicBool,
     /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
     company_saved: Mutex<Option<Ts>>,
+    /// Held while a proposed company line is checked against those waiting and its card raised, and while a change to
+    /// the page settles them, so two proposals of one decision at once make one card. Never taken holding the store.
+    company_lines: Mutex<()>,
+    /// Held while the company page or a shared reference is read and written back, by a save in You or a card you
+    /// went ahead with, so neither writes over the other unseen.
+    company_writing: Mutex<()>,
     /// Rate limits in a row since a run last succeeded: each new hold for one waits longer (`runs::backoff`). Kept in
     /// the store with `UsageLimits::held_for_rate_limit` (`save_rate_limits`), so a restart keeps both.
     transient_limits: AtomicU32,
@@ -205,6 +216,15 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// Called by `propose_company_line_tool` between checking the lines already waiting and raising its card, so a
+    /// test can line two proposals up at that point.
+    #[cfg(test)]
+    line_checked: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The skill files an OmegaStar writer is changing now, one writer per file.
+    skill_files: skills::FileLocks,
+    /// Called at each point of a skill file edit (`skills::EditPoint`), so a test can make two edits meet there.
+    #[cfg(test)]
+    edit_hook: Mutex<Option<skills::EditHook>>,
 }
 
 #[derive(Clone)]
@@ -352,11 +372,18 @@ impl Office {
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             company_saved: Mutex::new(None),
+            company_lines: Mutex::new(()),
+            company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            line_checked: Mutex::new(None),
+            skill_files: skills::FileLocks::default(),
+            #[cfg(test)]
+            edit_hook: Mutex::new(None),
         }));
         office.adopt_chat_turns()?;
         for mut run in office.recover()? {
@@ -377,7 +404,7 @@ impl Office {
             }
             // Finished from its transcript: what a run's end normally does.
             if matches!(run.kind, RunKind::Tidy { .. }) && run.state == RunState::Succeeded {
-                office.review_tidy(&mut run, None);
+                office.review_tidy(&mut run, Handed::default());
                 if let Err(e) = office.db().save_run(&run) {
                     log!("saving run {} failed: {e}", run.id);
                 }
@@ -643,7 +670,7 @@ impl Office {
                 c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
             }
             db.tx(|| {
-                runs::record_changes(&db, &r.employee_id, &r.id, since, changes)?;
+                runs::record_changes(&db, &home, &r.employee_id, &r.id, since, changes)?;
                 db.save_run(&r)
             })?;
             let _ = fs::remove_file(&before_path);
@@ -705,9 +732,8 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.needs_you = cards.iter().map(|c| c.message.clone()).collect();
             run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
-                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").last().and_then(|c| {
-                    Some(Score { metric: text(c, "metric")?, value: text(c, "value")?, change: text(c, "change").unwrap_or_default(), note: text(c, "note").unwrap_or_default() })
-                });
+                // Its last call the tool took: one it refused is not stored.
+                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
             }
             if matches!(run.kind, RunKind::Tidy { .. }) {
                 run.proposed = claude::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
@@ -882,6 +908,25 @@ mod tests {
         assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
+    }
+
+    #[test]
+    fn a_review_left_behind_keeps_the_number_it_recorded() {
+        let call = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": "Send Zoë's digest at 9 am", "stop": "The Friday scan" });
+        let report_number = |id: &str, input: &Value| {
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "model": "claude-sonnet-4-5",
+                "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__report_number", "input": input }] } })
+            .to_string()
+        };
+        // Its last call the tool refused, a proposal past 200 characters, is not what it recorded.
+        let refused = json!({ "metric": "Signups", "value": "42", "nextChange": "ö".repeat(201) });
+        let transcript = [assistant("Measuring."), report_number("t1", &call), report_number("t2", &refused), result("Number: 42 signups, up 3.", 4)].join("\n");
+        let mut r = running();
+        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        settle(&mut r, left(&transcript, None), LOST);
+        let score = r.score.unwrap();
+        assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("Send Zoë's digest at 9 am", "The Friday scan"));
     }
 
     #[test]

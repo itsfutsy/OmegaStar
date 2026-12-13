@@ -3,7 +3,7 @@
 
 use crate::log::log;
 use crate::model::*;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -42,6 +42,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_follow_up ON runs(request_id) WHERE r
 CREATE INDEX IF NOT EXISTS runs_by_employee ON runs(employee_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS runs_by_work ON runs(json_extract(data, '$.work')) WHERE json_valid(data);
+CREATE INDEX IF NOT EXISTS runs_by_turn_of ON runs(coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread'))) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, person_id TEXT NOT NULL, employee_id TEXT NOT NULL, state TEXT NOT NULL,
   created_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -58,10 +60,19 @@ CREATE TABLE IF NOT EXISTS checks(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, state TEXT NOT NULL, due_at INTEGER NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS checks_by_employee ON checks(employee_id, state, due_at);
+CREATE INDEX IF NOT EXISTS checks_by_work ON checks(json_extract(data, '$.work')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
+CREATE TABLE IF NOT EXISTS work(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
+CREATE INDEX IF NOT EXISTS work_by_run ON work(json_extract(data, '$.runId')) WHERE json_valid(data);
+CREATE TABLE IF NOT EXISTS waiters(
+  work_id TEXT NOT NULL, employee_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(work_id, employee_id)
+);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
 CREATE TABLE IF NOT EXISTS condition_results(
   schedule_id TEXT PRIMARY KEY, condition TEXT NOT NULL, last_at INTEGER NOT NULL, last_outcome TEXT NOT NULL, last_failure TEXT,
@@ -130,6 +141,7 @@ mod org;
 mod requests;
 mod runs;
 mod skills;
+mod work;
 #[cfg(test)]
 mod tests;
 
@@ -157,11 +169,17 @@ fn record(r: &Row) -> rusqlite::Result<RunRecord> {
 /// The rows this build can read. A row it cannot (written by a newer build, or damaged) is left out
 /// and logged once per process, so one bad row never hides every other one.
 fn readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>) -> Result<Vec<T>> {
-    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let mut v = vec![];
+    each_readable(table, rows, |r| v.push(r))?;
+    Ok(v)
+}
+
+/// Hands `each` the rows this build can read, one at a time, leaving out and logging the rest as `readable` does.
+fn each_readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>, mut each: impl FnMut(T)) -> Result<()> {
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     for row in rows {
         match row {
-            Ok(r) => v.push(r),
+            Ok(r) => each(r),
             Err(err @ rusqlite::Error::FromSqlConversionFailure(..)) => {
                 if LOGGED.lock().unwrap_or_else(|e| e.into_inner()).insert(err.to_string()) {
                     log!("left out a {table} row this build cannot read: {err}");
@@ -170,7 +188,7 @@ fn readable<T>(table: &str, rows: impl Iterator<Item = rusqlite::Result<T>>) -> 
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(v)
+    Ok(())
 }
 
 pub struct RunRecord {
@@ -179,6 +197,14 @@ pub struct RunRecord {
 }
 
 impl Store {
+    /// A read-only connection of its own to the office database at `path`, for a long read that must not hold the
+    /// office's lock on its store: WAL lets it read while that store writes. It migrates and changes nothing.
+    pub fn reader(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Store { conn })
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

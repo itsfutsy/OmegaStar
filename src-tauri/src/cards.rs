@@ -52,7 +52,7 @@ const IMAGE_KINDS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 const SECTION_CHARS: usize = 60;
 const LINE_CHARS: usize = 300;
 /// A brief's rows, a row's label and its text.
-const BRIEF_ROWS: std::ops::RangeInclusive<usize> = 2..=5;
+pub(crate) const BRIEF_ROWS: std::ops::RangeInclusive<usize> = 2..=5;
 const BRIEF_LABEL_CHARS: usize = 24;
 const BRIEF_TEXT_CHARS: usize = 400;
 /// The question a line for the company page is put to you with.
@@ -681,8 +681,8 @@ pub fn page_bullet(line: &str) -> Option<&str> {
 
 /// The card `propose_company_line` raises: `line` as a bullet under the company page's `section`, in place of the
 /// bullets of `page` it `replaces`, with `why` under the question. Each replaced line must be a bullet on `page` now.
-/// A line the page already says nearly word for word in a bullet it does not replace is refused, so a change rewrites
-/// the line it changes instead of adding a second one. Keyed by the section and the line, so the same line proposed
+/// A line the page already has on the same subject (`line_relation`) in a bullet it does not replace is refused, so a
+/// change rewrites the line it changes instead of adding a second one. Keyed by the section and the line, so the same line proposed
 /// again, by anyone, is the same card.
 pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[String], page: &str) -> Result<Card> {
     let section = one_line(section.trim().trim_start_matches('#'));
@@ -709,7 +709,7 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
             replaced.push(on_page);
         }
     }
-    if let Some(said) = bullets.iter().find(|b| !replaced.iter().any(|r| r == *b) && crate::tidy::near_duplicate(&line, b)) {
+    if let Some(said) = bullets.iter().find(|b| !replaced.iter().any(|r| r == *b) && line_relation(&line, b) != Relation::Unrelated) {
         return Err(AppError::invalid(format!(
             "The company page already has a line on this: \"{}\". If yours changes it, pass that line in replaces so yours takes its place. If it says the same, do not propose it.",
             clip(said, 300)
@@ -719,8 +719,24 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
     let key = format!("company:{slug}:{}", short_hash(&line));
     let (message, choice) = if replaced.is_empty() { (ADD_LINE, "Add it") } else { (UPDATE_LINE, "Update it") };
     let mut card = Card::new(message, Some(why), Some(key), CardAsk::Choices { choices: vec![choice.into()], recommended: 0, details: vec![] });
+    // A line that shares most of its words with one on the page but names something else is added, and the card
+    // names that line, so you see both before the page keeps both.
+    card.brief = close_on_page(&line, &replaced, page)
+        .into_iter()
+        .map(|b| BriefRow { label: "On the page".into(), text: format!("\"{}\" is already on the company page. If you add this, the page keeps both.", clip(b, 300)), shows: None })
+        .collect();
     card.proposal = Some(Proposal::CompanyLine { section, line, replaces: replaced });
     Ok(card)
+}
+
+/// The bullets of `page` that `line` shares most of its words with (`tidy::near_duplicate`) and does not replace: on a
+/// line the page check let through, the ones that name something else. At most `BRIEF_ROWS` of them.
+pub fn close_on_page<'a>(line: &str, replaces: &[String], page: &'a str) -> Vec<&'a str> {
+    page.lines()
+        .filter_map(page_bullet)
+        .filter(|b| !replaces.iter().any(|r| r == b) && crate::tidy::near_duplicate(line, b))
+        .take(*BRIEF_ROWS.end())
+        .collect()
 }
 
 /// Each bullet of the company page (`page_bullet`) with the `## ` section it sits under, "" above the first.
@@ -738,21 +754,171 @@ pub fn section_bullets(page: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Whether two company lines put to you are one decision: they say nearly the same thing (`tidy::near_duplicate`) in
-/// the same section, or they replace a line in common.
-pub fn same_decision(a: &Proposal, b: &Proposal) -> bool {
+/// How one company line stands to another (`relation`, `line_relation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    /// About different things, so each is its own decision.
+    Unrelated,
+    /// The same decision, however it is worded: one card, one approval.
+    Repeats,
+    /// The same subject with a different value (a day, an amount, a date, a condition): you see both and decide.
+    Conflicts,
+}
+
+/// What a detail of a company line pins down, for telling two lines that share most of their words apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    /// What the line is about: a person, product, channel or place. A word capitalised mid-sentence or at the start of
+    /// one when it is not a common opener ("Instagram posts go out"), a word written like a name ("LinkedIn", "ATO"),
+    /// or part of an address.
+    Name,
+    /// A number, amount, price, date, weekday, month or how often.
+    Value,
+    /// A condition with the word after it ("over 100", "before shipping", "unless").
+    Condition,
+    /// Which way the line goes: "no", "not", "never", "don't" or "always".
+    Polarity,
+}
+
+const WEEKDAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+/// Weekdays cut short, counted only when capitalised: "sat" and "wed" are words too.
+const SHORT_DAYS: [(&str, usize); 10] = [("mon", 0), ("tue", 1), ("tues", 1), ("wed", 2), ("thu", 3), ("thur", 3), ("thurs", 3), ("fri", 4), ("sat", 5), ("sun", 6)];
+/// Words that say how many or how often.
+const AMOUNTS: &[&str] = &[
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "dozen", "once", "twice", "half", "double", "daily", "weekly",
+    "fortnightly", "monthly", "quarterly", "yearly", "annually", "hourly", "nightly", "weekday", "weekdays", "weekend", "weekends", "first", "last",
+    "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "am", "pm", "noon", "midnight", "morning", "afternoon",
+    "evening", "night",
+];
+/// Units of time, compared in one spelling ("days" is "day").
+const UNITS: [&str; 7] = ["minute", "hour", "day", "week", "fortnight", "month", "year"];
+/// Words that turn a line round, each with the way it turns it: "t" is what is left of "don't" once the apostrophe
+/// splits it.
+const POLARITY: [(&str, &str); 12] = [
+    ("no", "not"), ("not", "not"), ("never", "not"), ("cannot", "not"), ("t", "not"), ("dont", "not"), ("nobody", "not"), ("none", "not"), ("nothing", "not"),
+    ("neither", "not"), ("nor", "not"), ("always", "always"),
+];
+const CONDITIONS: [&str; 14] = ["over", "under", "above", "below", "only", "unless", "except", "before", "after", "until", "within", "without", "least", "most"];
+/// Capitalised words that open a sentence without naming anything ("Don" is what is left of "Don't").
+const OPENERS: &[&str] = &[
+    "do", "does", "don", "doesn", "didn", "a", "an", "the", "each", "every", "all", "any", "some", "no", "never", "always", "from", "for", "in", "on", "at", "by", "to", "of", "if", "when", "whenever", "while", "our", "we",
+    "you", "your", "they", "their", "it", "its", "this", "that", "these", "those", "there", "and", "or", "but", "so", "as", "with", "please",
+];
+
+/// `word` as lines are compared: lowercased, a weekday or unit of time in one spelling ("Mondays" and "Mon" are
+/// "monday", "days" is "day"), a word that turns the line round as the way it turns it ("never" and "don't" are "not").
+fn canonical(word: &str) -> String {
+    let lower = word.to_lowercase();
+    if let Some((_, way)) = POLARITY.iter().find(|(w, _)| *w == lower) {
+        return (*way).to_string();
+    }
+    let capital = word.chars().next().is_some_and(char::is_uppercase);
+    let day = WEEKDAYS.iter().position(|d| lower == *d || lower.strip_suffix('s') == Some(d)).or_else(|| capital.then(|| SHORT_DAYS.iter().find(|(s, _)| lower == *s).map(|(_, d)| *d)).flatten());
+    if let Some(d) = day {
+        return WEEKDAYS[d].to_string();
+    }
+    UNITS.iter().find(|u| lower == **u || lower.strip_suffix('s') == Some(u)).map_or(lower, |u| (*u).to_string())
+}
+
+/// Each word of `line` without its provenance (`tidy::body`), in order, with whether it opens a sentence and whether it
+/// is part of an address (an email, a link, a path or a domain).
+fn words_of(line: &str) -> Vec<(&str, bool, bool)> {
+    let (mut out, mut opens) = (vec![], true);
+    for chunk in crate::tidy::body(line).split_whitespace() {
+        let chars: Vec<char> = chunk.chars().collect();
+        let address = chunk.contains(['@', '/']) || chars.windows(3).any(|w| w[1] == '.' && w[0].is_alphanumeric() && w[2].is_alphanumeric());
+        for word in chunk.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+            out.push((word, opens, address));
+            opens = false;
+        }
+        opens |= chunk.trim_end_matches(['"', '\'', ')', ']', '\u{201d}', '\u{2019}']).ends_with(['.', '!', '?', ':']);
+    }
+    out
+}
+
+/// What `word` pins down, if anything (`Detail`), given whether it opens a sentence and is part of an address.
+fn detail(word: &str, opens: bool, address: bool) -> Option<Detail> {
+    let lower = word.to_lowercase();
+    let capital = word.chars().next().is_some_and(char::is_uppercase);
+    let month = capital && word.chars().count() >= 3 && crate::tidy::month(word).is_some();
+    if POLARITY.iter().any(|(w, _)| *w == lower) {
+        return Some(Detail::Polarity);
+    }
+    if word.chars().any(char::is_numeric) || AMOUNTS.contains(&lower.as_str()) || canonical(word) != lower || WEEKDAYS.contains(&lower.as_str()) || UNITS.contains(&lower.as_str()) || month {
+        return Some(Detail::Value);
+    }
+    if CONDITIONS.contains(&lower.as_str()) {
+        return Some(Detail::Condition);
+    }
+    let written_as_name = word.chars().skip(1).any(char::is_uppercase);
+    let named = address || written_as_name || (capital && !(opens && OPENERS.contains(&lower.as_str())));
+    (named && word.chars().count() >= 2).then_some(Detail::Name)
+}
+
+/// The details of `line` (`detail`), each with what it says: the word as compared (`canonical`), and for a condition the
+/// word after it too.
+fn details(line: &str) -> Vec<(Detail, String)> {
+    let words = words_of(line);
+    words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(word, opens, address))| {
+            let d = detail(word, opens, address)?;
+            let said = match d {
+                Detail::Condition => format!("{} {}", word.to_lowercase(), words.get(i + 1).map_or(String::new(), |(next, ..)| canonical(next))),
+                _ => canonical(word),
+            };
+            Some((d, said))
+        })
+        .collect()
+}
+
+/// How company line `a` stands to `b` by their words. Sharing most words (`tidy::near_duplicate`) is only a start: a
+/// detail one line has and the other lacks tells them apart. A different named thing makes them unrelated; the same
+/// things with a different value or condition conflict; no such difference makes them the same decision.
+pub fn line_relation(a: &str, b: &str) -> Relation {
+    if !crate::tidy::near_duplicate(a, b) {
+        return Relation::Unrelated;
+    }
+    let (da, db) = (details(a), details(b));
+    let said = |line: &str| words_of(line).into_iter().map(|(w, ..)| canonical(w)).collect::<HashSet<_>>();
+    let (sa, sb) = (said(a), said(b));
+    let lacks = |(d, w): &(Detail, String), theirs: &[(Detail, String)], their_words: &HashSet<String>| match d {
+        Detail::Condition => !theirs.iter().any(|t| t.0 == Detail::Condition && t.1 == *w),
+        _ => !their_words.contains(w),
+    };
+    let apart: Vec<Detail> = da.iter().filter(|x| lacks(x, &db, &sb)).chain(db.iter().filter(|x| lacks(x, &da, &sa))).map(|(d, _)| *d).collect();
+    if apart.contains(&Detail::Name) {
+        Relation::Unrelated
+    } else if apart.is_empty() {
+        Relation::Repeats
+    } else {
+        Relation::Conflicts
+    }
+}
+
+/// How two company lines put to you stand to each other: one decision when they replace a line in common, else as
+/// their words say (`line_relation`) when they go in the same section, else unrelated.
+pub fn relation(a: &Proposal, b: &Proposal) -> Relation {
     match (a, b) {
         (Proposal::CompanyLine { section: sa, line: a, replaces: ra }, Proposal::CompanyLine { section: sb, line: b, replaces: rb }) => {
-            (sa.eq_ignore_ascii_case(sb) && crate::tidy::near_duplicate(a, b)) || ra.iter().any(|r| rb.contains(r))
+            if ra.iter().any(|r| rb.contains(r)) {
+                Relation::Repeats
+            } else if sa.eq_ignore_ascii_case(sb) {
+                line_relation(a, b)
+            } else {
+                Relation::Unrelated
+            }
         }
-        _ => false,
+        _ => Relation::Unrelated,
     }
 }
 
 /// Why `p`, a company line still waiting on you, is settled by a change to the company page that left it reading
-/// `page` and `added` those bullets (`section_bullets`): a line it replaces is gone from the page, or it nearly repeats
-/// a line the change added to its section that it does not replace. What its proposer is told; None while it still
-/// stands.
+/// `page` and `added` those bullets (`section_bullets`): a line it replaces is gone from the page, or it repeats a line
+/// the change added to its section that it does not replace (`line_relation`). A line that conflicts with an added one
+/// still stands: you decide it. What its proposer is told; None while it still stands.
 pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<String> {
     let Proposal::CompanyLine { section, line, replaces } = p else { return None };
     let bullets: Vec<&str> = page.lines().filter_map(page_bullet).collect();
@@ -761,7 +927,7 @@ pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<St
             "It replaced \"{gone}\", which is no longer on the company page. If your line \"{line}\" still says something the page does not, propose that again against the page as it is now."
         ));
     }
-    let (_, said) = added.iter().find(|(s, a)| s.eq_ignore_ascii_case(section) && !replaces.iter().any(|r| r == a) && crate::tidy::near_duplicate(line, a))?;
+    let (_, said) = added.iter().find(|(s, a)| s.eq_ignore_ascii_case(section) && !replaces.iter().any(|r| r == a) && line_relation(line, a) == Relation::Repeats)?;
     Some(format!("The company page now has a line on this: \"{said}\". If your line \"{line}\" says something it does not, propose only that part."))
 }
 
@@ -1392,9 +1558,16 @@ mod tests {
     #[test]
     fn a_company_line_that_changes_one_on_the_page_replaces_it() {
         let page = "# Company page\n\n## Who to ask\n\n- Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)\n- Invoices: Kofi.\n";
-        let refused = company_line_card("Who to ask", "Refunds over 100 go to Maren for sign off", "Bo moved teams.", &[], page).unwrap_err().message;
+        let refused = company_line_card("Who to ask", "Refunds over 500 go to Bo for sign off", "The limit went up.", &[], page).unwrap_err().message;
         assert!(refused.contains("\"Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)\"") && refused.contains("pass that line in replaces"), "{refused}");
-        assert!(company_line_card("Who to ask", "Payroll questions go to Kofi on Mondays", "Asked twice.", &[], page).is_ok(), "a new subject is added");
+        let beside = company_line_card("Who to ask", "Refunds over 100 go to Maren for sign off", "Bo moved teams.", &[], page).unwrap();
+        assert_eq!(
+            beside.brief,
+            vec![BriefRow { label: "On the page".into(), text: "\"Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)\" is already on the company page. If you add this, the page keeps both.".into(), shows: None }],
+            "another name may be another rule, so it goes up, naming the line it is close to"
+        );
+        let new = company_line_card("Who to ask", "Payroll questions go to Kofi on Mondays", "Asked twice.", &[], page).unwrap();
+        assert!(new.brief.is_empty(), "a new subject is added");
 
         let old = "- Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)".to_string();
         let mut c = company_line_card("Who to ask", "Refunds over 100 go to Maren for sign off", "Bo moved teams.", &[old.clone(), old], page).unwrap();
@@ -1431,16 +1604,108 @@ mod tests {
     #[test]
     fn two_company_lines_are_one_decision_when_they_say_or_replace_the_same() {
         let posts = line("Posts go out Monday, Wednesday and Friday on every channel", &["Posts go out daily."]);
-        assert!(same_decision(&posts, &line("Every channel posts on Monday, Wednesday and Friday from now on", &[])), "the same thing in other words");
-        assert!(same_decision(&posts, &line("Video goes up three days a week", &["Posts go out daily."])), "a line in common to replace");
-        assert!(!same_decision(&posts, &line("Refunds over 100 go to Maren for sign off", &[])), "another subject in the same section");
+        assert_eq!(Relation::Repeats, relation(&posts, &line("Every channel posts on Monday, Wednesday and Friday from now on", &[])), "the same thing in other words");
+        assert_eq!(Relation::Repeats, relation(&posts, &line("Video goes up three days a week", &["Posts go out daily."])), "a line in common to replace");
+        assert_eq!(Relation::Unrelated, relation(&posts, &line("Refunds over 100 go to Maren for sign off", &[])), "another subject in the same section");
         let elsewhere = here("Every channel posts on Monday, Wednesday and Friday from now on", &[]);
-        assert!(!same_decision(&posts, &elsewhere), "a rule in another section may say some of the same");
-        assert!(same_decision(&posts, &here("Video goes up three days a week", &["Posts go out daily."])), "but replaces the same line");
+        assert_eq!(Relation::Unrelated, relation(&posts, &elsewhere), "a rule in another section may say some of the same");
+        assert_eq!(Relation::Repeats, relation(&posts, &here("Video goes up three days a week", &["Posts go out daily."])), "but replaces the same line");
         let accents = line("Les remboursements passent par Zoë le vendredi", &[]);
-        assert!(same_decision(&accents, &line("Les remboursements passent par Zoë chaque vendredi", &[])));
-        assert!(!same_decision(&accents, &line("Les factures passent par Kofi le lundi", &[])));
-        assert!(!same_decision(&posts, &Proposal::Owns), "only company lines are compared");
+        assert_eq!(Relation::Repeats, relation(&accents, &line("Les remboursements passent par Zoë chaque vendredi", &[])));
+        assert_eq!(Relation::Unrelated, relation(&accents, &line("Les factures passent par Kofi le lundi", &[])));
+        assert_eq!(Relation::Unrelated, relation(&posts, &Proposal::Owns), "only company lines are compared");
+    }
+
+    #[test]
+    fn words_in_common_make_one_decision_only_when_no_detail_sets_the_lines_apart() {
+        let cases = [
+            ("Publish Instagram posts on Mondays.", "Publish Instagram posts every Monday.", Relation::Repeats),
+            ("Publish Instagram posts on Wed.", "Publish Instagram posts on Wednesdays.", Relation::Repeats),
+            ("Bo signs off refunds over 100. (Ada, 5 Nov 2026)", "Bo signs off refunds over 100 (Cy, 9 Dec 2026)", Relation::Repeats),
+            ("Les remboursements passent par Zoë le vendredi", "Zoë: les remboursements passent le vendredi", Relation::Repeats),
+            ("Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Fridays.", Relation::Unrelated),
+            ("Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Mondays.", Relation::Unrelated),
+            ("Instagram posts go out on Mondays.", "LinkedIn posts go out on Mondays.", Relation::Unrelated),
+            ("Refunds go to Maren for sign-off.", "Refunds go to Kofi for sign-off.", Relation::Unrelated),
+            ("Zoë approuve les remboursements le vendredi.", "Chloé approuve les remboursements le vendredi.", Relation::Unrelated),
+            ("Publish Instagram posts on Mondays.", "Publish Instagram posts on Fridays.", Relation::Conflicts),
+            ("Refunds over 100 need sign-off.", "Refunds over 500 need sign-off.", Relation::Conflicts),
+            ("Refunds over 100 need sign-off.", "Refunds under 100 need sign-off.", Relation::Conflicts),
+            ("Refunds need sign-off before shipping.", "Refunds need sign-off after shipping.", Relation::Conflicts),
+            ("The office closes on 24 Dec 2026 for the holidays.", "The office closes on 31 Dec 2026 for the holidays.", Relation::Conflicts),
+            ("Posts go out three days a week on every channel.", "Posts go out five days a week on every channel.", Relation::Conflicts),
+            ("Posts go out on weekdays on every channel.", "Posts go out on weekends on every channel.", Relation::Conflicts),
+            ("Le loyer de 1 200 € est payé à Zoë.", "Le loyer de 1 300 € est payé à Zoë.", Relation::Conflicts),
+            ("Keep fifteen days of logs.", "Keep sixty days of logs.", Relation::Conflicts),
+            ("Keep a dozen backups.", "Keep twenty backups.", Relation::Conflicts),
+            ("Reply to support mail within a day.", "Reply to support mail within a week.", Relation::Conflicts),
+            ("Reply to support mail within two days.", "Reply to support mail within two weeks.", Relation::Conflicts),
+            ("The standup starts at 9 am every weekday.", "The standup starts at 9 pm every weekday.", Relation::Conflicts),
+            ("Payroll runs on the second Tuesday of each month.", "Payroll runs on the third Tuesday of each month.", Relation::Conflicts),
+            ("Send the digest every morning to the team.", "Send the digest every evening to the team.", Relation::Conflicts),
+            ("Reply to support mail within a day.", "Reply to all support mail within a day.", Relation::Repeats),
+            ("No posts go out on Sunday.", "Posts go out on Sunday.", Relation::Conflicts),
+            ("Never post from the personal LinkedIn account.", "Always post from the personal LinkedIn account.", Relation::Conflicts),
+            ("Do not merge on Fridays.", "Merge on Fridays.", Relation::Conflicts),
+            ("Don't merge on Fridays.", "Do not merge on Fridays.", Relation::Repeats),
+            ("Don’t merge on Fridays.", "Never merge on Fridays.", Relation::Repeats),
+            ("Publish Instagram posts on Mondays (Pat, 5 Nov 2026).", "Publish Instagram posts every Monday.", Relation::Repeats),
+            ("Publish Instagram posts on Mondays. (Pat, 5 Nov 2026)", "Publish Instagram posts on Mondays (Ada, 13 Dec 2026).", Relation::Repeats),
+            ("Publish Instagram posts on Mondays (Pat, 5 Nov 2026).", "Publish LinkedIn posts on Mondays (Pat, 5 Nov 2026).", Relation::Unrelated),
+        ];
+        for (a, b, want) in cases {
+            assert_eq!((line_relation(a, b), line_relation(b, a)), (want, want), "{a} / {b}");
+        }
+        assert_eq!(line_relation("Refunds go to Bo.", "Invoices go to Kofi on Mondays and Thursdays."), Relation::Unrelated, "few words in common");
+    }
+
+    #[test]
+    fn a_page_change_settles_only_the_lines_that_repeat_what_it_added() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays.\n";
+        let added = [("How things work here", "Publish Instagram posts on Mondays.")];
+        assert_eq!(settled_by(&here("Publish LinkedIn posts on Fridays.", &[]), page, &added), None, "another channel");
+        assert_eq!(settled_by(&here("Publish Instagram posts on Fridays.", &[]), page, &added), None, "the same channel on another day is yours to settle");
+        assert_eq!(settled_by(&here("Refunds over 500 need sign-off.", &[]), "## How things work here\n\n- Refunds over 100 need sign-off.\n", &[("How things work here", "Refunds over 100 need sign-off.")]), None, "another amount");
+        let said = settled_by(&here("Publish Instagram posts every Monday.", &[]), page, &added).unwrap();
+        assert!(said.starts_with("The company page now has a line on this: \"Publish Instagram posts on Mondays.\""), "the same decision in other words: {said}");
+    }
+
+    #[test]
+    fn a_line_in_the_pages_own_style_is_read_without_its_attribution() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays (Pat, 5 Nov 2026).\n";
+        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
+        let again = propose("Publish Instagram posts every Monday.").unwrap_err().message;
+        assert!(again.starts_with("The company page already has a line on this: \"Publish Instagram posts on Mondays (Pat, 5 Nov 2026).\""), "a reworded repeat: {again}");
+        assert!(propose("Publish Instagram posts on Fridays (Ada, 12 Dec 2026).").unwrap_err().message.contains("pass that line in replaces"), "a change, attributed too");
+        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
+
+        let added = [("How things work here", "Publish Instagram posts on Mondays (Pat, 13 Dec 2026).")];
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays (Pat, 13 Dec 2026).\n";
+        let said = settled_by(&here("Publish Instagram posts on Mondays (Ada, 12 Dec 2026).", &[]), page, &added).unwrap();
+        assert!(said.starts_with("The company page now has a line on this"), "the same line taught on another day: {said}");
+        assert_eq!(settled_by(&here("Publish Instagram posts on Fridays (Ada, 12 Dec 2026).", &[]), page, &added), None, "another day");
+    }
+
+    #[test]
+    fn approving_a_line_never_settles_the_one_that_says_the_opposite() {
+        let pairs = [("No posts go out on Sunday.", "Posts go out on Sunday."), ("Never post from the personal LinkedIn account.", "Always post from the personal LinkedIn account.")];
+        for (a, b) in pairs {
+            for (waiting, added) in [(a, b), (b, a)] {
+                let page = format!("## How things work here\n\n- {added}\n");
+                assert_eq!(settled_by(&here(waiting, &[]), &page, &[("How things work here", added)]), None, "{added} leaves {waiting} waiting");
+                let refused = company_line_card("How things work here", waiting, "Asked twice this week.", &[], &page).unwrap_err().message;
+                assert!(refused.contains("pass that line in replaces"), "on the page, the opposite changes it: {refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_refuses_only_a_line_on_a_subject_it_already_has() {
+        let page = "## How things work here\n\n- Publish Instagram posts on Mondays. (Ada, 5 Nov 2026)\n";
+        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
+        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
+        assert!(propose("Publish Instagram posts every Monday.").unwrap_err().message.starts_with("The company page already has a line on this"), "the same in other words");
+        assert!(propose("Publish Instagram posts on Fridays.").unwrap_err().message.contains("pass that line in replaces"), "a change to it replaces it");
     }
 
     #[test]

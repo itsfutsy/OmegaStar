@@ -317,8 +317,9 @@ pub struct Opening {
     /// For a check, news colleagues sent since it was set; for a routine, since it last ran or was set. Only news an
     /// earlier run already read, as `news` holds the rest: (when, who, what), oldest first.
     pub news_seen: Vec<(Ts, String, String)>,
-    /// Reports from the employee's team held for this run: (who, the task, the report), oldest first.
-    pub held: Vec<(String, String, String)>,
+    /// Reports from the employee's team held for this run: (who, the task, the report, the title of the piece of work
+    /// it belongs to), oldest first.
+    pub held: Vec<(String, String, String, Option<String>)>,
     /// The employee's cards a newer card replaced since their last run, with when, oldest first.
     pub replaced: Vec<(Ts, Card)>,
     /// The employee's cards you answered in the last 7 days, outside this session, with your answers, newest first.
@@ -326,6 +327,10 @@ pub struct Opening {
     /// Colleagues' open waits nobody has handed over yet, with the colleague's name, soonest due first: never the
     /// employee's own, nor those of someone who has left.
     pub waits: Vec<(String, Check)>,
+    /// The open pieces of work the employee owns or holds a hand-off in, besides `attached`, last touched first.
+    pub in_hand: Vec<WorkView>,
+    /// The piece of work this run belongs to, in full.
+    pub attached: Option<WorkView>,
 }
 
 /// The request a reply check, nudge or give-up is about.
@@ -342,8 +347,8 @@ pub struct Watched {
 #[derive(Default)]
 pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
-    /// (when, what they said) in conversations and in Inbox replies, the oldest unchecked first.
-    pub taught: Vec<(Ts, String)>,
+    /// What they said in conversations and in Inbox replies, the oldest unchecked first.
+    pub taught: Vec<Told>,
     /// How many things they said wait to be checked, these included: the rest come in the next tidy.
     pub told: usize,
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
@@ -354,6 +359,18 @@ pub struct TidyBrief {
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
+    /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
+    /// review lists them. Empty for an approved tidy.
+    pub unattended: Vec<String>,
+}
+
+/// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows
+/// (`tidy::TAUGHT_CHARS`), the file that holds them whole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub at: Ts,
+    pub text: String,
+    pub whole: Option<PathBuf>,
 }
 
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
@@ -692,6 +709,16 @@ mod tests {
         assert!(note.contains(frame_text), "{note}");
         assert_eq!(body, "Archive it.");
         assert_eq!(reply.prompt, "Archive it.", "the note is never written into the prompt");
+
+        // A turn OmegaStar wrote from a button Pat pressed (Retry) never reads as Pat's message.
+        let pressed = Run { omega_wrote: true, ..reply.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &pressed);
+        let (note, _) = inv.stdin.split_once("</omega-star>\n\n").unwrap();
+        assert!(!note.contains(frame_text) && !note.contains("face to face"), "{note}");
+        assert!(note.contains("OmegaStar wrote the message below in the thread on your report 'Inbox sweep' after Pat pressed a button in the app. Pat typed nothing"), "{note}");
+        let card = Run { kind: RunKind::Reply { to_run_id: "r0".into(), label: "Inbox sweep".into(), task: false, card: true }, ..pressed.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
+        assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
 
         let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);

@@ -641,7 +641,7 @@ export function previewTransport(): Transport {
         routines: w.schedules.filter((s) => !s.review).flatMap((s) => {
           const rs = done.filter((r) => r.kind.type === "scheduled" && r.kind.scheduleId === s.id);
           const useful = rs.filter((r) => r.cards.length || r.denials.length || r.skillChanges.length || broke(r) || handedOn(r));
-          return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
+          return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, skillChanged: rs.filter((r) => r.skillChanges.length).length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
         }),
       };
     },
@@ -797,9 +797,10 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound(`${skill}/${file} doesn't exist yet.`);
       return text;
     },
-    save_skill_file: ({ employeeId, skill, file, text }) => {
+    save_skill_file: ({ employeeId, skill, file, base, text }) => {
       const key = `${employeeId}/${skill}/${file}`;
       const before = w.files[key] ?? null;
+      if (before !== base) throw { code: "conflict", message: "This file changed while you were editing it, in the same place as your change. Copy your text, press Cancel, then Edit, and redo your change." };
       w.files[key] = text;
       const rev = { id: nextId("rev"), runId: null, at: iso(Date.now()), skill, file, change: before === null ? "added" as const : "modified" as const, before, after: text };
       (w.revisions[employeeId] ??= []).unshift(rev);
@@ -829,7 +830,7 @@ export function previewTransport(): Transport {
       w.staged[employeeId] = [];
       return respond(newRun(employeeId, { type: "organize", imported: staged.map((s) => ({ id: `user:${s.name}`, name: s.name })), settled: false }, "Organize the skills Maren imported for you."), "Organized them into my own skills.");
     },
-    revert_run: () => 2,
+    revert_run: () => ({ undone: 2, kept: [] }),
     import_originals: ({ runId }) => w.originals[runId] ?? [],
     remove_originals: ({ names }) => names,
     settle_originals: ({ runId }) => {
