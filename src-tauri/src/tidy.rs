@@ -435,8 +435,9 @@ pub fn still_there(snap: &Snapshot, line: &str) -> bool {
 }
 
 /// Puts dropped taught lines back where they were: at the end of the same section of the same file,
-/// or when the file is gone, in the role skill's standing preferences. Returns what it restored.
-pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Result<Vec<Taught>> {
+/// or when the file is gone, in the role skill's standing preferences. Each file is read and written while `hold`'s
+/// lock on it lasts, so no other writer of it comes in between. Returns what it restored.
+pub fn restore<L>(skills_dir: &Path, slug: &str, lost: &[Taught], hold: impl Fn(&Path) -> L) -> std::io::Result<Vec<Taught>> {
     let mut by_file: BTreeMap<(String, String), Vec<&Taught>> = BTreeMap::new();
     for t in lost {
         let exists = skills_dir.join(&t.skill).join(&t.file).is_file();
@@ -446,6 +447,7 @@ pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Resul
     let mut restored = vec![];
     for ((skill, file), items) in by_file {
         let path = skills_dir.join(&skill).join(&file);
+        let _held = hold(&path);
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let mut lines: Vec<String> = text.lines().map(String::from).collect();
         let mut sections: BTreeMap<String, Vec<&Taught>> = BTreeMap::new();
@@ -567,7 +569,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("ada")).unwrap();
         fs::write(dir.join("ada/SKILL.md"), &gone).unwrap();
-        assert_eq!(restore(&dir, "ada", &lost).unwrap().len(), 1);
+        assert_eq!(restore(&dir, "ada", &lost, |_| ()).unwrap().len(), 1);
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
         let _ = fs::remove_dir_all(&dir);

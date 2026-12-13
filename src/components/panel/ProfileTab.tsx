@@ -148,6 +148,8 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
     ["run:updated"],
   );
   const [text, setText] = useState<string | null>(null);
+  /** What the file held when you started editing (`null`: no file yet), so a change made meanwhile is kept beside yours. */
+  const [base, setBase] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -156,8 +158,9 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
     setBusy(true);
     setErr(null);
     try {
-      const rev = await call("save_skill_file", { employeeId: e.id, skill: "@own", file: "what-you-own.md", text });
-      q.set(text);
+      const rev = await call("save_skill_file", { employeeId: e.id, skill: "@own", file: "what-you-own.md", base, text });
+      if (rev) q.set(rev.after ?? null);
+      else q.reload();
       setText(null);
       toast(rev ? "Saved. You can undo it under Changes in the Skills tab." : "No changes to save.", rev ? "ok" : "neutral");
     } catch (x) {
@@ -167,7 +170,7 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
     }
   };
 
-  const edit = text === null && q.data !== undefined ? <button className="btn btn-sm" onClick={() => { setText(q.data ?? ""); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
+  const edit = text === null && q.data !== undefined ? <button className="btn btn-sm" onClick={() => { setText(q.data ?? ""); setBase(q.data ?? null); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
   return (
     <Section title={`What ${name} owns`} action={edit}>
       <span className="field-help">The number {name} answers for, their limits, and what they decide alone. Only a conversation with you changes it.</span>

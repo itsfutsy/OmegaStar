@@ -796,9 +796,10 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound(`${skill}/${file} doesn't exist yet.`);
       return text;
     },
-    save_skill_file: ({ employeeId, skill, file, text }) => {
+    save_skill_file: ({ employeeId, skill, file, base, text }) => {
       const key = `${employeeId}/${skill}/${file}`;
       const before = w.files[key] ?? null;
+      if (before !== base) throw { code: "conflict", message: "This file changed while you were editing it. Copy your text, press Cancel, open the file again and redo your change." };
       w.files[key] = text;
       const rev = { id: nextId("rev"), runId: null, at: iso(Date.now()), skill, file, change: before === null ? "added" as const : "modified" as const, before, after: text };
       (w.revisions[employeeId] ??= []).unshift(rev);

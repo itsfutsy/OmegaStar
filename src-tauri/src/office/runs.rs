@@ -1027,7 +1027,7 @@ impl Office {
                 // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it.
                 let superseded = lock(&self.0.active).get(&run.id).map(|a| a.superseded.clone()).unwrap_or_default();
                 let lost = tidy::dropped(&before, &after, &superseded);
-                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost).unwrap_or_default() };
+                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
                 let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
                 if replaced > 0 {
                     omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
@@ -1289,13 +1289,15 @@ pub(super) fn own_changes(changes: &[Seen]) -> impl Iterator<Item = SkillChange>
 /// the run goes back past its shell edits. Each step is the run's when the change is its own, else has no run; a run
 /// whose own calls wrote the file also takes the credit for a newest revision with no run that already ends there.
 /// Call inside a transaction.
-pub(super) fn record_changes(db: &Store, _employee_dir: &Path, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
+pub(super) fn record_changes(db: &Store, employee_dir: &Path, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
     for c in changes {
         let SkillChange { skill, file, .. } = &c.change.change;
         let recorded = db.file_revisions(employee_id, skill, file, since)?;
         let mut own_left = recorded.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).count();
         let mut steps = vec![];
-        let (mut text, mut at) = (c.change.after.clone(), now());
+        let on_disk = own_skills::recorded_path(employee_dir, skill, file).ok().and_then(|p| fs::read_to_string(p).ok());
+        let start = if edited_after(&recorded, run_id, &c.change.after, &on_disk) { recorded.last().and_then(|r| r.after.clone()) } else { c.change.after.clone() };
+        let (mut text, mut at) = (start, now());
         let mut found = own_left == 0 && text == c.change.before;
         for r in recorded.iter().rev() {
             if found {
@@ -1326,6 +1328,17 @@ pub(super) fn record_changes(db: &Store, _employee_dir: &Path, employee_id: &str
         }
     }
     Ok(())
+}
+
+/// Whether the file changed again, through revisions other runs or you recorded, after this run's last look at it
+/// (`seen`): the newest revision holds what is on disk now, and going back through others' revisions from it reaches
+/// one that started from `seen`. Those changes are newer than the run's, not something it undid. Pure.
+fn edited_after(recorded: &[SkillRevision], run_id: &str, seen: &Option<String>, on_disk: &Option<String>) -> bool {
+    let Some(newest) = recorded.last() else { return false };
+    if newest.after != *on_disk || on_disk == seen {
+        return false;
+    }
+    recorded.iter().rev().take_while(|r| r.run_id.as_deref() != Some(run_id)).any(|r| r.before == *seen)
 }
 
 /// Done at `deadline`, or never.

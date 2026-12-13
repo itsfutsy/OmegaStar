@@ -170,13 +170,14 @@ fn tools() -> Value {
     // So is the one that changes a skill file.
     let edit_skill = json!({
         "name": "edit_skill",
-        "description": "Change a file in one of your skills, or add one. Send `old` and `new` to swap text that is in the file once, or `text` for the whole file. Your skill history shows the change as this run's.",
+        "description": "Change a file in one of your skills, or add one. Send `old` and `new` to swap text that is in the file once, or `text` for the whole file. Each answer gives the file's `version`; to send `text` for a file that is already there, pass the version your text starts from as `base`, so a change made since you read it is never lost. Your skill history shows the change as this run's.",
         "inputSchema": obj(json!({
             "skill": { "type": "string", "description": "The skill's folder name." },
             "file": { "type": "string", "description": "Path inside the skill folder. Default SKILL.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the file." },
             "new": { "type": "string", "description": "What goes in its place." },
-            "text": { "type": "string", "description": "The whole file, instead of old and new." }
+            "text": { "type": "string", "description": "The whole file, instead of old and new." },
+            "base": { "type": "string", "description": "With `text` for a file that is already there: the `version` of the file your text starts from, from an earlier edit_skill answer or the error that asked for it." }
         }), &["skill"]),
     });
     // The wait tools are built apart too, for the same limit.

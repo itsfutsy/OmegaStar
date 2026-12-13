@@ -159,7 +159,8 @@ struct Active {
 
 /// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
 /// `account` or `active`; a function that needs both takes the store first, or releases the other
-/// lock before taking the store. No subprocess runs while the store mutex is held.
+/// lock before taking the store. No subprocess runs while the store mutex is held. The one exception is a skill
+/// file's lock (`skill_files`), which comes before the store: never take one while holding the store.
 struct Inner {
     data_dir: PathBuf,
     db: Mutex<Store>,
@@ -202,6 +203,8 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// The skill files an OmegaStar writer is changing now, one writer per file.
+    skill_files: skills::FileLocks,
     /// Called at each point of a skill file edit (`skills::EditPoint`), so a test can make two edits meet there.
     #[cfg(test)]
     edit_hook: Mutex<Option<skills::EditHook>>,
@@ -335,6 +338,7 @@ impl Office {
             old_files: Mutex::new(HashMap::new()),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            skill_files: skills::FileLocks::default(),
             #[cfg(test)]
             edit_hook: Mutex::new(None),
         }));

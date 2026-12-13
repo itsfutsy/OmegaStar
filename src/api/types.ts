@@ -527,7 +527,7 @@ export type Commands = {
   approve_tidy: { args: { runId: string }; ret: Run };
   tidy_runs: { args: { employeeId: string }; ret: Run[] };
   read_skill_file: { args: { employeeId: string; skill: string; file: string }; ret: string };
-  save_skill_file: { args: { employeeId: string; skill: string; file: string; text: string }; ret: SkillRevision | null };
+  save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };
   /** Your own edit: saved as is, with no revision. */
   save_company_page: { args: { text: string }; ret: CompanyPage };

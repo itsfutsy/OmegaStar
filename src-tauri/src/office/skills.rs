@@ -45,25 +45,53 @@ impl Office {
         fs::read_to_string(&path).map_err(|_| AppError::not_found(format!("{skill}/{file} not found")))
     }
 
-    fn record_edit(&self, employee_id: &str, skill: &str, file: &str, text: Option<&str>) -> Result<Option<SkillRevision>> {
-        record(&self.db(), &self.employee_dir(employee_id), employee_id, skill, file, text, None)
+    /// Changes one recorded file in a step no other OmegaStar writer of that file comes into: reads what it holds,
+    /// asks `change` what it should hold instead (`None` deletes it), writes that and records it, as `run_id`'s when a
+    /// run made it. Returns the revision, `None` when the file already held that, and what the file holds now.
+    /// Writers of other files go on meanwhile. The write and its revision happen together under the store, as a run's
+    /// end reads them; a writer that holds the store and not the file (the guarded files') or a shell may change the
+    /// file before then, so it is read again there and `change` asked again when it has.
+    fn revise(
+        &self,
+        employee_id: &str,
+        skill: &str,
+        file: &str,
+        run_id: Option<&str>,
+        change: impl Fn(Option<&str>) -> Result<Option<String>>,
+    ) -> Result<(Option<SkillRevision>, Option<String>)> {
+        let dir = self.employee_dir(employee_id);
+        let path = own_skills::recorded_path(&dir, skill, file)?;
+        let _file = self.0.skill_files.hold(&path, || self.edit_point(EditPoint::Waiting));
+        let read = fs::read_to_string(&path).ok();
+        let mut text = change(read.as_deref())?;
+        self.edit_point(EditPoint::Editing);
+        let db = self.db();
+        let now = fs::read_to_string(&path).ok();
+        if now != read {
+            text = change(now.as_deref())?;
+        }
+        let rev = record(&db, &dir, employee_id, skill, file, text.as_deref(), run_id)?;
+        Ok((rev, text))
     }
 
-    pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, _base: Option<&str>, text: &str) -> Result<Option<SkillRevision>> {
+    /// Your save of a file in the app. `base` is what the file held when you opened it (`None`: no file), so a change
+    /// made since (a run's, say) is kept beside yours, and one in the same place as yours refuses the save.
+    pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, base: Option<&str>, text: &str) -> Result<Option<SkillRevision>> {
         let e = self.employee(employee_id)?;
-        self.record_edit(&e.id, skill, file, Some(text))
+        let clash = || AppError::conflict("This file changed while you were editing it, in the same place as your change. Copy your text, press Cancel, open the file again and redo your change.");
+        Ok(self.revise(&e.id, skill, file, None, |now| merge(base, now, Some(text)).ok_or_else(clash))?.0)
     }
 
     pub fn skill_history(&self, employee_id: &str) -> Result<Vec<SkillRevision>> {
         self.db().revisions(employee_id)
     }
 
+    /// Undoes one revision, keeping any change made to the file since that is not in the same place.
     pub fn revert_revision(&self, revision_id: &str) -> Result<SkillRevision> {
         let (employee_id, rev) = self.db().revision(revision_id)?.ok_or_else(|| AppError::not_found("revision not found"))?;
-        if !safe_to_undo(&self.employee_dir(&employee_id), &rev)? {
-            return Err(AppError::conflict("This changed again since then, so undoing it would lose the newer change. Edit it instead."));
-        }
-        self.record_edit(&employee_id, &rev.change.skill, &rev.change.file, rev.before.as_deref())?
+        let clash = || AppError::conflict("This changed again since then in the same place, so undoing it would lose the newer change. Edit it instead.");
+        self.revise(&employee_id, &rev.change.skill, &rev.change.file, None, |now| undone(&rev, now).ok_or_else(clash))?
+            .0
             .ok_or_else(|| AppError::conflict("the file already matches that revision"))
     }
 
@@ -181,7 +209,12 @@ impl Office {
             return Err(AppError::conflict("wait for the run to finish before reverting it"));
         }
         let revs: Vec<SkillRevision> = self.db().revisions(&run.employee_id)?.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id)).collect();
-        let n = undo(&self.db(), &self.employee_dir(&run.employee_id), &run.employee_id, &revs)?;
+        // Newest first, each keeping what changed since in other places; one whose place changed again stays.
+        let mut n = 0;
+        for r in &revs {
+            let (rev, _) = self.revise(&run.employee_id, &r.change.skill, &r.change.file, None, |now| Ok(undone(r, now).unwrap_or_else(|| now.map(String::from))))?;
+            n += u32::from(rev.is_some());
+        }
         let skills_dir = self.skills_dir(&run.employee_id);
         // A folder the run created can still hold files no revision tracks (binaries, big files).
         let created: HashSet<&str> =
@@ -297,7 +330,7 @@ impl Office {
         let file = text("file").filter(|f| !f.is_empty()).unwrap_or("SKILL.md");
         let edit = match (text("old"), text("new"), text("text")) {
             (Some(old), Some(new), None) => SkillEdit::Replace { old, new },
-            (None, None, Some(text)) => SkillEdit::Whole(text),
+            (None, None, Some(whole)) => SkillEdit::Whole { text: whole, base: text("base") },
             _ => return Err(AppError::invalid("send `old` and `new` to change part of the file, or `text` for the whole file")),
         };
         if own_skills::guarded(skill) || skill == own_skills::NOTES {
@@ -309,21 +342,11 @@ impl Office {
         if path.ancestors().take_while(|p| *p != skills).any(own_skills::is_link) {
             return Err(AppError::invalid(format!("{skill}/{file} is a link out of your skills")));
         }
-        let text = match edit {
-            SkillEdit::Whole(text) => text.to_string(),
-            SkillEdit::Replace { old: "", .. } => return Err(AppError::invalid("`old` is empty: send the whole file as `text`")),
-            SkillEdit::Replace { old, new } => {
-                let was = fs::read_to_string(&path).map_err(|_| AppError::not_found(format!("{skill}/{file} not found")))?;
-                match was.matches(old).count() {
-                    1 => was.replacen(old, new, 1),
-                    0 => return Err(AppError::invalid(format!("`old` is not in {skill}/{file}: copy it exactly, or send the whole file as `text`"))),
-                    n => return Err(AppError::invalid(format!("`old` is in {skill}/{file} {n} times: add the words around it so it is there once"))),
-                }
-            }
-        };
-        self.edit_point(EditPoint::Editing);
-        let changed = record(&self.db(), &dir, &caller.id, skill, file, Some(&text), Some(caller_run))?.is_some();
-        Ok(json!({ "changed": changed, "skill": skill, "file": file }))
+        if let SkillEdit::Replace { old: "", .. } = edit {
+            return Err(AppError::invalid("`old` is empty: send the whole file as `text`"));
+        }
+        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(skill, file, now).map(Some))?;
+        Ok(json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) }))
     }
 
     /// Files the run changed with `edit_skill` that `changes` does not show, as when OmegaStar put back what a tidy
@@ -372,10 +395,115 @@ impl Office {
     fn edit_point(&self, _: EditPoint) {}
 }
 
-/// What `edit_skill` writes: `new` in place of the one `old` in the file, or the whole file.
+/// What `edit_skill` writes: `new` in place of the one `old` in the file, or the whole file, made from the file at
+/// version `base` when the file was there.
 enum SkillEdit<'a> {
     Replace { old: &'a str, new: &'a str },
-    Whole(&'a str),
+    Whole { text: &'a str, base: Option<&'a str> },
+}
+
+impl SkillEdit<'_> {
+    /// What `skill`/`file` holds after this edit, from what it holds `now` (`None`: no file), or why the edit cannot
+    /// go ahead and what to send instead. Pure.
+    fn apply(&self, skill: &str, file: &str, now: Option<&str>) -> Result<String> {
+        let again = |v: &str| format!("Its version now is \"{v}\": read the file again, carry your change into what it holds, and send that as `text` with `base` \"{v}\". Or send `old` and `new` to change just your part.");
+        match (self, now) {
+            (SkillEdit::Replace { .. }, None) => Err(AppError::not_found(format!("{skill}/{file} not found"))),
+            (SkillEdit::Replace { old, new }, Some(was)) => match was.matches(old).count() {
+                1 => Ok(was.replacen(old, new, 1)),
+                0 => Err(AppError::invalid(format!(
+                    "`old` is not in {skill}/{file}. It may have changed since you read it: read the file again and copy `old` exactly from it, or send the whole file as `text`."
+                ))),
+                n => Err(AppError::invalid(format!("`old` is in {skill}/{file} {n} times: add the words around it so it is there once"))),
+            },
+            (SkillEdit::Whole { text, base: None }, None) => Ok(text.to_string()),
+            (SkillEdit::Whole { base: Some(_), .. }, None) => {
+                Err(AppError::conflict(format!("{skill}/{file} is not there any more. Send `text` without `base` to add it again.")))
+            }
+            (SkillEdit::Whole { text, base }, Some(was)) => {
+                let v = version(was);
+                match base {
+                    _ if was == *text => Ok(text.to_string()),
+                    Some(base) if *base == v => Ok(text.to_string()),
+                    Some(_) => Err(AppError::conflict(format!("{skill}/{file} changed since you read it, so your `text` would lose that change. {}", again(&v)))),
+                    None => Err(AppError::invalid(format!("{skill}/{file} is already there, so `text` needs `base`, the version of the file your text starts from. {}", again(&v)))),
+                }
+            }
+        }
+    }
+}
+
+/// Skill files an OmegaStar writer is changing now (`Office::revise`, tidy putting rules back): one writer per file at
+/// a time, while writers of other files go on. Taken before the store, never while holding it.
+#[derive(Default)]
+pub(super) struct FileLocks {
+    held: Mutex<HashSet<String>>,
+    freed: std::sync::Condvar,
+}
+
+/// One file held in `FileLocks`, until dropped.
+pub(super) struct FileLock<'a> {
+    locks: &'a FileLocks,
+    key: String,
+}
+
+impl FileLocks {
+    /// Holds the file at `path` until the returned lock is dropped, waiting while another writer holds it, and calling
+    /// `waiting` first when it must. Paths that differ only in case or slashes are one file.
+    pub(super) fn hold(&self, path: &Path, waiting: impl FnOnce()) -> FileLock<'_> {
+        let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
+        let mut waiting = Some(waiting);
+        let mut held = lock(&self.held);
+        while !held.insert(key.clone()) {
+            if let Some(waiting) = waiting.take() {
+                drop(held);
+                waiting();
+                held = lock(&self.held);
+                continue;
+            }
+            held = self.freed.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        FileLock { locks: self, key }
+    }
+}
+
+impl Drop for FileLock<'_> {
+    fn drop(&mut self) {
+        lock(&self.locks.held).remove(&self.key);
+        self.locks.freed.notify_all();
+    }
+}
+
+/// What a file holding `now` holds with revision `r` undone: the text from before it, with whatever changed since
+/// kept (`merge`). `None` when something changed since in the same place. Pure.
+fn undone(r: &SkillRevision, now: Option<&str>) -> Option<Option<String>> {
+    merge(r.after.as_deref(), now, r.before.as_deref())
+}
+
+/// The text with both `ours` and `theirs` changes from `base` (`None` is no file), or `None` when they are in the
+/// same word or touch, where keeping one could undo or garble the other. Each side's change is the stretch from its
+/// first to its last difference from `base`. Pure.
+fn merge(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<Option<String>> {
+    if ours == base || ours == theirs {
+        return Some(theirs.map(String::from));
+    }
+    if theirs == base {
+        return Some(ours.map(String::from));
+    }
+    let (base, ours, theirs) = (base?, ours?, theirs?);
+    let (a, b) = (changed(base, ours), changed(base, theirs));
+    let (first, second) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let between = base.get(first.1..second.0)?;
+    between.contains(char::is_whitespace).then(|| Some([&base[..first.0], first.2, between, second.2, &base[second.1..]].concat()))
+}
+
+/// Where `other` differs from `base`: the byte range of `base` it replaces, cut between characters, and what `other`
+/// has there instead. Pure.
+fn changed<'a>(base: &str, other: &'a str) -> (usize, usize, &'a str) {
+    let pre: usize = base.chars().zip(other.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let (b, o) = (&base[pre..], &other[pre..]);
+    let suf: usize = b.chars().rev().zip(o.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    (pre, base.len() - suf, &other[pre..other.len() - suf])
 }
 
 /// `text` names the skill `name` as a whole word (not as part of a longer skill name).
@@ -474,86 +602,35 @@ pub(super) fn version(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// The file holds `after` (a missing file holds `None`).
-fn unchanged_since(path: &Path, after: Option<&str>) -> bool {
-    fs::read_to_string(path).ok().as_deref() == after
-}
-
-/// Undo writes back the whole earlier file, so a guarded file (the company page, what an employee
-/// owns) is put back only while it still holds what the change wrote, or is already back.
-fn safe_to_undo(employee_dir: &Path, r: &SkillRevision) -> Result<bool> {
-    if !own_skills::guarded(&r.change.skill) {
-        return Ok(true);
-    }
-    let path = own_skills::recorded_path(employee_dir, &r.change.skill, &r.change.file)?;
-    Ok(unchanged_since(&path, r.after.as_deref()) || unchanged_since(&path, r.before.as_deref()))
-}
-
-/// Puts back what the revisions changed, skipping a guarded file that changed again since. Returns
-/// how many files changed.
-fn undo(db: &Store, employee_dir: &Path, employee_id: &str, revs: &[SkillRevision]) -> Result<u32> {
-    let mut n = 0;
-    for r in revs {
-        if safe_to_undo(employee_dir, r)? && record(db, employee_dir, employee_id, &r.change.skill, &r.change.file, r.before.as_deref(), None)?.is_some() {
-            n += 1;
-        }
-    }
-    Ok(n)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{temp_dir, temp_path};
     use crate::office::fixtures::{employee, held_office, office, Office0};
     use crate::office::runs::{record_changes, Seen};
 
-    #[test]
-    fn unchanged_since_compares_the_whole_file() {
-        let dir = temp_dir("undo");
-        let path = dir.join("CLAUDE.md");
-        assert!(unchanged_since(&path, None), "a missing file is None");
-        fs::write(&path, "one").unwrap();
-        assert!(unchanged_since(&path, Some("one")));
-        assert!(!unchanged_since(&path, Some("one more")));
-        assert!(!unchanged_since(&path, None));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn undo_keeps_a_newer_change_to_the_company_page() {
-        let root = temp_path("undo");
-        let employee_dir = root.join("employees").join("e1");
-        fs::create_dir_all(own_skills::skills_dir(&employee_dir).join("ada")).unwrap();
-        let db = Store::open(&root.join("office.db")).unwrap();
+    #[tokio::test]
+    async fn undo_keeps_a_newer_change_to_the_company_page() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", "# Notes\n");
+        let run = finished_run(&o, &ada);
+        let employee_dir = office.employee_dir(&ada.id);
         let page = own_skills::recorded_path(&employee_dir, own_skills::COMPANY, own_skills::COMPANY_FILE).unwrap();
-        let skill = own_skills::recorded_path(&employee_dir, "ada", "SKILL.md").unwrap();
         fs::write(&page, "# Company page\n").unwrap();
-        fs::write(&skill, "# Ada\n").unwrap();
 
         // A run changes a skill and the page, then the page changes again in a later conversation.
-        let mut run_revs = vec![];
-        for (key, path, after) in [(("ada", "SKILL.md"), &skill, "# Ada\n\nA new step.\n"), ((own_skills::COMPANY, own_skills::COMPANY_FILE), &page, "# Company page\n\n- Run line.\n")] {
-            let before = fs::read_to_string(path).ok();
-            fs::write(path, after).unwrap();
-            let fc = own_skills::FileChange {
-                change: SkillChange { skill: key.0.into(), file: key.1.into(), change: ChangeKind::Modified },
-                before,
-                after: Some(after.into()),
-            };
-            let rev = own_skills::revision(fc, Some("run-1".into()), now());
-            db.insert_revision("e1", &rev).unwrap();
-            run_revs.push(rev);
+        let (newer, run_line) = ("# Company page\n\n- Run line.\n- Newer line.\n", "# Company page\n\n- Run line.\n");
+        for (skill, file, after) in [("notes", "SKILL.md", "# Notes\n\nA new step.\n"), (own_skills::COMPANY, own_skills::COMPANY_FILE, run_line)] {
+            record(&o.db, &employee_dir, &ada.id, skill, file, Some(after), Some(&run.id)).unwrap();
         }
-        record(&db, &employee_dir, "e1", own_skills::COMPANY, own_skills::COMPANY_FILE, Some("# Company page\n\n- Run line.\n- Newer line.\n"), None).unwrap();
+        record(&o.db, &employee_dir, &ada.id, own_skills::COMPANY, own_skills::COMPANY_FILE, Some(newer), None).unwrap();
 
-        let revs: Vec<SkillRevision> = db.revisions("e1").unwrap().into_iter().filter(|r| r.run_id.as_deref() == Some("run-1")).collect();
-        assert_eq!(undo(&db, &employee_dir, "e1", &revs).unwrap(), 1, "only the skill file is put back");
-        assert_eq!(fs::read_to_string(&skill).unwrap(), "# Ada\n");
-        assert_eq!(fs::read_to_string(&page).unwrap(), "# Company page\n\n- Run line.\n- Newer line.\n");
-        let page_rev = run_revs.iter().find(|r| r.change.skill == own_skills::COMPANY).unwrap();
-        assert!(!safe_to_undo(&employee_dir, page_rev).unwrap(), "revert_revision refuses it too");
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(office.revert_run(&run.id).unwrap(), 1, "only the skill file is put back");
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), "# Notes\n");
+        assert_eq!(fs::read_to_string(&page).unwrap(), newer);
+        let page_rev = o.db.revisions(&ada.id).unwrap().into_iter().find(|r| r.run_id.as_deref() == Some(run.id.as_str()) && r.change.skill == own_skills::COMPANY).unwrap();
+        assert!(office.revert_revision(&page_rev.id).is_err(), "revert_revision refuses it too");
+        assert_eq!(fs::read_to_string(&page).unwrap(), newer);
     }
 
     /// `name`, saved in `o`'s store, with a `notes` skill whose SKILL.md holds `text`; and that skill's folder.
@@ -575,8 +652,8 @@ mod tests {
         let revisions = || o.db.revisions(&ada.id).unwrap();
 
         let out = edit(json!({ "skill": "notes", "old": "→ Fridays", "new": "→ Mondays ✓" })).unwrap();
-        assert_eq!(out, json!({ "changed": true, "skill": "notes", "file": "SKILL.md" }));
         let now = "# Notes\n\n- Order the café menu → Mondays ✓.\n";
+        assert_eq!(out, json!({ "changed": true, "skill": "notes", "file": "SKILL.md", "version": version(now) }));
         assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), now);
         let r = &revisions()[0];
         assert_eq!((r.run_id.as_deref(), r.change.skill.as_str(), r.change.file.as_str(), r.change.change), (Some("run-1"), "notes", "SKILL.md", ChangeKind::Modified));
@@ -588,7 +665,7 @@ mod tests {
         let r = &revisions()[0];
         assert_eq!((r.run_id.as_deref(), r.change.file.as_str(), r.change.change, r.before.as_deref()), (Some("run-1"), "references/menu.md", ChangeKind::Added, None));
 
-        edit(json!({ "skill": "notes", "file": "", "text": "# Notes\n" })).unwrap();
+        edit(json!({ "skill": "notes", "file": "", "text": "# Notes\n", "base": version(now) })).unwrap();
         assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), "# Notes\n", "an empty file is SKILL.md");
         assert_eq!(edit(json!({ "skill": "notes", "text": "# Notes\n" })).unwrap()["changed"], false);
         assert_eq!(revisions().len(), 3, "writing what the file holds records nothing");
