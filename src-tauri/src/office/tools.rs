@@ -439,7 +439,6 @@ impl Office {
             .collect();
         rows.append(&mut card.brief);
         rows.truncate(*cards::BRIEF_ROWS.end());
-        let rows_shown: Vec<String> = rows.iter().map(|r| r.text.clone()).collect();
         card.brief = rows;
         #[cfg(test)]
         if let Some(hook) = lock(&self.0.line_checked).clone() {
@@ -458,16 +457,15 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             self.withdraw(caller, key, AnswerHow::Replaced, "", None)?;
             note.push_str(&format!(" It takes the place of your earlier line on this: \"{line}\"."));
         }
-        let shown = |line: &str| {
-            let start: String = line.chars().take(100).collect();
-            rows_shown.iter().any(|text| text.contains(&start))
-        };
-        for (who, line) in &conflicts {
-            let named = if shown(line) { format!("Your card names it, so {ceo} sees both and decides.") } else { format!("Your card has no room to name it, and both wait for {ceo}.") };
+        // The card's rows are the conflicts, then the close page lines, cut at the card's limit: whether a line made the
+        // cut is its place in that order.
+        let room = *cards::BRIEF_ROWS.end();
+        for (i, (who, line)) in conflicts.iter().enumerate() {
+            let named = if i < room { format!("Your card names it, so {ceo} sees both and decides.") } else { format!("Your card has no room to name it, and both wait for {ceo}.") };
             note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". {named}"));
         }
-        for line in &close {
-            let showing = if shown(line) { format!("Your card also shows {ceo} this close line on the page") } else { "This close line is on the page".to_string() };
+        for (i, line) in close.iter().enumerate() {
+            let showing = if conflicts.len() + i < room { format!("Your card also shows {ceo} this close line on the page") } else { "This close line is on the page".to_string() };
             note.push_str(&format!(" {showing}: \"{line}\". If yours takes its place, propose it again with that line in replaces."));
         }
         Ok(json!({ "notified": notified, "note": note }))
