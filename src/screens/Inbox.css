@@ -267,11 +267,11 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
   .d-foot:has(.d-acts > *, .d-slot > * > :not([data-card-later])) .d-next { display: none; }
   /* The items card's count gives way first: its button already says how many. */
   .d-slot .card-items-count { display: none; }
-  /* The team's week: whose routine the yes is about goes above the buttons, which keep to one line, Reply in words
-     down to its icon. */
+  /* The team's week: whose routine the yes is about goes above the buttons, which wrap rather than run past the
+     edge, Reply in words down to its icon. */
   .d-foot:has(.wk-for) { flex-wrap: wrap; row-gap: 10px; }
   .d-foot:has(.wk-for) .d-acts { order: -1; flex: 1 0 100%; }
-  .d-foot:has(.wk-for) .d-slot > .card-choices { flex-wrap: nowrap; }
+  .d-foot:has(.wk-for) .d-slot { min-width: 0; }
   .d-foot:has(.wk-for) .d-slot .tip-words { display: none; }
 }
 /* The slot counts as holding something only for what shows there (the card's own Later is the bar's Later). */

@@ -206,17 +206,30 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     switch (ask.type) {
       case "choices": if (actionsSlot) {
         const chosen = pick < ask.choices.length ? pick : ask.recommended;
-        // The other choices carry no number key, so a key press never answers what you have not read.
-        if (inBar) return toSlot(<div className="card-choices">
-          <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: ask.recommended })}>
-            {ask.choices[ask.recommended]}<span className="kc">↵</span>
-          </button>
-          {ask.choices.map((c, i) => (i === ask.recommended ? null : (
-            <button key={i} type="button" className="btn btn-sm" title={ask.details[i] ?? undefined} disabled={busy} onClick={() => void send({ type: "choice", index: i })}>{c}</button>
-          )))}
-          {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
-          {inWords}
-        </div>);
+        // The other choices carry no number key, so a key press never answers what you have not read. What each choice
+        // means shows on the card above the bar, so you read it before you press.
+        if (inBar) {
+          const notes = ask.choices.flatMap((c, i) => (ask.details[i] ? [{ i, c, detail: ask.details[i] }] : []));
+          return (
+          <>
+            {notes.length ? (
+              <dl className="card-choice-notes">
+                {notes.map((n) => <div key={n.i}><dt>{n.c}</dt><dd>{n.detail}</dd></div>)}
+              </dl>
+            ) : null}
+            {toSlot(<div className="card-choices">
+              <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: ask.recommended })}>
+                {ask.choices[ask.recommended]}<span className="kc">↵</span>
+              </button>
+              {ask.choices.map((c, i) => (i === ask.recommended ? null : (
+                <button key={i} type="button" className="btn btn-sm" disabled={busy} onClick={() => void send({ type: "choice", index: i })}>{c}</button>
+              )))}
+              {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
+              {inWords}
+            </div>)}
+          </>
+          );
+        }
         return (
         <>
           <ChoiceRows
