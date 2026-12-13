@@ -325,12 +325,10 @@ impl Office {
         Ok(json!({ "changed": changed, "skill": skill, "file": file }))
     }
 
-    /// Edits the run recorded with `edit_skill` that a file no longer holds and `changes` does not show, as when
-    /// OmegaStar put back what a tidy dropped: each from the file's newest revision since the run started to now.
+    /// Files the run changed with `edit_skill` that `changes` does not show, as when OmegaStar put back what a tidy
+    /// dropped: each as ending where it began, what it holds now, so `record_changes` records what brought it back.
     pub(super) fn undone_edits(&self, run: &Run, employee_dir: &Path, changes: &[own_skills::FileChange]) -> Vec<own_skills::FileChange> {
-        let since = run.started_at.unwrap_or(run.created_at);
-        let db = self.db();
-        let files = db.run_files(&run.employee_id, &run.id, since).unwrap_or_else(|e| {
+        let files = self.db().run_files(&run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at)).unwrap_or_else(|e| {
             log!("run {}: could not read the edits it recorded: {e}", run.id);
             vec![]
         });
@@ -339,8 +337,7 @@ impl Office {
             .filter(|(skill, file)| !changes.iter().any(|c| c.change.skill == *skill && c.change.file == *file))
             .filter_map(|(skill, file)| {
                 let now = fs::read_to_string(own_skills::recorded_path(employee_dir, &skill, &file).ok()?).ok();
-                let latest = db.latest_revision(&run.employee_id, &skill, &file, since).ok()??;
-                own_skills::file_change(&skill, &file, latest.after, now)
+                Some(own_skills::FileChange { change: SkillChange { skill, file, change: ChangeKind::Modified }, before: now.clone(), after: now })
             })
             .collect()
     }
@@ -472,6 +469,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{temp_dir, temp_path};
     use crate::office::fixtures::{employee, held_office, office, Office0};
+    use crate::office::runs::{record_changes, Seen};
 
     #[test]
     fn unchanged_since_compares_the_whole_file() {
@@ -559,22 +557,132 @@ mod tests {
         assert_eq!(revisions().len(), 3, "writing what the file holds records nothing");
     }
 
+    /// The revisions of `id`'s `notes/SKILL.md`, oldest first, as (run, before, after), checking each starts where the
+    /// one before it ended.
+    fn notes_history(o: &Office0, id: &str) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+        let history: Vec<_> =
+            o.db.revisions(id).unwrap().into_iter().rev().filter(|r| r.change.skill == "notes" && r.change.file == "SKILL.md").map(|r| (r.run_id, r.before, r.after)).collect();
+        for pair in history.windows(2) {
+            assert_eq!(pair[1].1, pair[0].2, "each revision starts where the one before it ended");
+        }
+        history
+    }
+
+    /// One history row: `run`'s change of the file from `before` to `after`.
+    fn row(run: Option<&str>, before: &str, after: &str) -> (Option<String>, Option<String>, Option<String>) {
+        (run.map(String::from), Some(before.into()), Some(after.into()))
+    }
+
+    /// What a run saw change in `notes/SKILL.md` from `before` to `after`, as its own or not.
+    fn seen(before: &str, after: &str, own: bool) -> Vec<Seen> {
+        vec![Seen { change: own_skills::file_change("notes", "SKILL.md", Some(before.into()), Some(after.into())).unwrap(), wrote: false, own }]
+    }
+
+    /// A run of `e`'s that started a minute ago, saved as finished so it can be undone.
+    fn finished_run(o: &Office0, e: &Employee) -> Run {
+        let mut run = Run::new(&e.id, crate::fixtures::task("Talk"), "Talk.".into(), now() - chrono::Duration::minutes(1));
+        run.state = RunState::Succeeded;
+        o.db.insert_run(&run, &run.id).unwrap();
+        o.db.save_run(&run).unwrap();
+        run
+    }
+
+    /// Ada's run working alone changes one line with a shell command and another with `edit_skill`; returns the run,
+    /// her `notes` folder, and the file before, between and after.
+    fn shell_then_edit_skill(o: &Office0, office: &Office) -> (Run, PathBuf, [String; 3]) {
+        let was = "# Notes\n\n- Café → Fridays.\n- Bakery → Tuesdays.\n".to_string();
+        let (ada, notes) = with_notes(office, o, "Ada", &was);
+        let run = finished_run(o, &ada);
+        let shell = was.replace("Fridays", "Mondays ✓");
+        fs::write(notes.join("SKILL.md"), &shell).unwrap();
+        office.edit_skill_tool(&run.id, &ada, &json!({ "skill": "notes", "old": "Tuesdays", "new": "Thursdays 🍰" })).unwrap();
+        let end = fs::read_to_string(notes.join("SKILL.md")).unwrap();
+        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen(&was, &end, true))).unwrap();
+        (run, notes, [was, shell, end])
+    }
+
     #[tokio::test]
-    async fn an_edit_the_file_no_longer_holds_is_one_more_change_at_run_end() {
+    async fn a_shell_edit_before_edit_skill_in_a_run_working_alone_stays_in_history() {
         let o = office();
         let office = held_office(&o).await;
-        let (ada, notes) = with_notes(&office, &o, "Ada", "# Notes\n\n- Café → Fridays.\n");
+        let (run, _, [was, shell, end]) = shell_then_edit_skill(&o, &office);
+        let id = Some(run.id.as_str());
+        assert_eq!(notes_history(&o, &run.employee_id), vec![row(id, &was, &shell), row(id, &shell, &end)]);
+    }
+
+    #[tokio::test]
+    async fn undo_of_a_run_that_edited_by_shell_and_edit_skill_puts_the_file_back_to_before_it() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (run, notes, [was, ..]) = shell_then_edit_skill(&o, &office);
+        assert_eq!(office.revert_run(&run.id).unwrap(), 2);
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), was);
+        assert_eq!(notes_history(&o, &run.employee_id).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_shell_edit_then_your_save_then_edit_skill_are_each_recorded_once() {
+        let o = office();
+        let office = held_office(&o).await;
+        let was = "# Notes\n\n- Order cake.\n";
+        let (ada, notes) = with_notes(&office, &o, "Ada", was);
+        let run = finished_run(&o, &ada);
+        fs::write(notes.join("SKILL.md"), "# Notes\n\n- Order cake.\n- Order bread.\n").unwrap();
+        office.save_skill_file(&ada.id, "notes", "SKILL.md", "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n").unwrap();
+        office.edit_skill_tool(&run.id, &ada, &json!({ "skill": "notes", "old": "bread", "new": "rolls" })).unwrap();
+        let end = "# Notes\n\n- Order cake on Fridays.\n- Order rolls.\n";
+        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen(was, end, true))).unwrap();
+        let id = Some(run.id.as_str());
+        assert_eq!(
+            notes_history(&o, &ada.id),
+            vec![
+                row(id, was, "# Notes\n\n- Order cake.\n- Order bread.\n"),
+                row(None, "# Notes\n\n- Order cake.\n- Order bread.\n", "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n"),
+                row(id, "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n", end),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_runs_side_by_side_one_editing_by_shell_and_one_with_edit_skill_keep_both_edits() {
+        let o = office();
+        let office = held_office(&o).await;
+        for (name, shell_ends_first) in [("Ada", true), ("Bo", false)] {
+            let was = "# Notes\n\n- Order cake.\n- Order bread.\n";
+            let (e, notes) = with_notes(&office, &o, name, was);
+            let since = now() - chrono::Duration::minutes(1);
+            let shell = "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n";
+            fs::write(notes.join("SKILL.md"), shell).unwrap();
+            office.edit_skill_tool("tool-run", &e, &json!({ "skill": "notes", "old": "bread", "new": "rolls" })).unwrap();
+            let end = "# Notes\n\n- Order cake on Fridays.\n- Order rolls.\n";
+            let order = if shell_ends_first { ["shell-run", "tool-run"] } else { ["tool-run", "shell-run"] };
+            for run in order {
+                o.db.tx(|| record_changes(&o.db, &e.id, run, since, seen(was, end, false))).unwrap();
+            }
+            assert_eq!(notes_history(&o, &e.id), vec![row(None, was, shell), row(Some("tool-run"), shell, end)], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_put_back_after_edit_skill_is_one_more_change_at_run_end() {
+        let o = office();
+        let office = held_office(&o).await;
+        let was = "# Notes\n\n- Café → Fridays.\n";
+        let (ada, notes) = with_notes(&office, &o, "Ada", was);
         let run = Run::new(&ada.id, crate::fixtures::task("Tidy"), "Tidy up.".into(), now() - chrono::Duration::seconds(1));
         let dir = office.employee_dir(&ada.id);
         office.edit_skill_tool(&run.id, &ada, &json!({ "skill": "notes", "old": "- Café → Fridays.\n", "new": "" })).unwrap();
-        assert!(office.undone_edits(&run, &dir, &[]).is_empty(), "the file holds what was recorded");
-
-        fs::write(notes.join("SKILL.md"), "# Notes\n\n- Café → Fridays.\n").unwrap();
+        fs::write(notes.join("SKILL.md"), was).unwrap();
         let undone = office.undone_edits(&run, &dir, &[]);
-        assert_eq!(undone.len(), 1);
-        assert_eq!((undone[0].before.as_deref(), undone[0].after.as_deref()), (Some("# Notes\n\n"), Some("# Notes\n\n- Café → Fridays.\n")));
+        assert_eq!((undone.len(), undone[0].before.as_deref(), undone[0].after.as_deref()), (1, Some(was), Some(was)));
+        assert!(office.undone_edits(&run, &dir, &undone).is_empty(), "only files the snapshots show unchanged");
         let other = Run::new(&ada.id, crate::fixtures::task("Other"), "Other.".into(), now() - chrono::Duration::seconds(1));
         assert!(office.undone_edits(&other, &dir, &[]).is_empty(), "only the run's own edits");
+
+        let seen = undone.into_iter().map(|change| Seen { change, wrote: false, own: true }).collect();
+        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen)).unwrap();
+        let id = Some(run.id.as_str());
+        assert_eq!(notes_history(&o, &ada.id), vec![row(id, was, "# Notes\n\n"), row(id, "# Notes\n\n", was)]);
     }
 
     #[tokio::test]

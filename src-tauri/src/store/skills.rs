@@ -35,15 +35,15 @@ impl Store {
         Ok(())
     }
 
-    /// The newest revision of one file since `since`, if one is recorded.
-    pub fn latest_revision(&self, employee_id: &str, skill: &str, file: &str, since: Ts) -> Result<Option<SkillRevision>> {
+    /// The revisions of one file since `since`, oldest first.
+    pub fn file_revisions(&self, employee_id: &str, skill: &str, file: &str, since: Ts) -> Result<Vec<SkillRevision>> {
         let mut st = self.conn.prepare(
             "SELECT data FROM skill_revisions WHERE employee_id = ?1 AND at >= ?2 AND json_valid(data)
                AND json_extract(data, '$.skill') = ?3 AND json_extract(data, '$.file') = ?4
-             ORDER BY at DESC, rowid DESC LIMIT 1",
+             ORDER BY at, rowid",
         )?;
         let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since), skill, file], |r| from_row(r, 0))?)?;
-        Ok(v.into_iter().next())
+        Ok(v)
     }
 
     /// (skill, file) of every file a run's revisions since `since` changed.

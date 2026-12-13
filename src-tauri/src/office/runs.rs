@@ -1266,26 +1266,49 @@ pub(super) fn own_changes(changes: &[Seen]) -> impl Iterator<Item = SkillChange>
     changes.iter().filter(|c| c.own).map(|c| c.change.change.clone())
 }
 
-/// Records the skill changes a run saw since `since`, when it started. A file whose newest revision since then already
-/// ends where the run left it was recorded as it changed (`edit_skill`, your save in the app) or by another run that
-/// saw it, so it is never recorded twice: a run whose own calls wrote it only takes the credit. Any other is recorded
-/// once from that newest revision on, as the run's when it is its own, else with no run. Call inside a transaction.
+/// Records the skill changes a run saw since `since`, when it started, so each file's history stays one unbroken
+/// chain. It walks back from where the run left the file through the revisions recorded since then (`edit_skill`,
+/// your save in the app, another run's) until, past the run's own, it reaches where the run found the file; revisions
+/// older than that were recorded late by a run that saw them first. Each step on the way that no revision shows (a
+/// shell edit, say) is recorded just before the revision it leads into, or now when it is the last, and so is the
+/// step from where the run found the file when the walk never reaches it. So nothing is recorded twice, and Undo of
+/// the run goes back past its shell edits. Each step is the run's when the change is its own, else has no run; a run
+/// whose own calls wrote the file also takes the credit for a newest revision with no run that already ends there.
+/// Call inside a transaction.
 pub(super) fn record_changes(db: &Store, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
     for c in changes {
         let SkillChange { skill, file, .. } = &c.change.change;
-        let latest = db.latest_revision(employee_id, skill, file, since)?;
-        let change = match latest {
-            Some(r) if r.after == c.change.after => {
-                if c.wrote && r.run_id.is_none() {
-                    db.credit_revision(&r.id, run_id)?;
-                }
-                continue;
+        let recorded = db.file_revisions(employee_id, skill, file, since)?;
+        let mut own_left = recorded.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).count();
+        let mut steps = vec![];
+        let (mut text, mut at) = (c.change.after.clone(), now());
+        let mut found = own_left == 0 && text == c.change.before;
+        for r in recorded.iter().rev() {
+            if found {
+                break;
             }
-            Some(r) => own_skills::file_change(skill, file, r.after, c.change.after),
-            None => Some(c.change),
-        };
-        if let Some(change) = change {
-            db.insert_revision(employee_id, &own_skills::revision(change, c.own.then(|| run_id.to_string()), now()))?;
+            if r.after != text {
+                steps.push((r.after.clone(), std::mem::replace(&mut text, r.after.clone()), at));
+                if own_left == 0 && text == c.change.before {
+                    found = true;
+                    break;
+                }
+            }
+            own_left -= usize::from(r.run_id.as_deref() == Some(run_id));
+            text = r.before.clone();
+            at = r.at - chrono::Duration::milliseconds(1);
+            found = own_left == 0 && text == c.change.before;
+        }
+        if !found {
+            steps.push((c.change.before.clone(), text, at));
+        }
+        if let Some(r) = recorded.last().filter(|r| c.wrote && r.after == c.change.after && r.run_id.is_none()) {
+            db.credit_revision(&r.id, run_id)?;
+        }
+        for (before, after, at) in steps.into_iter().rev() {
+            if let Some(change) = own_skills::file_change(skill, file, before, after) {
+                db.insert_revision(employee_id, &own_skills::revision(change, c.own.then(|| run_id.to_string()), at))?;
+            }
         }
     }
     Ok(())

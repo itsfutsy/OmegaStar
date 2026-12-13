@@ -51,7 +51,7 @@ Start every task by invoking your role skill `{slug}`. It holds your objective, 
 preferences, and points to every skill you use.\n\n\
 Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep}{slug}{sep}SKILL.md`).\n\
 Claude Code loads them through `.claude{sep}skills`, which is a read-only view: always read them under `{dir}`, never\n\
-under `.claude` and never in your user profile. Change a skill file only with the `omega` tool `edit_skill`.\n\n",
+under `.claude` and never in your user profile. Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
         slug = e.slug,
         dir = s.employee_dir.join("skills").display(),
         sep = std::path::MAIN_SEPARATOR,
