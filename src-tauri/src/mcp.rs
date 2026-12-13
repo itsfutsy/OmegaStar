@@ -337,7 +337,7 @@ fn tools() -> Value {
                 "outcome": { "type": "string", "description": "What success looks like, at most 200 characters, e.g. 'Everyone is paid right and on time.' Required for a new one." },
                 "measure": { "type": "string", "description": "Optional. How its success is measured, at most 100 characters, e.g. 'Days late, target 0'. Blank clears it." },
                 "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of your own or granted skills it uses, at most 12. Replaces the list." },
-                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your routines it uses, as schedules lists them, at most 12. Replaces the list." },
+                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your own routines it uses, from the schedules list that schedules returns, never from yourReports, at most 12. Replaces the list." },
                 "decides": { "type": "string", "description": "Optional. What you may decide alone in it, at most 300 characters, written in full as it should read. Blank clears it." },
                 "asksFirst": { "type": "string", "description": "Optional. What you ask the person you work for first, at most 300 characters, written in full as it should read. Blank clears it." }
             }), &[]),

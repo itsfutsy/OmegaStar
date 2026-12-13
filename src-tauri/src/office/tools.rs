@@ -663,7 +663,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         };
         for id in change.routines.iter().flatten() {
             if !schedules.iter().any(|s| &s.id == id) {
-                return Err(AppError::invalid(format!("`{id}` is not one of your routines: give their ids as `schedules` lists them.")));
+                return Err(AppError::invalid(format!("`{id}` is not one of your routines: give ids from the `schedules` list that `schedules` returns, never from `yourReports`.")));
             }
         }
         if let Some(skills) = &change.skills {
