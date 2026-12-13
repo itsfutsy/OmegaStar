@@ -310,7 +310,7 @@ fn tools() -> Value {
                 "activeHours": { "type": "boolean", "description": "true: it runs only inside the office's business hours, and slots outside them are skipped, not made up later. Use for routines that only matter while people are at work. Default false." },
                 "model": { "type": "string", "description": "Optional. The model this routine runs on, e.g. 'haiku' for a frequent, simple check. Leave it out to use your usual model; pass 'default' to go back to it." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
-                "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. Pass \"\" to remove it." }
+                "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
             }), &[]),
         },
         {
@@ -609,6 +609,17 @@ mod tests {
         assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
         assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
+    }
+
+    #[test]
+    fn a_routines_condition_is_said_to_only_look() {
+        let tools = tools();
+        let schedule = tools.as_array().unwrap().iter().find(|t| t["name"] == "schedule").unwrap();
+        let condition = schedule["inputSchema"]["properties"]["condition"]["description"].as_str().unwrap();
+        assert!(
+            condition.ends_with("If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it."),
+            "{condition}"
+        );
     }
 
     #[test]
