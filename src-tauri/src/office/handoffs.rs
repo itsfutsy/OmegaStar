@@ -71,7 +71,7 @@ impl Office {
             let here = up.first().and_then(|r| r.conversation_root().map(String::from));
             let conversation = here.is_some();
             let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k, true, into.as_deref())).transpose()?.flatten() {
-                Some(r) => join(&db, r, &caller.name, task.trim(), true, how)?,
+                Some(r) => join(&db, r, &caller.name, task.trim(), true, how, into.clone())?,
                 None => {
                     if !conversation && db.delegated_since(&caller.id, &report.id, day_start(at, &office_zone(&db)?))? >= TASKS_PER_DAY {
                         return Err(AppError::invalid(format!(
@@ -159,12 +159,12 @@ impl Office {
                     untouched(r)
                         && matches!(&r.kind, RunKind::Asked { asked_by, .. } if *asked_by == caller.id)
                         && (r.key.is_none() || key.is_none())
-                        && r.work == into
+                        && same_piece(r, into.as_deref())
                         && r.parent_run_id().and_then(|p| inbox::run_of(&db, p)).and_then(|p| p.conversation_root().map(String::from)) == here
                 }),
             };
             let (run, joined) = match earlier {
-                Some(r) => join(&db, r, &caller.name, question.trim(), task, how)?,
+                Some(r) => join(&db, r, &caller.name, question.trim(), task, how, into.clone())?,
                 None => {
                     let kind = RunKind::Asked { parent_run_id: caller_run.to_string(), asked_by: caller.id.clone(), task };
                     let mut run = Run::new(&colleague.id, kind, question.trim().to_string(), at);
@@ -363,21 +363,26 @@ fn comes_back(db: &Store, earlier: &Run, here: Option<&str>) -> Result<(bool, bo
     Ok((root.is_some(), held(db, earlier, &parent)?, root.as_deref() != here))
 }
 
+/// Whether a repeat in piece of work `work` may join hand-off `r`: unless both are in a piece and the pieces differ, so
+/// each piece keeps the hand-offs made for it. One made before its asker started a piece joins it with the repeat (`join`).
+fn same_piece(r: &Run, work: Option<&str>) -> bool {
+    r.work.is_none() || work.is_none() || r.work.as_deref() == work
+}
+
 /// The hand-off of the same kind (a task delegated, with `delegated`, else a question or task asked) from `caller` to
-/// `to` with this `key` in piece of work `work` that is still queued or running, which a repeat joins. A repeat for
-/// another piece of work starts its own, so each piece keeps the hand-offs made for it.
+/// `to` with this `key` in the same piece of work (`same_piece`) that is still queued or running, which a repeat joins.
 fn same_work(db: &Store, caller: &str, to: &str, key: &str, delegated: bool, work: Option<&str>) -> Result<Option<Run>> {
     Ok(db.active_runs_of(to)?.into_iter().find(|r| {
         let lane = if delegated { matches!(r.kind, RunKind::Delegated { .. }) } else { matches!(r.kind, RunKind::Asked { .. }) };
-        lane && r.key.as_deref() == Some(key) && r.work.as_deref() == work && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)
+        lane && r.key.as_deref() == Some(key) && same_piece(r, work) && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)
     }))
 }
 
 /// A repeat hand-off joining `earlier` instead of starting a run: while `earlier` has not started, `from`'s words `text`
 /// are added to its prompt, and a task added to a question makes it one. Either way it takes the repeat's key when it
-/// had none, and its report starts a run unless both were quiet (`how`). With `Some(whether they were added)`, for
+/// had none, and its piece of work `work` when it was in none, and its report starts a run unless both were quiet (`how`). With `Some(whether they were added)`, for
 /// `Office::pass_on`, which sends them otherwise.
-fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool, how: Handoff) -> Result<(Run, Option<bool>)> {
+fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool, how: Handoff, work: Option<String>) -> Result<(Run, Option<bool>)> {
     let added = untouched(&earlier);
     let mut changed = false;
     if added {
@@ -390,6 +395,10 @@ fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool, how: H
     if earlier.key.is_none() {
         earlier.key = handoff_key(how.key);
         changed |= earlier.key.is_some();
+    }
+    if earlier.work.is_none() && work.is_some() {
+        earlier.work = work;
+        changed = true;
     }
     if earlier.quiet && !how.quiet {
         earlier.quiet = false;
@@ -1882,6 +1891,15 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(unkeyed, other, "no key: it joins the one not started in its own piece");
         assert_eq!(saved(&o.db, &first).prompt, "Take the photos.\n\nLater, Ada added:\n\nIn colour.");
         assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 2);
+
+        // One asked before any piece was started joins a repeat from a piece, and is then in that piece.
+        let early = saved_run(&o.db, &ada, RunKind::Manual, "Early.", RunState::Running, 9, None);
+        let before = run_id(&office.ask_colleague(&early.id, &ada, "Cy", "Frame the prints.", "task", Handoff { key: "frames", ..Handoff::default() }).unwrap());
+        assert_eq!(saved(&o.db, &before).work, None);
+        let joined = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Black frames.", "task", Handoff { key: "frames", work: &sale, ..Handoff::default() }).unwrap());
+        assert_eq!(joined, before, "a request in no piece is joined, not done twice");
+        assert_eq!(saved(&o.db, &before).work, Some(sale.clone()), "and joins the repeat's piece");
+        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 3);
 
         let first = run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the photos.", into("")).unwrap());
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the sale photos.", into(&sale)).unwrap()), first);
