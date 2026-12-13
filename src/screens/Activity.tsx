@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { call } from "../api/client";
 import type { EmployeeUsage, EmployeeView, PersonView, RoutineUsage, Run, RunUsage, SkillRevision, WorkPiece } from "../api/types";
 import { changeWords, dayHeading, firstName, listNames, MOD, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
@@ -73,6 +73,8 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
 
   const side = useScrollFade<HTMLElement>();
   const main = useScrollFade<HTMLDivElement>();
+  // The Everyone menu lines up with the view switch's right edge, so it covers only the ends of the rows below.
+  const views = useRef<HTMLDivElement>(null);
 
   const go = (to: ActivityView) => navigate({ page: "activity", view: to });
 
@@ -90,8 +92,8 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   return (
     <div ref={page} className="activity" data-column={column}>
       <PageHeader title="Activity">
-        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={view === "runs" ? work.data ?? [] : null} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} loading={!snap} /> : null}
-        <div className="seg" role="group" aria-label="Show">
+        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={view === "runs" ? work.data ?? [] : null} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} edge={views} loading={!snap} /> : null}
+        <div ref={views} className="seg" role="group" aria-label="Show">
           <button aria-pressed={view === "runs"} onClick={() => go("runs")}>Runs</button>
           <button aria-pressed={view === "numbers"} onClick={() => go("numbers")}>Numbers</button>
           <button aria-pressed={view === "skills"} onClick={() => go("skills")}>Skill changes</button>
@@ -110,10 +112,12 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
 }
 
 /** Whose activity: a quiet control that fits its words, opening a menu of everyone and, on Runs, each piece of work
- *  (`work` is null on the other views). With a piece picked it shows the piece's owner and its whole title. */
-function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }: {
+ *  (`work` is null on the other views, where a foot line says where the pieces are). With a piece picked it shows the
+ *  piece's owner and its title on one line, cut by the room there is, with the whole title on hover. The menu's right
+ *  edge lines up with `edge`. */
+function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, edge, loading }: {
   who: string | null; piece: WorkPiece | null; work: WorkPiece[] | null; employees: EmployeeView[];
-  onPick: (id: string | null) => void; onPickPiece: (id: string) => void; loading: boolean;
+  onPick: (id: string | null) => void; onPickPiece: (id: string) => void; edge: RefObject<HTMLElement | null>; loading: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -124,11 +128,11 @@ function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }
   const everyone = who === null && !piece;
   return (
     <>
-      <button ref={anchor} type="button" className="btn btn-ghost btn-sm act-who" data-piece={!!piece} aria-haspopup="menu" aria-expanded={open} disabled={loading} onClick={() => setOpen((o) => !o)}>
+      <button ref={anchor} type="button" className="btn btn-ghost btn-sm act-who" data-piece={!!piece} title={piece?.title} aria-haspopup="menu" aria-expanded={open} disabled={loading} onClick={() => setOpen((o) => !o)}>
         {owner ? <Avatar name={owner.name} hue={owner.hue} image={owner.image} size={18} /> : null}
         {piece ? <span className="act-who-label">{piece.title}</span> : <Roll value={chosen ? chosen.name : "Everyone"} />} <Icon name="chevronDown" size={13} />
       </button>
-      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={380}>
+      <Popover anchor={anchor} alignTo={edge} open={open} onClose={() => setOpen(false)} width={380}>
         <div className="menu act-who-menu" role="menu" aria-label="Whose activity">
           <button type="button" role="menuitemradio" className="menu-item" aria-checked={everyone} onClick={() => pick(null)}>
             <span className="act-who-mark">{everyone ? <Icon name="check" size={13} /> : null}</span>Everyone
@@ -140,7 +144,9 @@ function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }
               <Avatar name={e.name} hue={e.hue} image={e.image} size={18} />{e.name}
             </button>
           ))}
-          {work ? <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} /> : null}
+          {work ? <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} /> : (
+            <><div className="menu-sep" /><p className="act-menu-foot">Pieces of work show under Runs.</p></>
+          )}
         </div>
       </Popover>
     </>
