@@ -227,11 +227,7 @@ impl Office {
             })?;
             to.into_iter().map(|e| e.name).collect()
         };
-        let who = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            _ => names.join(""),
-        };
-        let note = format!("OmegaStar shows this to {who} at the top of their next run. It starts no run, and nothing comes back.");
+        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", and_list(&names));
         Ok(json!({ "told": names, "note": note }))
     }
 
@@ -530,6 +526,14 @@ pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
         .or(if by_first.len() == 1 { Some(by_first[0]) } else { None })
         .cloned()
         .ok_or_else(|| AppError::invalid(format!("'{to}' is not a colleague. Call colleagues() for the list.")))
+}
+
+/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+pub(super) fn and_list(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
 }
 
 /// An employee's name, for a hand-off they may have left since.
@@ -2402,7 +2406,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", Some(&ben.id));
         let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
         let office = held_office(&o).await;
-        office.track_work_tool(&morning.id, &ben, "", "Shelf count", "").unwrap();
+        office.track_work_tool(&morning.id, &ben, "", "Shelf count", "", &[], "").unwrap();
         let r = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
         office.ask_colleague(&r.id, &ada, "Ben", "The shelf count is late.", "info", Handoff::default()).unwrap();
         drop(office);

@@ -182,6 +182,8 @@ impl Office {
         Ok(())
     }
 
+    /// Lets `employee_id` go: they leave the org and their schedules, runs, requests, checks and proposals end. Each
+    /// piece of work they still owned is dropped in the same write that lets them go, and its waiters are told.
     pub fn let_go(&self, employee_id: &str) -> Result<()> {
         let active = {
             let db = self.db();
@@ -192,7 +194,12 @@ impl Office {
                     Ok(())
                 })?;
                 db.delete_schedules_of(&e.id)?;
-                db.depart_employee(&e.id, now())
+                let at = now();
+                db.depart_employee(&e.id, at)?;
+                for mut w in db.open_work_of(&e.id)? {
+                    work::close(&db, &mut w, WorkState::Dropped, work::OWNER_LEFT.into(), &e.id, at)?;
+                }
+                Ok(())
             })?;
             db.active_runs_of(&e.id)?
         };

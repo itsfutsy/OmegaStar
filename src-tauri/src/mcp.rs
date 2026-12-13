@@ -130,7 +130,14 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
-        "track_work" => office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner")),
+        "track_work" => {
+            let waiting: Vec<&str> = match args.get("waiting") {
+                Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+                Some(Value::String(one)) => vec![one.as_str()],
+                _ => vec![],
+            };
+            office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner"), &waiting, s("waitingFor"))
+        }
         "my_work" => office.my_work_tool(&run_id, &me, s("id")),
         "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
@@ -194,11 +201,13 @@ fn tools() -> Value {
     let work_tools = [
         json!({
             "name": "track_work",
-            "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague.",
+            "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague, and its owner or anyone holding a hand-off in it adds colleagues to waiting.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing'. Required to start one." },
                 "id": { "type": "string", "description": "Omit to start a piece of work; pass a work id of yours to change it." },
-                "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." }
+                "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." },
+                "waiting": { "type": "array", "items": { "type": "string" }, "description": "Colleagues, by name, slug or id, that OmegaStar tells once when it closes, done or dropped, with what came of it. It is news at the top of their next run and wakes nobody. Added to a closed piece, they are told at once." },
+                "waitingFor": { "type": "string", "description": "With waiting: what they wait for, in one line (at most 150 characters), e.g. 'the launch checks passing'." }
             }), &[]),
         }),
         json!({
