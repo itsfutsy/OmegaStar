@@ -56,6 +56,7 @@ impl Office {
         let (report, run, joined, ahead, place) = {
             let db = self.db();
             let work = super::work::named_work(&db, &caller.id, how.work)?;
+            let into = match &work { Some(w) => Some(w.clone()), None => db.default_work(caller_run)? };
             let reports: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
             let report = find_employee(&reports, to)
                 .ok_or_else(|| AppError::invalid(format!("'{to}' is not one of your direct reports. Call team() for the list.")))?
@@ -69,7 +70,7 @@ impl Office {
             }
             let here = up.first().and_then(|r| r.conversation_root().map(String::from));
             let conversation = here.is_some();
-            let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k, true)).transpose()?.flatten() {
+            let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k, true, into.as_deref())).transpose()?.flatten() {
                 Some(r) => join(&db, r, &caller.name, task.trim(), true, how)?,
                 None => {
                     if !conversation && db.delegated_since(&caller.id, &report.id, day_start(at, &office_zone(&db)?))? >= TASKS_PER_DAY {
@@ -138,6 +139,7 @@ impl Office {
         let (colleague, run, joined, ahead, place) = {
             let db = self.db();
             let work = super::work::named_work(&db, &caller.id, how.work)?;
+            let into = match &work { Some(w) => Some(w.clone()), None => db.default_work(caller_run)? };
             let others: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.id != caller.id).collect();
             let colleague = colleague_in(&others, to)?;
             let (up, chain) = chain_up(&db, caller_run)?;
@@ -149,14 +151,15 @@ impl Office {
             }
             let here = up.first().and_then(|r| r.conversation_root().map(String::from));
             // Without the same key, a request of the caller's they have not started yet takes this one too, when both
-            // came from the same place and no two keys tell them apart, so one answer covers both and goes where the
-            // first would have.
-            let earlier = match key.as_deref().map(|k| same_work(&db, &caller.id, &colleague.id, k, false)).transpose()?.flatten() {
+            // came from the same place, belong to the same piece of work and no two keys tell them apart, so one answer
+            // covers both and goes where the first would have.
+            let earlier = match key.as_deref().map(|k| same_work(&db, &caller.id, &colleague.id, k, false, into.as_deref())).transpose()?.flatten() {
                 Some(r) => Some(r),
                 None => db.active_runs_of(&colleague.id)?.into_iter().find(|r| {
                     untouched(r)
                         && matches!(&r.kind, RunKind::Asked { asked_by, .. } if *asked_by == caller.id)
                         && (r.key.is_none() || key.is_none())
+                        && r.work == into
                         && r.parent_run_id().and_then(|p| inbox::run_of(&db, p)).and_then(|p| p.conversation_root().map(String::from)) == here
                 }),
             };
@@ -361,11 +364,12 @@ fn comes_back(db: &Store, earlier: &Run, here: Option<&str>) -> Result<(bool, bo
 }
 
 /// The hand-off of the same kind (a task delegated, with `delegated`, else a question or task asked) from `caller` to
-/// `to` with this `key` that is still queued or running, which a repeat joins.
-fn same_work(db: &Store, caller: &str, to: &str, key: &str, delegated: bool) -> Result<Option<Run>> {
+/// `to` with this `key` in piece of work `work` that is still queued or running, which a repeat joins. A repeat for
+/// another piece of work starts its own, so each piece keeps the hand-offs made for it.
+fn same_work(db: &Store, caller: &str, to: &str, key: &str, delegated: bool, work: Option<&str>) -> Result<Option<Run>> {
     Ok(db.active_runs_of(to)?.into_iter().find(|r| {
         let lane = if delegated { matches!(r.kind, RunKind::Delegated { .. }) } else { matches!(r.kind, RunKind::Asked { .. }) };
-        lane && r.key.as_deref() == Some(key) && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)
+        lane && r.key.as_deref() == Some(key) && r.work.as_deref() == work && r.parent_run_id().and_then(|p| inbox::run_of(db, p)).is_some_and(|p| p.employee_id == caller)
     }))
 }
 
@@ -1853,6 +1857,35 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(!due_answers(&o.db, &plan).unwrap().iter().any(|(r, _)| r.prompt.contains("Shelf two")), "quiet stays quiet");
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         assert!(caught_up(&o.db, &employees, &next).held.iter().any(|(_, _, text, _)| text == "Shelf two, aisle four."));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_repeat_for_another_piece_of_work_starts_its_own_run() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let plan = saved_run(&o.db, &ada, RunKind::Manual, "Plan.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        let listing = office.track_work_tool(&plan.id, &ada, "", "Android store listing", "").unwrap()["work"].as_str().unwrap().to_string();
+        let sale = office.track_work_tool(&plan.id, &ada, "", "Spring sale", "").unwrap()["work"].as_str().unwrap().to_string();
+        let into = |work| Handoff { key: "photos", work, ..Handoff::default() };
+
+        let first = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Take the photos.", "task", into("")).unwrap());
+        assert_eq!(saved(&o.db, &first).work, Some(listing.clone()));
+        let other = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Take the sale photos.", "task", into(&sale)).unwrap());
+        assert_ne!(other, first, "the same key in another piece is another request");
+        assert_eq!(saved(&o.db, &other).work, Some(sale.clone()));
+        assert_eq!(run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "In colour.", "task", into(&listing)).unwrap()), first, "the same piece still joins");
+        let unkeyed = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Which lens?", "question", Handoff { work: &sale, ..Handoff::default() }).unwrap());
+        assert_eq!(unkeyed, other, "no key: it joins the one not started in its own piece");
+        assert_eq!(saved(&o.db, &first).prompt, "Take the photos.\n\nLater, Ada added:\n\nIn colour.");
+        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 2);
+
+        let first = run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the photos.", into("")).unwrap());
+        assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Price the sale photos.", into(&sale)).unwrap()), first);
+        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
         drop(office);
     }
 
