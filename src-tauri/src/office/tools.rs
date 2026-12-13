@@ -616,15 +616,20 @@ exactly that when they tap Use it. A later call for this responsibility changes 
 
     /// Refuses any of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
     fn check_skills(&self, e: &Employee, skills: &[String]) -> Result<()> {
+        match self.unknown_skill(e, skills) {
+            Some(k) => Err(AppError::invalid(format!("`{k}` is not one of your skills: name them as your skills folder and Granted skills list them."))),
+            None => Ok(()),
+        }
+    }
+
+    /// The first of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
+    fn unknown_skill<'a>(&self, e: &Employee, skills: &'a [String]) -> Option<&'a String> {
         let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
         let mut granted: Option<Vec<SkillInfo>> = None;
-        for k in skills.iter().filter(|k| !own.contains(*k)) {
+        skills.iter().filter(|k| !own.contains(*k)).find(|k| {
             let granted = granted.get_or_insert_with(|| self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).collect());
-            if !granted.iter().any(|g| &g.name == k || g.skills.iter().flatten().any(|s| s == k)) {
-                return Err(AppError::invalid(format!("`{k}` is not one of your skills: name them as your skills folder and Granted skills list them.")));
-            }
-        }
-        Ok(())
+            !granted.iter().any(|g| &g.name == *k || g.skills.iter().flatten().any(|s| s == *k))
+        })
     }
 
     /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
@@ -884,6 +889,10 @@ exactly that when they tap Use it. A later call for this responsibility changes 
                 None => missing.push(n.clone()),
             }
         }
+        let extend = match args.get("extend").filter(|v| !v.is_null()) {
+            Some(v) => Some(self.hire_extend(v)?),
+            None => None,
+        };
         let (proposal, lane, ceo) = {
             let db = self.db();
             let to = s("reportsTo");
@@ -931,6 +940,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
                 hired_id: None,
                 created_at: now(),
                 resolved_at: None,
+                extend,
             };
             db.save_proposal(&p)?;
             let lane = db.run(caller_run)?.map(|r| r.run.kind.lane());
@@ -952,7 +962,66 @@ you as a new run. Never create the hire any other way."
                 proposal.missing_skills.join(", ")
             );
         }
+        if let Some(x) = &proposal.extend {
+            let pick = match x.pick {
+                HireWay::Extend => "extending their role",
+                HireWay::Hire => "the hire",
+            };
+            note += &format!(
+                " {ceo} sees both ways, with {pick} marked as your pick. If they extend the role, OmegaStar adds \"{}\" exactly as proposed and nobody is hired.",
+                x.after.name
+            );
+        }
         Ok(json!({ "proposal": proposal, "note": note }))
+    }
+
+    /// The other way a `propose_hire` call offers in `extend`: the responsibility someone already on the team would take
+    /// on, checked as `responsibility` checks one for its own employee. A new one needs a name and an outcome; with `id`
+    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own.
+    fn hire_extend(&self, v: &Value) -> Result<HireExtend> {
+        let line = |k: &str| v.get(k).and_then(Value::as_str).map(claude::one_line).unwrap_or_default();
+        let (who, why, hire_why) = (line("employee"), line("why"), line("hireWhy"));
+        for (k, text) in [("extend.why", &why), ("extend.hireWhy", &hire_why)] {
+            if text.is_empty() || text.chars().count() > cards::WHY_CHARS {
+                return Err(AppError::invalid(format!("{k} is one line of at most {} characters.", cards::WHY_CHARS)));
+            }
+        }
+        let pick = match v.get("pick").and_then(Value::as_str).map(str::trim) {
+            Some("extend") => HireWay::Extend,
+            Some("hire") => HireWay::Hire,
+            _ => return Err(AppError::invalid("extend.pick is \"extend\" or \"hire\": the way you recommend.")),
+        };
+        let duty = v.get("responsibility").filter(|r| r.is_object()).ok_or_else(|| AppError::invalid("extend.responsibility is required: what they would take on."))?;
+        let change = cards::duty_change(duty)?;
+        if change.routines.is_some() {
+            return Err(AppError::invalid("Leave routines out of extend.responsibility: they add their own once it is theirs."));
+        }
+        let everyone = self.db().employees()?;
+        let e = find_employee(&everyone, &who)
+            .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `team` lists them.")))?
+            .clone();
+        if let Some(k) = change.skills.as_deref().and_then(|s| self.unknown_skill(&e, s)) {
+            return Err(AppError::invalid(format!("`{k}` is not one of {}'s skills: name only skills they have.", e.name)));
+        }
+        let before = match &change.id {
+            Some(id) => Some(e.responsibilities.iter().find(|r| &r.id == id).cloned().ok_or_else(|| {
+                AppError::invalid(format!("{} has no responsibility with id `{id}`. Leave id out to give them a new one.", e.name))
+            })?),
+            None if e.responsibilities.len() >= cards::DUTIES_MAX => {
+                return Err(AppError::invalid(format!("{} already has {} responsibilities, the most one employee has.", e.name, cards::DUTIES_MAX)))
+            }
+            None => None,
+        };
+        let mut after = before.clone().unwrap_or_else(|| Responsibility { id: uuid::Uuid::new_v4().to_string(), since: now(), ..Default::default() });
+        change.apply(&mut after);
+        if let Some(r) = e.responsibilities.iter().find(|r| before.as_ref().is_none_or(|b| b.id != r.id) && cards::same_duty(&r.name, &after.name)) {
+            return Err(AppError::invalid(format!("{} already has a responsibility named \"{}\" (id `{}`): pass its id to widen it.", e.name, r.name, r.id)));
+        }
+        if before.as_ref() == Some(&after) {
+            return Err(AppError::invalid("That is how this responsibility reads now, so there is nothing to extend."));
+        }
+        let close = v.get("close").and_then(Value::as_bool).unwrap_or(false);
+        Ok(HireExtend { employee_id: e.id, before, after, why, hire_why, pick, close, applied: false })
     }
 
     pub fn my_proposals(&self, caller: &Employee) -> Result<Value> {
@@ -1905,6 +1974,90 @@ mod tests {
         office.propose_hire_tool(&r.id, &ada, &args).unwrap();
         let proposed = office.my_proposals(&ada).unwrap();
         assert_eq!(proposed["proposals"][0]["draft"]["browser"], true, "{proposed}");
+        drop(office);
+    }
+
+    /// The arguments of a `propose_hire` that also offers giving `duty` to `who`.
+    fn hire_or_extend(who: &str, duty: Value) -> Value {
+        json!({
+            "name": "Noor", "title": "Billing Support", "objective": "Every billing question answered within a day.", "reason": "Billing questions wait days.",
+            "extend": { "employee": who, "responsibility": duty, "why": "Mae already answers support and has the refunds skill.", "hireWhy": "A second person on the same inbox as Mae.", "pick": "extend" }
+        })
+    }
+
+    #[tokio::test]
+    async fn extending_a_role_is_offered_beside_the_hire_and_stores_exactly_the_words_on_the_card() {
+        let o = office();
+        let juniper = employee(&o.db, "Juniper", None);
+        let mae = employee(&o.db, "Mae", Some(&juniper.id));
+        let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should answer billing questions?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        fs::create_dir_all(office.skills_dir(&mae.id).join("refunds")).unwrap();
+        let duty = json!({ "name": "Factures à l'étranger", "outcome": "Every billing question gets an answer within a day.", "skills": ["refunds"], "decides": "Refunds up to $50.", "asksFirst": "Any chargeback." });
+        let said = office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", duty)).unwrap();
+        let note = said["note"].as_str().unwrap();
+        assert!(note.ends_with(" sees both ways, with extending their role marked as your pick. If they extend the role, OmegaStar adds \"Factures à l'étranger\" exactly as proposed and nobody is hired."), "{note}");
+
+        // The Inbox card: both ways, each with its line, the pick, and what Mae takes on with decides alone and asks first.
+        let card = office.proposals().unwrap().remove(0);
+        assert_eq!((card.draft.name.as_str(), card.state), ("Noor", ProposalState::Open));
+        let x = card.extend.clone().unwrap();
+        assert_eq!((x.employee_id.as_str(), x.pick, x.before.as_ref(), x.applied), (mae.id.as_str(), HireWay::Extend, None, false));
+        assert_eq!((x.why.as_str(), x.hire_why.as_str()), ("Mae already answers support and has the refunds skill.", "A second person on the same inbox as Mae."));
+        assert_eq!((x.after.name.as_str(), x.after.skills.as_slice()), ("Factures à l'étranger", ["refunds".to_string()].as_slice()));
+        assert_eq!((x.after.decides.as_deref(), x.after.asks_first.as_deref()), (Some("Refunds up to $50."), Some("Any chargeback.")));
+        let shown = serde_json::to_value(&card).unwrap();
+        assert_eq!((shown["extend"]["pick"].as_str(), shown["extend"]["hireWhy"].as_str().is_some()), (Some("extend"), true), "{shown}");
+
+        let extended = office.extend_proposal(&card.id, Some("Thanks, Mae.".into())).unwrap();
+        assert_eq!(extended.id, mae.id);
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()], "stored exactly as the card shows it");
+        assert_eq!(o.db.employees().unwrap().len(), 2, "nobody was hired");
+        let stored = office.proposals().unwrap().remove(0);
+        assert_eq!((stored.state, stored.hired_id.as_ref(), stored.note.as_deref()), (ProposalState::Approved, None, Some("Thanks, Mae.")));
+        assert!(stored.extend.unwrap().applied);
+        let told = o.db.active_runs_of(&juniper.id).unwrap().into_iter().find(|r| matches!(r.kind, RunKind::HireDecided { approved: true, .. })).unwrap();
+        assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: Mae takes on \"Factures à l'étranger\", and nobody was hired.\n\nPat's note:\nThanks, Mae."), "{}", told.prompt);
+        let again = office.extend_proposal(&card.id, None).unwrap_err();
+        assert_eq!(again.message, "this proposal is already approved");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn an_extend_naming_someone_or_something_unknown_is_refused_and_a_plain_hire_stays_as_it_was() {
+        let o = office();
+        let juniper = employee(&o.db, "Juniper", None);
+        let mae = Employee { responsibilities: vec![Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() }], ..employee(&o.db, "Mae", None) };
+        o.db.save_employee(&mae).unwrap();
+        let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should do refunds?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
+        let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
+        assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `team` lists them.");
+        assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Leave id out to give them a new one.");
+        assert_eq!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["made-up"] })), "`made-up` is not one of Mae's skills: name only skills they have.");
+        assert_eq!(refused("Mae", json!({ "name": "support!", "outcome": "Done." })), "Mae already has a responsibility named \"Support\" (id `support`): pass its id to widen it.");
+        assert!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "routines": ["s1"] })).starts_with("Leave routines out"));
+        assert!(office.my_proposals(&juniper).unwrap()["proposals"].as_array().unwrap().is_empty(), "nothing is proposed when it is refused");
+
+        // Widening one Mae has: approving it after her support changed meanwhile changes nothing and keeps it open.
+        office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", json!({ "id": "support", "asksFirst": "Any refund." }))).unwrap();
+        let p = office.proposals().unwrap().remove(0);
+        assert_eq!(p.extend.as_ref().unwrap().before.as_ref().map(|b| b.name.as_str()), Some("Support"));
+        let changed = Responsibility { outcome: "Answered within an hour.".into(), ..mae.responsibilities[0].clone() };
+        Office::put_responsibility(&o.db, &mae.id, Some(&mae.responsibilities[0]), Some(&changed)).unwrap();
+        let err = office.extend_proposal(&p.id, None).unwrap_err().message;
+        assert_eq!(err, "Their responsibilities changed since this was proposed, so nothing was changed.");
+        assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
+        assert_eq!(duties(&o, &mae), vec![changed]);
+
+        // Without extend, the proposal and its answer are today's.
+        office.withdraw_proposal_tool(&juniper, &p.id).unwrap();
+        let plain = office.propose_hire_tool(&r.id, &juniper, &json!({ "name": "Bo", "title": "Designer", "reason": "Design work piles up." })).unwrap();
+        assert!(plain["proposal"].get("extend").is_none(), "{plain}");
+        assert!(!plain["note"].as_str().unwrap().contains("both ways"));
+        let bo = plain["proposal"]["id"].as_str().unwrap();
+        assert_eq!(office.extend_proposal(bo, None).unwrap_err().message, "This proposal only offers a hire.");
         drop(office);
     }
 

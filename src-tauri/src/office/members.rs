@@ -336,6 +336,65 @@ impl Office {
         Ok(e)
     }
 
+    /// Takes the proposal's other way: stores its responsibility on the person it names, exactly as the card shows it,
+    /// through the same guarded change a responsibility card uses, and tells the proposer nobody was hired. Refused
+    /// for a proposal without that way, and, leaving it open, when that person's responsibilities changed meanwhile.
+    pub fn extend_proposal(&self, proposal_id: &str, note: Option<String>) -> Result<Employee> {
+        let open = self.db().proposal(proposal_id)?.ok_or_else(|| AppError::not_found("proposal not found"))?;
+        let Some(x) = open.extend.clone() else {
+            return Err(AppError::invalid("This proposal only offers a hire."));
+        };
+        let mut p = self.claim_proposal(proposal_id, ProposalState::Approved, note)?;
+        let stored = Self::put_responsibility(&self.db(), &x.employee_id, x.before.as_ref(), Some(&x.after));
+        let e = match stored.and_then(|()| self.db().employee(&x.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))) {
+            Ok(e) => e,
+            Err(err) => {
+                p.state = ProposalState::Open;
+                p.note = None;
+                p.resolved_at = None;
+                self.db().save_proposal(&p)?;
+                // The guarded change speaks to an employee; you get what happened to the person on the card.
+                return Err(match err.code {
+                    crate::error::ErrorCode::Conflict => AppError::conflict("Their responsibilities changed since this was proposed, so nothing was changed."),
+                    crate::error::ErrorCode::Invalid => AppError::invalid("They already have the most responsibilities one employee can have, so nothing was changed."),
+                    _ => err,
+                });
+            }
+        };
+        if let Some(stored) = p.extend.as_mut() {
+            stored.applied = true;
+        }
+        self.db().save_proposal(&p)?;
+        self.sink().proposal_updated(&p);
+        self.sink().org_changed();
+        self.enqueue_decision(&p, None)?;
+        Ok(e)
+    }
+
+    /// Starts the steward's run that answers the Hire sheet's "What do you want done?": they look at who does what and
+    /// propose one hire, with the way to extend someone's role beside it when someone already does something close.
+    /// None when nobody is on the team yet, so the sheet shows the hire form.
+    pub fn ask_hire(&self, want: &str) -> Result<Option<Run>> {
+        let want = claude::one_line(want);
+        if want.is_empty() {
+            return Err(AppError::invalid("Say what you want done."));
+        }
+        if want.chars().count() > ASK_HIRE_CHARS {
+            return Err(AppError::invalid(format!("Say it in at most {ASK_HIRE_CHARS} characters.")));
+        }
+        let Some(steward) = self.steward()? else { return Ok(None) };
+        let ceo = ceo_of(&self.db())?;
+        self.run_now(&steward.id, Some(ask_hire_instruction(&want, &ceo))).map(Some)
+    }
+
+    /// Who looks after the company as a whole: the longest-serving employee who reports to you, or the longest-serving
+    /// one when nobody does. None when nobody is on the team.
+    pub(super) fn steward(&self) -> Result<Option<Employee>> {
+        let everyone = self.db().employees()?;
+        let first = everyone.iter().position(|x| x.manager_id.is_none()).unwrap_or(0);
+        Ok(everyone.into_iter().nth(first))
+    }
+
     pub fn decline_proposal(&self, proposal_id: &str, note: Option<String>) -> Result<HireProposal> {
         let p = self.claim_proposal(proposal_id, ProposalState::Declined, note)?;
         self.sink().proposal_updated(&p);
@@ -355,8 +414,20 @@ impl Office {
             let ceo = ceo_of(&db)?;
             let d = &p.draft;
             let note = p.note.as_deref().map(|n| format!("\n\n{ceo}'s note:\n{n}"));
-            let prompt = match hired {
-                Some(e) => {
+            let extended = p.extend.as_ref().filter(|x| x.applied);
+            let prompt = match (hired, extended) {
+                (_, Some(x)) => {
+                    let who = db.employee(&x.employee_id)?.map(|e| e.name).unwrap_or_else(|| "they".into());
+                    format!(
+                        "{ceo} chose the other way in your hire proposal: {who} takes on \"{}\", and nobody was hired.{}\n\nWhy you proposed it:\n{}\n\n\
+{who} sees it under What you own from their next run. If they need context from you, hand it over with `ask_colleague` (kind task) and \
+finish with a short report. Do not wait for their answer, which comes back to you as a new run.",
+                        x.after.name,
+                        note.unwrap_or_default(),
+                        p.reason
+                    )
+                }
+                (Some(e), None) => {
                     // None: the new hire reports to the proposer.
                     let manager = match e.manager_id.as_deref() {
                         Some(m) if m == p.employee_id => None,
@@ -386,7 +457,7 @@ short report; do not wait for their answer, which comes back to you as a new run
                         p.reason
                     )
                 }
-                None => format!(
+                (None, None) => format!(
                     "{ceo} declined your proposal to hire {} as {}.{}\n\nWhy you proposed it:\n{}\n\nDo not propose this role again unless \
 something changes. Adjust your plan for the gap, and say in a line or two how you will cover it.",
                     d.name,
@@ -395,13 +466,27 @@ something changes. Adjust your plan for the gap, and say in a line or two how yo
                     p.reason
                 ),
             };
-            let run = Run::new(&p.employee_id, RunKind::HireDecided { proposal_id: p.id.clone(), approved: hired.is_some() }, prompt, now());
+            let run = Run::new(&p.employee_id, RunKind::HireDecided { proposal_id: p.id.clone(), approved: hired.is_some() || extended.is_some() }, prompt, now());
             let (session, _) = Self::origin_session(&db, p.run_id.as_deref(), &run.id)?;
             (run, session)
         };
         self.enqueue(run, session)?;
         Ok(())
     }
+}
+
+/// The longest ask the Hire sheet takes: a few sentences.
+pub const ASK_HIRE_CHARS: usize = 600;
+
+/// What the steward is told when you ask from the Hire sheet. Pure.
+fn ask_hire_instruction(want: &str, ceo: &str) -> String {
+    format!(
+        "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
+Work out who should do this. `colleagues` lists who owns what, and `team` who has room. Then call `propose_hire` once, now, \
+with the hire you would make. When someone already does something close, add `extend` with that person and what they would take on, \
+and set its pick to the way you recommend. {ceo} sees your answer in the Hire sheet and picks one way there. \
+Raise no cards and ask no colleague. Finish with one line on the way you picked and why."
+    )
 }
 
 /// What a run of an employee who still names someone who left is told.
@@ -541,6 +626,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn asking_from_the_hire_sheet_starts_a_run_of_whoever_reports_to_you_longest() {
+        let dir = temp_dir("ask-hire");
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.set_company(&acme()).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::days(1))).unwrap();
+        }
+        let office = open_office(&dir).await;
+        assert_eq!(office.ask_hire("Send invoices.").unwrap(), None, "nobody to ask yet, so the sheet shows the form");
+        let bo = employee_named("Bo");
+        let juniper = Employee { hired_at: bo.hired_at + chrono::Duration::seconds(1), ..employee_named("Juniper") };
+        let bo = Employee { manager_id: Some(juniper.id.clone()), ..bo };
+        office.db().save_employee(&bo).unwrap();
+        office.db().save_employee(&juniper).unwrap();
+        assert_eq!(office.ask_hire("  ").unwrap_err().message, "Say what you want done.");
+        assert!(office.ask_hire(&"é".repeat(ASK_HIRE_CHARS + 1)).is_err());
+
+        let run = office.ask_hire("Answer billing questions\nwithin a day, même le weekend.").unwrap().unwrap();
+        assert_eq!((run.employee_id.as_str(), &run.kind), (juniper.id.as_str(), &RunKind::Manual), "Bo was hired first but reports to Juniper");
+        assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat"));
+        assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
+        assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_hire_decision_resumes_the_started_work_session_it_was_proposed_in_and_starts_fresh_otherwise() {
         let dir = temp_dir("decision");
         let ada = employee_named("Ada");
@@ -572,6 +684,7 @@ mod tests {
                 hired_id: None,
                 created_at: now(),
                 resolved_at: None,
+                extend: None,
             };
             office.db().save_proposal(&p).unwrap();
             office.decline_proposal(&p.id, None).unwrap();

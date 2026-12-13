@@ -180,9 +180,7 @@ impl Office {
     /// Whether `e` looks after the company page: the longest-serving employee who reports to you, or the
     /// longest-serving one when nobody does.
     fn is_steward(&self, e: &Employee) -> Result<bool> {
-        let everyone = self.db().employees()?;
-        let steward = everyone.iter().find(|x| x.manager_id.is_none()).or(everyone.first());
-        Ok(steward.is_some_and(|s| s.id == e.id))
+        Ok(self.steward()?.is_some_and(|s| s.id == e.id))
     }
 
     /// What the health check finds on the company page, when `e` looks after it and no page change of theirs is

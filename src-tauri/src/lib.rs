@@ -549,6 +549,8 @@ pub fn run() {
             commands::proposals,
             commands::approve_proposal,
             commands::decline_proposal,
+            commands::extend_proposal,
+            commands::ask_hire,
             commands::settings,
             commands::save_settings,
             commands::open_data_dir,

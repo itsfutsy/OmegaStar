@@ -241,6 +241,44 @@
     "runId": "null",
     "state": "string"
   },
+  "extend_proposal": {
+    "allowRules": [],
+    "autoTidy": "boolean",
+    "browser": "boolean",
+    "chatSession": "string",
+    "clearance": "string",
+    "description": "string",
+    "effort": "null",
+    "hiredAt": "string",
+    "hue": "number",
+    "id": "string",
+    "image": "string",
+    "managerId": "null",
+    "model": "null",
+    "name": "string",
+    "objective": "string",
+    "project": "null",
+    "responsibilities": [
+      {
+        "asksFirst": "string",
+        "decides": "string",
+        "id": "string",
+        "measure": "string",
+        "name": "string",
+        "outcome": "string",
+        "routines": [],
+        "since": "string",
+        "skills": []
+      }
+    ],
+    "skills": {
+      "builtins": "boolean",
+      "keys": []
+    },
+    "slug": "string",
+    "title": "string",
+    "workspaces": []
+  },
   "inbox": {
     "alerts": [
       {
@@ -381,6 +419,25 @@
         "workspaces": []
       },
       "employeeId": "string",
+      "extend": {
+        "after": {
+          "asksFirst": "string",
+          "decides": "string",
+          "id": "string",
+          "measure": "string",
+          "name": "string",
+          "outcome": "string",
+          "routines": [],
+          "since": "string",
+          "skills": []
+        },
+        "applied": "boolean",
+        "close": "boolean",
+        "employeeId": "string",
+        "hireWhy": "string",
+        "pick": "string",
+        "why": "string"
+      },
       "hiredId": "null",
       "id": "string",
       "missingSkills": [],
