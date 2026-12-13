@@ -496,25 +496,49 @@ fn hire_ask_outcome(run: &Run, proposals: Vec<HireProposal>) -> HireAsk {
     match run.state {
         RunState::Queued | RunState::Running => HireAsk::Working,
         RunState::Succeeded => HireAsk::Answered {
-            line: run.summary.as_deref().and_then(|t| t.lines().rev().map(plain_line).find(|l| !l.is_empty())),
+            line: run.summary.as_deref().and_then(|t| t.lines().rev().map(plain_line).find(|l| l.chars().any(char::is_alphanumeric))),
         },
         RunState::Failed | RunState::Cancelled | RunState::Lost => HireAsk::Failed,
     }
 }
 
-/// A line of markdown as plain words: without its heading, quote or list mark, emphasis or code marks, and each link
-/// as its words. Pure.
+/// A line of markdown as plain words: without its heading, quote or list marks, emphasis or code marks, and each
+/// `[words](link)` as its words. A mark counts only with a space after it, so "-5 refunds" keeps its minus, and
+/// brackets that are not a link stay as they are. Pure.
 fn plain_line(line: &str) -> String {
-    let marks: &[char] = &['#', '>', '-', '*', '+', ' '];
-    let mut rest = line.trim().trim_start_matches(marks);
+    let spaced = |r: &str| r.starts_with(char::is_whitespace);
+    let mut rest = line.trim();
+    loop {
+        let hashes = rest.len() - rest.trim_start_matches('#').len();
+        let next = if (1..=6).contains(&hashes) && spaced(&rest[hashes..]) {
+            &rest[hashes..]
+        } else if let Some(r) = rest.strip_prefix('>') {
+            r
+        } else if let Some(r) = rest.strip_prefix(['-', '*', '+']).filter(|r| spaced(r)) {
+            r
+        } else {
+            break;
+        };
+        rest = next.trim_start();
+    }
     let mut out = String::with_capacity(rest.len());
     while let Some(open) = rest.find('[') {
-        let words = &rest[open + 1..];
-        let Some((text, tail)) = words.split_once("](") else { break };
-        let Some((_, after)) = tail.split_once(')') else { break };
         out.push_str(&rest[..open]);
-        out.push_str(text);
-        rest = after;
+        let inside = &rest[open + 1..];
+        let link = inside.split_once(']').filter(|(words, _)| !words.contains('[')).and_then(|(words, tail)| {
+            let target = tail.strip_prefix('(')?;
+            Some((words, &target[target.find(')')? + 1..]))
+        });
+        match link {
+            Some((words, after)) => {
+                out.push_str(words);
+                rest = after;
+            }
+            None => {
+                out.push('[');
+                rest = inside;
+            }
+        }
     }
     out.push_str(rest);
     threads::unmark(&out).trim().to_string()
@@ -524,7 +548,7 @@ fn plain_line(line: &str) -> String {
 fn ask_hire_instruction(want: &str, ceo: &str) -> String {
     format!(
         "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
-Work out who should do this. `colleagues` lists everyone and what they own. \
+Work out who should do this. `colleagues` lists everyone else and what they own, and `extend` names one of them. \
 When someone already covers it as their role reads now, propose nothing and finish with one line that says who covers it. \
 Otherwise call `propose_hire` once, now, with the hire you would make. When someone already does something close, \
 add `extend` with that person and what they would take on, and set its pick to the way you recommend. \
@@ -693,7 +717,7 @@ mod tests {
         assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
         assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
         assert!(run.prompt.contains("propose nothing and finish with one line that says who covers it"));
-        assert!(run.prompt.contains("`colleagues` lists everyone and what they own."), "{}", run.prompt);
+        assert!(run.prompt.contains("`colleagues` lists everyone else and what they own, and `extend` names one of them."), "{}", run.prompt);
         assert!(!run.prompt.contains("`team`") && !run.prompt.contains("room"), "team lists only the steward's own reports: {}", run.prompt);
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Working, "held, so still waiting");
         // A run that ends at once (no Claude Code, a spawn error) can end before the sheet listens: asked then, it says failed.
@@ -704,6 +728,24 @@ mod tests {
         assert_eq!(office.hire_ask("nope").unwrap_err().message, "run not found");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_answered_line_drops_markdown_marks_but_keeps_words_that_only_look_like_them() {
+        for (raw, plain) in [
+            ("## Mae covers it", "Mae covers it"),
+            ("> - **Mae** covers it", "Mae covers it"),
+            ("+ Ines, in [Invoices](https://example.com/a) and [Facturation](https://example.com/b)", "Ines, in Invoices and Facturation"),
+            ("[a] then [b](https://example.com/u)", "[a] then b"),
+            ("See [Mae] for [Refunds (été)](https://example.com/r)", "See [Mae] for Refunds (été)"),
+            ("[half open", "[half open"),
+            ("-5 refunds a week, so Mae keeps them", "-5 refunds a week, so Mae keeps them"),
+            ("#3 on her list", "#3 on her list"),
+            ("*Mae* reads mcp__notes__read and help_centre", "Mae reads mcp__notes__read and help_centre"),
+            ("Théo répond déjà à l'équipe_été", "Théo répond déjà à l'équipe_été"),
+        ] {
+            assert_eq!(plain_line(raw), plain, "{raw}");
+        }
     }
 
     #[test]
@@ -725,6 +767,8 @@ mod tests {
             HireAsk::Answered { line: Some("Mae already covers billing in Facturation à l'étranger, so nobody new is needed.".into()) },
             "plain words, as the sheet shows them"
         );
+        // A rule under the answer is no line of its own.
+        assert_eq!(hire_ask_outcome(&run(RunState::Succeeded, Some("Ines covers it.\n\n---\n")), vec![]), HireAsk::Answered { line: Some("Ines covers it.".into()) });
         for state in [RunState::Failed, RunState::Cancelled, RunState::Lost] {
             assert_eq!(hire_ask_outcome(&run(state, None), vec![]), HireAsk::Failed, "{state:?}");
         }

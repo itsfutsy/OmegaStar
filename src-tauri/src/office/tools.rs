@@ -905,7 +905,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
             }
         }
         let extend = match args.get("extend").filter(|v| !v.is_null()) {
-            Some(v) => Some(self.hire_extend(v)?),
+            Some(v) => Some(self.hire_extend(caller, v)?),
             None => None,
         };
         let (proposal, lane, ceo) = {
@@ -992,8 +992,9 @@ you as a new run. Never create the hire any other way."
 
     /// The other way a `propose_hire` call offers in `extend`: the responsibility someone already on the team would take
     /// on, checked as `responsibility` checks one for its own employee. A new one needs a name and an outcome; with `id`
-    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own.
-    fn hire_extend(&self, v: &Value) -> Result<HireExtend> {
+    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own. It names
+    /// someone other than `caller`, as `colleagues` lists them: their own role is not theirs to propose.
+    fn hire_extend(&self, caller: &Employee, v: &Value) -> Result<HireExtend> {
         let line = |k: &str| v.get(k).and_then(Value::as_str).map(claude::one_line).unwrap_or_default();
         let (who, why, hire_why) = (line("employee"), line("why"), line("hireWhy"));
         for (k, text) in [("extend.why", &why), ("extend.hireWhy", &hire_why)] {
@@ -1015,6 +1016,9 @@ you as a new run. Never create the hire any other way."
         let e = find_employee(&everyone, &who)
             .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `colleagues` lists them.")))?
             .clone();
+        if e.id == caller.id {
+            return Err(AppError::invalid("extend names someone other than you, as `colleagues` lists them."));
+        }
         if let Some(k) = change.skills.as_deref().and_then(|s| self.unknown_skill(&e, s)) {
             let theirs = self.skill_names(&e);
             return Err(AppError::invalid(if theirs.is_empty() {
@@ -2065,8 +2069,11 @@ mod tests {
         let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
         let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
         assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `colleagues` lists them.");
-        assert_eq!(refused("Juniper", json!({ "id": "nope", "outcome": "More." })), "Juniper has no responsibilities yet. Leave id out to give them a new one.");
-        assert_eq!(refused("Juniper", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Juniper's skills, and they have none yet: leave skills out.");
+        // `colleagues` leaves the caller out, and so does extend.
+        assert_eq!(refused("Juniper", new.clone()), "extend names someone other than you, as `colleagues` lists them.");
+        employee(&o.db, "Theo", None);
+        assert_eq!(refused("Theo", json!({ "id": "nope", "outcome": "More." })), "Theo has no responsibilities yet. Leave id out to give them a new one.");
+        assert_eq!(refused("Theo", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Theo's skills, and they have none yet: leave skills out.");
         // The refusal names what is valid, since `colleagues` shows neither ids nor skills.
         assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Theirs are `support` (Support). Leave id out to give them a new one.");
         fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
