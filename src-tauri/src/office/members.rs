@@ -103,12 +103,12 @@ impl Office {
             .into_iter()
             .map(|p| PersonView { open_requests: open.iter().filter(|r| r.person_id == p.id).count() as u32, person: p })
             .collect();
-        Ok(OrgSnapshot { company, employees, people, star_ask: db.star_ask_due()? })
+        Ok(OrgSnapshot { company, employees, people, asks: db.due_asks()? })
     }
 
-    /// You starred OmegaStar on GitHub or said no thanks: the sidebar's ask goes for good.
-    pub fn answer_star_ask(&self) -> Result<()> {
-        self.db().answer_star_ask()?;
+    /// You took the sidebar's `ask` up or said no thanks: it goes for good.
+    pub fn answer_ask(&self, ask: SidebarAsk) -> Result<()> {
+        self.db().answer_ask(ask)?;
         self.sink().org_changed();
         Ok(())
     }
@@ -123,7 +123,7 @@ impl Office {
             let mut taken: HashSet<String> = db.slugs()?.into_iter().collect();
             taken.extend(catalog.iter().map(|s| s.name.clone()));
             let slug = own_skills::slugify(&draft.name, &taken);
-            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now());
+            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![]);
             let (before, after, ()) = Self::plan_org(&db, |org| {
                 org.employees.push(e.clone());
                 Ok(())
@@ -152,7 +152,7 @@ impl Office {
         let e = {
             let db = self.db();
             let old = db.employee(&employee.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at);
+            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities);
             Self::edit_org(&db, |org| {
                 org.employees.retain(|x| x.id != e.id);
                 org.employees.push(e.clone());

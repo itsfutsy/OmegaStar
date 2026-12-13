@@ -311,11 +311,7 @@ impl Office {
         let text = |k: &str| args.get(k).and_then(Value::as_str);
         let skill = text("skill").unwrap_or("");
         let file = text("file").filter(|f| !f.is_empty()).unwrap_or("SKILL.md");
-        let edit = match (text("old"), text("new"), text("text")) {
-            (Some(old), Some(new), None) => SkillEdit::Replace { old, new },
-            (None, None, Some(text)) => SkillEdit::Whole(text),
-            _ => return Err(AppError::invalid("send `old` and `new` to change part of the file, or `text` for the whole file")),
-        };
+        let edit = SkillEdit::from_args(args)?;
         if own_skills::guarded(skill) || skill == own_skills::NOTES {
             return Err(AppError::invalid(format!("'{skill}' is not one of your skills")));
         }
@@ -327,14 +323,9 @@ impl Office {
         }
         let text = match edit {
             SkillEdit::Whole(text) => text.to_string(),
-            SkillEdit::Replace { old: "", .. } => return Err(AppError::invalid("`old` is empty: send the whole file as `text`")),
-            SkillEdit::Replace { old, new } => {
+            SkillEdit::Replace { .. } => {
                 let was = fs::read_to_string(&path).map_err(|_| AppError::not_found(format!("{skill}/{file} not found")))?;
-                match was.matches(old).count() {
-                    1 => was.replacen(old, new, 1),
-                    0 => return Err(AppError::invalid(format!("`old` is not in {skill}/{file}: copy it exactly, or send the whole file as `text`"))),
-                    n => return Err(AppError::invalid(format!("`old` is in {skill}/{file} {n} times: add the words around it so it is there once"))),
-                }
+                edit.apply(&was, &format!("{skill}/{file}"))?
             }
         };
         let changed = record(&self.db(), &dir, &caller.id, skill, file, Some(&text), Some(caller_run))?.is_some();
@@ -350,6 +341,7 @@ impl Office {
         });
         files
             .into_iter()
+            .filter(|(skill, _)| !own_skills::guarded(skill))
             .filter(|(skill, file)| !changes.iter().any(|c| c.change.skill == *skill && c.change.file == *file))
             .filter_map(|(skill, file)| {
                 let now = fs::read_to_string(own_skills::recorded_path(employee_dir, &skill, &file).ok()?).ok();
@@ -359,10 +351,35 @@ impl Office {
     }
 }
 
-/// What `edit_skill` writes: `new` in place of the one `old` in the file, or the whole file.
-enum SkillEdit<'a> {
+/// What `edit_skill` or `edit_reference` writes: `new` in place of the one `old` in the file, or the whole file.
+pub(super) enum SkillEdit<'a> {
     Replace { old: &'a str, new: &'a str },
     Whole(&'a str),
+}
+
+impl<'a> SkillEdit<'a> {
+    /// The edit a tool call's `args` ask for: `old` and `new`, or the whole file as `text`.
+    pub(super) fn from_args(args: &'a Value) -> Result<Self> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str);
+        match (text("old"), text("new"), text("text")) {
+            (Some(old), Some(new), None) => Ok(SkillEdit::Replace { old, new }),
+            (None, None, Some(text)) => Ok(SkillEdit::Whole(text)),
+            _ => Err(AppError::invalid("send `old` and `new` to change part of the file, or `text` for the whole file")),
+        }
+    }
+
+    /// `was` with this edit made, refused unless `old` is in it once; `what` names the file in a refusal. Pure.
+    pub(super) fn apply(&self, was: &str, what: &str) -> Result<String> {
+        match *self {
+            SkillEdit::Whole(text) => Ok(text.to_string()),
+            SkillEdit::Replace { old: "", .. } => Err(AppError::invalid("`old` is empty: send the whole file as `text`")),
+            SkillEdit::Replace { old, new } => match was.matches(old).count() {
+                1 => Ok(was.replacen(old, new, 1)),
+                0 => Err(AppError::invalid(format!("`old` is not in {what}: copy it exactly, or send the whole file as `text`"))),
+                n => Err(AppError::invalid(format!("`old` is in {what} {n} times: add the words around it so it is there once"))),
+            },
+        }
+    }
 }
 
 /// `text` names the skill `name` as a whole word (not as part of a longer skill name).

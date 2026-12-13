@@ -357,7 +357,7 @@ pub struct UsageLimits {
     pub account_issue: Option<AccountIssue>,
     /// Why the CLI proxy could not report its accounts' usage, when it could not.
     pub proxy_issue: Option<String>,
-    /// Each of a CLI proxy's accounts, whose readings the windows above average. Empty without a proxy.
+    /// Each CLI proxy account's reported readings. Empty without a proxy.
     pub accounts: Vec<AccountUsage>,
 }
 
@@ -369,6 +369,8 @@ pub struct AccountUsage {
     pub name: String,
     pub five_hour: Option<UsageWindow>,
     pub seven_day: Option<UsageWindow>,
+    /// The all-model weekly limit determines this account's effective 5-hour usage and reset.
+    pub blocked_by_week: bool,
     /// Weekly limits on one model, such as Fable, beside the 7-day limit on all of them.
     pub model_weeks: Vec<ModelWeek>,
 }

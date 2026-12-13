@@ -229,7 +229,7 @@ export function fullOffice(): World {
   const later = (hours: number) => new Date(Date.parse(week) + hours * 3_600_000).toISOString();
   const account = (name: string, five: [number, string], wk: [number, string], fable: number): AccountUsage => ({
     name, fiveHour: { percent: five[0], resetsAt: five[1], resetsText: null }, sevenDay: { percent: wk[0], resetsAt: wk[1], resetsText: null },
-    modelWeeks: [{ model: "Fable", window: { percent: fable, resetsAt: wk[1], resetsText: null } }],
+    blockedByWeek: false, modelWeeks: [{ model: "Fable", window: { percent: fable, resetsAt: wk[1], resetsText: null } }],
   });
   w.usage = {
     fiveHour: { percent: 38, resetsAt: ahead(134), resetsText: null },
