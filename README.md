@@ -75,11 +75,22 @@ You teach an employee by talking to them, the way you'd teach a new hire. Each l
 - **You stay in charge.** New employees are Supervised: they edit files in their own folders, and anything else you haven't allowed is blocked until you click **Allow once** or **Always allow**, and either one retries the work. What an employee may decide alone, set in what they own, reaches every run they do. **Pause schedules** stops all scheduled work.
 - **Runs on your Claude Code.** Every run, including the short Haiku calls that check for replies, is a `claude -p` process under your login. OmegaStar has no agent loop or API client of its own, and nothing to host.
 
+## On your phone
+
+Your employees keep working on your computer, and when one needs you it's right there on your phone. Answer its question or give it the go-ahead to use a tool and it picks the work back up. You can approve a new hire, retry a run that failed, or just message any of them like you would someone on your team.
+
+Pairing is one scan of the QR code in Settings, with no account or sign-in. Everything between your phone and your computer is encrypted end to end, so our relay can't read it. The one exception is a notification's short title, which our relay and Apple or Google can see on its way to your phone. Your computer needs to be awake with OmegaStar open, and one phone pairs with one computer.
+
+The phone app needs a subscription, and that's basically how you support the project.
+
+<a href="https://apps.apple.com/app/id6840424445"><img alt="Download on the App Store" src="https://toolbox.marketingtools.apple.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" height="40" align="middle"></a>
+<a href="https://play.google.com/store/apps/details?id=com.abramindustries.omegastar.phone"><img alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="60" align="middle"></a>
+
 ## Is it for you?
 
 **A good fit** if you use Claude Code most days, have recurring work for a team, a project or a business, and would rather keep your setup than rebuild it.
 
-**Not a fit** if you want a chat bot on your phone, other models (OmegaStar runs Claude Code only), an agent that works while your computer is off or asleep, sandboxed agents, or a tool your whole team signs into (it's one person on one computer).
+**Not a fit** if you want a general chat bot, other models (OmegaStar runs Claude Code only), an agent that works while your computer is off or asleep, sandboxed agents, or a tool your whole team signs into (it's one person on one computer).
 
 ## Quickstart
 
@@ -115,7 +126,7 @@ npm run tauri dev
 <details>
 <summary><b>How is this different from OpenClaw or Hermes Agent?</b></summary>
 
-They are personal agents with their own runtime, tools and chat-app gateways, built for many models, which you set up and maintain. OmegaStar builds none of that: each employee is your own Claude Code. Hermes Agent also learns skills; here, what you teach lands in named skills you can diff and undo. For a model-agnostic assistant you chat with from your phone, they are the better fit.
+They are personal agents with their own runtime, tools and chat-app gateways, built for many models, which you set up and maintain. OmegaStar builds none of that: each employee is your own Claude Code. Hermes Agent also learns skills; here, what you teach lands in named skills you can diff and undo. They let you chat from your phone too, through a gateway you set up and maintain. OmegaStar's phone app pairs with one scan, needs no account, and everything between phone and computer is encrypted end to end.
 
 </details>
 

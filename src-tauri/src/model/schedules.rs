@@ -157,6 +157,9 @@ pub struct Check {
     /// up hands it over with `arrived`, which brings the check due at once. Its due date is the day to chase or drop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
+    /// The piece of work it belongs to (`Work::id`): the run it brings back joins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
 }
 
 impl Check {
