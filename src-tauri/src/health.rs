@@ -365,7 +365,7 @@ pub fn page(text: &str) -> Vec<HealthFinding> {
     }
     let n = text.chars().count();
     if n > PAGE_CHARS {
-        let detail = format!("The company page is {} characters, and every run of every employee reads it. Keep one line per fact, and move what only some employees need to a shared reference or the skill that owns it.", k(n));
+        let detail = format!("The company page is {} characters, and every run of every employee reads it. Keep one line per fact and move detail to the skill that owns it.", k(n));
         f.push(HealthFinding { kind: HealthKind::TooLong, skill: None, file, detail });
     }
     f
