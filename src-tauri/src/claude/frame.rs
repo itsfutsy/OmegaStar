@@ -396,8 +396,7 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             b += "Nothing new.\n\n";
         } else {
             if brief.told > brief.taught.len() {
-                let (n, rest) = (brief.taught.len(), brief.told - brief.taught.len());
-                b += &format!("These are the oldest {n} of {}. The other {rest} come in your next tidy, so leave them for then.\n\n", brief.told);
+                b += &format!("These are the oldest {} of {}. The rest come in later tidies, so leave them for then.\n\n", brief.taught.len(), brief.told);
             }
             for (at, text) in &brief.taught {
                 b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
@@ -654,7 +653,7 @@ mod tests {
         s.tidy = Some(TidyBrief { taught: vec![said("02", "Café orders go to Zoë first"), said("03", "Send the 東京 quotes on Fridays")], told: 5, ..Default::default() });
         let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
         let f = frame(&s, &tidy);
-        assert!(f.contains("## What Pat told you since your last tidy\n\nThese are the oldest 2 of 5. The other 3 come in your next tidy, so leave them for then.\n\n- 2026-03-"), "{f}");
+        assert!(f.contains("## What Pat told you since your last tidy\n\nThese are the oldest 2 of 5. The rest come in later tidies, so leave them for then.\n\n- 2026-03-"), "{f}");
         assert!(f.contains(": Café orders go to Zoë first\n") && f.contains(": Send the 東京 quotes on Fridays\n"), "{f}");
         s.tidy.as_mut().unwrap().told = 2;
         assert!(!frame(&s, &tidy).contains("These are the oldest"), "all of it handed over says nothing of a next tidy");
