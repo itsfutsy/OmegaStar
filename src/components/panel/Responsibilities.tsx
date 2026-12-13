@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { call } from "../../api/client";
 import type { EmployeeView, Responsibility, Schedule, WaitingDuty } from "../../api/types";
+import { cardEntry, inInbox, inLater } from "../../lib/decisions";
 import { firstName, officeClock, whenShort } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { changeFor, changeSentence, measureFigure, sameDay, sinceDay } from "../../lib/responsibilities";
 import { openChat, openInbox, openMember } from "../../lib/router";
 import { threadFocus } from "../../lib/threads";
+import { useStatuses } from "../conversation/useStatuses";
 import { Icon } from "../Icon";
 import { Section } from "../ui";
 import "./Responsibilities.css";
@@ -147,14 +149,20 @@ function Routine({ e, s, zone }: { e: EmployeeView; s: Schedule; zone?: string }
   );
 }
 
-/** A change waiting on its card, said in one line, with Review to open that card where it is: the Inbox while it is
- *  open, the Later list once parked, and its thread while it is put off until it comes back (Later lists only parked
- *  cards). `inRow`: shown inside the responsibility it changes. */
+/** A change waiting on its card, said in one line, with Review to open that card where it is. A parked card is in
+ *  the Later list. An open card is in the Inbox, or in Later when you put its whole row off there, so Review asks the
+ *  Inbox's own lists which one holds it. A card put off on its own, or one no list holds, opens its thread.
+ *  `inRow`: shown inside the responsibility it changes. */
 function Waiting({ w, e, inRow }: { w: WaitingDuty; e: EmployeeView; inRow: boolean }) {
-  const review = () =>
-    w.wait === "open" ? openInbox("inbox", `${w.runId}:cards`)
-      : w.wait === "parked" ? openInbox("snoozed", w.runId)
-      : openChat(e.id, threadFocus(w.threadId));
+  const { items } = useStatuses();
+  const review = () => {
+    if (w.wait === "parked") return openInbox("snoozed", w.runId);
+    const inbox = w.wait === "open" && items ? cardEntry(inInbox(items), w.runId) : null;
+    if (inbox) return openInbox("inbox", inbox);
+    const later = w.wait === "open" && items ? cardEntry(inLater(items), w.runId) : null;
+    if (later) return openInbox("snoozed", later);
+    openChat(e.id, threadFocus(w.threadId));
+  };
   const text = changeSentence(firstName(e.name), w, inRow);
   if (!text) return null;
   return (
