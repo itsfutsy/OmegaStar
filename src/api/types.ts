@@ -350,10 +350,10 @@ export type RunUsage = { employees: EmployeeUsage[]; routines: RoutineUsage[] };
 /** An employee's finished runs: decisions are the cards they raised, handoffs the work they handed to colleagues. */
 export type EmployeeUsage = { employeeId: string; runs: number; decisions: number; handoffs: number; failed: number; costUsd: number };
 /** A routine's finished runs (weekly reviews and due checks are not routines). reached: notified you or handed work on;
- *  useful: did something (reached someone, changed a skill or failed); the rest did nothing. */
+ *  skillChanged: changed one of their skills; useful: reached someone, changed a skill or failed, each run once. */
 export type RoutineUsage = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean;
-  runs: number; reached: number; failed: number; useful: number; costUsd: number;
+  runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */

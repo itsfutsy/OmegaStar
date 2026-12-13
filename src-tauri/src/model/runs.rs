@@ -722,8 +722,11 @@ pub struct RoutineUsage {
     pub runs: u32,
     /// Runs that reached someone: notified you or handed work to a colleague.
     pub reached: u32,
+    /// Runs that changed one of the employee's skills.
+    pub skill_changed: u32,
     pub failed: u32,
-    /// Runs that did something: reached someone, changed a skill or failed. The rest did nothing.
+    /// Runs that reached someone, changed a skill or failed, counted once each. Agent text gives the three counts
+    /// under their own names instead.
     pub useful: u32,
     pub cost_usd: f64,
 }

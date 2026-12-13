@@ -640,7 +640,7 @@ export function previewTransport(): Transport {
         routines: w.schedules.filter((s) => !s.review).flatMap((s) => {
           const rs = done.filter((r) => r.kind.type === "scheduled" && r.kind.scheduleId === s.id);
           const useful = rs.filter((r) => r.cards.length || r.denials.length || r.skillChanges.length || broke(r) || handedOn(r));
-          return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
+          return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, skillChanged: rs.filter((r) => r.skillChanges.length).length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
         }),
       };
     },

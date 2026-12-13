@@ -947,16 +947,16 @@ fn usage_counts_what_runs_did_and_cost() {
     insert(&bo, sweep("s2", "Digest", false, false, at(7)), RunState::Succeeded, 7, None, &|_| {});
 
     let round = |c: f64| (c * 100.0).round() / 100.0;
-    let routines: Vec<(String, String, u32, u32, u32, u32, f64)> = db
+    let routines: Vec<(String, String, u32, u32, u32, u32, u32, f64)> = db
         .routine_counts(None, since)
         .unwrap()
         .into_iter()
-        .map(|c| (c.schedule_id, c.employee_id, c.runs, c.reached, c.failed, c.useful, round(c.cost_usd)))
+        .map(|c| (c.schedule_id, c.employee_id, c.runs, c.reached, c.skill_changed, c.failed, c.useful, round(c.cost_usd)))
         .collect();
     assert_eq!(
         routines,
-        vec![("s1".to_string(), ada.id.clone(), 4, 1, 1, 3, 0.6), ("s2".to_string(), bo.id.clone(), 1, 0, 0, 0, 0.0)],
-        "the review is not a routine; the hand-off, the skill change and the failure did something"
+        vec![("s1".to_string(), ada.id.clone(), 4, 1, 1, 1, 3, 0.6), ("s2".to_string(), bo.id.clone(), 1, 0, 0, 0, 0, 0.0)],
+        "the review is not a routine; each count under its own name: the hand-off reached someone, one run changed a skill, one failed"
     );
     assert_eq!(db.routine_counts(Some(&bo.id), since).unwrap().len(), 1);
 

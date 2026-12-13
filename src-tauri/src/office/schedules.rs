@@ -827,23 +827,25 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     let quote = |s: &str| claude::clip(&claude::one_line(s), 200);
     let mut sections = vec![];
 
+    // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
+    let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
     let routines: Vec<String> = db
         .routine_counts(Some(&e.id), since)?
         .into_iter()
         .map(|c| {
             let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
-            let usage = usd(c.cost_usd).map(|u| format!(", usage {u}")).unwrap_or_default();
-            if c.quiet {
-                format!("- {} (quiet): {runs}, {} did something, {} reached someone, {} failed{usage}", c.label, c.useful, c.reached, c.failed)
-            } else {
-                format!("- {}: {runs}, each reported to {ceo}, {} did something{usage}", c.label, c.useful)
-            }
+            let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
+            let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
+            format!(
+                "- {}{quiet}: {runs}{to}: reached someone in {}, changed a skill in {}, failed {}{cost}",
+                c.label, c.reached, c.skill_changed, c.failed
+            )
         })
         .collect();
     if !routines.is_empty() {
         sections.push(format!(
-            "Your routines:\n{}\n\nA run did something when it raised a card, handed work to a colleague, changed a skill or failed. \
-Usage is what the runs cost at API list price.",
+            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague. Costs are at API list price.\n\
+For each routine that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
             routines.join("\n")
         ));
     }
@@ -1053,7 +1055,8 @@ mod tests {
             effort: None,
             review: false,
         };
-        let routine = finished(&ada, sweep(30), 30);
+        let mut routine = finished(&ada, sweep(30), 30);
+        routine.skill_changes = vec![SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }];
         assert!(db.insert_run(&routine, &routine.id).unwrap());
         let mut carded = finished(&ada, sweep(50), 50);
         carded.needs_you = vec!["Boost the post?".into()];
@@ -1079,11 +1082,18 @@ mod tests {
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
         assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
-        assert!(brief.contains("- Inbox sweep (quiet): 2 runs, 1 did something, 1 reached someone, 0 failed, usage $1.23\n"), "{brief}");
+        assert!(brief.contains("- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23\n"), "{brief}");
         assert!(
-            brief.contains("- Daily report: 1 run, each reported to Pat, 0 did something\n\nA run did something when it raised a card, handed work"),
+            brief.contains(
+                "- Daily report: 1 run, each reported to Pat: reached someone in 0, changed a skill in 0, failed 0\n\n\
+A run reached someone when it raised a card or handed work to a colleague. Costs are at API list price.\n\
+For each routine that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
+            ),
             "{brief}"
         );
+        for activity in ["did something", "did nothing", "found nothing"] {
+            assert!(!brief.contains(activity), "counts go by their true names, never {activity:?}: {brief}");
+        }
         assert!(brief.contains("Your open checks:\n- \"Did the fix hold\": set 3 days ago, due "), "{brief}");
         assert!(brief.contains("Your cards still waiting on Pat:\n- \"Boost the post?\": raised 2 days ago"), "{brief}");
         assert!(brief.contains("- `ops` SKILL.md: \"Archive security alerts without asking anyone.\" (Inbox sweep, "), "{brief}");
@@ -1130,6 +1140,34 @@ mod tests {
         assert!(with_brief.starts_with(&format!("{}\n\n## What OmegaStar counted since ", review_instruction("Pat"))));
         let routine_schedule = Schedule { review: false, ..review(" ") };
         assert_eq!(slot_prompt(&db, &routine_schedule, &ada, t).unwrap(), DEFAULT_PROMPT);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_top_level_employees_routine_is_said_to_report_to_the_ceo() {
+        let dir = temp_dir("brief-report");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = employee_named("ada");
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("bo") };
+        let t = now();
+        for e in [&ada, &bo] {
+            db.save_employee(e).unwrap();
+            let at = t - chrono::Duration::hours(3);
+            let kind = RunKind::Scheduled { schedule_id: format!("digest-{}", e.slug), slot: at, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        }
+        let since = t - chrono::Duration::days(7);
+        let top = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: reached someone in 0, changed a skill in 0, failed 0\n"), "{top}");
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0\n"), "{report}");
+        assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
