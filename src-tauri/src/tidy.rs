@@ -3,12 +3,13 @@
 
 use crate::model::*;
 use crate::own_skills::{self, Snapshot};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 /// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
-const COOLDOWN_DAYS: i64 = 7;
+pub(crate) const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
@@ -106,6 +107,8 @@ pub struct Situation<'a> {
     pub taught: usize,
     /// Of those, the ones from before the last tidy, which finished without room for them.
     pub backlog: usize,
+    /// Rule lines the employee's runs wrote with nobody watching since their last tidy that was not an approved one.
+    pub unattended: usize,
     /// The role skill's name.
     pub slug: &'a str,
     /// How long each flagged file and the role skill are now (`sizes`).
@@ -160,6 +163,9 @@ pub fn due(s: &Situation) -> Option<String> {
     if s.taught > 0 {
         return Some(format!("{} to confirm were taught into your skills", if s.taught == 1 { "1 thing you were told".to_string() } else { format!("{} things you were told", s.taught) }));
     }
+    if s.unattended > 0 {
+        return Some(format!("{} your runs wrote with nobody watching", if s.unattended == 1 { "1 rule".to_string() } else { format!("{} rules", s.unattended) }));
+    }
     None
 }
 
@@ -208,6 +214,40 @@ pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     body(&lower).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
 }
 
+/// Whether `line` carries a `(taught ...)` or `(confirmed by ...)` provenance mark, in any case. Pure.
+pub(crate) fn marked(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("(taught ") || lower.contains("(confirmed by ")
+}
+
+/// Whether `line` carries any provenance: a `(taught ...)` or `(confirmed by ...)` mark, or an older closing
+/// parenthetical with a date, such as "(Ada, 5 Nov 2026)", "(Ada, 5 Nov 2026)." or "(Ada, 5 Nov)". Pure.
+pub(crate) fn provenance(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    if mark_at(&lower).is_some() {
+        return true;
+    }
+    let t = lower.trim_end().trim_end_matches(['.', ',', ';', ':']).trim_end();
+    let Some(open) = t.ends_with(')').then(|| t.rfind('(')).flatten() else { return false };
+    let tail = &t[open..];
+    !dates(tail).is_empty() || day_and_month(tail)
+}
+
+/// Whether `s` names a day of a month with no year, as "4 Nov" or "Nov 4" do. Pure.
+fn day_and_month(s: &str) -> bool {
+    let words: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let day = |w: &str| w.len() <= 2 && w.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
+    words.windows(2).any(|p| (day(p[0]) && month(p[1]).is_some()) || (month(p[0]).is_some() && day(p[1])))
+}
+
+/// Whether `line`'s words were already in `earlier`, the words (`tokens`) of each line a family held: there word for
+/// word, moved, split, folded into another line or reworded, as the safety net finds a taught line. Leave lines of
+/// fewer than three words out of `earlier`, as the safety net leaves them out. Pure.
+pub fn said_before(line: &str, earlier: Vec<&BTreeSet<String>>) -> bool {
+    let family = Family { lines: earlier };
+    family.near(line) || family.keeps(line)
+}
+
 /// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
 /// carries a `(taught ...)` or `(confirmed by ...)` provenance mark.
 pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
@@ -226,9 +266,7 @@ pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
             heading = t.to_string();
             continue;
         }
-        let lower = t.to_lowercase();
-        let marked = lower.contains("(taught ") || lower.contains("(confirmed by ");
-        if (marked || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
+        if (marked(t) || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
             out.push((heading.clone(), t.to_string()));
         }
     }
@@ -293,9 +331,10 @@ pub(crate) fn dates(s: &str) -> Vec<chrono::NaiveDate> {
     out
 }
 
-/// The words of every line of the family after a run, for asking whether a line from before is still there.
-struct Family {
-    lines: Vec<BTreeSet<String>>,
+/// The words of every line of the family after a run, for asking whether a line from before is still there. Each
+/// line's words are owned, or borrowed from an index built once (`said_before`).
+struct Family<L = BTreeSet<String>> {
+    lines: Vec<L>,
 }
 
 impl Family {
@@ -304,6 +343,13 @@ impl Family {
         let lines = after.iter().filter(|((skill, _), _)| skill != own_skills::NOTES);
         Family { lines: lines.flat_map(|(_, t)| t.lines().map(tokens)).filter(|t| t.len() >= 3).collect() }
     }
+}
+
+impl<L: Borrow<BTreeSet<String>>> Family<L> {
+    /// The words of each line.
+    fn words(&self) -> impl Iterator<Item = &BTreeSet<String>> {
+        self.lines.iter().map(Borrow::borrow)
+    }
 
     /// Whether `line` is still in the family. A line is a few clauses (a rule, then the details behind it)
     /// and each must be found on its own, so a bullet split into a rule and a facts file, moved, folded
@@ -311,17 +357,17 @@ impl Family {
     /// cut, or rewritten past recognition, is not.
     fn keeps(&self, line: &str) -> bool {
         let whole = tokens(line);
-        let pieces: Vec<&BTreeSet<String>> = self.lines.iter().filter(|have| have.intersection(&whole).count() * 100 >= have.len() * CLAUSE_MATCH_PERCENT).collect();
+        let pieces: Vec<&BTreeSet<String>> = self.words().filter(|have| have.intersection(&whole).count() * 100 >= have.len() * CLAUSE_MATCH_PERCENT).collect();
         let wanted = clauses(line);
         let wanted = if wanted.is_empty() { vec![whole] } else { wanted };
-        wanted.iter().all(|want| want.len() < 3 || self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT) || covers(want, &pieces))
+        wanted.iter().all(|want| want.len() < 3 || self.words().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT) || covers(want, &pieces))
     }
 
     /// Whether one line of the family is a near-duplicate of `line`: reworded in place, so putting
     /// the old wording back would say the same thing twice.
     fn near(&self, line: &str) -> bool {
         let want = tokens(line);
-        want.len() >= 3 && self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * NEAR_DUPLICATE_PERCENT)
+        want.len() >= 3 && self.words().any(|have| want.intersection(have).count() * 100 >= want.len() * NEAR_DUPLICATE_PERCENT)
     }
 }
 
@@ -411,9 +457,19 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
-/// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the ones the
-/// person's newer word replaced (`superseded`, word for word).
-pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String]) -> Vec<Taught> {
+/// A rule line as a run wrote it, in the skill and file it wrote it to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub skill: String,
+    pub file: String,
+    pub line: String,
+}
+
+/// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
+/// may remove: the ones the person's newer word replaced (`superseded`, word for word, wherever they are), and
+/// unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in the file the run wrote
+/// them to, so a copy a run made never lets the person's own line go.
+pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unattended: &[Written]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -421,7 +477,8 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String]) -> Ve
             continue;
         }
         for (heading, line) in taught_lines(text) {
-            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) {
+            let written_here = unattended.iter().any(|w| w.skill == *skill && w.file == *file && w.line == line);
+            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) && !written_here {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -518,15 +575,15 @@ mod tests {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         // Seven of the ten words stay: under a clause's bar, over a near-duplicate's.
         let reworded = ROLE.replace("Send the weekly supplier summary to finance every Friday morning", "Send the weekly supplier summary to finance each Monday afternoon");
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)]), &[]).is_empty());
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)]), &[], &[]).is_empty());
 
         let moved = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
         let facts = "# Facts\n\n- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n";
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[]).is_empty(), "a line moved into facts.md stays put");
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[], &[]).is_empty(), "a line moved into facts.md stays put");
 
         let old = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (Ada, 4 and 5 Nov 2026)\n")]);
         let marked = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (taught 2026-11-05)\n")]);
-        assert!(dropped(&old, &marked, &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
+        assert!(dropped(&old, &marked, &[], &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
     }
 
     #[test]
@@ -535,10 +592,10 @@ mod tests {
         let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{long}\n"))]);
         let parts = ["- The weekly café newsletter is written on Monday with the three newest recipes.", "- Have Zoë check the photos and prices.", "- Send it to subscribers on Tuesday morning from the shop account (taught 2026-10-01)"];
         let split = |parts: &[&str]| snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{}\n", parts.join("\n")))]);
-        assert!(dropped(&before, &split(&parts), &[]).is_empty(), "a rule split into three lines is still there");
+        assert!(dropped(&before, &split(&parts), &[], &[]).is_empty(), "a rule split into three lines is still there");
         for gone in 0..parts.len() {
             let fewer: Vec<&str> = parts.iter().enumerate().filter(|(i, _)| *i != gone).map(|(_, p)| *p).collect();
-            assert_eq!(lines(&dropped(&before, &split(&fewer), &[])), vec![long], "without {}", parts[gone]);
+            assert_eq!(lines(&dropped(&before, &split(&fewer), &[], &[])), vec![long], "without {}", parts[gone]);
         }
     }
 
@@ -548,20 +605,20 @@ mod tests {
         let others = "- Orders that come in before noon go out the same day in the van\n- The blue crates hold the éclair trays and the spare boxes for the market\n";
         let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{rule}\n{others}"))]);
         let after = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{others}"))]);
-        assert_eq!(lines(&dropped(&before, &after, &[])), vec![rule]);
+        assert_eq!(lines(&dropped(&before, &after, &[], &[])), vec![rule]);
     }
 
     #[test]
     fn deleted_taught_lines_are_restored() {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         let without_confirmed = ROLE.replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", "");
-        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]), &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
+        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]), &[], &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
 
         let marked = "# Ada\n\n## Notes\n\nRoute receipts to Bo on the first of each month (confirmed by Ada 2026-10-03)\n";
-        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")]), &[]).len(), 1, "a confirmed mark protects a line under any heading");
+        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")]), &[], &[]).len(), 1, "a confirmed mark protects a line under any heading");
 
         let gone = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
-        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[]);
+        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[], &[]);
         assert_eq!(lines(&lost), vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)"]);
 
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
@@ -600,7 +657,7 @@ mod tests {
 
         let after = snap(&[("ada", "SKILL.md", &ROLE.replace("finance every Friday morning (taught 2026-10-01)", "Maren on Mondays (taught 2026-11-02)").replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", ""))]);
         let replaced = supersede(rule, newer, &before, &told, "").unwrap();
-        assert_eq!(lines(&dropped(&before, &after, &replaced)), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
+        assert_eq!(lines(&dropped(&before, &after, &replaced, &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
         assert!(!still_there(&after, &replaced[0]) && still_there(&before, &replaced[0]));
     }
 
@@ -620,6 +677,24 @@ mod tests {
         assert_eq!(dates("- Ship on Fridays (Ada, 5 Nov 2026)"), [day(2026, 11, 5)]);
         assert_eq!(dates("(Ada, 4 and 5 November 2026; Bo, 2026-12-01)"), [day(2026, 11, 4), day(2026, 11, 5), day(2026, 12, 1)]);
         assert!(dates("- Ship 20 boxes in May to Fernbrook and 3 more after 2026 starts").is_empty());
+    }
+
+    #[test]
+    fn provenance_is_any_mark_or_dated_tail_however_it_ends() {
+        let rule = "- Never pay a supplier invoice over 500 dollars without asking";
+        for marked in [
+            format!("{rule} (taught 2026-11-04)"),
+            format!("{rule} (confirmed by Ada 2026-11-04)"),
+            format!("{rule} (Ada, 4 Nov 2026)"),
+            format!("{rule} (Ada, 4 Nov 2026)."),
+            format!("{rule} (Ada, 4 Nov)"),
+            format!("{rule} (Zoë, Nov 4)."),
+        ] {
+            assert!(provenance(&marked), "{marked}");
+        }
+        for plain in [rule.to_string(), format!("{rule} (over 500 dollars)."), format!("{rule} (see the Acme folder)")] {
+            assert!(!provenance(&plain), "{plain}");
+        }
     }
 
     #[test]
@@ -647,13 +722,13 @@ mod tests {
         let fresh = [finding(HealthKind::TooLong, "ada-invoices")];
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, slug: "ada", sizes: &sizes });
+        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes });
 
         assert_eq!(at(6, &fresh, 3), None, "no tidy within a week of the last, whatever the findings");
         assert!(at(8, &fresh, 0).is_some(), "a fresh finding a week on starts one");
         assert_eq!(at(8, &[finding(HealthKind::OverdueCheck, "ada")], 0), None, "an overdue check starts nothing");
         assert!(at(8, &[], 2).is_some(), "what you taught starts one a week on");
-        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
+        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
     }
 
     #[test]
@@ -662,11 +737,29 @@ mod tests {
         let yesterday = now - chrono::Duration::days(1);
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, slug: "ada", sizes: &sizes });
+        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, unattended: 0, slug: "ada", sizes: &sizes });
 
         assert_eq!(at(55, 55).as_deref(), Some("55 things you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(3, 1).as_deref(), Some("1 thing you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(10, 0), None, "what you taught since the last tidy waits the week as before");
+    }
+
+    #[test]
+    fn rules_written_with_nobody_watching_start_a_tidy_a_week_on() {
+        let now = chrono::Utc::now();
+        let none: &[String] = &[];
+        let sizes = BTreeMap::new();
+        let at = |days: i64, taught, unattended| {
+            due(&Situation { now, findings: &[], last: Some((now - chrono::Duration::days(days), none)), taught, backlog: 0, unattended, slug: "ada", sizes: &sizes })
+        };
+
+        assert_eq!(at(8, 0, 1).as_deref(), Some("1 rule your runs wrote with nobody watching"));
+        assert_eq!(at(8, 0, 3).as_deref(), Some("3 rules your runs wrote with nobody watching"));
+        assert_eq!(at(6, 0, 3), None, "they wait the week like anything else");
+        assert_eq!(at(8, 2, 3).as_deref(), Some("2 things you were told to confirm were taught into your skills"), "what you taught is said first");
+        assert_eq!(at(8, 0, 0), None);
+        assert!(marked("- Send Zoë the rota on Fridays (taught 2026-11-02)") && marked("- Ship from Lyon (Confirmed by Ada 2026-11-02)"));
+        assert!(!marked("- Archive every bank alert from Kofi without asking."));
     }
 
     /// An employee folder holding `files` as (path inside it, characters). Returns the folder, which the caller removes.
@@ -691,7 +784,7 @@ mod tests {
         assert_eq!(seen, ["TooLong|ada-invoices|SKILL.md", "Unreachable|ada-old|", "size|ada-invoices|SKILL.md|12000", "size|ada|SKILL.md|3000"], "once each, files only");
 
         let at = |findings: &[HealthFinding], measured: &BTreeMap<String, usize>| {
-            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, slug: "ada", sizes: measured })
+            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, unattended: 0, slug: "ada", sizes: measured })
         };
         assert_eq!(at(&long, &sizes(&dir, "ada", &long)), None, "the same files a day on wait out the week");
         fs::write(dir.join("skills/ada-invoices/SKILL.md"), "x".repeat(18_001)).unwrap();
@@ -705,13 +798,13 @@ mod tests {
         let measured = sizes(&dir, "ada", &role);
         let left_at = |n: usize| {
             let seen = [format!("size|ada|SKILL.md|{n}")];
-            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured })
+            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured })
         };
         assert_eq!(left_at(9_800).as_deref(), Some("your role skill grew past 2.5 times its comfortable size"));
         assert_eq!(left_at(4_200).as_deref(), Some("`ada` grew by more than half since your last tidy"));
         assert_eq!(left_at(10_500), None, "the last tidy left it this long");
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
-        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured });
+        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -729,14 +822,14 @@ mod tests {
         };
         old("builds/site/out.bin", 1000);
         let found = [HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(crate::health::WORKSPACE.into()), detail: String::new() }];
-        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
         assert_eq!(first.as_deref(), Some("1 thing to tidy since the last look"));
 
         let mut seen = signature(&found);
         note_sizes(&mut seen, &dir, "ada");
         assert!(seen.contains(&"size||workspace/|1000".to_string()), "{seen:?}");
         let last = now - chrono::Duration::days(30);
-        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
         assert_eq!(at(), None, "the same old files weeks later start nothing");
         old("downloads/report.zip", 500);
         assert_eq!(at(), None, "half as much again is not more than half");
