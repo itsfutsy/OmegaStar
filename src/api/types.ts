@@ -24,8 +24,15 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  responsibilities?: Responsibility[];      // their ongoing duties; only their office tools change them, so a save keeps them
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "responsibilities">;
+/** An ongoing duty an employee owns. routines: ids of their own schedules. decides: what they may decide alone in it. */
+export type Responsibility = {
+  id: string; name: string; outcome: string; measure?: string;
+  skills: string[]; routines: string[];
+  decides?: string; asksFirst?: string; since: string;
+};
 
 export type Presence = "idle" | "working" | "queued" | "attention";
 export type EmployeeView = Employee & {
@@ -198,12 +205,14 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
- *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
+ *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. responsibility: one of
+ *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
   | { type: "resume"; helpers: string[] }
-  | { type: "profile"; title?: string; description?: string; objective?: string };
+  | { type: "profile"; title?: string; description?: string; objective?: string }
+  | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
@@ -225,7 +234,7 @@ export type LabelledFile = { label: string; path: string };
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string };
+export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it
@@ -263,6 +272,7 @@ export type Run = {
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
   looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
+  work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
 
@@ -296,6 +306,7 @@ export type Check = {
   closedAt: string | null; result: string | null;
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
+  work?: string; // the id of the piece of work the run it brings back joins
 };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
@@ -344,10 +355,10 @@ export type RunUsage = { employees: EmployeeUsage[]; routines: RoutineUsage[] };
 /** An employee's finished runs: decisions are the cards they raised, handoffs the work they handed to colleagues. */
 export type EmployeeUsage = { employeeId: string; runs: number; decisions: number; handoffs: number; failed: number; costUsd: number };
 /** A routine's finished runs (weekly reviews and due checks are not routines). reached: notified you or handed work on;
- *  useful: did something (reached someone, changed a skill or failed); the rest did nothing. */
+ *  skillChanged: changed one of their skills; useful: reached someone, changed a skill or failed, each run once. */
 export type RoutineUsage = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean;
-  runs: number; reached: number; failed: number; useful: number; costUsd: number;
+  runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
@@ -437,10 +448,14 @@ export type UsageLimits = {
   heldForRateLimit: boolean;   // the hold is a rate limit's, which eases then
   accountIssue: { message: string; signedInAs: string | null } | null;   // routines wait for the right account
   proxyIssue: string | null;   // why the CLI proxy could not report its accounts' usage
-  accounts: AccountUsage[];    // a CLI proxy's accounts one by one, which the windows above average; empty without one
+  accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
 };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
-export type AccountUsage = { name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; modelWeeks: { model: string; window: UsageWindow }[] };
+export type AccountUsage = {
+  name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
+  blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
+  modelWeeks: { model: string; window: UsageWindow }[];
+};
 
 export type ApiError = { code: string; message: string };
 

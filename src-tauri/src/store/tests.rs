@@ -201,6 +201,67 @@ fn unreadable_running_rows_are_lost() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The plan SQLite picks for `sql` with `n` values bound, one line per step.
+fn plan(db: &Store, sql: &str, n: usize) -> String {
+    let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let values = vec!["w"; n];
+    let rows = st.query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(3)).unwrap();
+    rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n")
+}
+
+#[test]
+fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_opening() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let mut joined = run(&ada, RunKind::Manual, RunState::Succeeded);
+    joined.work = Some("w1".into());
+    let other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    assert!(db.insert_run(&joined, &joined.id).unwrap());
+    assert!(db.insert_run(&other, &other.id).unwrap());
+    let check = Check {
+        id: "c1".into(),
+        employee_id: ada.id.clone(),
+        what: "Is the café menu printed?".into(),
+        how: "Ask the printer.".into(),
+        due_at: Utc::now(),
+        state: CheckState::Open,
+        created_at: Utc::now(),
+        run_id: None,
+        closed_at: None,
+        result: None,
+        pr: None,
+        wait: None,
+        work: Some("w1".into()),
+    };
+    db.save_check(&check).unwrap();
+    let bad = uuid::Uuid::new_v4().to_string();
+    raw(&db, &ada, &bad, "succeeded", &bad, "not json");
+    db.conn
+        .execute("INSERT INTO checks(id, employee_id, state, due_at, created_at, data) VALUES ('c2', ?1, 'open', 0, 0, 'not json')", [&ada.id])
+        .unwrap();
+    db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
+    db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
+    drop(db);
+
+    let db = Store::open(&path).unwrap();
+    let runs_sql = format!("SELECT data FROM runs {}", work::runs_in_work_clause(2));
+    assert!(plan(&db, &runs_sql, 2).contains("USING INDEX runs_by_work"), "{}", plan(&db, &runs_sql, 2));
+    let checks_sql = work::open_checks_in_work_sql(2);
+    assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
+    let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
+    assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
+    let started_sql = work::open_work_started_sql(2);
+    assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
+    let w = vec!["w1".to_string(), "w2".to_string()];
+    assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
+    assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_old_office_still_opens() {
     let dir = temp_dir();
@@ -693,6 +754,7 @@ fn a_due_check_is_run_once() {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         };
         db.save_check(&c).unwrap();
         c
@@ -871,6 +933,48 @@ fn the_weekly_review_counts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A working conversation counts as you watching; the turn a card tap starts and a due check's turn do not.
+#[test]
+fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let insert = |r: Run| assert!(db.insert_run(&r, &r.id).unwrap());
+    let reply = |card: bool| RunKind::Reply { to_run_id: "r0".into(), label: "Manual run".into(), task: false, card };
+    insert(run(&ada, reply(true), RunState::Running));
+    let mut due = run(&ada, reply(false), RunState::Running);
+    due.check = Some("c1".into());
+    insert(due);
+    assert!(db.ceo_conversation_running(Some(&ada.id)).unwrap(), "both are conversation turns");
+    assert!(!db.ceo_watching_running(Some(&ada.id)).unwrap(), "nobody is watching either turn");
+    insert(run(&ada, reply(false), RunState::Running));
+    assert!(db.ceo_watching_running(Some(&ada.id)).unwrap());
+    assert!(db.ceo_watching_running(None).unwrap());
+}
+
+/// The keepers are seeded once, kept across a reopen, and change only through `set_reference_keeper`.
+#[test]
+fn reference_keepers_are_seeded_once_and_change_only_when_set() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let seed = |pairs: &[(&str, &str)]| db.seed_reference_keepers(&pairs.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()).unwrap();
+    assert!(seed(&[("forums.md", "Ada")]));
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("ada"), "slugs are lower case");
+    assert!(!seed(&[("forums.md", "bo"), ("cafe.md", "bo")]), "a second seed changes nothing");
+    assert_eq!((db.reference_keeper("forums.md").unwrap().as_deref(), db.reference_keeper("cafe.md").unwrap()), (Some("ada"), None));
+    db.set_reference_keeper("forums.md", Some("bo")).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("bo"));
+    db.set_reference_keeper("forums.md", None).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    assert!(!db.seed_reference_keepers(&BTreeMap::from([("forums.md".to_string(), "ada".to_string())])).unwrap(), "nor after the office opens again");
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_conversation_with_you_is_found_while_it_runs() {
     let dir = temp_dir();
@@ -947,16 +1051,17 @@ fn usage_counts_what_runs_did_and_cost() {
     insert(&bo, sweep("s2", "Digest", false, false, at(7)), RunState::Succeeded, 7, None, &|_| {});
 
     let round = |c: f64| (c * 100.0).round() / 100.0;
-    let routines: Vec<(String, String, u32, u32, u32, u32, f64)> = db
+    // Runs, reached someone, changed a skill, failed and useful, in that order.
+    let routines: Vec<(String, String, [u32; 5], f64)> = db
         .routine_counts(None, since)
         .unwrap()
         .into_iter()
-        .map(|c| (c.schedule_id, c.employee_id, c.runs, c.reached, c.failed, c.useful, round(c.cost_usd)))
+        .map(|c| (c.schedule_id, c.employee_id, [c.runs, c.reached, c.skill_changed, c.failed, c.useful], round(c.cost_usd)))
         .collect();
     assert_eq!(
         routines,
-        vec![("s1".to_string(), ada.id.clone(), 4, 1, 1, 3, 0.6), ("s2".to_string(), bo.id.clone(), 1, 0, 0, 0, 0.0)],
-        "the review is not a routine; the hand-off, the skill change and the failure did something"
+        vec![("s1".to_string(), ada.id.clone(), [4, 1, 1, 1, 3], 0.6), ("s2".to_string(), bo.id.clone(), [1, 0, 0, 0, 0], 0.0)],
+        "the review is not a routine; each count under its own name: the hand-off reached someone, one run changed a skill, one failed"
     );
     assert_eq!(db.routine_counts(Some(&bo.id), since).unwrap().len(), 1);
 
@@ -1042,11 +1147,18 @@ fn the_latest_number_and_report_are_found() {
         r.id
     };
     assert_eq!(db.latest_score(&ada.id).unwrap(), None);
-    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), change: String::new(), note: String::new() };
+    let score = |value: &str| Score { metric: "Signups".into(), value: value.into(), ..Default::default() };
     insert(sweep("r1", "Weekly review", false, true, hours(24 * 14)), 24 * 14, &|r| r.score = Some(score("30")));
-    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(score("42")));
+    let proposed = Score { next_change: "Send Zoë's digest at 9 am".into(), stop: "The Friday scan".into(), ..score("42") };
+    insert(sweep("r1", "Weekly review", false, true, hours(24 * 7)), 24 * 7, &|r| r.score = Some(proposed.clone()));
     insert(sweep("r1", "Weekly review", false, true, hours(2)), 2, &|_| {});
-    assert_eq!(db.latest_score(&ada.id).unwrap(), Some(score("42")), "the newest review that recorded one");
+    assert_eq!(
+        db.latest_score(&ada.id).unwrap(),
+        Some((Ts::from_timestamp_millis(hours(24 * 7).timestamp_millis()).unwrap(), proposed.clone())),
+        "the newest review that recorded one, when, and what it proposed"
+    );
+    let older: Score = serde_json::from_value(serde_json::json!({ "metric": "Signups", "value": "30", "change": "" })).unwrap();
+    assert_eq!(older, score("30"), "a number an older build stored proposed nothing");
 
     let since = hours(24 * 30);
     let report = insert(RunKind::Manual, 10, &|r| r.summary = Some("Paused both campaigns.".into()));
@@ -1164,7 +1276,7 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), note: String::new() });
+    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), ..Default::default() });
     let mut made = vec![];
     for (who, days, s) in [
         (&ada, 7, score("Signups", "42", "+12")),

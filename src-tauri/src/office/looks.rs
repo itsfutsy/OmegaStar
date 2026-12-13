@@ -159,6 +159,7 @@ mod tests {
             result: None,
             pr: None,
             wait: Some(Wait::default()),
+            work: None,
         }
     }
 

@@ -4,8 +4,17 @@ use super::*;
 
 impl Store {
     /// Inserts a queued run. Returns false when an equivalent run already exists (same schedule slot,
-    /// or a follow-up for the same request): that unique constraint is the claim.
+    /// or a follow-up for the same request): that unique constraint is the claim. A run with no piece of work
+    /// takes one from where it came (`inherited_work`).
     pub fn insert_run(&self, run: &Run, session: &str) -> Result<bool> {
+        let inherited;
+        let run = match run.work {
+            None => {
+                inherited = Run { work: self.inherited_work(run)?, ..run.clone() };
+                &inherited
+            }
+            Some(_) => run,
+        };
         let (schedule_id, slot) = match &run.kind {
             RunKind::Scheduled { schedule_id, slot, .. } => (Some(schedule_id.as_str()), Some(ms(*slot))),
             _ => (None, None),
@@ -169,12 +178,12 @@ impl Store {
 
     /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
     /// busiest first. Reviews and due checks are not routines. A run reached someone when it notified you or handed
-    /// work to a colleague, and did something when it reached someone, changed a skill or failed.
+    /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
     pub fn routine_counts(&self, employee_id: Option<&str>, since: Ts) -> Result<Vec<RoutineUsage>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT schedule_id, MAX(employee_id), MAX(json_extract(data, '$.kind.label')), MAX(COALESCE(json_extract(data, '$.kind.quiet'), 0)), COUNT(*),
-               SUM(reached), SUM(failed), SUM(reached OR failed OR COALESCE(json_array_length(data, '$.skillChanges'), 0) > 0), TOTAL(json_extract(data, '$.costUsd'))
-             FROM (SELECT r.*, r.state IN ('failed', 'lost') AS failed,
+               SUM(reached), SUM(failed), SUM(reached OR failed OR changed), TOTAL(json_extract(data, '$.costUsd')), SUM(changed)
+             FROM (SELECT r.*, r.state IN ('failed', 'lost') AS failed, COALESCE(json_array_length(r.data, '$.skillChanges'), 0) > 0 AS changed,
                      COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id) AS reached
                    FROM runs r
                    WHERE (?1 IS NULL OR r.employee_id = ?1) AND r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), " AND r.created_at >= ?2
@@ -190,6 +199,7 @@ impl Store {
                 quiet: r.get::<_, i64>(3)? != 0,
                 runs: r.get(4)?,
                 reached: r.get(5)?,
+                skill_changed: r.get(9)?,
                 failed: r.get(6)?,
                 useful: r.get(7)?,
                 cost_usd: r.get(8)?,
@@ -345,6 +355,22 @@ impl Store {
             .conn
             .query_row(
                 "SELECT 1 FROM runs WHERE state = 'running' AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
+                   AND (?1 IS NULL OR employee_id = ?1) LIMIT 1",
+                [employee_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// You are watching a conversation that is working (`ceo_conversation_running`), of one employee or of anyone:
+    /// not the turn a tap on a card starts, nor a due check brought back into a conversation, as `ceo_watching` holds.
+    pub fn ceo_watching_running(&self, employee_id: Option<&str>) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM runs WHERE state = 'running' AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
+                   AND COALESCE(json_extract(data, '$.kind.card'), 0) = 0 AND json_extract(data, '$.check') IS NULL
                    AND (?1 IS NULL OR employee_id = ?1) LIMIT 1",
                 [employee_id],
                 |_| Ok(()),

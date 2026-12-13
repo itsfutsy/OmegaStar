@@ -121,11 +121,23 @@ fn account(file: &Value, u: &Value) -> AccountUsage {
             Some(ModelWeek { model: l["scope"]["model"]["display_name"].as_str()?.to_string(), window: window(l, "percent")? })
         })
         .collect();
-    AccountUsage { name: name.to_string(), five_hour: window(&u["five_hour"], "utilization"), seven_day: window(&u["seven_day"], "utilization"), model_weeks }
+    let five_hour = window(&u["five_hour"], "utilization");
+    let seven_day = window(&u["seven_day"], "utilization");
+    // A full week makes any remaining session allowance unusable. If both limits
+    // are full, the later reset controls availability. An unknown reset stays unknown.
+    let blocked_by_week = match (&five_hour, &seven_day) {
+        (Some(five), Some(week)) if week.percent >= 100.0 => match (five.resets_at, week.resets_at) {
+            (Some(session), Some(weekly)) => five.percent < 100.0 || weekly >= session,
+            (_, None) => true,
+            (None, Some(_)) => five.percent < 100.0,
+        },
+        _ => false,
+    };
+    AccountUsage { name: name.to_string(), five_hour, seven_day, blocked_by_week, model_weeks }
 }
 
-/// Each window's use averaged over the accounts, so it is full only when every account is, and
-/// resetting when the first of them does.
+/// Average the accounts reporting each window. A session can be blocked by the
+/// all-model week, but a full session leaves the rest of the week available later.
 fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
     let average = |pick: fn(&AccountUsage) -> &Option<UsageWindow>| {
         let seen: Vec<&UsageWindow> = accounts.iter().filter_map(|a| pick(a).as_ref()).collect();
@@ -135,7 +147,8 @@ fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
         let percent = seen.iter().map(|w| w.percent).sum::<f64>() / seen.len() as f64;
         Some(UsageWindow { percent, resets_at: seen.iter().filter_map(|w| w.resets_at).min(), resets_text: None })
     };
-    UsageSample { five_hour: average(|a| &a.five_hour), seven_day: average(|a| &a.seven_day), accounts }
+    let five_hour = average(|a| if a.blocked_by_week { &a.seven_day } else { &a.five_hour });
+    UsageSample { five_hour, seven_day: average(|a| &a.seven_day), accounts }
 }
 
 #[cfg(test)]
@@ -174,6 +187,49 @@ pub(crate) async fn fake_proxy() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_week_blocks_unused_session_capacity() {
+        let accounts = [(0, 100), (66, 59), (100, 66), (100, 25), (100, 99)]
+            .into_iter()
+            .map(|(five, week)| account(&json!({}), &json!({
+                "five_hour": { "utilization": five }, "seven_day": { "utilization": week }
+            })))
+            .collect();
+        let s = pool(accounts);
+        assert_eq!(s.five_hour.unwrap().percent, 93.2);
+        assert_eq!(s.seven_day.unwrap().percent, 69.8);
+        assert!(s.accounts[0].blocked_by_week);
+        assert_eq!(s.accounts[0].five_hour.as_ref().unwrap().percent, 0.0, "keep the reported reading");
+    }
+
+    #[test]
+    fn only_a_full_all_model_week_can_block_a_reported_session() {
+        let partial = account(&json!({}), &json!({
+            "five_hour": { "utilization": 10 }, "seven_day": { "utilization": 99.9 },
+            "limits": [{ "kind": "weekly_scoped", "percent": 100, "scope": { "model": { "display_name": "Fable" } } }]
+        }));
+        let weekly_only = account(&json!({}), &json!({ "seven_day": { "utilization": 100 } }));
+        let s = pool(vec![partial, weekly_only]);
+        assert_eq!(s.five_hour.unwrap().percent, 10.0);
+    }
+
+    #[test]
+    fn the_first_reset_is_when_an_account_can_work_again() {
+        let early = "2030-01-01T10:00:00+00:00";
+        let late = "2030-01-01T12:00:00+00:00";
+        let seat = |five, session_reset, week, week_reset| account(&json!({}), &json!({
+            "five_hour": { "utilization": five, "resets_at": session_reset },
+            "seven_day": { "utilization": week, "resets_at": week_reset }
+        }));
+        let blocked = seat(20, early, 100, late);
+        let full = seat(100, late, 40, early);
+        let five = pool(vec![blocked, full]).five_hour.unwrap();
+        assert_eq!(five.percent, 100.0, "no account has room in both windows");
+        assert_eq!(five.resets_at.unwrap().to_rfc3339(), late);
+        let both = pool(vec![seat(100, late, 100, early)]).five_hour.unwrap();
+        assert_eq!(both.resets_at.unwrap().to_rfc3339(), late);
+    }
 
     #[test]
     fn the_pool_is_full_only_when_every_account_is() {

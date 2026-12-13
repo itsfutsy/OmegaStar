@@ -20,6 +20,7 @@ mod skills;
 mod tidying;
 mod tools;
 mod visuals;
+mod work;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
@@ -42,7 +43,7 @@ use crate::tidy;
 use crate::watch::{self, Applied, ChatMessage};
 use chrono::{Local, NaiveDate, Utc};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -142,6 +143,9 @@ struct Active {
     superseded: Vec<String>,
     /// For a Tidy run: when you said the last thing it was handed, so once it succeeds the next tidy starts after it.
     taught_through: Option<Ts>,
+    /// For a Tidy run: the rules it was handed that runs wrote with nobody watching, as written and without a taught
+    /// or confirmed mark, in the file each was written to, where the safety net lets it remove them.
+    unattended: Vec<tidy::Written>,
     /// For a reply check or nudge: it recorded its finding with `check_result`.
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.
@@ -155,6 +159,9 @@ struct Active {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// The ids of your messages sent in that it has not taken yet: it takes them at its next step.
     waiting: Vec<String>,
+    /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
+    /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
+    references: Option<BTreeMap<String, String>>,
 }
 
 /// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
@@ -259,6 +266,27 @@ fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
     Ok(db.settings()?.unwrap_or_default().zone())
 }
 
+/// Once, on the first launch of a build that records who keeps each shared reference: records each keeper its top
+/// line names (`keeper: <slug>`) in the references folder under `employees_dir`. A reference with no such line, one
+/// whose slug is no current colleague's (so a later hire with that slug never inherits it), or one whose name matches
+/// another file's without regard to case (`own_skills::resolve_reference`) has no keeper. After that only
+/// `edit_reference` in a conversation with you changes a keeper, and no top line ever does.
+fn seed_keepers(db: &Store, employees_dir: &Path) {
+    let slugs: Vec<String> = match db.employees() {
+        Ok(employees) => employees.into_iter().map(|e| e.slug.to_lowercase()).collect(),
+        Err(e) => return log!("reading the colleagues to record the keepers of the shared references failed: {e}"),
+    };
+    let refs = own_skills::references(employees_dir);
+    let one = |name: &str| own_skills::resolve_reference(employees_dir, name) == own_skills::ReferenceMatch::One(name.to_string());
+    let keeper = |text: &str| own_skills::reference_keeper(text).filter(|slug| slugs.contains(slug));
+    let keepers: BTreeMap<String, String> = refs.iter().filter(|(name, _)| one(name)).filter_map(|(name, text)| Some((name.clone(), keeper(text)?))).collect();
+    match db.seed_reference_keepers(&keepers) {
+        Ok(true) => log!("recorded the keepers of {} shared references from their top lines", keepers.len()),
+        Ok(false) => {}
+        Err(e) => log!("recording the keepers of the shared references failed: {e}"),
+    }
+}
+
 /// Sets the office's time zone to the computer's (`detected`) the first time one can be read, and leaves it alone after.
 /// Until then the office keeps to UTC, and a launch never fails over it.
 fn seed_zone(db: &Store, detected: Option<String>) {
@@ -300,6 +328,7 @@ impl Office {
         }
         let store = Store::open(&data_dir.join(crate::store::DB_FILE))?;
         seed_zone(&store, crate::model::detect_zone());
+        seed_keepers(&store, &data_dir.join("employees"));
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
         let (rate_limits, rate_hold) = store.rate_limits().unwrap_or_default();
         let sandbox = crate::sandbox::is_sandbox(&data_dir);
@@ -680,9 +709,8 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.needs_you = cards.iter().map(|c| c.message.clone()).collect();
             run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
-                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").last().and_then(|c| {
-                    Some(Score { metric: text(c, "metric")?, value: text(c, "value")?, change: text(c, "change").unwrap_or_default(), note: text(c, "note").unwrap_or_default() })
-                });
+                // Its last call the tool took: one it refused is not stored.
+                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
             }
             if matches!(run.kind, RunKind::Tidy { .. }) {
                 run.proposed = claude::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
@@ -857,6 +885,25 @@ mod tests {
         assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
+    }
+
+    #[test]
+    fn a_review_left_behind_keeps_the_number_it_recorded() {
+        let call = json!({ "metric": "Signups", "value": "42", "change": "+3", "nextChange": "Send Zoë's digest at 9 am", "stop": "The Friday scan" });
+        let report_number = |id: &str, input: &Value| {
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "model": "claude-sonnet-4-5",
+                "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__report_number", "input": input }] } })
+            .to_string()
+        };
+        // Its last call the tool refused, a proposal past 200 characters, is not what it recorded.
+        let refused = json!({ "metric": "Signups", "value": "42", "nextChange": "ö".repeat(201) });
+        let transcript = [assistant("Measuring."), report_number("t1", &call), report_number("t2", &refused), result("Number: 42 signups, up 3.", 4)].join("\n");
+        let mut r = running();
+        r.kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: started(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        settle(&mut r, left(&transcript, None), LOST);
+        let score = r.score.unwrap();
+        assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
+        assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("Send Zoë's digest at 9 am", "The Friday scan"));
     }
 
     #[test]
