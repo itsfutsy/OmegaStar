@@ -30,7 +30,6 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     if !e.objective.trim().is_empty() {
         h += &format!("**Objective.** {}\n\n", e.objective.trim());
     }
-    // With no responsibility, What you own reads as it did before there were any.
     let duties = !e.responsibilities.is_empty();
     let owns = if s.owns.trim().is_empty() {
         format!(
@@ -38,9 +37,8 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
 decide alone. In a conversation with {ceo} it stands; from any other run, OmegaStar shows {ceo} your version first."
         )
     } else {
-        let given = if duties { "a limit or a new number" } else { "a responsibility or a limit" };
         format!(
-            "{}\n\nKeep this true. When {ceo} gives you {given}, or asks you to change this, rewrite \
+            "{}\n\nKeep this true. When {ceo} gives you a limit or a new number, or asks you to change this, rewrite \
 `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
 OmegaStar shows {ceo} your version first.",
             s.owns.trim()
@@ -477,9 +475,9 @@ you chase it or drop it."), "{h}");
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
-        // With no responsibility, What you own reads word for word as before there were any.
+        // A new responsibility is recorded with the tool even before an employee has one, so What you own never sends it to the file.
         assert!(handbook(&s).contains(
-            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a responsibility or a limit, or asks you to \
+            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to \
 change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: OmegaStar \
 shows Pat your version first.\n\n## Your skills are you"
         ));
