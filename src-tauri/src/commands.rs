@@ -401,9 +401,10 @@ pub async fn company_page(office: O<'_>) -> Result<CompanyPage> {
     office.company_page()
 }
 
+/// Saves your edit of the company page. `before` is the page as the editor opened it, so a change made since is kept.
 #[tauri::command]
-pub async fn save_company_page(office: O<'_>, text: String) -> Result<CompanyPage> {
-    office.save_company_page(&text)
+pub async fn save_company_page(office: O<'_>, text: String, before: Option<String>) -> Result<CompanyPage> {
+    office.save_company_page(&text, before.as_deref())
 }
 
 #[tauri::command]

@@ -1,6 +1,7 @@
 //! Threads and Inbox rows, replies, archiving and approving blocked tools.
 
 use super::*;
+use super::guarded::Carried;
 use crate::cards;
 use crate::threads::View;
 
@@ -399,14 +400,17 @@ impl Office {
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
-    /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. An answer in your own
-    /// words goes the same way as a tap. A question about the card answers nothing: it goes now (`ask_about_card`).
+    /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. A company page proposal
+    /// that could not be used, because the page changed since in a way it cannot be combined with, is still answered,
+    /// its proposer told to propose it again, and then returns the error that says so, with nothing changed. An answer
+    /// in your own words goes the same way as a tap. A question about the card answers nothing: it goes now
+    /// (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
         if let CardReply::Ask { text } = &reply {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets, page_before) = {
+        let (card, ceo, targets, page_before, stale, told) = {
             let db = self.db();
             let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
@@ -416,17 +420,25 @@ impl Office {
             let ceo = ceo_of(&db)?;
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
-            let mut page_before = None;
+            let (mut page_before, mut carried) = (None, Carried::AsShown);
             if card.proposal.is_some() && matches!(reply, CardReply::Choice { .. }) {
                 page_before = Some(self.company_page()?.text);
-                self.carry_out(&db, &run, &card)?;
+                carried = self.carry_out(&db, &run, &card)?;
             }
+            let stale = match &carried {
+                Carried::Stale(_) => Some(db.employee(&run.employee_id)?.map_or_else(|| "the employee".to_string(), |e| e.name)),
+                _ => None,
+            };
+            let told = match &carried {
+                Carried::AsShown => None,
+                Carried::Combined(t) | Carried::Stale(t) => Some(t.clone()),
+            };
             let mut targets = vec![run];
             if let Some(topic) = card.topic() {
                 targets.extend(db.open_topic_runs(&topic)?.into_iter().filter(|r| r.id != run_id));
             }
-            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at))?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before)
+            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at, told.as_deref()))?;
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told)
         };
         if matches!(card.proposal, Some(Proposal::Profile(_))) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
@@ -439,7 +451,7 @@ impl Office {
                 let Some(i) = a.cards.iter().position(|c| c.waiting() && c.topic().as_deref() == Some(topic.as_str())) else { continue };
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
-                let Some(answer) = cards::answer(&mut c, &fits, &ceo, at).ok().and(c.answer.clone()) else { continue };
+                let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
                 let told = answer.text.is_empty() || a.input.as_ref().is_some_and(|input| input.send(claude::user_line(&card_reply_text(&c, &answer, &ceo))).is_ok());
                 if told {
                     // Answered, so it no longer needs you for it: the run ends unflagged unless something else does.
@@ -455,7 +467,7 @@ impl Office {
                 let db = self.db();
                 db.open_topic_runs(&topic).and_then(|mut late| {
                     late.retain(|r| !targets.iter().any(|(t, _)| t.id == r.id));
-                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &reply, &ceo, at))?;
+                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &reply, &ceo, at, told.as_deref()))?;
                     Ok(late.into_iter().zip(said).collect::<Vec<_>>())
                 })
             };
@@ -463,6 +475,9 @@ impl Office {
                 Ok(late) => replies.extend(self.send_card_answers(&late)),
                 Err(e) => log!("answering the runs that finished waiting on {topic} failed: {e}"),
             }
+        }
+        if let Some(name) = stale {
+            return Err(AppError::conflict(format!("Nothing was changed, because the company page changed since {name} proposed this. {name} was told to propose it again against the page as it is now.")));
         }
         if let Some(before) = page_before {
             if let Err(e) = self.settle_company_lines(&before) {
@@ -819,8 +834,10 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
 /// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
 /// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
-/// sends (`take_held`). Call inside a transaction.
-fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<Vec<Option<String>>> {
+/// sends (`take_held`). `told` is what a proposal's proposer hears instead of the usual answer (`answered`). Call inside a
+/// transaction.
+#[allow(clippy::too_many_arguments)]
+fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, reply: &CardReply, ceo: &str, at: Ts, told: Option<&str>) -> Result<Vec<Option<String>>> {
     let topic = card.topic();
     let mut said = vec![];
     for (n, r) in runs.iter_mut().enumerate() {
@@ -829,10 +846,10 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         let mut asked = false;
         for (i, c) in r.cards.iter_mut().enumerate() {
             if n == 0 && Some(i) == index {
-                cards::answer(c, reply, ceo, at)?;
+                answered(c, reply, ceo, at, told)?;
             } else if topic.is_some() && c.waiting() && c.topic() == topic {
                 let Some(fits) = cards::same_reply(&card.ask, reply, &c.ask) else { continue };
-                if cards::answer(c, &fits, ceo, at).is_err() {
+                if answered(c, &fits, ceo, at, told).is_err() {
                     continue;
                 }
             } else {
@@ -850,6 +867,16 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         db.save_run(r)?;
     }
     Ok(said)
+}
+
+/// Puts `reply` on `c` (`cards::answer`). A proposal its proposer hears `told` about, when given, says that instead: it
+/// was combined with changes since, or not used.
+fn answered(c: &mut Card, reply: &CardReply, ceo: &str, at: Ts, told: Option<&str>) -> Result<()> {
+    cards::answer(c, reply, ceo, at)?;
+    if let (Some(t), Some(a), Some(_)) = (told, c.answer.as_mut(), &c.proposal) {
+        a.text = t.to_string();
+    }
+    Ok(())
 }
 
 /// What a run's held-back answers say, each under the question it answers.

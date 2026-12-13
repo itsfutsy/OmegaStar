@@ -1326,7 +1326,7 @@ mod tests {
         let rc = saved_run(&o.db, &cy, standup("s3"), "Sweep the inbox.", RunState::Succeeded, 5, None);
         let (office, _told) = told_office(&o).await;
         let daily = "Posts go out every day on every channel.";
-        office.save_company_page(&format!("# Company page\n\n## How things work here\n\n- {daily}\n- Video goes up on Tuesdays.\n")).unwrap();
+        office.save_company_page(&format!("# Company page\n\n## How things work here\n\n- {daily}\n- Video goes up on Tuesdays.\n"), None).unwrap();
         let propose = |run: &Run, who: &Employee, line: &str, replaces: &[&str]| {
             office.propose_company_line_tool(&run.id, who, &json!({ "section": "How things work here", "line": line, "why": "We post less often now.", "replaces": replaces }))
         };
