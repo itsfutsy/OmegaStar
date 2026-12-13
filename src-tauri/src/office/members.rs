@@ -103,12 +103,12 @@ impl Office {
             .into_iter()
             .map(|p| PersonView { open_requests: open.iter().filter(|r| r.person_id == p.id).count() as u32, person: p })
             .collect();
-        Ok(OrgSnapshot { company, employees, people, star_ask: db.star_ask_due()? })
+        Ok(OrgSnapshot { company, employees, people, asks: db.due_asks()? })
     }
 
-    /// You starred OmegaStar on GitHub or said no thanks: the sidebar's ask goes for good.
-    pub fn answer_star_ask(&self) -> Result<()> {
-        self.db().answer_star_ask()?;
+    /// You took the sidebar's `ask` up or said no thanks: it goes for good.
+    pub fn answer_ask(&self, ask: SidebarAsk) -> Result<()> {
+        self.db().answer_ask(ask)?;
         self.sink().org_changed();
         Ok(())
     }
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!((v.next_fire, v.status.next), (Some(hour), Some(Dated { text: "Inbox sweep".into(), at: hour })), "the next whole hour");
 
         let due = t - chrono::Duration::hours(1);
-        let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None };
+        let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None, work: None };
         db.save_check(&c).unwrap();
         assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Check: Did the fix hold?".into(), at: due }), "a check due sooner");
         let chase = due - chrono::Duration::hours(1);

@@ -20,6 +20,7 @@ mod skills;
 mod tidying;
 mod tools;
 mod visuals;
+mod work;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
@@ -42,7 +43,7 @@ use crate::tidy;
 use crate::watch::{self, Applied, ChatMessage};
 use chrono::{Local, NaiveDate, Utc};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -158,6 +159,9 @@ struct Active {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// The ids of your messages sent in that it has not taken yet: it takes them at its next step.
     waiting: Vec<String>,
+    /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
+    /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
+    references: Option<BTreeMap<String, String>>,
 }
 
 /// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
@@ -262,6 +266,27 @@ fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
     Ok(db.settings()?.unwrap_or_default().zone())
 }
 
+/// Once, on the first launch of a build that records who keeps each shared reference: records each keeper its top
+/// line names (`keeper: <slug>`) in the references folder under `employees_dir`. A reference with no such line, one
+/// whose slug is no current colleague's (so a later hire with that slug never inherits it), or one whose name matches
+/// another file's without regard to case (`own_skills::resolve_reference`) has no keeper. After that only
+/// `edit_reference` in a conversation with you changes a keeper, and no top line ever does.
+fn seed_keepers(db: &Store, employees_dir: &Path) {
+    let slugs: Vec<String> = match db.employees() {
+        Ok(employees) => employees.into_iter().map(|e| e.slug.to_lowercase()).collect(),
+        Err(e) => return log!("reading the colleagues to record the keepers of the shared references failed: {e}"),
+    };
+    let refs = own_skills::references(employees_dir);
+    let one = |name: &str| own_skills::resolve_reference(employees_dir, name) == own_skills::ReferenceMatch::One(name.to_string());
+    let keeper = |text: &str| own_skills::reference_keeper(text).filter(|slug| slugs.contains(slug));
+    let keepers: BTreeMap<String, String> = refs.iter().filter(|(name, _)| one(name)).filter_map(|(name, text)| Some((name.clone(), keeper(text)?))).collect();
+    match db.seed_reference_keepers(&keepers) {
+        Ok(true) => log!("recorded the keepers of {} shared references from their top lines", keepers.len()),
+        Ok(false) => {}
+        Err(e) => log!("recording the keepers of the shared references failed: {e}"),
+    }
+}
+
 /// Sets the office's time zone to the computer's (`detected`) the first time one can be read, and leaves it alone after.
 /// Until then the office keeps to UTC, and a launch never fails over it.
 fn seed_zone(db: &Store, detected: Option<String>) {
@@ -303,6 +328,7 @@ impl Office {
         }
         let store = Store::open(&data_dir.join(crate::store::DB_FILE))?;
         seed_zone(&store, crate::model::detect_zone());
+        seed_keepers(&store, &data_dir.join("employees"));
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
         let (rate_limits, rate_hold) = store.rate_limits().unwrap_or_default();
         let sandbox = crate::sandbox::is_sandbox(&data_dir);

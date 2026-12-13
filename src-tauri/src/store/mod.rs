@@ -42,6 +42,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_follow_up ON runs(request_id) WHERE r
 CREATE INDEX IF NOT EXISTS runs_by_employee ON runs(employee_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS runs_by_work ON runs(json_extract(data, '$.work')) WHERE json_valid(data);
+CREATE INDEX IF NOT EXISTS runs_by_turn_of ON runs(coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread'))) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, person_id TEXT NOT NULL, employee_id TEXT NOT NULL, state TEXT NOT NULL,
   created_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -58,11 +60,18 @@ CREATE TABLE IF NOT EXISTS checks(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, state TEXT NOT NULL, due_at INTEGER NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS checks_by_employee ON checks(employee_id, state, due_at);
+CREATE INDEX IF NOT EXISTS checks_by_work ON checks(json_extract(data, '$.work')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
+CREATE TABLE IF NOT EXISTS work(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
+CREATE INDEX IF NOT EXISTS work_by_run ON work(json_extract(data, '$.runId')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
+CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
 
 /// The file the office database lives in, inside the data folder.
@@ -74,19 +83,19 @@ const RESTRUCTURE_DUE: &str = "restructure_due";
 /// The meta key of the last backup's outcome, which the backup's own hash leaves out.
 pub const BACKUP_STATUS: &str = "backup_status";
 
-/// How many messages of your own you send before OmegaStar asks you, once, to star it on GitHub.
-const STAR_ASK_AFTER: i64 = 30;
+/// How many messages of your own you send before the sidebar's one-time asks (`SidebarAsk`) come due.
+const ASK_AFTER: i64 = 30;
 
-/// The one-time ask to star OmegaStar on GitHub, kept under the meta key `star_ask` (absent: `Counting`).
+/// Where a `SidebarAsk` stands, kept under its meta key (absent: `Counting`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum StarAsk {
-    /// Fewer than `STAR_ASK_AFTER` of your own messages so far.
+enum AskState {
+    /// Fewer than `ASK_AFTER` of your own messages so far.
     #[default]
     Counting,
     /// The sidebar asks until you answer.
     Due,
-    /// You starred it or said no thanks, so it never asks again.
+    /// You took it up or said no thanks, so it never asks again.
     Answered,
 }
 
@@ -132,6 +141,7 @@ mod org;
 mod requests;
 mod runs;
 mod skills;
+mod work;
 #[cfg(test)]
 mod tests;
 
@@ -212,7 +222,7 @@ impl Store {
         if store.meta::<Ts>("typed_answers_since")?.is_none() {
             store.set_meta("typed_answers_since", &chrono::Utc::now())?;
         }
-        store.count_star_ask()?;
+        store.count_asks()?;
         Ok(store)
     }
 
@@ -407,36 +417,46 @@ impl Store {
         self.set_meta("transcriptsCompacted", &true)
     }
 
-    /// Whether the sidebar asks you to star OmegaStar on GitHub now.
-    pub fn star_ask_due(&self) -> Result<bool> {
-        Ok(self.star_ask()? == StarAsk::Due)
+    /// The sidebar's one-time asks that are due now, in the order it shows them.
+    pub fn due_asks(&self) -> Result<Vec<SidebarAsk>> {
+        self.asks_in(AskState::Due)
     }
 
-    /// You starred OmegaStar or said no thanks, so the ask never comes back. Safe at any time and more than once.
-    pub fn answer_star_ask(&self) -> Result<()> {
-        self.set_meta("star_ask", &StarAsk::Answered)
+    /// You took `ask` up or said no thanks, so it never comes back. Safe at any time and more than once.
+    pub fn answer_ask(&self, ask: SidebarAsk) -> Result<()> {
+        self.set_meta(ask.key(), &AskState::Answered)
     }
 
-    fn star_ask(&self) -> Result<StarAsk> {
-        Ok(self.meta("star_ask")?.unwrap_or_default())
+    fn asks_in(&self, state: AskState) -> Result<Vec<SidebarAsk>> {
+        let mut asks = vec![];
+        for ask in SidebarAsk::ALL {
+            if self.meta::<AskState>(ask.key())?.unwrap_or_default() == state {
+                asks.push(ask);
+            }
+        }
+        Ok(asks)
     }
 
-    /// While still counting, makes the ask due once you have sent `STAR_ASK_AFTER` messages of your own: conversation
-    /// runs OmegaStar did not write. Answers that come back into a conversation are always OmegaStar's, so only a chat
-    /// turn, a task or a reply can be yours. The count stops at the threshold, and nothing is counted once it is due.
-    /// Runs when a message of yours is queued, and when the office opens, so messages from older builds count too.
-    fn count_star_ask(&self) -> Result<()> {
-        if self.star_ask()? != StarAsk::Counting {
+    /// Makes every ask still counting due once you have sent `ASK_AFTER` messages of your own: conversation runs
+    /// OmegaStar did not write. Answers that come back into a conversation are always OmegaStar's, so only a chat turn,
+    /// a task or a reply can be yours. The count stops at the threshold, and nothing is counted once none is counting.
+    /// Runs when a message of yours is queued, and when the office opens, so messages from older builds count too, and
+    /// an ask added in an update comes due straight away for an office already past the threshold.
+    fn count_asks(&self) -> Result<()> {
+        let counting = self.asks_in(AskState::Counting)?;
+        if counting.is_empty() {
             return Ok(());
         }
         let own: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM (SELECT 1 FROM runs WHERE json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
                AND COALESCE(json_extract(data, '$.omegaWrote'), 0) = 0 LIMIT ?1)",
-            [STAR_ASK_AFTER],
+            [ASK_AFTER],
             |r| r.get(0),
         )?;
-        if own >= STAR_ASK_AFTER {
-            self.set_meta("star_ask", &StarAsk::Due)?;
+        if own >= ASK_AFTER {
+            for ask in counting {
+                self.set_meta(ask.key(), &AskState::Due)?;
+            }
         }
         Ok(())
     }

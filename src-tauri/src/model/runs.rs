@@ -393,6 +393,10 @@ pub struct Run {
     /// stopped none.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
+    /// The piece of work it belongs to (`Work::id`): set when it is queued from where it came (`Store::insert_run`),
+    /// or when it starts or opens one (`track_work`, `my_work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
 }
 
 impl Run {
@@ -445,6 +449,7 @@ impl Run {
             key: None,
             quiet: false,
             loose_ends: None,
+            work: None,
         }
     }
 

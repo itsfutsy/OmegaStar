@@ -4,8 +4,17 @@ use super::*;
 
 impl Store {
     /// Inserts a queued run. Returns false when an equivalent run already exists (same schedule slot,
-    /// or a follow-up for the same request): that unique constraint is the claim.
+    /// or a follow-up for the same request): that unique constraint is the claim. A run with no piece of work
+    /// takes one from where it came (`inherited_work`).
     pub fn insert_run(&self, run: &Run, session: &str) -> Result<bool> {
+        let inherited;
+        let run = match run.work {
+            None => {
+                inherited = Run { work: self.inherited_work(run)?, ..run.clone() };
+                &inherited
+            }
+            Some(_) => run,
+        };
         let (schedule_id, slot) = match &run.kind {
             RunKind::Scheduled { schedule_id, slot, .. } => (Some(schedule_id.as_str()), Some(ms(*slot))),
             _ => (None, None),
@@ -33,7 +42,7 @@ impl Store {
             ],
         )?;
         if n == 1 && run.kind.is_conversation() && !run.omega_wrote {
-            self.count_star_ask()?;
+            self.count_asks()?;
         }
         Ok(n == 1)
     }
@@ -399,6 +408,22 @@ impl Store {
             .conn
             .query_row(
                 "SELECT 1 FROM runs WHERE state = 'running' AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
+                   AND (?1 IS NULL OR employee_id = ?1) LIMIT 1",
+                [employee_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// You are watching a conversation that is working (`ceo_conversation_running`), of one employee or of anyone:
+    /// not the turn a tap on a card starts, nor a due check brought back into a conversation, as `ceo_watching` holds.
+    pub fn ceo_watching_running(&self, employee_id: Option<&str>) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM runs WHERE state = 'running' AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
+                   AND COALESCE(json_extract(data, '$.kind.card'), 0) = 0 AND json_extract(data, '$.check') IS NULL
                    AND (?1 IS NULL OR employee_id = ?1) LIMIT 1",
                 [employee_id],
                 |_| Ok(()),

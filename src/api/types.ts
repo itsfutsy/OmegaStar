@@ -119,8 +119,11 @@ export type HireProposal = {
   createdAt: string; resolvedAt: string | null;
 };
 
-/** `starAsk`: the sidebar asks you, once, to star OmegaStar on GitHub (after enough messages of your own, until you answer). */
-export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; starAsk: boolean };
+/** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
+ *  it shows them. */
+export type OrgSnapshot = { company: Company; employees: EmployeeView[]; people: PersonView[]; asks: SidebarAsk[] };
+/** A one-time ask in the sidebar: get the OmegaStar phone app, or star OmegaStar on GitHub. */
+export type SidebarAsk = "phone" | "star";
 
 export type SkillSource = "user" | "synced" | "plugin";
 export type SkillInfo = {
@@ -269,6 +272,7 @@ export type Run = {
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
   looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
+  work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
 
@@ -302,6 +306,7 @@ export type Check = {
   closedAt: string | null; result: string | null;
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
+  work?: string; // the id of the piece of work the run it brings back joins
 };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
@@ -443,10 +448,14 @@ export type UsageLimits = {
   heldForRateLimit: boolean;   // the hold is a rate limit's, which eases then
   accountIssue: { message: string; signedInAs: string | null } | null;   // routines wait for the right account
   proxyIssue: string | null;   // why the CLI proxy could not report its accounts' usage
-  accounts: AccountUsage[];    // a CLI proxy's accounts one by one, which the windows above average; empty without one
+  accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
 };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
-export type AccountUsage = { name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; modelWeeks: { model: string; window: UsageWindow }[] };
+export type AccountUsage = {
+  name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
+  blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
+  modelWeeks: { model: string; window: UsageWindow }[];
+};
 
 export type ApiError = { code: string; message: string };
 
@@ -459,8 +468,8 @@ export type Commands = {
   /** Claude Code's own model list for the signed-in account. */
   models: { args: Record<string, never>; ret: ModelOption[] };
   org: { args: Record<string, never>; ret: OrgSnapshot };
-  /** You starred OmegaStar or said no thanks: the sidebar's ask never comes back. */
-  answer_star_ask: { args: Record<string, never>; ret: null };
+  /** You took the sidebar's ask up or said no thanks: it never comes back. */
+  answer_ask: { args: { ask: SidebarAsk }; ret: null };
   skill_catalog: { args: Record<string, never>; ret: SkillInfo[] };
   skill_sources: { args: Record<string, never>; ret: SkillSources };
   hire: { args: { draft: EmployeeDraft; imports: string[] }; ret: Employee };
