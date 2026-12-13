@@ -354,8 +354,8 @@ pub struct TidyBrief {
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
-    /// The shared references their skills point to that changed since the last tidy that kept a copy of them, and
-    /// those it kept no copy of. Empty when none did change.
+    /// The shared references their skills point to that changed since the last tidy that kept a copy of them, those
+    /// it kept no copy of, and those renamed or deleted since. Empty when none did change.
     pub references: Vec<ReferenceChanges>,
 }
 
@@ -366,6 +366,8 @@ pub struct ReferenceChanges {
     pub name: String,
     /// The lines gone from it and new in it; `None` when no tidy kept a copy, so this tidy checks the whole of it.
     pub changes: Option<PageChanges>,
+    /// Whether it was renamed or deleted since the last tidy kept a copy, so the skills point to a file no longer there.
+    pub deleted: bool,
 }
 
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.

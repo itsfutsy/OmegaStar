@@ -902,10 +902,10 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 }
 
 /// Whether every line in `changes` gone from a reference pairs with one new in it that rewords it, and every new line
-/// with one gone (`rewords`). A line added or removed outright, or replaced by one that may say something else, makes
-/// it false. Pure.
+/// with one gone (`rewords`). A line added or removed outright, replaced by one that may say something else, or moved
+/// under another heading (listed both gone and new) makes it false. Pure.
 pub(super) fn only_rewordings(changes: &claude::PageChanges) -> bool {
-    if changes.gone.len() != changes.new.len() {
+    if changes.gone.len() != changes.new.len() || changes.gone.iter().any(|g| changes.new.iter().any(|n| plain(n) == plain(g))) {
         return false;
     }
     let mut new: Vec<Option<&String>> = changes.new.iter().map(Some).collect();
@@ -943,21 +943,35 @@ fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
 }
 
-/// The lines of a shared reference's body gone from `before` and new in `now`, as `changed_lines` finds them, leaving
-/// out a line that changed only in its spacing or in the `(Name, 5 Nov 2026)` ending that says who changed it and when.
+/// `line` without its `(Name, 5 Nov 2026)` ending, with its spacing made single. Pure.
+fn plain(line: &str) -> String {
+    unsigned(line).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The lines of a shared reference's body gone from `before` and new in `now`, trimmed, without blank lines and
+/// headings, in page order. Each line is compared together with the heading it sits under, so a line moved under
+/// another heading, or under a heading renamed or swapped with another, is listed both gone and new. A line that
+/// changed only in its spacing or in the `(Name, 5 Nov 2026)` ending that says who changed it and when is left out.
 /// Its front matter is not compared. Pure.
 pub(super) fn reference_changes(before: &str, now: &str) -> claude::PageChanges {
-    fn plain(line: &str) -> String {
-        unsigned(line).split_whitespace().collect::<Vec<_>>().join(" ")
+    fn sited(text: &str) -> Vec<(String, &str)> {
+        let mut heading = String::new();
+        let mut out = vec![];
+        for line in own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line.starts_with('#') {
+                heading = plain(line).to_lowercase();
+            } else {
+                out.push((format!("{heading} / {}", plain(line)), line));
+            }
+        }
+        out
     }
-    let plains = |t: &str| t.lines().map(plain).collect::<HashSet<_>>();
-    let (before, now) = (own_skills::front_matter(before).1, own_skills::front_matter(now).1);
-    let (new, gone) = changed_lines(before, now);
-    let (was, is) = (plains(before), plains(now));
-    claude::PageChanges {
-        gone: gone.into_iter().filter(|l| !is.contains(&plain(l))).map(String::from).collect(),
-        new: new.into_iter().filter(|l| !was.contains(&plain(l))).map(String::from).collect(),
-    }
+    let only = |xs: &[(String, &str)], ys: &[(String, &str)]| {
+        let keys: HashSet<&str> = ys.iter().map(|(k, _)| k.as_str()).collect();
+        xs.iter().filter(|(k, _)| !keys.contains(k.as_str())).map(|(_, l)| l.to_string()).collect()
+    };
+    let (was, is) = (sited(before), sited(now));
+    claude::PageChanges { gone: only(&was, &is), new: only(&is, &was) }
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
@@ -1458,5 +1472,19 @@ mod tests {
         ] {
             assert!(!only_rewordings(&changes(&[gone], &[new])), "{why} is a change: {new}");
         }
+    }
+
+    #[test]
+    fn a_line_moved_under_another_heading_of_a_reference_is_gone_and_new() {
+        let before = "---\nkeeper: ada\n---\n# Menu\n\n## Always say\n\n- Crème brûlée.\n\n## Never say\n\n- Creme brulee.\n";
+        let swapped = "# Menu\n\n## Never say\n\n- Crème brûlée.\n\n## Always say\n\n- Creme brulee.\n";
+        let both = || vec!["- Crème brûlée.".to_string(), "- Creme brulee.".to_string()];
+        let c = reference_changes(before, swapped);
+        assert_eq!(c, claude::PageChanges { gone: both(), new: both() }, "headings swapped");
+        assert!(!only_rewordings(&c), "a move is material");
+        let moved = reference_changes(before, "# Menu\n\n## Always say\n\n- Crème brûlée.\n- Creme brulee.\n\n## Never say\n");
+        assert_eq!(moved, claude::PageChanges { gone: vec!["- Creme brulee.".into()], new: vec!["- Creme brulee.".into()] });
+        assert!(!only_rewordings(&moved));
+        assert_eq!(reference_changes(before, "# Menu\n\n## always  SAY\n- Crème brûlée.\n## Never say\n- Creme brulee.\n"), claude::PageChanges::default(), "a heading's case and spacing are not a change");
     }
 }

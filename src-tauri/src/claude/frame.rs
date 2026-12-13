@@ -455,6 +455,7 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
         for r in &brief.references {
             let path = format!("`{}/{}`", refs.display(), r.name);
             match &r.changes {
+                _ if r.deleted => b += &format!("{path} was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"),
                 None => b += &format!("OmegaStar has no copy of {path} from your last tidy, so check your skills against the whole of it this time.\n\n"),
                 Some(c) => {
                     for (title, lines) in [("no longer in it", &c.gone), ("new in it", &c.new)] {
@@ -754,7 +755,7 @@ mod tests {
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap()).display().to_string();
         let changes = PageChanges { gone: vec!["- Say café, never cafe (Pat, 3 Nov 2026)".into()], new: vec!["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)".into()] };
-        let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes) }, ReferenceChanges { name: "orders.md".into(), changes: None }];
+        let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes), deleted: false }, ReferenceChanges { name: "orders.md".into(), changes: None, deleted: false }, ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }];
         s.tidy = Some(TidyBrief { references, ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
         let want = format!(
@@ -762,7 +763,8 @@ mod tests {
 Where your skills copy a line no longer in a reference, or say something a new line changes, correct your copy or make it a pointer to the reference.\n\n\
 `{refs}/public-copy.md`, no longer in it:\n- Say café, never cafe (Pat, 3 Nov 2026)\n\n\
 `{refs}/public-copy.md`, new in it:\n- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)\n\n\
-OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n"
+OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n\
+`{refs}/menu.md` was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"
         );
         assert!(f.contains(&want), "{f}");
         assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("shared references you use"), "an approved tidy makes only the approved changes");
