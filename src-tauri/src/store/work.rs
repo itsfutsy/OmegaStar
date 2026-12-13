@@ -18,6 +18,17 @@ pub(super) fn open_checks_in_work_sql(n: usize) -> String {
     format!("SELECT data FROM checks WHERE state = 'open' AND json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY due_at", marks(n))
 }
 
+/// The query that reads the piece of work of the newest run in a conversation, among `n` open pieces, which
+/// `runs_by_work` serves.
+pub(super) fn conversation_work_sql(n: usize) -> String {
+    format!(
+        "SELECT json_extract(data, '$.work') FROM runs WHERE json_valid(data) AND json_extract(data, '$.work') IN ({})
+           AND (id = ? OR json_extract(data, '$.kind.toRunId') = ? OR json_extract(data, '$.kind.thread') = ?)
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        marks(n)
+    )
+}
+
 impl Store {
     /// Saves a piece of work, new or changed.
     pub fn save_work(&self, w: &Work) -> Result<()> {
@@ -70,9 +81,21 @@ impl Store {
         Ok(v)
     }
 
+    /// The open piece of work of the newest turn that has one in the conversation that starts with run `root`, the
+    /// first run included. Reads the runs of the open pieces through `runs_by_work`, never every run.
+    pub(super) fn open_work_in_conversation(&self, root: &str) -> Result<Option<String>> {
+        let mut st = self.conn.prepare("SELECT id FROM work WHERE state = 'open'")?;
+        let open: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        if open.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.conn.query_row(&conversation_work_sql(open.len()), params_from_iter(open.iter().map(String::as_str).chain([root; 3])), |r| r.get(0)).optional()?)
+    }
+
     /// The open piece of work a new run takes from where it came, when nothing set one: the check it brings back, the
-    /// conversation it is a turn of, for an answer the run that asked, then the run it was handed from. A closed piece
-    /// is skipped. None for a run that brings held reports, which may each belong to different work.
+    /// newest turn in an open piece of the conversation it is a turn of, for an answer the run that asked, then the run
+    /// it was handed from. A closed piece is skipped. None for a run that brings held reports, which may each belong to
+    /// different work.
     pub(super) fn inherited_work(&self, run: &Run) -> Result<Option<String>> {
         if !run.reports.is_empty() {
             return Ok(None);
@@ -87,7 +110,7 @@ impl Store {
         if let Some(w) = open(run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work))? {
             return Ok(Some(w));
         }
-        if let Some(w) = run.reply_to().map(of_run).transpose()?.flatten() {
+        if let Some(w) = run.reply_to().map(|root| self.open_work_in_conversation(root)).transpose()?.flatten() {
             return Ok(Some(w));
         }
         if let RunKind::Answered { asked_run_id, .. } = &run.kind {

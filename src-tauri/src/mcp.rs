@@ -199,7 +199,7 @@ fn tools() -> Value {
         }),
         json!({
             "name": "my_work",
-            "description": "Without id, your work in hand, a line each. With id, a piece of work you own or hold a hand-off in, in full (its hand-offs with who holds each and their state, what it waits on and its last reports), and this run and its thread join it unless this run is in another open piece already.",
+            "description": "Without id, your work in hand, a line each. With id, a piece of work you own or hold a hand-off in, in full (its hand-offs with who holds each and their state, what it waits on and its last reports), and this run and its thread join it unless this run is in another piece already.",
             "inputSchema": obj(json!({ "id": { "type": "string", "description": "A work id, from Work in hand or my_work()." } }), &[]),
         }),
         json!({
