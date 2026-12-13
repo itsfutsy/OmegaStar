@@ -913,7 +913,8 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
     }
 
     if !e.auto_tidy {
-        let rules = claude::unattended_rules(&unattended_rule_lines(db, &e.id, since, &tz)?);
+        let listed: Vec<String> = unattended_rule_lines(db, &e.id, since, &tz)?.into_iter().map(|(_, listed)| listed).collect();
+        let rules = claude::unattended_rules(&listed);
         if !rules.is_empty() {
             sections.push(rules);
         }
@@ -925,17 +926,18 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
     Ok(format!("## What OmegaStar counted since {}\n\n{}", day(since), sections.join("\n\n")))
 }
 
-/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first: one line each with its
-/// skill, file, the run that wrote it and the day, read in `tz`. The weekly review lists them for an employee who
-/// does not tidy on their own, and the tidy for one who does.
-pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<String>> {
+/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first, each as (the line as
+/// written, the line listed): the listed line gives its skill, file, the run that wrote it and the day, read in `tz`.
+/// The weekly review lists them for an employee who does not tidy on their own, and the tidy for one who does.
+pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<(String, String)>> {
     let mut rules = vec![];
     for (rev, run) in db.unattended_revisions(employee_id, since)? {
         let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
         for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
             let when = rev.at.with_timezone(tz).format("%A");
             let rule = claude::clip(&claude::one_line(&line), 200);
-            rules.push(format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind)));
+            let listed = format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind));
+            rules.push((line, listed));
         }
     }
     Ok(rules)

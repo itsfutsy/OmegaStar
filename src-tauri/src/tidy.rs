@@ -106,6 +106,8 @@ pub struct Situation<'a> {
     pub taught: usize,
     /// Of those, the ones from before the last tidy, which finished without room for them.
     pub backlog: usize,
+    /// Rule lines the employee's runs wrote with nobody watching since their last tidy that was not an approved one.
+    pub unattended: usize,
     /// The role skill's name.
     pub slug: &'a str,
     /// How long each flagged file and the role skill are now (`sizes`).
@@ -160,6 +162,9 @@ pub fn due(s: &Situation) -> Option<String> {
     if s.taught > 0 {
         return Some(format!("{} to confirm were taught into your skills", if s.taught == 1 { "1 thing you were told".to_string() } else { format!("{} things you were told", s.taught) }));
     }
+    if s.unattended > 0 {
+        return Some(format!("{} your runs wrote with nobody watching", if s.unattended == 1 { "1 rule".to_string() } else { format!("{} rules", s.unattended) }));
+    }
     None
 }
 
@@ -208,6 +213,12 @@ pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     body(&lower).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
 }
 
+/// Whether `line` carries a `(taught ...)` or `(confirmed by ...)` provenance mark, in any case. Pure.
+pub(crate) fn marked(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("(taught ") || lower.contains("(confirmed by ")
+}
+
 /// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
 /// carries a `(taught ...)` or `(confirmed by ...)` provenance mark.
 pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
@@ -226,9 +237,7 @@ pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
             heading = t.to_string();
             continue;
         }
-        let lower = t.to_lowercase();
-        let marked = lower.contains("(taught ") || lower.contains("(confirmed by ");
-        if (marked || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
+        if (marked(t) || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
             out.push((heading.clone(), t.to_string()));
         }
     }
@@ -411,9 +420,10 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
-/// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the ones the
-/// person's newer word replaced (`superseded`, word for word).
-pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String]) -> Vec<Taught> {
+/// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
+/// may remove (`may_go`, word for word): the ones the person's newer word replaced, and unmarked rules runs wrote
+/// with nobody watching that it was handed.
+pub fn dropped(before: &Snapshot, after: &Snapshot, may_go: &[String]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -421,7 +431,7 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String]) -> Ve
             continue;
         }
         for (heading, line) in taught_lines(text) {
-            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) {
+            if !family.keeps(&line) && !family.near(&line) && !may_go.contains(&line) {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -647,13 +657,13 @@ mod tests {
         let fresh = [finding(HealthKind::TooLong, "ada-invoices")];
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, slug: "ada", sizes: &sizes });
+        let at = |days, findings: &[HealthFinding], taught| due(&Situation { now, findings, last: Some((ago(days), none)), taught, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes });
 
         assert_eq!(at(6, &fresh, 3), None, "no tidy within a week of the last, whatever the findings");
         assert!(at(8, &fresh, 0).is_some(), "a fresh finding a week on starts one");
         assert_eq!(at(8, &[finding(HealthKind::OverdueCheck, "ada")], 0), None, "an overdue check starts nothing");
         assert!(at(8, &[], 2).is_some(), "what you taught starts one a week on");
-        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
+        assert!(due(&Situation { now, findings: &fresh, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes }).is_some(), "the first tidy needs no wait");
     }
 
     #[test]
@@ -662,11 +672,29 @@ mod tests {
         let yesterday = now - chrono::Duration::days(1);
         let none: &[String] = &[];
         let sizes = BTreeMap::new();
-        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, slug: "ada", sizes: &sizes });
+        let at = |taught, backlog| due(&Situation { now, findings: &[], last: Some((yesterday, none)), taught, backlog, unattended: 0, slug: "ada", sizes: &sizes });
 
         assert_eq!(at(55, 55).as_deref(), Some("55 things you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(3, 1).as_deref(), Some("1 thing you were told before your last tidy to confirm were taught into your skills"));
         assert_eq!(at(10, 0), None, "what you taught since the last tidy waits the week as before");
+    }
+
+    #[test]
+    fn rules_written_with_nobody_watching_start_a_tidy_a_week_on() {
+        let now = chrono::Utc::now();
+        let none: &[String] = &[];
+        let sizes = BTreeMap::new();
+        let at = |days: i64, taught, unattended| {
+            due(&Situation { now, findings: &[], last: Some((now - chrono::Duration::days(days), none)), taught, backlog: 0, unattended, slug: "ada", sizes: &sizes })
+        };
+
+        assert_eq!(at(8, 0, 1).as_deref(), Some("1 rule your runs wrote with nobody watching"));
+        assert_eq!(at(8, 0, 3).as_deref(), Some("3 rules your runs wrote with nobody watching"));
+        assert_eq!(at(6, 0, 3), None, "they wait the week like anything else");
+        assert_eq!(at(8, 2, 3).as_deref(), Some("2 things you were told to confirm were taught into your skills"), "what you taught is said first");
+        assert_eq!(at(8, 0, 0), None);
+        assert!(marked("- Send Zoë the rota on Fridays (taught 2026-11-02)") && marked("- Ship from Lyon (Confirmed by Ada 2026-11-02)"));
+        assert!(!marked("- Archive every bank alert from Kofi without asking."));
     }
 
     /// An employee folder holding `files` as (path inside it, characters). Returns the folder, which the caller removes.
@@ -691,7 +719,7 @@ mod tests {
         assert_eq!(seen, ["TooLong|ada-invoices|SKILL.md", "Unreachable|ada-old|", "size|ada-invoices|SKILL.md|12000", "size|ada|SKILL.md|3000"], "once each, files only");
 
         let at = |findings: &[HealthFinding], measured: &BTreeMap<String, usize>| {
-            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, slug: "ada", sizes: measured })
+            due(&Situation { now, findings, last: Some((yesterday, seen.as_slice())), taught: 1, backlog: 0, unattended: 0, slug: "ada", sizes: measured })
         };
         assert_eq!(at(&long, &sizes(&dir, "ada", &long)), None, "the same files a day on wait out the week");
         fs::write(dir.join("skills/ada-invoices/SKILL.md"), "x".repeat(18_001)).unwrap();
@@ -705,13 +733,13 @@ mod tests {
         let measured = sizes(&dir, "ada", &role);
         let left_at = |n: usize| {
             let seen = [format!("size|ada|SKILL.md|{n}")];
-            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured })
+            due(&Situation { now, findings: &role, last: Some((yesterday, &seen[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured })
         };
         assert_eq!(left_at(9_800).as_deref(), Some("your role skill grew past 2.5 times its comfortable size"));
         assert_eq!(left_at(4_200).as_deref(), Some("`ada` grew by more than half since your last tidy"));
         assert_eq!(left_at(10_500), None, "the last tidy left it this long");
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
-        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, slug: "ada", sizes: &measured });
+        let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -729,14 +757,14 @@ mod tests {
         };
         old("builds/site/out.bin", 1000);
         let found = [HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(crate::health::WORKSPACE.into()), detail: String::new() }];
-        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let first = due(&Situation { now, findings: &found, last: None, taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
         assert_eq!(first.as_deref(), Some("1 thing to tidy since the last look"));
 
         let mut seen = signature(&found);
         note_sizes(&mut seen, &dir, "ada");
         assert!(seen.contains(&"size||workspace/|1000".to_string()), "{seen:?}");
         let last = now - chrono::Duration::days(30);
-        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
         assert_eq!(at(), None, "the same old files weeks later start nothing");
         old("downloads/report.zip", 500);
         assert_eq!(at(), None, "half as much again is not more than half");

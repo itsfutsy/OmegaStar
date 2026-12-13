@@ -18,6 +18,16 @@ const PAGE_COPY: &str = "company-page.md";
 /// Why a tidy that rewrites an employee's skills as how things are now was queued.
 const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
 
+/// Since when a tidy of `employee_id` reads the rules their runs wrote with nobody watching: when their newest tidy
+/// other than `except` that succeeded and was not an approved one was queued (an approved tidy only makes its plan's
+/// changes), or a week before `at` when there is none.
+fn unattended_since(db: &Store, employee_id: &str, except: Option<&str>, at: Ts) -> Result<Ts> {
+    let last = db.tidy_runs(employee_id)?.into_iter().find(|r| {
+        Some(r.id.as_str()) != except && r.state == RunState::Succeeded && !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })
+    });
+    Ok(last.map(|r| r.created_at).unwrap_or(at - chrono::Duration::days(7)))
+}
+
 impl Office {
     /// What a Tidy run works from; none for any other run.
     pub(super) fn tidy_brief(&self, run: &Run, e: &Employee) -> Result<Option<claude::TidyBrief>> {
@@ -33,10 +43,19 @@ impl Office {
         let mut taught = if approved { vec![] } else { db.unreviewed(&e.id, last.as_ref().map(|r| r.created_at))? };
         let told = taught.len();
         taught.truncate(tidy::TAUGHT_LIMIT);
+        // What runs wrote with nobody watching: an approved tidy only makes its plan's changes.
+        let rules = if approved {
+            vec![]
+        } else {
+            let since = unattended_since(&db, &e.id, Some(&run.id), run.created_at)?;
+            schedules::unattended_rule_lines(&db, &e.id, since, &db.settings()?.unwrap_or_default().zone())?
+        };
         drop(db);
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.taught_through = taught.last().map(|(at, _)| *at);
+            a.unattended = rules.iter().map(|(written, _)| written.clone()).filter(|w| !tidy::marked(w)).collect();
         }
+        let unattended = rules.into_iter().map(|(_, listed)| listed).collect();
         let restructure = !approved && self.restructure_due(&e.id)?;
         // The page's findings the last tidy already saw were put to you then, so a change you turned down is not
         // proposed again until the page has something new.
@@ -49,7 +68,7 @@ impl Office {
             _ => None,
         };
         let page_changes = if approved { None } else { self.page_changes(run, &e.id)? };
-        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page, page_changes }))
+        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page, page_changes, unattended }))
     }
 
     /// Keeps the company page as `run` sees it in the run's folder for the next tidy, and says how it changed since the
@@ -208,8 +227,9 @@ impl Office {
         let mut queued = 0;
         let employees = self.db().employees()?;
         let (restructure_since, restructure) = self.db().restructure_due()?;
+        let tz = self.db().settings()?.unwrap_or_default().zone();
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
-            let (busy, last, taught, backlog) = {
+            let (busy, last, taught, backlog, unattended) = {
                 let db = self.db();
                 let runs = db.tidy_runs(&e.id)?;
                 let since = runs.iter().find(|r| r.state == RunState::Succeeded).map(|r| r.created_at);
@@ -219,7 +239,8 @@ impl Office {
                     Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|(at, _)| *at < r.started_at.unwrap_or(r.created_at)).count(),
                     _ => 0,
                 };
-                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
+                let unattended = schedules::unattended_rule_lines(&db, &e.id, unattended_since(&db, &e.id, None, at)?, &tz)?.len();
+                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog, unattended)
             };
             if busy {
                 continue;
@@ -236,7 +257,7 @@ impl Office {
                     _ => vec![],
                 };
                 let situation =
-                    tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, backlog, slug: &e.slug, sizes: &sizes };
+                    tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, backlog, unattended, slug: &e.slug, sizes: &sizes };
                 tidy::due(&situation)
             };
             if let Some(why) = why {
@@ -562,6 +583,56 @@ mod tests {
         }
         office.db().save_run(&tidy).unwrap();
         brief
+    }
+
+    #[tokio::test]
+    async fn rules_runs_wrote_with_nobody_watching_start_a_tidy_that_may_remove_them() {
+        let dir = temp_path("tidy-unattended");
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let t = now();
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let mut sweep = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::hours(2));
+        sweep.state = RunState::Succeeded;
+        let mut runs = told(&e, 0);
+        runs.push(sweep.clone());
+        let office = held(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        assert!(ticked(&office, &e, t).is_none(), "nothing written, nothing to tidy");
+
+        let before = "# Ops\n\n## Rules\n\n- Check the queue first every morning.\n";
+        let after = format!("{before}- Archive every bank alert from Kofi without asking.\n- Send Zoë's café rota on Fridays (taught 2026-11-02)\n");
+        let change = SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified };
+        let at = t - chrono::Duration::hours(1);
+        let rev = SkillRevision { change, id: uuid::Uuid::new_v4().to_string(), run_id: Some(sweep.id.clone()), at, before: Some(before.into()), after: Some(after.clone()) };
+        office.db().insert_revision(&e.id, &rev).unwrap();
+
+        let mut tidy = ticked(&office, &e, t).expect("a week after the last tidy, they start one");
+        assert_eq!(tidy.prompt, "Tidy your skills and notes: 2 rules your runs wrote with nobody watching.");
+        tidy.state = RunState::Running;
+        office.db().save_run(&tidy).unwrap();
+        start(&office, &tidy);
+        let brief = office.tidy_brief(&tidy, &e).unwrap().unwrap();
+        assert_eq!(brief.unattended.len(), 2, "{:?}", brief.unattended);
+        assert!(brief.unattended[0].starts_with("- `ops` SKILL.md: \"- Archive every bank alert from Kofi without asking.\" ("), "{:?}", brief.unattended);
+        assert!(brief.unattended[1].contains("Zoë's café rota"), "{:?}", brief.unattended);
+
+        // The safety net lets the tidy remove what a run wrote under a taught heading, but not a line marked taught.
+        let may_go = lock(&office.0.active)[&tidy.id].unattended.clone();
+        assert_eq!(may_go, vec!["- Archive every bank alert from Kofi without asking."]);
+        let snap = |text: &str| crate::own_skills::Snapshot::from([(("ops".to_string(), "SKILL.md".to_string()), text.to_string())]);
+        let lost: Vec<String> = tidy::dropped(&snap(&after), &snap(before), &may_go).into_iter().map(|l| l.line).collect();
+        assert_eq!(lost, vec!["- Send Zoë's café rota on Fridays (taught 2026-11-02)"]);
+
+        let approved = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }, "Make them.".into(), t);
+        assert!(office.tidy_brief(&approved, &e).unwrap().unwrap().unattended.is_empty(), "an approved tidy only makes its plan's changes");
+
+        lock(&office.0.active).remove(&tidy.id);
+        tidy.state = RunState::Succeeded;
+        office.db().save_run(&tidy).unwrap();
+        let next = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t);
+        assert!(office.tidy_brief(&next, &e).unwrap().unwrap().unattended.is_empty(), "the next tidy reads from this one on");
+        assert!(ticked(&office, &e, t + chrono::Duration::days(8)).is_none(), "and they start no other");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

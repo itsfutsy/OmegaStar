@@ -142,6 +142,9 @@ struct Active {
     superseded: Vec<String>,
     /// For a Tidy run: when you said the last thing it was handed, so once it succeeds the next tidy starts after it.
     taught_through: Option<Ts>,
+    /// For a Tidy run: the rules it was handed that runs wrote with nobody watching, as written and without a taught
+    /// or confirmed mark, which the safety net lets it remove.
+    unattended: Vec<String>,
     /// For a reply check or nudge: it recorded its finding with `check_result`.
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.

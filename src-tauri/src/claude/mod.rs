@@ -354,6 +354,9 @@ pub struct TidyBrief {
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
+    /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
+    /// review lists them. Empty for an approved tidy.
+    pub unattended: Vec<String>,
 }
 
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
