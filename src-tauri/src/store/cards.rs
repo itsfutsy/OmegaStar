@@ -102,9 +102,19 @@ impl Store {
             })
             .collect();
         v.sort_by_key(|c| std::cmp::Reverse(c.answer.as_ref().map(|a| a.at)));
-        // One Not now reaches every run waiting on the same chore: the employee hears it once.
+        // One Not now reaches every run waiting on the same chore: the employee hears it once, and not at all once they
+        // raised that chore again since, which settles it either way.
+        let raised = self.runs_where(
+            concat!("WHERE employee_id = ? AND created_at > ? AND json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), " WHERE json_extract(c.value, '$.ask.type') = 'chore')"),
+            &[&employee_id, &since.timestamp_millis()],
+        )?;
+        let raised_since = |c: &Card| {
+            let at = c.answer.as_ref().map(|a| a.at);
+            raised.iter().any(|r| Some(r.created_at) > at && r.cards.iter().any(|x| matches!(x.ask, CardAsk::Chore { .. }) && x.topic() == c.topic()))
+        };
         let mut chores = HashSet::new();
-        v.retain(|c| !matches!(c.ask, CardAsk::Chore { .. }) || chores.insert(c.topic()));
+        v.retain(|c| !matches!(c.ask, CardAsk::Chore { .. }) || (!raised_since(c) && chores.insert(c.topic())));
         Ok(v)
     }
 

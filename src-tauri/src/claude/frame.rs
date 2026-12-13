@@ -323,7 +323,11 @@ fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     } else {
         ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
     };
-    let session = if s.resume { session } else { "Your earlier report is quoted above it." };
+    let session = match (s.resume, task) {
+        (true, _) => session,
+        (false, true) => "How the conversation began and what came of it are quoted above it.",
+        (false, false) => "Your earlier report is quoted above it.",
+    };
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
 is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \

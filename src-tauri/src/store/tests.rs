@@ -401,6 +401,8 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     // This build first opened the office 25 minutes ago.
     db.set_meta("typed_answers_since", &(Utc::now() - chrono::Duration::minutes(25))).unwrap();
     let mut r = run(&ada, RunKind::Manual, RunState::Succeeded);
+    // Raised before any of its cards was answered.
+    r.created_at = Utc::now() - chrono::Duration::days(9);
     r.cards = vec![
         card("Book the room?", choices(), AnswerHow::Tapped, 30, false),
         card("Order lunch?", choices(), AnswerHow::Rejected, 10, false),
@@ -417,6 +419,7 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     assert!(db.insert_run(&r, "s1").unwrap());
     // Another run waiting on the same chore got the same Not now.
     let mut other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    other.created_at = Utc::now() - chrono::Duration::hours(1);
     other.cards = vec![card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false)];
     assert!(db.insert_run(&other, "s3").unwrap());
     let week = Utc::now() - chrono::Duration::days(7);
@@ -429,6 +432,12 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
     assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
+    // Raising the same chore again settles the old Not now, however the new one went.
+    let mut again = run(&ada, RunKind::Manual, RunState::Succeeded);
+    again.cards = vec![Card::new("Sign in to the bank, please?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None })];
+    assert!(db.insert_run(&again, "s4").unwrap());
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "{found:?}");
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 
     drop(db);
