@@ -863,9 +863,18 @@ Your report is five labelled lines: Number, What worked, What didn't, Change I p
 /// The weekly review's instruction as OmegaStar seeded it before report_number took what worked and what didn't, so
 /// a review nobody edited since can be brought up to date.
 fn review_instruction_before_fields(ceo: &str) -> String {
-    review_instruction(ceo).replace(
-        "with what worked as worked, what didn't as didntWork, the one change",
-        "with the one change",
+    format!(
+        "Your weekly review. OmegaStar adds what it counted this week below.
+1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
+2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
+3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each routine cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. Once {ceo} has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: call responsibility to add it to what the routine's responsibility decides alone, and {ceo} sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, vendors or credentials, and never for what that responsibility's asks first already names.
+4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
+5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
+6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
+7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone outside a responsibility. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
+Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
     )
 }
 
@@ -1339,6 +1348,11 @@ mod tests {
         assert!(text.contains("\n2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.\n"));
         assert!(text.contains("If OmegaStar lists your responsibilities, say how each measure moved."));
         assert!(text.contains("\n9. Record your number with report_number, with what worked as worked, what didn't as didntWork, the one change you propose for next week as nextChange and any work to stop as stop.\n"));
+        assert_eq!(
+            text.replace("with what worked as worked, what didn't as didntWork, the one change", "with the one change"),
+            review_instruction_before_fields("Pat"),
+            "only step 9 changed"
+        );
         assert!(text.ends_with("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach Pat: do not repeat them."));
         assert!(text.contains("If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need."), "the section is only there when tidy is off");
         assert!(text.contains("the number you answer for, your limits, and what you decide alone outside a responsibility."), "a responsibility holds its own decide alone");
