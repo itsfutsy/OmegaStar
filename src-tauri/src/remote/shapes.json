@@ -21,6 +21,7 @@
       "endedAt": "null",
       "error": "null",
       "id": "string",
+      "key": "null",
       "kind": {
         "card": "boolean",
         "label": "string",
@@ -37,6 +38,7 @@
       "omegaWrote": "boolean",
       "prompt": "string",
       "proposed": "null",
+      "quiet": "boolean",
       "redelivered": "number",
       "repliedAt": "null",
       "reports": [],
@@ -77,6 +79,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -93,6 +96,7 @@
     "omegaWrote": "boolean",
     "prompt": "string",
     "proposed": "null",
+    "quiet": "boolean",
     "redelivered": "number",
     "repliedAt": "null",
     "reports": [],
@@ -155,6 +159,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "plan": "string",
       "reason": "string",
@@ -170,6 +175,7 @@
     "omegaWrote": "boolean",
     "prompt": "string",
     "proposed": "null",
+    "quiet": "boolean",
     "redelivered": "number",
     "repliedAt": "null",
     "reports": [],
@@ -308,6 +314,7 @@
           "endedAt": "string",
           "error": "null|string",
           "id": "string",
+          "key": "null",
           "kind": {
             "context": "string",
             "from": "null",
@@ -328,6 +335,7 @@
           "omegaWrote": "boolean",
           "prompt": "string",
           "proposed": "null|string",
+          "quiet": "boolean",
           "redelivered": "number",
           "repliedAt": "null",
           "reports": [],
@@ -404,6 +412,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -420,6 +429,7 @@
     "omegaWrote": "boolean",
     "prompt": "string",
     "proposed": "null",
+    "quiet": "boolean",
     "redelivered": "number",
     "repliedAt": "null",
     "reports": [],
@@ -457,6 +467,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "card": "boolean",
       "label": "string",
@@ -473,6 +484,7 @@
     "omegaWrote": "boolean",
     "prompt": "string",
     "proposed": "null",
+    "quiet": "boolean",
     "redelivered": "number",
     "repliedAt": "null",
     "reports": [],
@@ -514,6 +526,7 @@
     "endedAt": "null",
     "error": "null",
     "id": "string",
+    "key": "null",
     "kind": {
       "context": "string",
       "from": "null",
@@ -529,6 +542,7 @@
     "omegaWrote": "boolean",
     "prompt": "string",
     "proposed": "null",
+    "quiet": "boolean",
     "redelivered": "number",
     "repliedAt": "null",
     "reports": [],
@@ -618,6 +632,7 @@
       "endedAt": "string",
       "error": "null",
       "id": "string",
+      "key": "null",
       "kind": {
         "type": "string"
       },
@@ -632,6 +647,7 @@
       "omegaWrote": "boolean",
       "prompt": "string",
       "proposed": "null",
+      "quiet": "boolean",
       "redelivered": "number",
       "repliedAt": "null",
       "reports": [],

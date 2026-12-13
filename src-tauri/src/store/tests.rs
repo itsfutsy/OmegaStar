@@ -277,6 +277,7 @@ fn news_is_unread_until_marked() {
         read_at: None,
         read_in: None,
         sent_in: None,
+        task: None,
     };
     let (later, earlier) = (news("The till is counted.", 5), news("The shelf is counted.", 10));
     db.save_news(&later).unwrap();
@@ -310,6 +311,7 @@ fn news_since_an_instant_counts_read_and_unread() {
         read_at: None,
         read_in: None,
         sent_in: None,
+        task: None,
     };
     let (old, read, unread) = (news("The shelf is counted.", 30), news("The till is counted.", 10), news("The door is locked.", 5));
     db.save_news(&old).unwrap();
