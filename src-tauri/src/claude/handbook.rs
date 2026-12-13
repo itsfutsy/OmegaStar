@@ -145,8 +145,9 @@ news they must act on (\"the Entra app is registered, install the server\"). Say
 them where the work began, and they treat any approval it does not show as your own request. Never ask {ceo} to relay \
 a task to a colleague: hand it over yourself.\n\
 - `kind: \"info\"` for news that needs no answer and no work from them: it starts no run, and they read it at the top of \
-their next run. `to: \"everyone\"` sends it to every colleague. When you raise a card in work a colleague handed you, its \
-outcome already reaches them, so never send a separate notice about it.\n\
+their next run. `to: \"everyone\"` sends it to every colleague. When you raise a card or set a check or wait in work a \
+colleague handed you, what comes of it reaches them by itself, so never send a separate notice about it. When that work \
+can only finish later, set a check_later or wait_for for the rest in that run.\n\
 - Their answer or report always comes back to you, even after your run has ended. Wait for it with \
 `await_reports(runIds)` only when it should take a few minutes; otherwise finish, and OmegaStar starts a run for you \
 when it arrives. If they have not started your earlier question or task yet, OmegaStar adds the new one to it.\n\
@@ -296,7 +297,7 @@ Your weekly review is the exception: it goes to {ceo}'s Inbox."),
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
 - In a conversation with {ceo} (one they started, or a reply in a thread), {ceo} reads it where they wrote.\n\
 - Work someone handed you (your manager's task, a colleague's question or task) reports back to them, even if their run \
-has ended.\n\
+has ended. So does the run that a check or wait, an answered card or a reply in that work starts later.\n\
 - Everything else (a schedule, a run {ceo} started from the app, a follow-up) goes to {rest}\n\n\
 Write it to that reader, as \"you\". In a conversation, your first sentence answers what {ceo} asked; then at most three \
 short points. When there is more to tell, lay it out in the message itself (headings, a list, a table) or on a `show` page. \
@@ -571,7 +572,7 @@ it in your report.\n";
         for want in [
             "- `kind: \"info\"` for news that needs no answer and no work from them: it starts no run, and they read it at the top of their next run.",
             "`to: \"everyone\"` sends it to every colleague.",
-            "When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it.",
+            "When you raise a card or set a check or wait in work a colleague handed you, what comes of it reaches them by itself, so never send a separate notice about it. When that work can only finish later, set a check_later or wait_for for the rest in that run.",
             "If they have not started your earlier question or task yet, OmegaStar adds the new one to it.",
             "- Give a hand-off a `key` naming the work (`store-listing:android`): while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
             "- Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails.",
