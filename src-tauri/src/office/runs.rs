@@ -1261,13 +1261,15 @@ fn skills_used(transcript: &str, own: &HashSet<String>) -> HashSet<String> {
     used
 }
 
-/// `text` names the folder of the skill `name` as a path: the whole name, with a `/` just before or after it. So
-/// `../notes/SKILL.md` and `cd skills/notes` name the skill `notes`, and `grep notes log.md` does not.
+/// `text` names the folder of the skill `name` as a path: the whole name, with a `/` (or the `\` of a Windows path)
+/// just before or after it. So `../notes/SKILL.md` and `cd skills/notes` name the skill `notes`, and
+/// `grep notes log.md` does not.
 fn names_folder(text: &str, name: &str) -> bool {
     let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_.".contains(c));
     text.match_indices(name).any(|(i, _)| {
         let (before, after) = (text[..i].chars().next_back(), text[i + name.len()..].chars().next());
-        !part(before) && !part(after) && (before == Some('/') || after == Some('/'))
+        let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
+        !part(before) && !part(after) && (slash(before) || slash(after))
     })
 }
 
@@ -2253,6 +2255,7 @@ mod tests {
         assert!(used(&["sed -i '' 's/Fridays/Mondays/' /office/employees/e1/skills/ada-notes/SKILL.md"]).is_empty(), "a write only repairs it");
         assert!(used(&["printf '%s\\n' '- Café → Mondays.' >> ../ada-notes/SKILL.md"]).is_empty());
         assert!(used(&["grep -rn ada-stock-orders workspace/log.md", "ls ada-replies"]).is_empty(), "a name that is not a path to its folder");
+        assert_eq!(used(&["type C:\\office\\employees\\e1\\skills\\ada-replies\\SKILL.md"]), ["ada-replies"], "a Windows path");
     }
 
     #[test]
