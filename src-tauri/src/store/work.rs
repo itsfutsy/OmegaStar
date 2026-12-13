@@ -64,15 +64,21 @@ impl Store {
         Ok(v)
     }
 
-    /// The piece of work a new run takes from where it came, when nothing set one: the check it brings back, the
-    /// conversation it is a turn of, for an answer the run that asked, then the run it was handed from. None for a
-    /// run that brings held reports, which may each belong to different work.
+    /// The open piece of work a new run takes from where it came, when nothing set one: the check it brings back, the
+    /// conversation it is a turn of, for an answer the run that asked, then the run it was handed from. A closed piece
+    /// is skipped. None for a run that brings held reports, which may each belong to different work.
     pub(super) fn inherited_work(&self, run: &Run) -> Result<Option<String>> {
         if !run.reports.is_empty() {
             return Ok(None);
         }
-        let of_run = |id: &str| -> Result<Option<String>> { Ok(self.run(id)?.and_then(|r| r.run.work)) };
-        if let Some(w) = run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work) {
+        let open = |w: Option<String>| -> Result<Option<String>> {
+            Ok(match w {
+                Some(id) if self.work(&id)?.is_some_and(|w| w.state == WorkState::Open) => Some(id),
+                _ => None,
+            })
+        };
+        let of_run = |id: &str| -> Result<Option<String>> { open(self.run(id)?.and_then(|r| r.run.work)) };
+        if let Some(w) = open(run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work))? {
             return Ok(Some(w));
         }
         if let Some(w) = run.reply_to().map(of_run).transpose()?.flatten() {

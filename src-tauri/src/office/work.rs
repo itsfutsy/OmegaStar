@@ -7,6 +7,8 @@ use super::*;
 const RESULT_CHARS: usize = 500;
 /// Most characters of a hand-off's ask in a piece of work's full state.
 const ASKED_CHARS: usize = 150;
+/// What `track_work` and `my_work` say when the calling run stays in the piece of work it was already in.
+const STAYS: &str = "This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to this one.";
 
 /// The open piece of work `id` names, for a hand-off or a check to join. None when `id` is empty.
 pub(super) fn named_work(db: &Store, id: &str) -> Result<Option<String>> {
@@ -20,29 +22,39 @@ pub(super) fn named_work(db: &Store, id: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether run `run` is free to join a piece of work: it is in none, or only in a closed one.
+fn free(db: &Store, run: &Run) -> Result<bool> {
+    Ok(match run.work.as_deref() {
+        None => true,
+        Some(w) => db.work(w)?.is_none_or(|w| w.state != WorkState::Open),
+    })
+}
+
 /// Puts run `run_id` and the first run of its thread in piece of work `work_id`, so what comes from either joins it.
+/// A run already in another open piece stays in it.
 fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
     let root = Office::thread_in(db, run_id)?.root;
     for id in std::iter::once(run_id).chain((root.id != run_id).then_some(root.id.as_str())) {
-        if let Some(mut r) = db.run(id)?.map(|r| r.run) {
-            r.work = Some(work_id.to_string());
-            db.save_run(&r)?;
+        if let Some(mut r) = db.run(id)?.map(|r| r.run).filter(|r| r.work.as_deref() != Some(work_id)) {
+            if free(db, &r)? {
+                r.work = Some(work_id.to_string());
+                db.save_run(&r)?;
+            }
         }
     }
     Ok(())
+}
+
+/// The open pieces of work employee `me` holds a hand-off in still queued or running.
+fn held(db: &Store, me: &str) -> Result<Vec<String>> {
+    Ok(db.active_runs_of(me)?.into_iter().filter(|r| r.parent_run_id().is_some()).filter_map(|r| r.work).collect())
 }
 
 /// The open pieces of work employee `me` has in hand: those they own and those they hold a hand-off in still
 /// queued or running, oldest first.
 pub(super) fn in_hand(db: &Store, me: &str) -> Result<Vec<Work>> {
     let mut works = db.open_work_of(me)?;
-    let held: Vec<String> = db
-        .active_runs_of(me)?
-        .into_iter()
-        .filter(|r| r.parent_run_id().is_some())
-        .filter_map(|r| r.work)
-        .filter(|w| !works.iter().any(|x| &x.id == w))
-        .collect();
+    let held: Vec<String> = held(db, me)?.into_iter().filter(|w| !works.iter().any(|x| &x.id == w)).collect();
     works.extend(db.works(&held)?.into_iter().filter(|w| w.state == WorkState::Open));
     Ok(works)
 }
@@ -121,17 +133,16 @@ impl Office {
             };
             let joined = db.tx(|| {
                 db.save_work(&work)?;
-                let free = db.run(caller_run)?.is_some_and(|r| r.run.work.is_none());
-                if free {
+                let joins = match db.run(caller_run)? {
+                    Some(r) => free(&db, &r.run)?,
+                    None => false,
+                };
+                if joins {
                     attach(&db, caller_run, &work.id)?;
                 }
-                Ok(free)
+                Ok(joins)
             })?;
-            let note = if joined {
-                "Started. Hand-offs, checks and waits from this run join it by themselves."
-            } else {
-                "Started. This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to the new one."
-            };
+            let note = if joined { "Started. Hand-offs, checks and waits from this run join it by themselves.".to_string() } else { format!("Started. {STAYS}") };
             return Ok(json!({ "work": work.id, "note": note }));
         }
         let mut work = owned_open(&db, caller, id)?;
@@ -152,8 +163,9 @@ impl Office {
         Ok(json!({ "work": work.id, "note": note }))
     }
 
-    /// Without `id`, the caller's work in hand, a line each. With `id`, that piece of work in full, after putting the
-    /// calling run and its thread in it when it is still open.
+    /// Without `id`, the caller's work in hand, a line each. With `id`, a piece of work the caller owns or holds a
+    /// hand-off in, in full, after putting the calling run and its thread in it when it is still open and the run is in
+    /// no other open piece.
     pub fn my_work_tool(&self, caller_run: &str, caller: &Employee, id: &str) -> Result<Value> {
         let db = self.db();
         let employees = db.employees()?;
@@ -168,12 +180,25 @@ impl Office {
             return Ok(json!({ "work": lines.join("\n") }));
         }
         let work = db.work(id.trim())?.ok_or_else(|| AppError::not_found(format!("'{}' is not a piece of work: my_work() lists yours.", id.trim())))?;
+        if work.owner != caller.id && !held(&db, &caller.id)?.contains(&work.id) {
+            return Err(AppError::invalid("That piece of work is not yours and you hold no hand-off in it: my_work() lists yours."));
+        }
         let open = work.state == WorkState::Open;
-        if open {
+        let stays = open
+            && match db.run(caller_run)? {
+                Some(r) => r.run.work.as_deref() != Some(work.id.as_str()) && !free(&db, &r.run)?,
+                None => false,
+            };
+        if open && !stays {
             attach(&db, caller_run, &work.id)?;
         }
         let view = views(&db, &employees, &caller.id, caller_run, vec![work])?.remove(0);
-        Ok(json!({ "work": claude::work_state(&view, if open { "This run is now part of the work" } else { "The work" }, &tz) }))
+        let lead = if open && !stays { "This run is now part of the work" } else { "The work" };
+        let mut answer = json!({ "work": claude::work_state(&view, lead, &tz) });
+        if stays {
+            answer["note"] = json!(STAYS);
+        }
+        Ok(answer)
     }
 
     /// Its owner closes a piece of work as done, or as dropped, with what came of it.
@@ -362,7 +387,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let other = office.track_work_tool(&start.id, &ada, "", "Spring sale", "").unwrap();
         assert_eq!(
             text(&other, "note"),
-            "Started. This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to the new one."
+            "Started. This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to this one."
         );
         let other = text(&other, "work");
         let work = |r: &Run| saved(&o.db, &r.id).work;
@@ -434,5 +459,84 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let next = RunKind::Reply { to_run_id: first.id.clone(), label: "The listing".into(), task: true, card: false };
         let next = saved_run(&o.db, &ada, next, "And now?", RunState::Queued, 0, Some(&first.id));
         assert_eq!(saved(&o.db, &next.id).work, Some(id), "the next turn joins it");
+    }
+
+    #[tokio::test]
+    async fn my_work_opens_only_your_own_work_and_never_moves_a_run_out_of_another() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the spring menu.", RunState::Running, 60, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&start.id, &ada, "", "Spring menu", "").unwrap(), "work");
+        let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Price the new dishes.", Handoff::default()).unwrap(), "runId");
+
+        // Cy neither owns it nor holds a hand-off in it.
+        let cy_run = saved_run(&o.db, &cy, task("Cy's shelves"), "Count the shelves.", RunState::Running, 0, None);
+        let cy_piece = text(&office.track_work_tool(&cy_run.id, &cy, "", "Shelf count", "").unwrap(), "work");
+        let refused = office.my_work_tool(&cy_run.id, &cy, &id).unwrap_err();
+        assert_eq!(refused.message, "That piece of work is not yours and you hold no hand-off in it: my_work() lists yours.");
+        assert_eq!(saved(&o.db, &cy_run.id).work, Some(cy_piece), "nothing attached");
+        let fresh = saved_run(&o.db, &cy, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        assert!(office.my_work_tool(&fresh.id, &cy, &id).is_err());
+        assert_eq!(saved(&o.db, &fresh.id).work, None);
+
+        // Bo holds a hand-off in it, so may open it from a run in no piece.
+        let bo_free = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let shown = text(&office.my_work_tool(&bo_free.id, &bo, &id).unwrap(), "work");
+        assert!(shown.starts_with(&format!("This run is now part of the work \"Spring menu\" (work id `{id}`), Ada's")), "{shown}");
+        assert_eq!(saved(&o.db, &bo_free.id).work, Some(id.clone()));
+
+        // Bo's hand-off run opening Bo's own piece stays in Ada's, which keeps the hand-off.
+        let bo_own = text(&office.track_work_tool(&bo_free.id, &bo, "", "Bo's suppliers", "").unwrap(), "work");
+        let stays = office.my_work_tool(&to_bo, &bo, &bo_own).unwrap();
+        assert!(text(&stays, "work").starts_with(&format!("The work \"Bo's suppliers\" (work id `{bo_own}`), yours")), "{stays}");
+        assert_eq!(
+            text(&stays, "note"),
+            "This run stays in the piece of work it was already in, so pass work with this id to the hand-offs, checks and waits that belong to this one."
+        );
+        assert_eq!(saved(&o.db, &to_bo).work, Some(id.clone()));
+        assert!(text(&office.my_work_tool(&start.id, &ada, &id).unwrap(), "work").contains("- Bo, queued: Price the new dishes."));
+        assert!(text(&office.my_work_tool(&start.id, &ada, "").unwrap(), "work").contains("Hand-offs open with Bo."));
+    }
+
+    #[tokio::test]
+    async fn a_closed_piece_of_work_is_never_inherited() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let employees = vec![ada.clone(), bo.clone()];
+        let first = saved_run(&o.db, &ada, task("The listing"), "Get the Android listing live.", RunState::Running, 60, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&first.id, &ada, "", "Android store listing", "").unwrap(), "work");
+        let check = office.check_later_tool(&first.id, &ada, &json!({ "what": "Is it live?", "how": "Open the store.", "inDays": 2 })).unwrap();
+        office.work_done_tool(&ada, &id, "The listing is live.", false).unwrap();
+        finish(&o.db, &first.id, RunState::Succeeded, "Shipped.");
+
+        let due = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false };
+        assert_eq!(saved(&o.db, &saved_run(&o.db, &ada, due, "Check.", RunState::Queued, 0, None).id).work, None, "a check coming due");
+
+        let turn = |prompt: &str| {
+            let kind = RunKind::Reply { to_run_id: first.id.clone(), label: "The listing".into(), task: true, card: false };
+            saved(&o.db, &saved_run(&o.db, &ada, kind, prompt, RunState::Queued, 0, Some(&first.id)).id)
+        };
+        let reply = turn("Now the iPhone one.");
+        assert_eq!(reply.work, None, "a reply in its conversation");
+        assert!(!note_for(&o.db, &ada, &employees, &reply).contains("This run is part of the work"));
+        let started = office.track_work_tool(&reply.id, &ada, "", "iPhone store listing", "").unwrap();
+        assert_eq!(text(&started, "note"), "Started. Hand-offs, checks and waits from this run join it by themselves.");
+        let new_id = text(&started, "work");
+        let handed = office.delegate(&reply.id, &ada, "Bo", "Write the iPhone copy.", Handoff::default()).unwrap();
+        assert_eq!(saved(&o.db, &text(&handed, "runId")).work, Some(new_id.clone()));
+        assert_eq!(turn("And the screenshots?").work, Some(new_id), "the next turn joins the new piece");
+
+        // A run still in the piece it closed starts another in it.
+        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let menu = text(&office.track_work_tool(&run.id, &ada, "", "Café menu", "").unwrap(), "work");
+        office.work_done_tool(&ada, &menu, "Printed.", false).unwrap();
+        let again = office.track_work_tool(&run.id, &ada, "", "Café menu, winter", "").unwrap();
+        assert_eq!(text(&again, "note"), "Started. Hand-offs, checks and waits from this run join it by themselves.");
+        assert_eq!(saved(&o.db, &run.id).work, Some(text(&again, "work")));
     }
 }
