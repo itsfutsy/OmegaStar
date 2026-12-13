@@ -23,7 +23,7 @@ pub(super) fn office_instruction(ceo: &str) -> String {
 2. A routine that rarely reaches anyone, or that hands most of its runs to one colleague, is first a question to its owner or their manager with ask_colleague (kind question): what it does on those runs. Their answer, never the count alone, is grounds for a recommendation.
 3. Put at most three recommendations to {ceo}, each a card of its own with the evidence from the counts and a row labelled Based on: the counts it rests on, the {OFFICE_DAYS} days they cover, and anything you assumed.
 4. When {ceo} approves one, hand it to the employee whose work it changes with ask_colleague (kind task), saying what done looks like.
-Your report is one line per recommendation and what became of it. Your cards already reach {ceo}: do not repeat them."
+Each recommendation is its card, which already reaches {ceo}, so your report is the usual one or two sentences and never repeats them."
     )
 }
 
@@ -662,6 +662,8 @@ mod tests {
         assert!(text.contains("is first a question to its owner or their manager with ask_colleague (kind question)"));
         assert!(text.contains("Put at most three recommendations to Pat, each a card of its own with the evidence from the counts and a row labelled Based on"));
         assert!(text.contains("When Pat approves one, hand it to the employee whose work it changes with ask_colleague (kind task)"));
+        assert!(text.contains("Each recommendation is its card, which already reaches Pat, so your report is the usual one or two sentences and never repeats them."));
+        assert!(!text.contains("one line per"), "the report keeps the format every scheduled run's report has");
         for no in ['\u{2014}', ';'] {
             assert!(!text.contains(no), "{no:?}");
         }
