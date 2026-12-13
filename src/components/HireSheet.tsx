@@ -130,10 +130,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   if (arrived && phase.at === "thinking") setPhase({ at: "answer", p: arrived });
   // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed. It asks
   // once as soon as it listens too, since a run that fails at once can end before this listens. Only the run's own
-  // outcome shows failed: a call that errors is a hiccup, so the sheet asks again, waiting twice as long each time up
-  // to half a minute, until it hears. One timer serves every ask, and it goes when the sheet closes or moves on.
+  // outcome shows failed, or the run being gone. Any other error is a hiccup, so the sheet asks again, waiting twice
+  // as long each time up to half a minute, until it hears. One timer serves every ask. A closed sheet stays mounted
+  // until the next one opens, so the timer and the listener go as soon as it closes, and when it moves on.
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting || !open) return;
     let gone = false;
     let timer: number | undefined;
     let pause = 2000;
@@ -144,8 +145,12 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     };
     const check = (): void => {
       window.clearTimeout(timer);
-      call("hire_ask", { runId: waiting }).then(settle, () => {
+      call("hire_ask", { runId: waiting }).then(settle, (err: unknown) => {
         if (gone) return;
+        if (typeof err === "object" && err !== null && "code" in err && err.code === "notFound") {
+          settle({ at: "failed" });
+          return;
+        }
         window.clearTimeout(timer);
         timer = window.setTimeout(check, pause);
         pause = Math.min(pause * 2, 30_000);
@@ -160,7 +165,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       window.clearTimeout(timer);
       stop();
     };
-  }, [waiting]);
+  }, [waiting, open]);
   // The answer fills the form, and the way starts on the proposer's pick.
   const [filled, setFilled] = useState<string | null>(null);
   if (answer && filled !== answer.id) {
