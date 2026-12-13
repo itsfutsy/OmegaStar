@@ -161,6 +161,7 @@ impl Office {
                 org.employees.push(e.clone());
                 Ok(())
             })?;
+            office_review::place_office_review(&db)?;
             e
         };
         self.sink().org_changed();

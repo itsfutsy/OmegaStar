@@ -602,6 +602,11 @@ mod tests {
         let moved = |to: &Employee| (Schedule { employee_id: to.id.clone(), ..edited.clone() }, last);
         assert_eq!(office_reviews(&office), vec![moved(&ada)], "at startup it moves, keeping its times and edits");
 
+        office.update_employee(Employee { manager_id: Some(zoe.id.clone()), ..ada.clone() }).unwrap();
+        assert_eq!(office_reviews(&office), vec![moved(&zoe)], "Ada now reports to Zoë, who reports to you");
+        office.update_employee(ada.clone()).unwrap();
+        assert_eq!(office_reviews(&office), vec![moved(&ada)], "and back once Ada reports to you again");
+
         office.let_go(&ada.id).unwrap();
         assert_eq!(office_reviews(&office), vec![moved(&bo)], "Bo now reports to you and has served longest");
         assert_eq!(office.db().schedules(&bo.id).unwrap().len(), 2, "with his weekly review");
