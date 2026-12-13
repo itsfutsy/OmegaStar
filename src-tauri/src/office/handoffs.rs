@@ -573,24 +573,30 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
     for id in ids {
         let Some(mut c) = db.run(&id)?.map(|d| d.run) else { continue };
         let Some(parent_run_id) = c.parent_run_id().map(String::from) else { continue };
-        if c.delivered_at.is_some() || !c.state.is_finished() {
+        if !c.state.is_finished() || (c.delivered_at.is_some() && c.owed.is_empty()) {
             continue;
         }
         let Some(parent) = db.run(&parent_run_id)? else { continue };
         if !parent.run.state.is_finished() {
             continue; // still working: it collects with await_reports, or gets it when it ends
         }
-        c.delivered_at = Some(at);
+        let first = c.delivered_at.is_none();
+        let owed = std::mem::take(&mut c.owed);
+        c.delivered_at.get_or_insert(at);
         db.save_run(&c)?;
-        if c.state == RunState::Cancelled {
-            continue; // you stopped it
+        // Its first report, unless the asker collected it already or you stopped it.
+        if first && c.state != RunState::Cancelled {
+            if c.quiet && c.state == RunState::Succeeded {
+                leave_report(db, &c, &parent.run.employee_id, report_to(db, &c, &parent.run.employee_id, at)?, at)?;
+            } else if held(db, &c, &parent)? {
+                hold(db, &ceo, &c, &parent, at)?;
+            } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
+                due.push(d);
+            }
         }
-        if c.quiet && c.state == RunState::Succeeded {
-            leave_report(db, &c, &parent.run.employee_id, report_to(db, &c, &parent.run.employee_id, at)?, at)?;
-        } else if held(db, &c, &parent)? {
-            hold(db, &ceo, &c, &parent, at)?;
-        } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
-            due.push(d);
+        for o in owed {
+            let Some(later) = db.run(&o.run_id)?.map(|d| d.run) else { continue };
+            due.extend(bring_follow_up(db, &ceo, &c, &parent, &later, &o.note, at)?);
         }
     }
     due.extend(redeliver(db, ended, at)?);
@@ -691,15 +697,16 @@ fn redeliver(db: &Store, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
 /// The run that brings what came of `ended` to whoever handed its work over, when `ended` carried on that work after
 /// its first report (`handed_origin`): a check, wait or pull request watch set in it came due, or you answered a card
 /// or replied. It says so above the report, and they get it once, as `ended` ends once; after a quiet hand-off, one
-/// that succeeded is left for their next run instead (`leave_report`). None for a run you stopped,
+/// that succeeded is left for their next run instead (`leave_report`). When the asker's run still works, the hand-off
+/// owes it the follow-up instead (`Run::owed`), and it comes once that run ends. None for a run you stopped,
 /// a check's run that leaves its check or a new one open (it moved the date, and the run that closes the last one
 /// brings the result), and work nobody handed over.
 fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
     if ended.state == RunState::Cancelled {
         return Ok(None);
     }
-    let Some(handed) = handed_origin(db, ended)?.filter(|r| r.state.is_finished()) else { return Ok(None) };
-    let Some(parent) = handed.parent_run_id().map(|p| db.run(p)).transpose()?.flatten().filter(|p| p.run.state.is_finished()) else { return Ok(None) };
+    let Some(mut handed) = handed_origin(db, ended)?.filter(|r| r.state.is_finished()) else { return Ok(None) };
+    let Some(parent) = handed.parent_run_id().map(|p| db.run(p)).transpose()?.flatten() else { return Ok(None) };
     let from = colleague_name(db, &ended.employee_id)?;
     let what = match (ended.check_id(), &ended.kind) {
         (Some(id), _) => {
@@ -718,12 +725,25 @@ fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, 
         _ => format!("{ceo} replied to {from} on it"),
     };
     let note = format!("This follows their earlier report: {what} and {from} carried on.");
-    let report = report_to(db, ended, &parent.run.employee_id, at)?;
-    if handed.quiet && ended.state == RunState::Succeeded {
-        leave_report(db, &handed, &parent.run.employee_id, format!("{note}\n\n{report}"), at)?;
+    if !parent.run.state.is_finished() {
+        if !handed.owed.iter().any(|o| o.run_id == ended.id) {
+            handed.owed.push(Owed { run_id: ended.id.clone(), note });
+            db.save_run(&handed)?;
+        }
         return Ok(None);
     }
-    answered_run(db, ceo, &handed, &parent, &report, Some(&note))
+    bring_follow_up(db, ceo, &handed, &parent, ended, &note, at)
+}
+
+/// Brings `parent`'s employee the follow-up `ended` carried on `handed` with, under `note`: left for their next run
+/// after a quiet hand-off that succeeded (`leave_report`), else a run of its own (`answered_run`).
+fn bring_follow_up(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, ended: &Run, note: &str, at: Ts) -> Result<Option<(Run, String)>> {
+    let report = report_to(db, ended, &parent.run.employee_id, at)?;
+    if handed.quiet && ended.state == RunState::Succeeded {
+        leave_report(db, handed, &parent.run.employee_id, format!("{note}\n\n{report}"), at)?;
+        return Ok(None);
+    }
+    answered_run(db, ceo, handed, parent, &report, Some(note))
 }
 
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
@@ -1293,6 +1313,128 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
             "{}",
             a.prompt
         );
+    }
+
+    /// A typed reply from you to `handed`, Bo's hand-off, that ended in `state`.
+    fn replied(db: &Store, bo: &Employee, handed: &Run, state: RunState) -> Run {
+        let kind = RunKind::Reply { to_run_id: handed.id.clone(), label: "Try the build.".into(), task: false, card: false };
+        saved_run(db, bo, kind, "Go on.", state, 5, None)
+    }
+
+    /// `r` as collected with await_reports while its asker worked.
+    fn collected(db: &Store, r: &Run) -> Run {
+        let mut r = saved(db, &r.id);
+        r.delivered_at = Some(now());
+        db.save_run(&r).unwrap();
+        r
+    }
+
+    const FOLLOWS_CHECK: &str = "This follows their earlier report: a check Bo set came due (Try the café build on both phones) and Bo carried on.";
+
+    #[test]
+    fn a_follow_up_that_ends_while_the_asker_works_comes_once_the_asker_ends() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
+        o.db.mark_inited(&parent.id).unwrap();
+        let child = collected(&o.db, &saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None));
+        check_in(&o.db, &bo, "c1", &child, CheckState::Done);
+        let done = saved_run(&o.db, &bo, check_run("c1", 5), "Check.", RunState::Succeeded, 5, None);
+        assert!(due_answers(&o.db, &done).unwrap().is_empty(), "Ada is still working");
+        assert_eq!(o.db.active_runs_of(&ada.id).unwrap().len(), 1, "no run for Ada yet");
+
+        let parent = finish(&o.db, &parent, RunState::Succeeded, "Planned.");
+        let due = due_answers(&o.db, &parent).unwrap();
+        assert_eq!(due.len(), 1, "the follow-up comes once Ada's run ends");
+        let (a, session) = &due[0];
+        assert_eq!(a.employee_id, ada.id);
+        assert_eq!(session, &parent.id);
+        assert_eq!(a.kind, RunKind::Answered { asked_run_id: child.id.clone(), from: bo.id.clone(), task: true, chat: false, thread: None });
+        assert!(a.prompt.starts_with(&format!("Bo finished the task you handed them.\n\n{FOLLOWS_CHECK}\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it.")), "{}", a.prompt);
+        assert!(due_answers(&o.db, &parent).unwrap().is_empty(), "delivered once");
+    }
+
+    #[test]
+    fn every_follow_up_owed_to_a_busy_asker_comes_after_the_first_report() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
+        let child = saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None);
+        assert!(due_answers(&o.db, &child).unwrap().is_empty(), "Ada collects it or gets it when she ends");
+        check_in(&o.db, &bo, "c1", &child, CheckState::Done);
+        let check = saved_run(&o.db, &bo, check_run("c1", 8), "Check.", RunState::Succeeded, 8, None);
+        let reply = replied(&o.db, &bo, &child, RunState::Failed);
+        let stopped = replied(&o.db, &bo, &child, RunState::Cancelled);
+        for r in [&check, &reply, &stopped] {
+            assert!(due_answers(&o.db, r).unwrap().is_empty());
+        }
+
+        let parent = finish(&o.db, &parent, RunState::Succeeded, "Planned.");
+        let due = due_answers(&o.db, &parent).unwrap();
+        let prompts: Vec<&str> = due.iter().map(|(r, _)| r.prompt.as_str()).collect();
+        assert_eq!(prompts.len(), 3, "the first report and two follow-ups; the stopped reply brings nothing: {prompts:#?}");
+        assert!(!prompts[0].contains("This follows"), "{}", prompts[0]);
+        assert!(prompts[1].contains(FOLLOWS_CHECK), "{}", prompts[1]);
+        assert!(prompts[2].contains("This follows their earlier report: Pat replied to Bo on it and Bo carried on."), "{}", prompts[2]);
+        assert!(prompts[2].contains("They did not finish (failed)"), "a failed follow-up says so: {}", prompts[2]);
+        assert!(due.iter().all(|(r, _)| matches!(&r.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == child.id)));
+        assert!(due_answers(&o.db, &parent).unwrap().is_empty(), "delivered once");
+    }
+
+    #[test]
+    fn a_quiet_follow_up_owed_to_a_busy_asker_waits_for_their_next_run() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let employees = vec![ada.clone(), bo.clone()];
+        let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
+        let child = collected(&o.db, &quietly(&o.db, saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None)));
+        check_in(&o.db, &bo, "c1", &child, CheckState::Done);
+        let done = saved_run(&o.db, &bo, check_run("c1", 5), "Check.", RunState::Succeeded, 5, None);
+        assert!(due_answers(&o.db, &done).unwrap().is_empty());
+
+        let parent = finish(&o.db, &parent, RunState::Succeeded, "Planned.");
+        assert!(due_answers(&o.db, &parent).unwrap().is_empty(), "a quiet follow-up starts no run");
+        assert!(o.db.active_runs_of(&ada.id).unwrap().is_empty());
+        let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let held = caught_up(&o.db, &employees, &next).held;
+        assert_eq!(held, vec![("Bo".to_string(), "Try the build.".to_string(), format!("{FOLLOWS_CHECK}\n\nBo did it."), None)]);
+        assert!(due_answers(&o.db, &parent).unwrap().is_empty(), "left once");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_owed_to_a_busy_asker_survives_a_restart() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        // The restart loses one asker's run, out of retries, and puts the other back in the queue.
+        let mut lost = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
+        lost.restarts = RESTART_RETRIES;
+        o.db.save_run(&lost).unwrap();
+        let again = saved_run(&o.db, &ada, RunKind::Manual, "Price the launch.", RunState::Running, 30, None);
+        let mut owed = vec![];
+        for (n, parent) in [&lost, &again].into_iter().enumerate() {
+            let child = collected(&o.db, &saved_run(&o.db, &bo, asked(parent, true), "Try the build.", RunState::Succeeded, 20, None));
+            let id = format!("c{n}");
+            check_in(&o.db, &bo, &id, &child, CheckState::Done);
+            assert!(due_answers(&o.db, &saved_run(&o.db, &bo, check_run(&id, 5), "Check.", RunState::Succeeded, 5, None)).unwrap().is_empty());
+            owed.push(child);
+        }
+
+        let office = open_office(&o.dir).await;
+        let follows = |r: &Run, child: &Run| matches!(&r.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == child.id) && r.prompt.contains(FOLLOWS_CHECK);
+        let queued = o.db.runs_in_state(RunState::Queued).unwrap();
+        assert_eq!(queued.iter().filter(|r| follows(r, &owed[0])).count(), 1, "the lost run still brings what it was owed");
+        assert_eq!(saved(&o.db, &again.id).state, RunState::Queued, "it carries on");
+        assert!(!queued.iter().any(|r| follows(r, &owed[1])), "it is still owed to the run that carries on");
+        drop(office);
+
+        let again = finish(&o.db, &again, RunState::Succeeded, "Priced.");
+        let due = due_answers(&o.db, &again).unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(follows(&due[0].0, &owed[1]), "{}", due[0].0.prompt);
     }
 
     #[test]
