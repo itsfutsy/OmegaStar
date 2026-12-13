@@ -116,6 +116,8 @@ function YouProfile({ snap }: { snap: OrgSnapshot }) {
 function CompanyPageSection() {
   const q = useQuery(() => call("company_page"), [], ["run:updated"]);
   const [text, setText] = useState<string | null>(null);
+  // The page as Edit opened it, so the save keeps what changed on it meanwhile.
+  const [from, setFrom] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -124,7 +126,7 @@ function CompanyPageSection() {
     setBusy(true);
     setErr(null);
     try {
-      q.set(await call("save_company_page", { text }));
+      q.set(await call("save_company_page", { text, before: from }));
       setText(null);
       toast("Saved", "ok");
     } catch (x) {
@@ -134,7 +136,7 @@ function CompanyPageSection() {
     }
   };
 
-  const edit = text === null && q.data ? <button className="btn btn-sm" onClick={() => { setText(q.data?.text ?? ""); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
+  const edit = text === null && q.data ? <button className="btn btn-sm" onClick={() => { setText(q.data?.text ?? ""); setFrom(q.data?.text ?? ""); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
   return (
     <Section title="Company page" action={edit}>
       <span className="field-help">Every employee reads this at the start of every run. They change it in a conversation with you; you can edit it here too.</span>
