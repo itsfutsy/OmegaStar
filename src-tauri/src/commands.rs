@@ -243,8 +243,16 @@ fn read_report_file(path: &str) -> Result<String> {
 }
 
 #[tauri::command]
-pub async fn runs(office: O<'_>, employee_id: Option<String>, limit: u32) -> Result<Vec<Run>> {
-    office.runs(employee_id.as_deref(), limit)
+pub async fn runs(office: O<'_>, employee_id: Option<String>, work: Option<String>, limit: u32) -> Result<Vec<Run>> {
+    match work {
+        Some(w) => office.work_runs(&w, limit),
+        None => office.runs(employee_id.as_deref(), limit),
+    }
+}
+
+#[tauri::command]
+pub async fn work_list(office: O<'_>) -> Result<Vec<WorkPiece>> {
+    office.work_list()
 }
 
 #[tauri::command]
@@ -354,6 +362,12 @@ pub async fn week_reviews(office: O<'_>) -> Result<Vec<Run>> {
 #[tauri::command]
 pub async fn employee_skills(office: O<'_>, employee_id: String) -> Result<Vec<OwnSkill>> {
     office.employee_skills(&employee_id)
+}
+
+/// An employee's responsibility changes still waiting on you, for their Profile. Desktop only, so not a remote command.
+#[tauri::command]
+pub async fn waiting_duties(office: O<'_>, employee_id: String) -> Result<Vec<WaitingDuty>> {
+    office.waiting_duties(&employee_id)
 }
 
 #[tauri::command]

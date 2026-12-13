@@ -23,8 +23,8 @@ export function groupByDay(runs: Run[]): { day: string; runs: Run[] }[] {
 }
 
 /** What an employee does. A run that failed or was blocked leads, with what went wrong and where to act; then their
- *  schedules, then every run, live ones first. Someone with no schedules and no runs gets one next step instead. */
-export function WorkTab({ e }: { e: EmployeeView }) {
+ *  schedules (`focus` marks one), then every run, live ones first. Someone with no schedules and no runs gets one next step instead. */
+export function WorkTab({ e, focus = null }: { e: EmployeeView; focus?: string | null }) {
   const { snap } = useOrg();
   const [editing, setEditing] = useState<ScheduleDraft | null>(null);
   const q = useQuery(() => call("runs", { employeeId: e.id, limit: 100 }), [e.id], ["run:updated"]);
@@ -60,7 +60,7 @@ export function WorkTab({ e }: { e: EmployeeView }) {
   return (
     <div className="tab-scroll">
       {failed ? <NeedsALook e={e} run={failed} /> : null}
-      <Schedules e={e} onEdit={setEditing} />
+      <Schedules e={e} focus={focus} onEdit={setEditing} />
       <Section title="Runs">
         {q.error ? <ErrorNote text={q.error} onRetry={q.reload} /> : null}
         {!q.data && !q.error ? <div className="stack" style={{ gap: 8 }}>{[0, 1, 2].map((i) => <Skeleton key={i} h={40} r={10} />)}</div> : null}

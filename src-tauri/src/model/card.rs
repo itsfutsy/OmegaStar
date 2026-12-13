@@ -199,6 +199,34 @@ pub enum Proposal {
     },
 }
 
+/// Where a responsibility card still waiting on you waits (`WaitingDuty`).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DutyWait {
+    /// Not answered yet: it is in the Inbox.
+    Open,
+    /// You put it off with Later, and it comes back by itself (`Card::back_at`).
+    Later,
+    /// You put it off again once it came back: it waits in your Later list.
+    Parked,
+}
+
+/// A change one of an employee's responsibilities waits on, for their Profile: card `index` of run `run_id`, in the
+/// thread `thread_id` starts, proposing to put the responsibility from `before` (None: a new one) to `after` (None:
+/// dropped). Desktop only; never stored.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingDuty {
+    pub run_id: String,
+    pub thread_id: String,
+    pub index: usize,
+    pub before: Option<Box<Responsibility>>,
+    pub after: Option<Box<Responsibility>>,
+    pub wait: DutyWait,
+    /// When a card put off with Later comes back.
+    pub back_at: Option<Ts>,
+}
+
 /// What an employee changes on their own profile: each field given replaces theirs, and one left out stays as it is.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
