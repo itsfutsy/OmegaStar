@@ -42,6 +42,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_one_follow_up ON runs(request_id) WHERE r
 CREATE INDEX IF NOT EXISTS runs_by_employee ON runs(employee_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, created_at);
 CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS runs_by_work ON runs(json_extract(data, '$.work')) WHERE json_valid(data);
+CREATE INDEX IF NOT EXISTS runs_by_turn_of ON runs(coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread'))) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, person_id TEXT NOT NULL, employee_id TEXT NOT NULL, state TEXT NOT NULL,
   created_at INTEGER NOT NULL, data TEXT NOT NULL
@@ -58,10 +60,16 @@ CREATE TABLE IF NOT EXISTS checks(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, state TEXT NOT NULL, due_at INTEGER NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS checks_by_employee ON checks(employee_id, state, due_at);
+CREATE INDEX IF NOT EXISTS checks_by_work ON checks(json_extract(data, '$.work')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
+CREATE TABLE IF NOT EXISTS work(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_by_owner ON work(owner, state);
+CREATE INDEX IF NOT EXISTS work_by_run ON work(json_extract(data, '$.runId')) WHERE json_valid(data);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
 CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
@@ -126,6 +134,7 @@ mod org;
 mod requests;
 mod runs;
 mod skills;
+mod work;
 #[cfg(test)]
 mod tests;
 

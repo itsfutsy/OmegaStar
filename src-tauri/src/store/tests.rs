@@ -201,6 +201,67 @@ fn unreadable_running_rows_are_lost() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The plan SQLite picks for `sql` with `n` values bound, one line per step.
+fn plan(db: &Store, sql: &str, n: usize) -> String {
+    let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let values = vec!["w"; n];
+    let rows = st.query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(3)).unwrap();
+    rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n")
+}
+
+#[test]
+fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_opening() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let mut joined = run(&ada, RunKind::Manual, RunState::Succeeded);
+    joined.work = Some("w1".into());
+    let other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    assert!(db.insert_run(&joined, &joined.id).unwrap());
+    assert!(db.insert_run(&other, &other.id).unwrap());
+    let check = Check {
+        id: "c1".into(),
+        employee_id: ada.id.clone(),
+        what: "Is the café menu printed?".into(),
+        how: "Ask the printer.".into(),
+        due_at: Utc::now(),
+        state: CheckState::Open,
+        created_at: Utc::now(),
+        run_id: None,
+        closed_at: None,
+        result: None,
+        pr: None,
+        wait: None,
+        work: Some("w1".into()),
+    };
+    db.save_check(&check).unwrap();
+    let bad = uuid::Uuid::new_v4().to_string();
+    raw(&db, &ada, &bad, "succeeded", &bad, "not json");
+    db.conn
+        .execute("INSERT INTO checks(id, employee_id, state, due_at, created_at, data) VALUES ('c2', ?1, 'open', 0, 0, 'not json')", [&ada.id])
+        .unwrap();
+    db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
+    db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
+    drop(db);
+
+    let db = Store::open(&path).unwrap();
+    let runs_sql = format!("SELECT data FROM runs {}", work::runs_in_work_clause(2));
+    assert!(plan(&db, &runs_sql, 2).contains("USING INDEX runs_by_work"), "{}", plan(&db, &runs_sql, 2));
+    let checks_sql = work::open_checks_in_work_sql(2);
+    assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
+    let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
+    assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
+    let started_sql = work::open_work_started_sql(2);
+    assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
+    let w = vec!["w1".to_string(), "w2".to_string()];
+    assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
+    assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_old_office_still_opens() {
     let dir = temp_dir();
@@ -693,6 +754,7 @@ fn a_due_check_is_run_once() {
             result: None,
             pr: None,
             wait: None,
+            work: None,
         };
         db.save_check(&c).unwrap();
         c
