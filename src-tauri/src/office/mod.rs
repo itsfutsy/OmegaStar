@@ -42,7 +42,7 @@ use crate::tidy;
 use crate::watch::{self, Applied, ChatMessage};
 use chrono::{Local, NaiveDate, Utc};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -155,6 +155,9 @@ struct Active {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// The ids of your messages sent in that it has not taken yet: it takes them at its next step.
     waiting: Vec<String>,
+    /// For a run nobody is watching: since when, and as what, the shared references stood accepted when it started
+    /// (`guarded::accepted_reference`), by recorded file.
+    found: Option<(Ts, BTreeMap<String, String>)>,
 }
 
 /// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
