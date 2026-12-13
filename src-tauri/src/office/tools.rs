@@ -672,9 +672,10 @@ exactly that when they tap Use it. A later call for this responsibility changes 
     }
 
     /// `employee_id`'s responsibility cards still waiting on you (`Card::waiting`), newest run first, for their
-    /// Profile: on runs that finished (or went back to the queue), so a card put off with Later or parked stays, its
-    /// run archived or not. A run still working holds its cards until it ends, and only then are they in the Inbox
-    /// for Review to open, so they show from then on: its end sends `run:updated`, which the Profile listens to.
+    /// Profile: on runs that finished, so a card put off with Later or parked stays, its run archived or not. A run
+    /// still working, or sent back to the queue by the usage limit, holds its cards until it ends, and only then are
+    /// they in the Inbox for Review to open, so they show from then on: its end sends `run:updated`, which the Profile
+    /// listens to.
     pub fn waiting_duties(&self, employee_id: &str) -> Result<Vec<WaitingDuty>> {
         let mut runs = self.db().open_duty_runs(employee_id)?;
         runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
@@ -1602,6 +1603,12 @@ mod tests {
             o.db.save_run(&r).unwrap();
         }
 
+        // A run the usage limit sent back to the queue keeps the card it raised, but the Inbox shows it only once it ends.
+        let requeued = raise("Bonuses", 3);
+        let mut r = saved(&o.db, &requeued.id);
+        r.state = RunState::Queued;
+        o.db.save_run(&r).unwrap();
+
         // A run still working, a reply to a card in another run's thread, holds its card until it ends.
         let tapped = RunKind::Reply { to_run_id: open.id.clone(), label: "Stand-up".into(), task: false, card: true };
         let working = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Running, 2, None);
@@ -1618,7 +1625,7 @@ mod tests {
             want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
             want(&open, &open, "Payroll", DutyWait::Open, None),
         ];
-        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the working run's card waits until it is in the Inbox");
+        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the queued and working runs' cards wait until they are in the Inbox");
 
         // The run ends: its card is stored, so it is in the Inbox, and the Profile shows it in the thread it replies in.
         let cards = lock(&office.0.active).remove(&working.id).unwrap().cards;

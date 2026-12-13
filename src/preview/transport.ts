@@ -772,8 +772,9 @@ export function previewTransport(): Transport {
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
-    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked), archived runs included.
-    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
+    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked) on finished work runs, archived
+    // runs included. A run still working or queued holds its cards, and a chat lane run is not work.
+    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId && !isLive(r) && r.kind.type !== "chat" && !(r.kind.type === "answered" && r.kind.chat)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
       r.cards.flatMap((c, index) => {
         const p = c.proposal;
         const wait = c.parked ? "parked" as const : !c.answer ? "open" as const : c.backAt ? "later" as const : null;

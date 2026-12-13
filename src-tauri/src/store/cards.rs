@@ -52,14 +52,15 @@ impl Store {
         )
     }
 
-    /// `employee_id`'s work runs with a responsibility card (`Proposal::Responsibility`) still waiting on you
-    /// (`Card::waiting`), oldest first, as `open_topic_runs` finds them: archived runs included.
+    /// `employee_id`'s finished work runs with a responsibility card (`Proposal::Responsibility`) still waiting on you
+    /// (`Card::waiting`), oldest first, archived runs included. Only finished ones, as `open_cards` finds them: a run
+    /// the usage limit sent back to the queue keeps its cards, but the Inbox shows them only once it ends.
     pub fn open_duty_runs(&self, employee_id: &str) -> Result<Vec<Run>> {
         self.runs_where(
             concat!("WHERE employee_id = ? AND json_valid(data)
                AND EXISTS (SELECT 1 FROM ", cards!(), "
                            WHERE json_extract(c.value, '$.proposal.type') = 'responsibility' AND ", card_waiting!(), ")
-               AND state != 'running' AND lane = 'work'
+               AND state NOT IN ", active!(), " AND lane = 'work'
              ORDER BY created_at, rowid"),
             &[&employee_id],
         )
