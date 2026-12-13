@@ -34,6 +34,12 @@ export function undoLatest(): boolean {
   return !!p;
 }
 
+/** Your own words that end in a question: they answer the card, but its row stays in the Inbox for the reply. */
+export const asksBack = (reply: CardReply): boolean => reply.type === "text" && reply.text.trim().endsWith("?");
+
+/** One of `run`'s cards was answered with a question in your own words, so its row waits in the Inbox for the reply. */
+export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && c.answer.text.endsWith("?"));
+
 /** Your answer on the card at `index` of `run`'s cards. It waits `UNDO_MS`, shown as on its way with Undo, then goes,
  *  and says what went. Resolves true once it went; false when you took it back, or when it failed, having said why. */
 export async function answerCard(run: Run, index: number, reply: CardReply, name: string, opts: { quiet?: boolean } = {}): Promise<boolean> {
@@ -77,6 +83,7 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   const to = replies.length > 1 ? `${name} and ${replies.length - 1} more` : name;
   const said =
     reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
+    : asksBack(reply) ? `Sent to ${to}. The answer comes back to your Inbox.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)
     : reply.type === "cant" ? `Sent to ${to}: you can't do it.`

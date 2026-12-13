@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { EmployeeView, PersonView, Thread } from "../../api/types";
-import { dateLong, firstName, relTime, runKindLabel, whenInline } from "../../lib/format";
+import { dateLong, firstName, relTime, runKindLabel, unmark, whenInline } from "../../lib/format";
 import { openRun } from "../../lib/router";
 import { toolName } from "../../lib/rules";
 import { blocked, didNotFinish, isChoreRow, isLive, isStreak, isTeamWeek, openCards, rowThreads } from "../../lib/threads";
@@ -12,11 +12,10 @@ import "./Chat.css";
 
 /** One line of markdown as plain text. */
 function plain(line: string): string {
-  return line
+  return unmark(line
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/, "")
-    .replace(/[*_`~]/g, "")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/, ""))
     // An image path at the end of the line (shown as the image in the message), with the colon that led into it.
     .replace(/(?:^|:?\s+)(?:\/|~\/|[A-Za-z]:[\\/])\S[^\n]*?\.(?:png|jpe?g|gif|webp)[.,;)]?\s*$/i, "")
     .replace(/\|/g, " ")

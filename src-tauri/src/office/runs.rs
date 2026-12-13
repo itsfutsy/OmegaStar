@@ -5,8 +5,9 @@ use crate::cards;
 
 const EVENT_BATCH: Duration = Duration::from_millis(100);
 /// How long a run that replied waits for its helpers (sub-agents, monitors, shells) still working before they are
-/// stopped: as long as Claude Code waits for them by itself. Your messages go into the run till then.
-const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 600 });
+/// stopped. An hour, since helpers left working past a turn mostly finish within one: stopping them sooner cut off
+/// work an employee then redid or dropped. Your messages go into the run till then.
+const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 3600 });
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
@@ -525,9 +526,15 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
+        }
+        // You asked it something on a card as it worked: the note it heard says its thread waits in the Inbox for the answer.
+        if asked {
+            if let Err(e) = super::inbox::wait_for_reply(&self.db(), &mut run) {
+                log!("run {}: could not keep its thread in the Inbox for your question: {e}", run.id);
+            }
         }
         run.needs_you.extend(needs_you);
         // Before the limit requeue, so cards raised before the limit stopped the run survive it. The live run
@@ -1699,7 +1706,10 @@ fn final_state(cancelled: bool, ended: &Result<Ended>) -> (RunState, Option<Stri
         Some(o) => state_of(o, stderr_tail(&e.stderr)),
         None => (
             RunState::Failed,
-            Some(stderr_tail(&e.stderr).unwrap_or_else(|| format!("{NO_RESULT} (exit code {:?}).", e.exit))),
+            Some(stderr_tail(&e.stderr).unwrap_or_else(|| match e.exit {
+                Some(code) => format!("{NO_RESULT} (exit code {code})."),
+                None => format!("{NO_RESULT}."),
+            })),
         ),
     }
 }
@@ -1865,6 +1875,7 @@ mod tests {
             superseded: vec![],
             verdict: false,
             title: None,
+            asked: false,
             transcript: Some(transcript),
             input: open.then_some(input),
             waiting: vec![],
@@ -2493,6 +2504,30 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_question_on_its_card_as_it_worked_keeps_its_report_in_the_inbox() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path("asked-as-it-worked");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        lock(&office.0.active).get_mut(&run.id).unwrap().asked = true;
+        office.clone().execute(started[0].clone()).await;
+        let ended = office.run(&run.id).unwrap();
+        assert_eq!(ended.state, RunState::Succeeded);
+        assert!(ended.steered, "its report waits for your answer");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_look_that_ends_without_saying_what_it_found_backs_off() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("missed-look");
@@ -2548,7 +2583,7 @@ mod tests {
         assert_eq!(error_class(&failed("io: No space left on device (os error 28)"), None), "disk full");
         assert_eq!(error_class(&failed("Stopped: the run reached its turn limit."), None), "turn limit");
         assert_eq!(error_class(&failed("could not start Claude Code: no such file"), None), "could not start");
-        assert_eq!(error_class(&failed("Claude Code exited without a result (exit code Some(1))."), None), "no result");
+        assert_eq!(error_class(&failed("Claude Code exited without a result (exit code 1)."), None), "no result");
         assert_eq!(error_class(&Run { state: RunState::Lost, ..failed("OmegaStar stopped while this run was in progress.") }, None), "lost when OmegaStar stopped");
         assert_eq!(error_class(&failed("Something broke."), None), "error");
     }
@@ -2954,6 +2989,13 @@ mod tests {
             assert_eq!(state_of(&o, stderr_tail(stderr)), want);
             assert_eq!(final_state(false, &ended(Some(o), stderr)), want);
         }
+    }
+
+    #[test]
+    fn a_run_with_no_result_says_its_exit_code_plainly() {
+        let no_result = |exit| final_state(false, &Ok(Ended { exit, ..ended(None, "").unwrap() })).1;
+        assert_eq!(no_result(Some(143)).as_deref(), Some("Claude Code exited without a result (exit code 143)."));
+        assert_eq!(no_result(None).as_deref(), Some("Claude Code exited without a result."));
     }
 
     const CUT_OFF: &str = "Background tasks still running 10m after the last turn (subagent \"Check the totals\", shell \"npm test\"); stopping them.";

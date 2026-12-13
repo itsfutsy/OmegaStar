@@ -365,6 +365,7 @@ fn card_media(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::ht
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     log::catch_crashes();
+    proxy::install_tls_provider();
     #[cfg(target_os = "macos")]
     reopen_renamed();
     let background = std::env::args().any(|a| a == "--background");

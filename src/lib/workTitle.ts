@@ -1,5 +1,5 @@
 import type { EmployeeView, PersonView, Run } from "../api/types";
-import { capitalize, firstName, runKindLabel } from "./format";
+import { capitalize, firstName, runKindLabel, unmark } from "./format";
 
 export function kindNames(run: Run, employees: EmployeeView[], people: PersonView[]): { manager?: string; person?: string; asker?: string } {
   if (run.kind.type === "asked" || run.kind.type === "answered") {
@@ -45,7 +45,7 @@ export function workLabel(run: Run, employees: EmployeeView[], people: PersonVie
 
 /** The first sentence of what was asked, whole: without "Please" and its closing full stop, never cut. */
 function firstSentence(text: string): string {
-  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "").replace(/[*_`]/g, "")).find((l) => l) ?? "";
+  const line = text.split("\n").map((l) => l.trim().replace(/^[#>\-* ]+/, "")).map(unmark).find((l) => l) ?? "";
   const s = line.replace(/^(please|can you|could you|would you)[, ]+/i, "");
   const ends = [". ", "? ", "! "].map((e) => s.indexOf(e)).filter((i) => i >= 0);
   const out = (ends.length ? s.slice(0, Math.min(...ends)) : s).replace(/[?.!,:;]+$/, "").trim();

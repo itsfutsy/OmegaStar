@@ -4,7 +4,7 @@
 
 <h3 align="center">Build your $1B one-person company on the Claude Code you've already set up.</h3>
 
-<p align="center">A desktop app that turns your Claude Code into a team of AI employees. Give them roles, put them in an org chart next to the real people you work with, and teach them by talking.</p>
+<p align="center">AI agents you can trust to do real work on their own, with no agent know-how. Think who you'd hire and teach them like one. OmegaStar turns what you teach into skills any coding agent can use.</p>
 
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a> &middot;

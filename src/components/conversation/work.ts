@@ -2,7 +2,7 @@
 // as rows, which the reply's one work line (WorkLine) stands for: what it is doing now while it runs, a summary once it
 // is done, and the rows when you open it. Pure.
 import type { EmployeeView, Run } from "../../api/types";
-import { firstName, listNames } from "../../lib/format";
+import { firstName, listNames, unmark } from "../../lib/format";
 import type { LiveRun, TaskView } from "../../lib/runs";
 import { isLive } from "../../lib/threads";
 import type { IconName } from "../Icon";
@@ -69,7 +69,7 @@ export function minutes(ms: number): string {
 /** How long something took: "under a minute", "3 min", "1 h 5 min". */
 const took = (ms: number): string => (ms < 60_000 ? "under a minute" : minutes(ms));
 
-const firstLine = (text: string) => text.trim().split(/\r?\n/).find((l) => l.trim())?.replace(/[*_`#>]/g, "").trim() ?? "";
+const firstLine = (text: string) => unmark(text.trim().split(/\r?\n/).find((l) => l.trim()) ?? "").replace(/[#>]/g, "").trim();
 
 const delegateVerb = (asked: boolean, handoff: boolean, name: string) => `${handoff ? "Handed to" : asked ? "Asked" : "Delegated to"} ${name}`;
 const childState = (c?: Run): StepState => (!c ? null : c.state === "queued" ? "wait" : c.state === "running" ? "pending" : c.state === "succeeded" ? "ok" : c.state === "failed" || c.state === "lost" ? "err" : "stopped");

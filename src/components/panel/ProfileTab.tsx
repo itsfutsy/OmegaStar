@@ -6,6 +6,7 @@ import { refreshOrg, useCatalog, useDraft, useOrg, useQuery } from "../../lib/ho
 import { toast } from "../../lib/toasts";
 import { AdvancedFields, ClearancePicker, EmployeeManagerSelect } from "../EmployeeFields";
 import { up } from "../../lib/org";
+import { NO_PROJECT, projectOf } from "../../lib/projects";
 import { SkillPicker } from "../SkillPicker";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
@@ -56,6 +57,11 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
     ? snap?.employees.find((x) => x.id === e.managerId)?.name ?? snap?.people.find((x) => x.id === e.managerId)?.name ?? "their manager"
     : "you";
 
+  // Blank, their cards come under their manager's project (worked out from the saved org, as the Inbox does).
+  const employees = snap?.employees ?? [];
+  const inherited = d.managerId ? projectOf(d.managerId, employees) : NO_PROJECT;
+  const projectNames = [...new Set(employees.flatMap((x) => (x.project ? [x.project] : [])))].sort();
+
   return (
     <div className="fileview">
       <div className="tab-scroll">
@@ -69,6 +75,12 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
             <span className="field-label">Reports to</span>
             {snap ? <EmployeeManagerSelect value={d.managerId} onChange={(v) => set("managerId", v)} snap={snap} selfId={e.id} /> : null}
             <span className="field-help">A manager who is an employee can hand {name} work.</span>
+          </label>
+          <label className="field">
+            <span className="field-label">Project <span className="hint">groups {name}'s cards in the Inbox</span></span>
+            <input className="input" list="profile-projects" value={d.project ?? ""} placeholder={inherited === NO_PROJECT ? "e.g. Redwood" : inherited} onChange={(ev) => set("project", ev.target.value)} />
+            <datalist id="profile-projects">{projectNames.map((p) => <option key={p} value={p} />)}</datalist>
+            <span className="field-help">{d.project?.trim() ? `${name}'s cards come under ${d.project.trim()}.` : inherited === NO_PROJECT ? `Not set: ${name}'s cards come under ${NO_PROJECT}.` : `Not set: ${name}'s cards come under ${inherited}, their manager's project.`}</span>
           </label>
           <label className="field"><span className="field-label">Description</span><textarea className="textarea" rows={2} value={d.description} onChange={(ev) => set("description", ev.target.value)} /></label>
           <label className="field">

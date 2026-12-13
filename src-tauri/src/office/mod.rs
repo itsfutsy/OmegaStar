@@ -142,6 +142,9 @@ struct Active {
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.
     title: Option<String>,
+    /// You answered one of its cards with a question in your own words as it worked, so when it ends its thread waits
+    /// in the Inbox for the answer (`inbox::wait_for_reply`).
+    asked: bool,
     /// Opened when the run starts preparing.
     transcript: Option<Arc<Mutex<File>>>,
     /// The run's open stdin, from its start until its turn ends: `Some` while it still takes messages.

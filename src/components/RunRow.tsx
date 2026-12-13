@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EmployeeView, PersonView, Run } from "../api/types";
-import { duration, elapsedMs, firstName, heldLabel, runStateLabel, runStateTone, shortAge, whenShort } from "../lib/format";
+import { duration, elapsedMs, firstName, heldLabel, runStateLabel, runStateTone, shortAge, unmark, whenShort } from "../lib/format";
 import { useNow, useUsage } from "../lib/hooks";
 import { rollAnimations } from "../lib/motion";
 import { openRun } from "../lib/router";
@@ -38,7 +38,7 @@ export function kindIcon(run: Run): IconName {
 }
 
 /** The first line of a report, without its markdown. */
-const firstLine = (text: string) => text.replace(/[*_`#>|]/g, "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+const firstLine = (text: string) => unmark(text).replace(/[#>|]/g, "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 
 /** A row's second line: what came of the run, else what went wrong, else what it was asked (less the line its title
  *  already shows). */

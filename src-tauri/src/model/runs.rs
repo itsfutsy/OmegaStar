@@ -291,8 +291,8 @@ pub struct Run {
     /// When you last replied to this report from the Inbox.
     #[serde(default)]
     pub replied_at: Option<Ts>,
-    /// You wrote into it while it worked, so its report waits for you in the Inbox like a reply, whatever kind of run
-    /// it is.
+    /// You wrote into it while it worked, or asked a question on one of its thread's cards, so its report waits for you
+    /// in the Inbox like a reply, whatever kind of run it is.
     #[serde(default)]
     pub steered: bool,
     /// For a reply: your question about one of the thread's cards (`CardReply::Ask`), or about all a run still waits on

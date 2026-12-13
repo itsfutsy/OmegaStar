@@ -280,7 +280,7 @@ Only these commands are accepted. Anything else returns `not_allowed`. Type name
 |---|---|---|---|
 | `inbox` | none | `{ threads: Thread[], alerts: Alert[] }` | `alerts` are OmegaStar's own rows, listed above the threads, as `Office::alerts` gives them: today only `{ kind: "backup", since, lastAt, error }`, when automatic backups keep failing. A computer before alerts sends none. The threads are new. The threads the Inbox on the computer lists, taken from `Office::conversations`: each that leads an Inbox row, and each conversation or replied thread its employee has answered, until you mark it done. Later on a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its own window, so that row is listed all the same. |
 | `proposals` | none | `HireProposal[]` | Open proposals only. |
-| `team` | none | `{ id, name, title, hue, hasImage, activity }[]` | New. You, employees and people, without the image data. `activity` is below. |
+| `team` | none | `{ id, name, title, hue, hasImage, activity, project }[]` | New. You, employees and people, without the image data. `activity` is below. `project` is the project an employee's cards come under: their own, else the nearest manager's up the chain. It is null for you, the people you added and an employee nobody up the chain gave one, and a computer before projects sends none. |
 | `member_image` | `{ id }` | data URL | New. One member's picture. The phone caches it. |
 | `thread` | `{ runId }` | `Thread` | Existing. |
 | `card_file` | `{ runId, card }` | text | Existing. Up to 200 KB. |

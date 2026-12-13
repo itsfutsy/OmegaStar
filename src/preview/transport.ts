@@ -6,6 +6,7 @@ import type {
   Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HumanRequest, OrgSnapshot,
   RemoteStatus, Run, RunEvent, RunKind, TeamStats, Thread,
 } from "../api/types";
+import { asksBack } from "../lib/cardAnswers";
 import { describeCron } from "../lib/cron";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
@@ -482,6 +483,12 @@ export function previewTransport(): Transport {
     c.answer = { at: iso(Date.now()), ...answerOf(c, answer), held };
     if (!held) for (const x of r.cards) if (x.answer) x.answer.held = false;
     emitRun(r);
+    // A question in your own words keeps the row in the Inbox for the reply, as the app does.
+    if (asksBack(answer)) {
+      root.steered = true;
+      emitRun(root);
+      return [];
+    }
     if (!threadOf(root.id).replies.concat(root).some((x) => x.cards.some(isOpen)) && !startedByYou(root)) {
       root.archivedAt = iso(Date.now());
       w.inbox = w.inbox.filter((id) => id !== root.id);

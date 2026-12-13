@@ -21,6 +21,24 @@ pub struct TeamMember {
     pub hue: u16,
     pub has_image: bool,
     pub activity: Option<Activity>,
+    /// The project an employee's cards come under (`project_of`). None for you, the people you added, and an employee
+    /// nobody up the chain gave a project, which the phone lists under No project.
+    pub project: Option<String>,
+}
+
+/// The project `e`'s cards come under, as the Inbox works it out (`projectOf` in `lib/projects.ts`): their own, else
+/// the nearest manager's up the chain.
+fn project_of(e: &Employee, employees: &[EmployeeView]) -> Option<String> {
+    let mut at = Some(e);
+    // A chain longer than the team has gone round in a circle of managers.
+    for _ in 0..employees.len() {
+        let e = at?;
+        if e.project.is_some() {
+            return e.project.clone();
+        }
+        at = e.manager_id.as_deref().and_then(|m| employees.iter().map(|v| &v.employee).find(|x| x.id == m));
+    }
+    None
 }
 
 /// The longest `what` the phone is sent, so `team` stays small whatever anyone typed.
@@ -123,13 +141,14 @@ impl Office {
     /// You, your employees with what each is doing, and the people you added, without their pictures.
     pub fn members(&self) -> Result<Vec<TeamMember>> {
         let OrgSnapshot { company, employees, people, .. } = self.org()?;
-        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None };
-        let employees = employees.into_iter().map(|v| {
+        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None };
+        let projects: Vec<_> = employees.iter().map(|v| project_of(&v.employee, &employees)).collect();
+        let employees = employees.into_iter().zip(projects).map(|(v, project)| {
             let activity = Some(Activity::from(&v));
             let e = v.employee;
-            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity }
+            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project }
         });
-        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None });
+        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None });
         Ok(std::iter::once(you).chain(employees).chain(people).collect())
     }
 

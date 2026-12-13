@@ -50,6 +50,7 @@ pub fn employee() -> Employee {
         workspaces: vec![],
         hue: 0,
         image: None,
+        project: None,
         chat_session: "chat-ada".into(),
         hired_at: chrono::Utc::now(),
     }
