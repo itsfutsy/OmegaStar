@@ -374,8 +374,8 @@ pub struct Run {
     /// For an answered run: times it was queued again because an earlier attempt failed.
     #[serde(default)]
     pub redelivered: u32,
-    /// For a delegated or asked run: what the work is about, as the asker named it (`handoffs::handoff_key`). A repeat
-    /// hand-off with the same key joins this run while it is queued or running.
+    /// For a delegated or asked run: what the work is about, as the asker named it (`handoffs::handoff_key`). The same
+    /// asker's repeat with the same key joins this run while it is queued or running.
     #[serde(default)]
     pub key: Option<String>,
     /// For a delegated or asked run: its report waits at the top of the asker's next run and starts none, unless it failed.

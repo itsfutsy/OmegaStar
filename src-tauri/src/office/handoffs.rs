@@ -32,8 +32,8 @@ const SOURCE_HOPS: usize = 12;
 /// What `ask_colleague` takes as `to` for news to every colleague.
 const EVERYONE: &str = "everyone";
 
-/// How a hand-off goes beyond who and what: `key` names the work, so a repeat with the same key joins the one still
-/// queued or running instead of starting another; with `quiet` its report waits for the asker's next run.
+/// How a hand-off goes beyond who and what: `key` names the work, so the asker's repeat with the same key joins their one
+/// still queued or running instead of starting another; with `quiet` its report waits for the asker's next run.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Handoff<'a> {
     pub key: &'a str,
@@ -43,14 +43,15 @@ pub struct Handoff<'a> {
 impl Office {
     /// Hands a direct report a task. Refuses one who is working further up this chain (they would wait on each
     /// other) and a fifth task in a day, except in a conversation you are in, joins a task of the caller's with the
-    /// same key that is still queued or running (`same_work`), and pauses one the loop guard stops.
+    /// same key that is still queued or running (`same_work`), and pauses one the loop guard stops. A join starts no
+    /// run, so on purpose it counts toward neither the daily cap nor the loop guard.
     pub fn delegate(&self, caller_run: &str, caller: &Employee, to: &str, task: &str, how: Handoff) -> Result<Value> {
         if task.trim().is_empty() {
             return Err(AppError::invalid("task is empty"));
         }
         let at = now();
         let key = handoff_key(how.key);
-        let (report, run, joined, ahead, conversation) = {
+        let (report, run, joined, ahead, place) = {
             let db = self.db();
             let reports: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
             let report = find_employee(&reports, to)
@@ -63,7 +64,8 @@ impl Office {
                     report.name
                 )));
             }
-            let conversation = up.first().is_some_and(|r| r.conversation_root().is_some());
+            let here = up.first().and_then(|r| r.conversation_root().map(String::from));
+            let conversation = here.is_some();
             let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k)).transpose()?.flatten() {
                 Some(r) => join(&db, r, &caller.name, task.trim(), true)?,
                 None => {
@@ -80,9 +82,11 @@ impl Office {
                 }
             };
             let ahead = queue_ahead(&db, &run, at)?;
-            (report, run, joined, ahead, conversation)
+            let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (conversation, !conversation, false) };
+            (report, run, joined, ahead, place)
         };
-        let back = handoff_note(&report.name, "Their report", ahead, conversation, !conversation, run.quiet);
+        let (conversation, held, elsewhere) = place;
+        let back = handoff_note(&report.name, "Their report", ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
             Some(added) => {
                 let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &report.name, task.trim()));
@@ -123,7 +127,7 @@ impl Office {
         let at = now();
         let what = if task { "Their report" } else { "The answer" };
         let key = handoff_key(how.key);
-        let (colleague, run, joined, ahead, conversation) = {
+        let (colleague, run, joined, ahead, place) = {
             let db = self.db();
             let others: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.id != caller.id).collect();
             let colleague = colleague_in(&others, to)?;
@@ -158,9 +162,11 @@ impl Office {
                 }
             };
             let ahead = queue_ahead(&db, &run, at)?;
-            (colleague, run, joined, ahead, here.is_some())
+            let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (here.is_some(), false, false) };
+            (colleague, run, joined, ahead, place)
         };
-        let back = handoff_note(&colleague.name, what, ahead, conversation, false, run.quiet);
+        let (conversation, held, elsewhere) = place;
+        let back = handoff_note(&colleague.name, what, ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
             Some(added) => {
                 let note = format!("{} {back}", self.pass_on(&run, added, &caller.name, &colleague.name, question.trim()));
@@ -308,6 +314,15 @@ fn handoff_key(key: &str) -> Option<String> {
     (!k.is_empty()).then_some(k)
 }
 
+/// Where the report of `earlier`, the hand-off a repeat joins, really comes back, as `handoff_note` takes it: whether
+/// into a conversation (`conversation_of` its asker's run), whether it is held (`held`), and whether that differs from
+/// `here`, the conversation the repeat came from, if any.
+fn comes_back(db: &Store, earlier: &Run, here: Option<&str>) -> Result<(bool, bool, bool)> {
+    let Some(parent) = earlier.parent_run_id().map(|p| db.run(p)).transpose()?.flatten() else { return Ok((here.is_some(), false, false)) };
+    let root = super::conversation_of(db, &parent.run)?;
+    Ok((root.is_some(), held(db, earlier, &parent)?, root.as_deref() != here))
+}
+
 /// The hand-off from `caller` to `to` with this `key` that is still queued or running, which a repeat joins.
 fn same_work(db: &Store, caller: &str, to: &str, key: &str) -> Result<Option<Run>> {
     Ok(db
@@ -334,8 +349,9 @@ fn join(db: &Store, mut earlier: Run, from: &str, text: &str, task: bool) -> Res
 /// The note `delegate` and `ask_colleague` return: the hand-off comes back either way, so wait only for a quick
 /// one. `ahead`: the runs ahead of it while its colleague is busy (`queue_ahead`). `conversation`: it was handed
 /// over in a conversation you started, so it comes back there. `held`: a report held for your next run (`hold`).
-/// `quiet`: it waits for your next run and starts none (`leave_report`).
-fn handoff_note(name: &str, what: &str, ahead: usize, conversation: bool, held: bool, quiet: bool) -> String {
+/// `quiet`: it waits for your next run and starts none (`leave_report`). `elsewhere`: it joined an earlier request
+/// whose report goes back where that came from, not where this one did (`comes_back`).
+fn handoff_note(name: &str, what: &str, ahead: usize, conversation: bool, held: bool, quiet: bool, elsewhere: bool) -> String {
     let wait = match ahead {
         0 => String::new(),
         1 => format!("{name} is busy with other work: 1 run is ahead of this one, so this starts when that finishes. "),
@@ -344,10 +360,15 @@ fn handoff_note(name: &str, what: &str, ahead: usize, conversation: bool, held: 
     let back = if quiet {
         "it waits at the top of your next run and starts no run, unless their run fails".to_string()
     } else if held {
+        let outside = if elsewhere { " outside this conversation, where your earlier request came from," } else { "," };
         format!(
-            "OmegaStar keeps it for your next run, or brings it with any other reports from your team in one run once {} minutes pass without a new one",
+            "OmegaStar keeps it for your next run{outside} or brings it with any other reports from your team in one run once {} minutes pass without a new one",
             HOLD.num_minutes()
         )
+    } else if conversation && elsewhere {
+        "OmegaStar starts a new run for you when it arrives, as the next turn of the conversation your earlier request came from".to_string()
+    } else if elsewhere {
+        "OmegaStar starts a new run for you when it arrives, outside this conversation, where your earlier request came from".to_string()
     } else if conversation {
         "OmegaStar starts a new run for you when it arrives, as your next turn in this conversation".to_string()
     } else {
@@ -1143,20 +1164,20 @@ mod tests {
 
     #[test]
     fn a_handoff_note_says_when_to_wait() {
-        let plain = handoff_note("Bo", "Their report", 0, false, false, false);
+        let plain = handoff_note("Bo", "Their report", 0, false, false, false, false);
         assert_eq!(
             plain,
             "Their report comes back to you either way. Wait for it with await_reports only if it should take a few minutes and you need it \
 before you finish. Otherwise finish now: OmegaStar starts a new run for you when it arrives."
         );
-        let both = handoff_note("Bo", "The answer", 1, true, false, false);
+        let both = handoff_note("Bo", "The answer", 1, true, false, false, false);
         assert!(both.starts_with("Bo is busy with other work: 1 run is ahead of this one, so this starts when that finishes. The answer comes back"), "{both}");
         assert!(both.ends_with("when it arrives, as your next turn in this conversation."));
-        let queue = handoff_note("Bo", "The answer", 3, false, false, false);
+        let queue = handoff_note("Bo", "The answer", 3, false, false, false, false);
         assert!(queue.starts_with("Bo is busy with other work: 3 runs are ahead of this one, so this starts when those finish. "), "{queue}");
-        let held = handoff_note("Bo", "Their report", 0, false, true, false);
+        let held = handoff_note("Bo", "Their report", 0, false, true, false, false);
         assert!(held.ends_with("Otherwise finish now: OmegaStar keeps it for your next run, or brings it with any other reports from your team in one run once 30 minutes pass without a new one."), "{held}");
-        let quiet = handoff_note("Bo", "Their report", 0, false, true, true);
+        let quiet = handoff_note("Bo", "Their report", 0, false, true, true, false);
         assert!(quiet.ends_with("Otherwise finish now: it waits at the top of your next run and starts no run, unless their run fails."), "{quiet}");
         let paused = paused_note("Bo", "Their report", now(), &chrono_tz::UTC);
         assert!(paused.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Bo by itself at "), "{paused}");
@@ -1516,6 +1537,48 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         for t in [&again, &late] {
             assert!(!t["note"].as_str().unwrap().contains('\u{2014}'), "{t}");
         }
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_repeat_from_another_place_is_told_where_the_report_really_comes_back() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        employee(&o.db, "Cy", None);
+        let sweep = saved_run(&o.db, &ada, standup("s1"), "Sweep.", RunState::Succeeded, 30, None);
+        let talking = saved_run(&o.db, &ada, task("Rooms"), "Sort the rooms.", RunState::Running, 20, None);
+        let office = held_office(&o).await;
+
+        // First from outside any conversation, the repeat from a conversation with Pat: it comes back outside it.
+        let first = run_id(&office.ask_colleague(&sweep.id, &ada, "Cy", "Book a room.", "task", keyed("salle de réunion")).unwrap());
+        let again = office.ask_colleague(&talking.id, &ada, "Cy", "For six people.", "task", keyed("Salle de RÉUNION")).unwrap();
+        assert_eq!(run_id(&again), first);
+        assert!(again["note"].as_str().unwrap().ends_with("Otherwise finish now: OmegaStar starts a new run for you when it arrives, outside this conversation, where your earlier request came from."), "{again}");
+        let done = finish(&o.db, &saved(&o.db, &first), RunState::Succeeded, "Booked.");
+        let (back, _) = due_answers(&o.db, &done).unwrap().remove(0);
+        assert!(matches!(back.kind, RunKind::Answered { thread: None, .. }), "{:?}", back.kind);
+
+        // The reverse: first from the conversation, the repeat from outside: it comes back as that conversation's turn.
+        let first = run_id(&office.ask_colleague(&talking.id, &ada, "Cy", "Book a desk.", "task", keyed("desk")).unwrap());
+        let again = office.ask_colleague(&sweep.id, &ada, "Cy", "By the window.", "task", keyed("desk")).unwrap();
+        assert_eq!(run_id(&again), first);
+        assert!(again["note"].as_str().unwrap().ends_with("Otherwise finish now: OmegaStar starts a new run for you when it arrives, as the next turn of the conversation your earlier request came from."), "{again}");
+        finish(&o.db, &saved(&o.db, &first), RunState::Succeeded, "Booked.");
+        let talking = finish(&o.db, &talking, RunState::Succeeded, "Sorted.");
+        let (back, _) = due_answers(&o.db, &talking).unwrap().remove(0);
+        assert!(matches!(&back.kind, RunKind::Answered { thread: Some(t), .. } if *t == talking.id), "{:?}", back.kind);
+
+        // A report's task from outside, repeated in a conversation: it is held for the next run, outside it.
+        let talking = saved_run(&o.db, &ada, task("Stock"), "Count the stock.", RunState::Running, 5, None);
+        let first = run_id(&office.delegate(&sweep.id, &ada, "Bo", "Count the tins.", keyed("tins")).unwrap());
+        let again = office.delegate(&talking.id, &ada, "Bo", "And the lids.", keyed("tins")).unwrap();
+        assert_eq!(run_id(&again), first);
+        assert!(again["note"].as_str().unwrap().contains("Otherwise finish now: OmegaStar keeps it for your next run outside this conversation, where your earlier request came from, or brings it"), "{again}");
+        let done = finish(&o.db, &saved(&o.db, &first), RunState::Succeeded, "Counted.");
+        assert!(due_answers(&o.db, &done).unwrap().is_empty(), "held, not a run");
+        assert!(o.db.active_runs_of(&ada.id).unwrap().iter().any(|r| r.reports == vec![first.clone()]), "held for Ada's next run");
+        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 0);
         drop(office);
     }
 

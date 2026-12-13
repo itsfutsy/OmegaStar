@@ -147,8 +147,8 @@ outcome already reaches them, so never send a separate notice about it.\n\
 - Their answer or report always comes back to you, even after your run has ended. Wait for it with \
 `await_reports(runIds)` only when it should take a few minutes; otherwise finish, and OmegaStar starts a run for you \
 when it arrives. If they have not started your earlier question or task yet, OmegaStar adds the new one to it.\n\
-- Give a hand-off a `key` naming the work (`store-listing:android`): while one with that key is queued or running, a \
-repeat joins it instead of starting another run, and you get its run id back.\n\
+- Give a hand-off a `key` naming the work (`store-listing:android`): while one of yours to them with that key is queued \
+or running, a repeat of yours joins it instead of starting another run, and you get its run id back.\n\
 - Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your \
 next run and starts none, unless their run fails.\n\
 - When a chain of hand-offs grows long, OmegaStar pauses the next one and sends it by itself an hour later. The pause is \
@@ -568,7 +568,7 @@ it in your report.\n";
             "`to: \"everyone\"` sends it to every colleague.",
             "When you raise a card in work a colleague handed you, its outcome already reaches them, so never send a separate notice about it.",
             "If they have not started your earlier question or task yet, OmegaStar adds the new one to it.",
-            "- Give a hand-off a `key` naming the work (`store-listing:android`): while one with that key is queued or running, a repeat joins it instead of starting another run, and you get its run id back.",
+            "- Give a hand-off a `key` naming the work (`store-listing:android`): while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
             "- Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
             "Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself.",
