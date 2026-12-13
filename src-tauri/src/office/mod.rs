@@ -157,9 +157,9 @@ struct Active {
     waiting: Vec<String>,
 }
 
-/// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
-/// `account` or `active`; a function that needs both takes the store first, or releases the other
-/// lock before taking the store. No subprocess runs while the store mutex is held.
+/// Lock order: `company_lines` comes before everything, then the store mutex (`Office::db()`). Never call `db()`
+/// while holding `usage`, `account` or `active`; a function that needs both takes the store first, or releases the
+/// other lock before taking the store. No subprocess runs while the store mutex is held.
 struct Inner {
     data_dir: PathBuf,
     db: Mutex<Store>,
@@ -190,6 +190,9 @@ struct Inner {
     closing: AtomicBool,
     /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
     company_saved: Mutex<Option<Ts>>,
+    /// Held while a proposed company line is checked against those waiting and its card raised, and while a change to
+    /// the page settles them, so two proposals of one decision at once make one card. Never taken holding the store.
+    company_lines: Mutex<()>,
     /// Rate limits in a row since a run last succeeded: each new hold for one waits longer (`runs::backoff`). Kept in
     /// the store with `UsageLimits::held_for_rate_limit` (`save_rate_limits`), so a restart keeps both.
     transient_limits: AtomicU32,
@@ -331,6 +334,7 @@ impl Office {
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             company_saved: Mutex::new(None),
+            company_lines: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),

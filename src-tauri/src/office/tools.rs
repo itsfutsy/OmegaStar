@@ -394,9 +394,10 @@ impl Office {
     }
 
     /// Puts a line for the company page to you on a card from any run (`cards::company_line_card`), as `notify` puts a
-    /// card. Going ahead adds it to the page in place of the lines it replaces (`carry_out`). One decision is one card: a
-    /// line that is the same decision as one still waiting on you in other words (`cards::same_decision`) is refused with
-    /// that line, or takes its place quietly when the caller proposed it.
+    /// card. Going ahead adds it to the page in place of the lines it replaces (`carry_out`). Each line waiting on you is
+    /// weighed against it (`cards::relation`): the same decision in other words is refused with that line, or takes its
+    /// place when the caller proposed it; a colleague's line on the same subject that says otherwise stays, and the new
+    /// card names it, so you see both; the caller's own takes the new one's place. Checked and raised under one lock.
     pub fn propose_company_line_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         let replaces = match args.get("replaces") {
@@ -404,13 +405,15 @@ impl Office {
             Some(Value::Array(lines)) if lines.iter().all(Value::is_string) => lines.iter().filter_map(Value::as_str).map(String::from).collect(),
             Some(_) => return Err(AppError::invalid("replaces is a list of lines on the company page, each copied as the page has it.")),
         };
-        let card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &self.company_page()?.text)?;
+        let _checking = lock(&self.0.company_lines);
+        let mut card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &self.company_page()?.text)?;
         let tap = if replaces.is_empty() { "Add it" } else { "Update it" };
         let ceo = ceo_of(&self.db())?;
-        let mut earlier = vec![];
+        let (mut earlier, mut conflicts) = (vec![], vec![]);
         for (who, c) in self.pending_company_lines()? {
             let (Some(theirs @ Proposal::CompanyLine { line, .. }), Some(mine)) = (&c.proposal, &card.proposal) else { continue };
-            if c.key == card.key || !cards::same_decision(theirs, mine) {
+            let relation = cards::relation(theirs, mine);
+            if c.key == card.key || relation == cards::Relation::Unrelated {
                 continue;
             }
             if who == caller.id {
@@ -418,10 +421,20 @@ impl Office {
                 continue;
             }
             let who = self.db().employee(&who)?.map_or_else(|| "A colleague".to_string(), |e| e.name);
-            return Err(AppError::invalid(format!(
-                "{who} already proposed this, and it waits for {ceo}: \"{line}\". Do not propose it again. If yours says something more, propose only that part."
-            )));
+            if relation == cards::Relation::Repeats {
+                return Err(AppError::invalid(format!(
+                    "{who} already proposed this, and it waits for {ceo}: \"{line}\". Do not propose it again. If yours says something more, propose only that part."
+                )));
+            }
+            conflicts.push((who, line.clone()));
         }
+        let mut rows: Vec<BriefRow> = conflicts
+            .iter()
+            .map(|(who, line)| BriefRow { label: "Conflicts with".into(), text: format!("{who}'s line, also waiting for you: \"{line}\". If you add both, the page says both."), shows: None })
+            .collect();
+        rows.append(&mut card.brief);
+        rows.truncate(*cards::BRIEF_ROWS.end());
+        card.brief = rows;
         #[cfg(test)]
         if let Some(hook) = lock(&self.0.line_checked).clone() {
             hook();
@@ -438,6 +451,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         for (key, line) in &earlier {
             self.withdraw(caller, key, AnswerHow::Replaced, "", None)?;
             note.push_str(&format!(" It takes the place of your earlier line on this: \"{line}\"."));
+        }
+        for (who, line) in &conflicts {
+            note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". Your card names it, so {ceo} sees both and decides."));
         }
         Ok(json!({ "notified": notified, "note": note }))
     }
@@ -537,8 +553,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the company lines still waiting on you that a change to the page from `before` settled
     /// (`cards::settled_by`), as replaced: each proposer reads why in their next run's opening note. Nothing when the
-    /// page did not change.
+    /// page did not change. Under the lock proposals take, so a line proposed meanwhile is either seen here or checked
+    /// against the changed page.
     pub(super) fn settle_company_lines(&self, before: &str) -> Result<()> {
+        let _settling = lock(&self.0.company_lines);
         let page = self.company_page()?.text;
         if page == before {
             return Ok(());

@@ -196,9 +196,10 @@ fn mark_at(lower: &str) -> Option<usize> {
     ["(taught", "(confirmed by"].into_iter().filter_map(|m| lower.find(m)).min()
 }
 
-/// A lowercased line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)".
-fn body(lower: &str) -> &str {
-    without_dated_tail(&lower[..mark_at(lower).unwrap_or(lower.len())])
+/// A line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)". The mark
+/// is found in any case, and ASCII lowercasing keeps every byte where it was, so the cut falls on the same place.
+pub(crate) fn body(line: &str) -> &str {
+    without_dated_tail(&line[..mark_at(&line.to_ascii_lowercase()).unwrap_or(line.len())])
 }
 
 /// The words of a line, without its provenance: that is bookkeeping, and a rule folded into another line, or
@@ -262,7 +263,7 @@ pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
 }
 
 /// The month a word names, in full or cut to three letters or more ("Nov", "Sept", "November").
-fn month(word: &str) -> Option<u32> {
+pub(crate) fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let w = word.to_lowercase();
     MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
