@@ -69,7 +69,7 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
                   {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
                   {s.enabled ? <span className="num"> · {s.nextFire ? <>next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : "paused"}</span> : null}
                 </span>
-                {lineOf.has(s.id) ? <RoutineWords className="sched-line" parts={routineSentence(lineOf.get(s.id)!)} /> : null}
+                {lineOf.has(s.id) ? <RoutineWords className="sched-line" parts={routineSentence(lineOf.get(s.id)!, Date.now(), office?.zone)} /> : null}
               </button>
               <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
             </div>

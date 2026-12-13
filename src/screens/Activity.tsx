@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call } from "../api/client";
 import type { EmployeeUsage, EmployeeView, PersonView, RoutineLine, Run, RunUsage, SkillRevision } from "../api/types";
-import { changeWords, dayHeading, firstName, listNames, MOD, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
+import { changeWords, dayHeading, dollars, firstName, listNames, MOD, officeClock, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
 import { refreshOrg, useNow, useOrg, useQuery, useRunDetail, type Query } from "../lib/hooks";
 import { curve, ms, reducedMotion } from "../lib/motion";
 import { navigate, openChat, openMember, openRun, type ActivityView } from "../lib/router";
@@ -561,12 +561,9 @@ function dayStart(now: number, daysBack = 0): string {
   return d.toISOString();
 }
 
-/** Usage in US dollars at API list price, without its sign: "12.40", "<0.01", or "0" when no run recorded a cost. */
-const dollars = (n: number) => (n <= 0 ? "0" : n < 0.01 ? "<0.01" : n.toFixed(2));
-
 type Span = "today" | "week";
 
-type NumbersData = { starts: string[]; usage: Query<RunUsage[]>; reviews: Query<Run[]>; lines: Query<RoutineLine[]>; now: number };
+type NumbersData = { starts: string[]; usage: Query<RunUsage[]>; reviews: Query<Run[]>; lines: Query<RoutineLine[]>; now: number; zone?: string };
 
 /** One routine's line under its person in Numbers: its counts since it began beside what it ran and used this week. */
 type RoutineRow = { scheduleId: string; label: string; runs: number; costUsd: number; line?: RoutineLine };
@@ -580,7 +577,8 @@ function useNumbersData(): NumbersData {
   const usage = useQuery(() => Promise.all(starts.map((since) => call("run_usage", { since }))), [starts], ["run:updated"]);
   const reviews = useQuery(() => call("week_reviews"), [], ["run:updated"]);
   const lines = useQuery(() => call("routine_lines", {}), [], ["run:updated", "org:changed"]);
-  return { starts, usage, reviews, lines, now };
+  const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  return { starts, usage, reviews, lines, now, zone: officeClock(settings.data?.timeZone)?.zone };
 }
 
 const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, decisions: 0, handoffs: 0, failed: 0, costUsd: 0 });
@@ -592,7 +590,7 @@ const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, 
  * table ends on a line that says what it covered.
  */
 function Numbers({ data, who, employees }: { data: NumbersData; who: string | null; employees: EmployeeView[] }) {
-  const { starts, usage, reviews, lines, now } = data;
+  const { starts, usage, reviews, lines, now, zone } = data;
   const [span, setSpanNow] = useState<Span>("today");
   // The notes change with the span; they fade into place once it has changed, never on the first paint.
   const [moved, setMoved] = useState(false);
@@ -647,13 +645,6 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
             return (
               <div key={e.id} className="num-group" data-open={open}>
                 <div className="num-row">
-                  <button className="num-main" onClick={() => (span === "week" && review ? openChat(e.id, threadFocus(review.id)) : openMember(e.id, "work"))}>
-                    <Avatar name={e.name} hue={e.hue} image={e.image} size={20} />
-                    <b className="num-who">{firstName(e.name)}</b>
-                    <span className="num-what"><span key={span} className={`num-what-in ${moved ? "enter-fade" : ""}`}>{span === "today" ? <TodayWhat u={x} /> : <WeekWhat review={review} />}</span></span>
-                    <span className="num-runs num"><Roll value={x.runs} /> {x.runs === 1 ? "run" : "runs"}</span>
-                    <span className="num-cost num">$<Roll value={dollars(x.costUsd)} /></span>
-                  </button>
                   {/* The chevron's slot is held in both spans, so a row is one height whichever is shown. */}
                   <span className="num-fold-slot">
                     {span === "week" && routines.length ? (
@@ -662,6 +653,13 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
                       </button>
                     ) : null}
                   </span>
+                  <button className="num-main" onClick={() => (span === "week" && review ? openChat(e.id, threadFocus(review.id)) : openMember(e.id, "work"))}>
+                    <Avatar name={e.name} hue={e.hue} image={e.image} size={20} />
+                    <b className="num-who">{firstName(e.name)}</b>
+                    <span className="num-what"><span key={span} className={`num-what-in ${moved ? "enter-fade" : ""}`}>{span === "today" ? <TodayWhat u={x} /> : <WeekWhat review={review} />}</span></span>
+                    <span className="num-runs num"><Roll value={x.runs} /> {x.runs === 1 ? "run" : "runs"}</span>
+                    <span className="num-cost num">$<Roll value={dollars(x.costUsd)} /></span>
+                  </button>
                 </div>
                 {routines.length ? (
                   <div className="collapse" data-open={open} inert={!open}>
@@ -671,7 +669,7 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
                           <button key={r.scheduleId} className="num-sub" onClick={() => openMember(e.id, "work")}>
                             <span className="num-sub-main">
                               <span className="num-sub-name"><span className="num-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
-                              {r.line ? <RoutineWords className="num-sub-what" parts={joinCounts(routineCounts(r.line, now))} /> : null}
+                              {r.line ? <RoutineWords className="num-sub-what" parts={joinCounts(routineCounts(r.line, now, zone))} /> : null}
                             </span>
                             <span className="num-runs num">{plural(r.runs, "run")}</span>
                             <span className="num-cost num">${dollars(r.costUsd)}</span>
