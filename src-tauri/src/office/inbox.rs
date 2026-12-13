@@ -1,6 +1,7 @@
 //! Threads and Inbox rows, replies, archiving and approving blocked tools.
 
 use super::*;
+use super::guarded::Carried;
 use crate::cards;
 use crate::threads::View;
 
@@ -297,7 +298,7 @@ impl Office {
     /// Anything else carries on in its thread, told how the last attempt stopped. Either way it leaves the Inbox, unless
     /// you are in it or it still asks you something, and the retry brings it back only if it needs you. Returns the new run.
     pub fn retry_run(&self, run_id: &str) -> Result<Run> {
-        let (run, session, archive, queued) = {
+        let (run, session, archive, queued, ceo) = {
             let db = self.db();
             let rec = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?;
             if !matches!(rec.run.state, RunState::Failed | RunState::Lost | RunState::Cancelled) {
@@ -314,7 +315,7 @@ impl Office {
                 db.save_run(q)?;
             }
             let session = db.session_started(&rec.session)?.then_some(rec.session);
-            (rec.run, session, !yours(&t) && !threads::asks_you(&t), queued)
+            (rec.run, session, !yours(&t) && !threads::asks_you(&t), queued, ceo_of(&db)?)
         };
         let again = match queued {
             Some(q) => {
@@ -327,7 +328,7 @@ impl Office {
                     Some(e) => format!("Your last attempt stopped with an error: {}", claude::clip(&claude::one_line(e), 500)),
                     None => "Your last attempt was stopped before it finished.".to_string(),
                 };
-                let text = format!("{stopped}\n\nCarry on from where you left off and finish.");
+                let text = format!("{ceo} pressed Retry and wrote nothing. {stopped}\n\nCarry on from where you left off and finish.");
                 return self.reply_with(run_id, &text, archive, vec![], vec![], ReplyBy::App);
             }
             None => {
@@ -407,14 +408,19 @@ impl Office {
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
-    /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. An answer in your own
-    /// words goes the same way as a tap. A question about the card answers nothing: it goes now (`ask_about_card`).
+    /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. A company page proposal
+    /// that could not be used, because the page changed since in a way it cannot be combined with or a later proposal
+    /// took its place, is still answered, its proposer told what it can do, and then returns the error that says so,
+    /// with nothing changed. Two company page proposals with the same key are different versions of the page, so such
+    /// a card is answered alone. An answer
+    /// in your own words goes the same way as a tap. A question about the card answers nothing: it goes now
+    /// (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
         if let CardReply::Ask { text } = &reply {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets, page_before) = {
+        let (card, ceo, targets, page_before, stale, told, topic) = {
             let db = self.db();
             let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
@@ -422,32 +428,40 @@ impl Office {
                 return Err(AppError::conflict("It is still working, so answer the card when it finishes."));
             }
             let ceo = ceo_of(&db)?;
+            // Two company page proposals with the same key are different versions of the page: each is answered alone.
+            let topic = card.topic().filter(|_| !matches!(card.proposal, Some(Proposal::CompanyPage { .. })));
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
-            let mut page_before = None;
+            let (mut page_before, mut carried) = (None, Carried::AsShown);
             if card.proposal.is_some() && matches!(reply, CardReply::Choice { .. }) {
                 page_before = Some(self.company_page()?.text);
-                self.carry_out(&db, &run, &card)?;
+                carried = self.carry_out(&db, &run, &card)?;
             }
+            let (stale, told) = match carried {
+                Carried::AsShown => (None, None),
+                Carried::Combined(told) => (None, Some(told)),
+                Carried::Stale { told, why } => (Some(why), Some(told)),
+            };
             let mut targets = vec![run];
-            if let Some(topic) = card.topic() {
-                targets.extend(db.open_topic_runs(&topic)?.into_iter().filter(|r| r.id != run_id));
+            if let Some(topic) = topic.as_deref() {
+                targets.extend(db.open_topic_runs(topic)?.into_iter().filter(|r| r.id != run_id));
             }
-            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at))?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before)
+            let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: topic.clone() };
+            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &given))?;
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic)
         };
         if matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
         }
         let mut replies = self.send_card_answers(&targets);
-        if let Some(topic) = card.topic() {
+        if let Some(topic) = topic {
             // Runs still working on the same thing hear it now, in the turn they are in, where it fits their card. Told
             // and marked under one lock, so a run ending meanwhile either keeps the answer or is found by the read below.
             for a in lock(&self.0.active).values_mut() {
                 let Some(i) = a.cards.iter().position(|c| c.waiting() && c.topic().as_deref() == Some(topic.as_str())) else { continue };
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
-                let Some(answer) = cards::answer(&mut c, &fits, &ceo, at).ok().and(c.answer.clone()) else { continue };
+                let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
                 let told = answer.text.is_empty() || a.input.as_ref().is_some_and(|input| input.send(claude::user_line(&card_reply_text(&c, &answer, &ceo))).is_ok());
                 if told {
                     // Answered, so it no longer needs you for it: the run ends unflagged unless something else does.
@@ -463,7 +477,8 @@ impl Office {
                 let db = self.db();
                 db.open_topic_runs(&topic).and_then(|mut late| {
                     late.retain(|r| !targets.iter().any(|(t, _)| t.id == r.id));
-                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &reply, &ceo, at))?;
+                    let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: Some(topic.clone()) };
+                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &given))?;
                     Ok(late.into_iter().zip(said).collect::<Vec<_>>())
                 })
             };
@@ -471,6 +486,9 @@ impl Office {
                 Ok(late) => replies.extend(self.send_card_answers(&late)),
                 Err(e) => log!("answering the runs that finished waiting on {topic} failed: {e}"),
             }
+        }
+        if let Some(why) = stale {
+            return Err(AppError::conflict(why));
         }
         if let Some(before) = page_before {
             if let Err(e) = self.settle_company_lines(&before) {
@@ -691,7 +709,8 @@ Approval covers only what is listed, so if something else is blocked, stop and s
                 } else {
                     format!("Your report ({label}):\n\n{report}")
                 };
-                (format!("{before}\n\n{ceo}'s reply:\n\n{text}"), String::new())
+                let whose = if by == ReplyBy::App { format!("What OmegaStar wrote after {ceo} pressed a button") } else { format!("{ceo}'s reply") };
+                (format!("{before}\n\n{whose}:\n\n{text}"), String::new())
             };
             let card = by == ReplyBy::Card;
             let mut reply = Run::new(&e.id, RunKind::Reply { to_run_id: root.id.clone(), label, task, card }, prompt, now());
@@ -828,8 +847,9 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 /// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
 /// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
 /// sends (`take_held`). Call inside a transaction.
-fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<Vec<Option<String>>> {
-    let topic = card.topic();
+fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
+    let Given { reply, ceo, at, told, ref topic } = *given;
+    let topic = topic.clone();
     let mut said = vec![];
     for (n, r) in runs.iter_mut().enumerate() {
         // A run back in the queue after the usage limit is never sent it: its retry carries on anyway.
@@ -837,10 +857,10 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         let mut asked = false;
         for (i, c) in r.cards.iter_mut().enumerate() {
             if n == 0 && Some(i) == index {
-                cards::answer(c, reply, ceo, at)?;
+                answered(c, reply, ceo, at, told)?;
             } else if topic.is_some() && c.waiting() && c.topic() == topic {
                 let Some(fits) = cards::same_reply(&card.ask, reply, &c.ask) else { continue };
-                if cards::answer(c, &fits, ceo, at).is_err() {
+                if answered(c, &fits, ceo, at, told).is_err() {
                     continue;
                 }
             } else {
@@ -858,6 +878,27 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         db.save_run(r)?;
     }
     Ok(said)
+}
+
+/// Your answer as `answer_cards` puts it on every card it reaches.
+struct Given<'a> {
+    reply: &'a CardReply,
+    ceo: &'a str,
+    at: Ts,
+    /// What a proposal's proposer hears instead of the usual answer (`answered`).
+    told: Option<&'a str>,
+    /// The cards about the same thing it answers too, wherever they wait (`Card::topic`); None answers only its card.
+    topic: Option<String>,
+}
+
+/// Puts `reply` on `c` (`cards::answer`). A proposal its proposer hears `told` about, when given, says that instead: it
+/// was combined with changes since, or not used.
+fn answered(c: &mut Card, reply: &CardReply, ceo: &str, at: Ts, told: Option<&str>) -> Result<()> {
+    cards::answer(c, reply, ceo, at)?;
+    if let (Some(t), Some(a), Some(_)) = (told, c.answer.as_mut(), &c.proposal) {
+        a.text = t.to_string();
+    }
+    Ok(())
 }
 
 /// What a run's held-back answers say, each under the question it answers.
@@ -1228,6 +1269,7 @@ mod tests {
         assert!(again.omega_wrote);
         let told = "Your last attempt stopped with an error: API Error: 500 Internal server error\n\nCarry on from where you left off and finish.";
         assert!(again.prompt.ends_with(told), "{}", again.prompt);
+        assert!(again.prompt.contains("pressed Retry and wrote nothing. Your last attempt"), "{}", again.prompt);
         assert!(office.db().run(&broke.id).unwrap().unwrap().run.archived_at.is_some(), "it leaves the Inbox, and the retry brings it back if it needs you");
         assert_eq!(office.retry_run(&broke.id).unwrap_err().message, "It already carried on in a later turn.");
         let again = office.retry_run(&stopped.id).unwrap();

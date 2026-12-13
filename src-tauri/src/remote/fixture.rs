@@ -150,6 +150,9 @@ impl Fixture {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
+            condition_log: None,
             next_fire: None,
         };
         db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();

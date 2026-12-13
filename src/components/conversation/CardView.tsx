@@ -287,7 +287,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
         <div className="card-choices">
           {open(ask.subject.startsWith("sign-in:") ? "Open sign-in page" : "Open")}
           {did("You did it. Every run waiting on this carries on.")}
-          <button className="btn btn-ghost btn-sm" title="Sends nothing, and it doesn't come back" disabled={busy} data-card-no onClick={() => void send({ type: "dismiss" })}>Not now</button>
+          <button className="btn btn-ghost btn-sm" title="Nothing runs now, and it doesn't come back" disabled={busy} data-card-no onClick={() => void send({ type: "dismiss" })}>Not now</button>
           {inWords}
         </div>
       );

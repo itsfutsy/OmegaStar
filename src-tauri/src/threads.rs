@@ -586,6 +586,9 @@ mod tests {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
+            condition_log: None,
             next_fire: None,
         }
     }

@@ -269,6 +269,15 @@ pub struct Score {
     pub last_change: String,
 }
 
+/// A follow-up report a hand-off owes its asker: the run that carried the work on after the first report, which ended
+/// while the asker's run still worked, and the line saying how it carried on. It goes once the asker's run ends.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Owed {
+    pub run_id: String,
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -403,6 +412,10 @@ pub struct Run {
     /// stopped none.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
+    /// For a delegated or asked run: follow-ups that ended while its asker's run still worked, in the order they ended.
+    /// The asker's run takes them when it ends (`handoffs::due_answers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
     /// The piece of work it belongs to (`Work::id`): set when it is queued from where it came (`Store::insert_run`),
     /// or when it starts or opens one (`track_work`, `my_work`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,6 +472,7 @@ impl Run {
             key: None,
             quiet: false,
             loose_ends: None,
+            owed: vec![],
             work: None,
         }
     }
@@ -770,6 +784,24 @@ pub struct RoutineUsage {
     pub cost_usd: f64,
 }
 
+/// One finished run of a routine, as the weekly review reads a routine's recent history: when it started, whether it
+/// reached someone (notified you or handed work to a colleague, as `RoutineUsage::reached` counts), and its cards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineRun {
+    pub at: Ts,
+    pub reached: bool,
+    pub cards: Vec<Card>,
+}
+
+/// A routine's finished runs since it began, as the weekly review counts them: how many, how many reached someone
+/// (as `RoutineUsage::reached` counts), and when the first started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineTotal {
+    pub runs: u32,
+    pub reached: u32,
+    pub began: Ts,
+}
+
 /// A file attached to a message: its name and its bytes in base64.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewAttachment {
@@ -812,8 +844,10 @@ mod tests {
         run.as_object_mut().unwrap().remove("cards");
         run["kind"].as_object_mut().unwrap().remove("card");
         run.as_object_mut().unwrap().remove("looseEnds");
+        run.as_object_mut().unwrap().remove("owed");
         let run: Run = serde_json::from_value(run).unwrap();
         assert!(run.cards.is_empty());
+        assert!(run.owed.is_empty(), "an older run owes nothing");
         assert_eq!(run.loose_ends, None, "an older run finished with nothing left");
         assert_eq!(run.kind, RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false });
     }

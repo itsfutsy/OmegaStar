@@ -68,9 +68,68 @@ pub struct Schedule {
     /// prints something or fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    /// The employee's manager set it with `schedule(for)`. Whose it is reads from the employee's manager at the time,
+    /// and only when that manager is an agent; it is never in a draft, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_manager: bool,
+    /// The manager set or last changed it with nobody watching: on a day the report's manager-set routines have
+    /// started `TASKS_PER_DAY` runs, its slots are skipped. Never in a draft, like `set_by_manager`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
+    /// What the condition came to since it was last set, read from its own table (`Office::schedules`) and never
+    /// stored in the schedule's row, so older builds read schedules as before. `None` without a condition, or before
+    /// it first ran.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub condition_log: Option<ConditionLog>,
+}
+
+/// What a routine's condition came to at one slot.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConditionOutcome {
+    /// It printed nothing, so no run started: one run saved.
+    Nothing,
+    /// It printed something, so the run started with it.
+    Started,
+    /// It failed, ran out of time or could not start, so the run started and was told why.
+    Failed,
+}
+
+impl ConditionOutcome {
+    /// Its name as stored and sent: "nothing", "started" or "failed".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConditionOutcome::Nothing => "nothing",
+            ConditionOutcome::Started => "started",
+            ConditionOutcome::Failed => "failed",
+        }
+    }
+
+    /// The outcome named `s` (`as_str`), or `None` for a name this build does not know.
+    pub fn parse(s: &str) -> Option<Self> {
+        [ConditionOutcome::Nothing, ConditionOutcome::Started, ConditionOutcome::Failed].into_iter().find(|o| o.as_str() == s)
+    }
+}
+
+/// What a routine's condition came to since it was last set or changed. Never holds what the condition printed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionLog {
+    /// When it last finished.
+    pub last_at: Ts,
+    pub last_outcome: ConditionOutcome,
+    /// Why it failed the last time it failed, e.g. "it stopped with exit code 3"; `None` if it never failed.
+    #[serde(default)]
+    pub last_failure: Option<String>,
+    /// Slots it printed nothing at, so no run started.
+    #[serde(default)]
+    pub saved: u32,
+    /// Slots it failed at.
+    #[serde(default)]
+    pub failures: u32,
 }
 
 impl Schedule {
@@ -92,6 +151,9 @@ impl Schedule {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
+            condition_log: None,
             next_fire: None,
         }
     }
@@ -287,8 +349,14 @@ mod tests {
         let none: Schedule = serde_json::from_str(&schedule_json(None)).unwrap();
         assert_eq!(none.misfire, Misfire::CatchUp);
         assert_eq!((none.model, none.effort, none.review), (None, None, false));
-        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip }).unwrap();
+        assert!(!none.set_by_manager, "a schedule saved before routines set by a manager is its employee's own");
+        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip.clone() }).unwrap();
         assert!(saved.contains(r#""misfire":"catchUp""#), "{saved}");
+        assert!(!saved.contains("setByManager"), "an employee's own schedule saves as it did: {saved}");
+        assert!(!none.unattended && !saved.contains("unattended"), "{saved}");
+        let set = serde_json::to_string(&Schedule { set_by_manager: true, unattended: true, ..skip }).unwrap();
+        let read = serde_json::from_str::<Schedule>(&set).unwrap();
+        assert!(read.set_by_manager && read.unattended, "{set}");
     }
 
     #[test]

@@ -176,6 +176,18 @@ impl Store {
             .is_some())
     }
 
+    /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
+    /// due checks and the runs you stopped are left out.
+    pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT schedule_id FROM runs
+             WHERE employee_id = ?1 AND schedule_id IS NOT NULL AND schedule_id NOT LIKE ", check_run!(), " AND created_at >= ?2
+               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0",
+        ))?;
+        let rows = st.query_map(params![employee_id, ms(since)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
     /// busiest first. Reviews and due checks are not routines. A run reached someone when it notified you or handed
     /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
@@ -184,7 +196,7 @@ impl Store {
             "SELECT schedule_id, MAX(employee_id), MAX(json_extract(data, '$.kind.label')), MAX(COALESCE(json_extract(data, '$.kind.quiet'), 0)), COUNT(*),
                SUM(reached), SUM(failed), SUM(reached OR failed OR changed), TOTAL(json_extract(data, '$.costUsd')), SUM(changed)
              FROM (SELECT r.*, r.state IN ('failed', 'lost') AS failed, COALESCE(json_array_length(r.data, '$.skillChanges'), 0) > 0 AS changed,
-                     COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id) AS reached
+                     ", routine_reached!(), " AS reached
                    FROM runs r
                    WHERE (?1 IS NULL OR r.employee_id = ?1) AND r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), " AND r.created_at >= ?2
                      AND r.state NOT IN ", active!(), " AND json_valid(r.data)
@@ -206,6 +218,59 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review or
+    /// a due check is no routine, and a run reached someone when it notified you or handed work to a colleague), or
+    /// None before its first. Counted in the database, so only the three numbers are read.
+    pub fn routine_total(&self, employee_id: &str, schedule_id: &str) -> Result<Option<RoutineTotal>> {
+        // `+` keeps the employee test off runs_by_employee: the (schedule_id, slot) index reads only this routine's runs.
+        let (runs, reached, began): (u32, u32, Option<i64>) = self.conn.query_row(
+            concat!(
+                "SELECT COUNT(*), COALESCE(SUM(", routine_reached!(), "), 0), MIN(r.created_at)
+                 FROM runs r
+                 WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
+                   AND r.state NOT IN ", active!(), " AND json_valid(r.data)
+                   AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0",
+            ),
+            params![schedule_id, employee_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(began.map(|b| RoutineTotal { runs, reached, began: Ts::from_timestamp_millis(b).unwrap_or_default() }))
+    }
+
+    /// The newest `limit` finished runs of `employee_id`'s routine `schedule_id`, newest first, as `routine_total`
+    /// counts them, with their cards. Read through the (schedule_id, slot) index, so the cost does not grow with the
+    /// routine's age. A run whose cards this build cannot read is left out and logged.
+    pub fn recent_routine_runs(&self, employee_id: &str, schedule_id: &str, limit: usize) -> Result<Vec<RoutineRun>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT r.created_at, ", routine_reached!(), ", COALESCE(json_extract(r.data, '$.cards'), '[]')
+             FROM runs r
+             WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
+               AND r.state NOT IN ", active!(), " AND json_valid(r.data)
+               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0
+             ORDER BY r.slot DESC
+             LIMIT ?3",
+        ))?;
+        let rows = st.query_map(params![schedule_id, employee_id, limit as i64], |r| {
+            Ok(RoutineRun { at: Ts::from_timestamp_millis(r.get(0)?).unwrap_or_default(), reached: r.get(1)?, cards: from_row(r, 2)? })
+        })?;
+        readable("runs", rows)
+    }
+
+    /// The proposals to change one of `employee_id`'s responsibilities (`Proposal::Responsibility`) that you answered
+    /// (a tap, your own words or No) on the cards of the runs of schedule `schedule_id`, each with when its run started.
+    /// Read through the (schedule_id, slot) index, so it reads one run a week for a weekly review.
+    pub fn answered_duty_proposals(&self, employee_id: &str, schedule_id: &str) -> Result<Vec<(Ts, Card)>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT r.created_at, c.value
+             FROM runs r, ", cards!(), "
+             WHERE r.schedule_id = ?1 AND +r.employee_id = ?2
+               AND json_extract(c.value, '$.proposal.type') = 'responsibility'
+               AND json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected')",
+        ))?;
+        let rows = st.query_map(params![schedule_id, employee_id], |r| Ok((Ts::from_timestamp_millis(r.get(0)?).unwrap_or_default(), from_row(r, 1)?)))?;
+        readable("runs", rows)
     }
 
     /// Each employee's finished runs since `since`: how many, the cards they raised, the work they handed to
