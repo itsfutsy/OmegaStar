@@ -229,8 +229,11 @@ pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Most of a clause's words must sit in one line of the family for the clause to count as still there.
+/// Most of a clause's words must sit in one line of the family, or in a few pieces of the taught line, for the
+/// clause to count as still there. A piece is a line this much of whose words are the taught line's.
 const CLAUSE_MATCH_PERCENT: usize = 75;
+/// A tidy may split a long rule into a few shorter lines; a clause spread wider than this is not found.
+const CLAUSE_LINES: usize = 3;
 /// A line this much of whose words sit in one line of the family was reworded, not dropped.
 pub(crate) const NEAR_DUPLICATE_PERCENT: usize = 60;
 
@@ -298,12 +301,14 @@ impl Family {
 
     /// Whether `line` is still in the family. A line is a few clauses (a rule, then the details behind it)
     /// and each must be found on its own, so a bullet split into a rule and a facts file, moved, folded
-    /// into a longer bullet or lightly reworded is kept. A clause that was cut, or rewritten past
-    /// recognition, is not.
+    /// into a longer bullet, split into a few shorter ones or lightly reworded is kept. A clause that was
+    /// cut, or rewritten past recognition, is not.
     fn keeps(&self, line: &str) -> bool {
+        let whole = tokens(line);
+        let pieces: Vec<&BTreeSet<String>> = self.lines.iter().filter(|have| have.intersection(&whole).count() * 100 >= have.len() * CLAUSE_MATCH_PERCENT).collect();
         let wanted = clauses(line);
-        let wanted = if wanted.is_empty() { vec![tokens(line)] } else { wanted };
-        wanted.iter().all(|want| want.len() < 3 || self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT))
+        let wanted = if wanted.is_empty() { vec![whole] } else { wanted };
+        wanted.iter().all(|want| want.len() < 3 || self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT) || covers(want, &pieces))
     }
 
     /// Whether one line of the family is a near-duplicate of `line`: reworded in place, so putting
@@ -312,6 +317,21 @@ impl Family {
         let want = tokens(line);
         want.len() >= 3 && self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * NEAR_DUPLICATE_PERCENT)
     }
+}
+
+/// Whether most of a clause's words sit in at most `CLAUSE_LINES` of `pieces`, the lines made mostly of the
+/// taught line's own words, each picked for holding the most words the ones before it missed. Any other
+/// line is left out: in a big family, common words scattered over a few long lines would cover any clause.
+fn covers(want: &BTreeSet<String>, pieces: &[&BTreeSet<String>]) -> bool {
+    let mut missing = want.clone();
+    for _ in 0..CLAUSE_LINES {
+        let Some(best) = pieces.iter().max_by_key(|have| missing.intersection(have).count()) else { return false };
+        missing.retain(|w| !best.contains(w));
+        if (want.len() - missing.len()) * 100 >= want.len() * CLAUSE_MATCH_PERCENT {
+            return true;
+        }
+    }
+    false
 }
 
 /// The sentences of a line, without its provenance mark, as sets of words. A full stop only ends a
@@ -501,6 +521,28 @@ mod tests {
         let old = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (Ada, 4 and 5 Nov 2026)\n")]);
         let marked = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (taught 2026-11-05)\n")]);
         assert!(dropped(&old, &marked, &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
+    }
+
+    #[test]
+    fn a_long_rule_split_into_shorter_lines_is_kept() {
+        let long = "- Weekly café newsletter: write it on Monday with the three newest recipes, have Zoë check the photos and prices, then send it to subscribers on Tuesday morning from the shop account (taught 2026-10-01)";
+        let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{long}\n"))]);
+        let parts = ["- The weekly café newsletter is written on Monday with the three newest recipes.", "- Have Zoë check the photos and prices.", "- Send it to subscribers on Tuesday morning from the shop account (taught 2026-10-01)"];
+        let split = |parts: &[&str]| snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{}\n", parts.join("\n")))]);
+        assert!(dropped(&before, &split(&parts), &[]).is_empty(), "a rule split into three lines is still there");
+        for gone in 0..parts.len() {
+            let fewer: Vec<&str> = parts.iter().enumerate().filter(|(i, _)| *i != gone).map(|(_, p)| *p).collect();
+            assert_eq!(lines(&dropped(&before, &split(&fewer), &[])), vec![long], "without {}", parts[gone]);
+        }
+    }
+
+    #[test]
+    fn a_deleted_rule_is_dropped_though_other_lines_share_its_words() {
+        let rule = "- Pack the éclair orders in the blue boxes before noon (taught 2026-10-02)";
+        let others = "- Orders that come in before noon go out the same day in the van\n- The blue crates hold the éclair trays and the spare boxes for the market\n";
+        let before = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{rule}\n{others}"))]);
+        let after = snap(&[("ada", "SKILL.md", &format!("# Ada\n\n## Rules\n\n{others}"))]);
+        assert_eq!(lines(&dropped(&before, &after, &[])), vec![rule]);
     }
 
     #[test]
