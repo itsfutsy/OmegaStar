@@ -902,28 +902,38 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 }
 
 /// Whether every line in `changes` gone from a reference pairs with one new in it that rewords it, and every new line
-/// with one gone: most of their words shared, at least 3 in 4 of the shorter line's, case folded and punctuation
-/// dropped, the `(Name, 5 Nov 2026)` ending left out. A line added or removed outright, or replaced by one sharing
-/// fewer words, makes it false. Pure.
+/// with one gone (`rewords`). A line added or removed outright, or replaced by one that may say something else, makes
+/// it false. Pure.
 pub(super) fn only_rewordings(changes: &claude::PageChanges) -> bool {
-    fn words(line: &str) -> HashSet<String> {
-        unsigned(line).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
-    }
-    fn rewords(a: &HashSet<String>, b: &HashSet<String>) -> bool {
-        let shorter = a.len().min(b.len());
-        shorter > 0 && a.intersection(b).count() * 4 >= shorter * 3
-    }
     if changes.gone.len() != changes.new.len() {
         return false;
     }
-    let mut new: Vec<Option<HashSet<String>>> = changes.new.iter().map(|l| Some(words(l))).collect();
-    changes.gone.iter().all(|g| {
-        let g = words(g);
-        match new.iter_mut().find(|n| n.as_ref().is_some_and(|n| rewords(&g, n))) {
-            Some(n) => n.take().is_some(),
-            None => false,
-        }
+    let mut new: Vec<Option<&String>> = changes.new.iter().map(Some).collect();
+    changes.gone.iter().all(|g| match new.iter_mut().find(|n| n.is_some_and(|n| rewords(g, n))) {
+        Some(n) => n.take().is_some(),
+        None => false,
     })
+}
+
+/// Whether `a` and `b` say the same thing in other words, leaning towards no: they share at least 3 in 4 of the longer
+/// line's words (case folded, punctuation and the `(Name, 5 Nov 2026)` ending dropped), and no word only one of them
+/// has holds a digit, says no ("not", "never", "don't"), or starts with a capital letter past the line's first word, as
+/// a name does. Pure.
+fn rewords(a: &str, b: &str) -> bool {
+    let (wa, wb) = (tidy::words(unsigned(a)), tidy::words(unsigned(b)));
+    let fold = |ws: &[&str]| ws.iter().map(|w| w.to_lowercase()).collect::<HashSet<_>>();
+    let (fa, fb) = (fold(&wa), fold(&wb));
+    let longer = fa.len().max(fb.len());
+    if longer == 0 || fa.intersection(&fb).count() * 4 < longer * 3 {
+        return false;
+    }
+    let telling = |ws: &[&str], other: &HashSet<String>| {
+        ws.iter().enumerate().any(|(i, w)| {
+            let folded = w.to_lowercase();
+            !other.contains(&folded) && (w.chars().any(char::is_numeric) || tidy::is_negation(&folded) || (i > 0 && w.chars().next().is_some_and(char::is_uppercase)))
+        })
+    };
+    !telling(&wa, &fb) && !telling(&wb, &fa)
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
@@ -1437,5 +1447,16 @@ mod tests {
         assert!(!only_rewordings(&changes(&[was], &[reworded, "- Orders ship from Zürich on Mondays."])), "a line added outright");
         assert!(!only_rewordings(&changes(&[was, "- Prices are in euros."], &[reworded])), "a line removed outright");
         assert!(!only_rewordings(&changes(&[was, was], &[reworded, "- Orders ship from Zürich on Mondays."])), "one new line rewords only one gone line");
+        for (gone, new, why) in [
+            ("- Prices are in euros.", "- Prices are in euros, and never quote a price by phone or give any discount without Pat's OK.", "a clause added"),
+            ("- Merge a pull request once the checks pass.", "- Never merge a pull request once the checks pass.", "a negation added"),
+            ("- Never quote a price by phone.", "- Always quote a price by phone.", "a negation taken out"),
+            ("- Prices are in euros.", "- Prices aren't in euros.", "a negation with an apostrophe"),
+            ("- Refunds are given within 30 days of purchase.", "- Refunds are given within 14 days of purchase.", "a number changed"),
+            ("- Cancellations go to Pat, who writes the note and keeps the log.", "- Cancellations go to Zoë, who writes the note and keeps the log.", "a name changed"),
+            ("- Releases: Sam.", "- Releases: Kim.", "a name in a short line"),
+        ] {
+            assert!(!only_rewordings(&changes(&[gone], &[new])), "{why} is a change: {new}");
+        }
     }
 }

@@ -19,6 +19,10 @@ const PAGE_COPY: &str = "company-page.md";
 /// tidy to see what changed.
 const REFERENCE_COPIES: &str = "references";
 
+/// How long a change of only reworded lines in a shared reference waits, after its last edit, before it starts a tidy
+/// for those who use it and were not shown it since.
+const REWORDING_WAIT_DAYS: i64 = 30;
+
 /// The file in a tidy's run folder listing the skill files it was shown getting long, one `<skill>/<file>` a line:
 /// only those can it decide about (`record_size_decisions`).
 const SHOWN_LONG: &str = "shown-long.txt";
@@ -115,15 +119,22 @@ impl Office {
         Ok(())
     }
 
-    /// The shared references `employee_id`'s skills point to in which a line was added, removed or replaced by one that
-    /// says something else since their last tidy kept a copy. A line only reworded (`guarded::only_rewordings`) does not
-    /// count here, so one rewording in a reference everyone uses starts no tidy for everyone; the next tidy is still
-    /// shown it. None before a tidy kept a copy, so an office from before copies starts no tidy for them.
-    fn references_changed(&self, employee_id: &str) -> Result<Vec<String>> {
+    /// The shared references `employee_id`'s skills point to that changed since their last tidy kept a copy, as of
+    /// `at`: a line added, removed or replaced by one that may say something else, at once. A change of only reworded
+    /// lines (`guarded::only_rewordings`) waits, so one rewording in a reference everyone uses starts no tidy for
+    /// everyone, but counts once the reference has gone `REWORDING_WAIT_DAYS` without an edit and still no tidy of
+    /// theirs was shown it: whether a line only reworded is a guess, so the change is never left undelivered. None
+    /// before a tidy kept a copy, so an office from before copies starts no tidy for them.
+    fn references_changed(&self, employee_id: &str, at: Ts) -> Result<Vec<String>> {
+        let dir = own_skills::references_dir(&self.0.data_dir.join("employees"));
+        let waited = |name: &str| {
+            let edited = fs::metadata(dir.join(name)).and_then(|m| m.modified()).map(Ts::from);
+            edited.is_ok_and(|t| at - t >= chrono::Duration::days(REWORDING_WAIT_DAYS))
+        };
         Ok(self
             .reference_changes(employee_id, "")?
             .into_iter()
-            .filter(|r| r.changes.as_ref().is_some_and(|c| !super::guarded::only_rewordings(c)))
+            .filter(|r| r.changes.as_ref().is_some_and(|c| !super::guarded::only_rewordings(c) || waited(&r.name)))
             .map(|r| r.name)
             .collect())
     }
@@ -370,7 +381,7 @@ impl Office {
                     Some(Run { kind: RunKind::Tidy { signature, .. }, state: RunState::Succeeded, .. }) => signature.clone(),
                     _ => vec![],
                 };
-                let references = self.references_changed(&e.id)?;
+                let references = self.references_changed(&e.id, at)?;
                 let situation = tidy::Situation {
                     now: at,
                     findings: &findings,
@@ -1100,11 +1111,20 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn a_reworded_reference_line_starts_no_tidy_but_an_added_one_does_for_those_who_use_it() {
-        let dir = temp_path("tidy-reference-reworded");
+    /// The line `menu-words.md` starts with, and a rewording of it.
+    const MENU_WAS: &str = "- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)";
+    const MENU_REWORDED: &str = "- On the menu, say crème brûlée and never creme brulee (Bo, 12 Dec 2026)";
+
+    /// The shared reference `menu-words.md` holding `lines`.
+    fn menu_words(lines: &str) -> String {
+        format!("---\nkeeper: ada\n---\n# Menu words\n\n{lines}")
+    }
+
+    /// An office where Ada, Bo, Cy, Pat and Zoë, all tidying by themselves, point to `menu-words.md` and Kofi does not,
+    /// each with a tidy eight days ago that kept copies. Gives back the five and Kofi.
+    async fn menu_office(dir: &Path) -> (Office, Vec<Employee>, Employee) {
         let ada = Employee { auto_tidy: true, ..fixtures::employee() };
-        let office = held(&dir, &ada, &[]).await;
+        let office = held(dir, &ada, &[]).await;
         let mut users = vec![ada.clone()];
         for (i, name) in ["Bo", "Cy", "Pat", "Zoë", "Kofi"].into_iter().enumerate() {
             let e = Employee { auto_tidy: true, manager_id: Some(ada.id.clone()), hired_at: ada.hired_at + chrono::Duration::days(i as i64 + 1), slug: name.replace('ë', "e").to_lowercase(), ..fixtures::employee_named(name) };
@@ -1112,8 +1132,7 @@ mod tests {
             users.push(e);
         }
         let kofi = users.pop().unwrap();
-        let text = |lines: &str| format!("---\nkeeper: ada\n---\n# Menu words\n\n{lines}");
-        let path = reference(&office, "menu-words.md", &text("- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)\n- Prices are in euros.\n"));
+        let path = reference(&office, "menu-words.md", &menu_words(&format!("{MENU_WAS}\n- Prices are in euros.\n")));
         for e in &users {
             role_skill(&office, e, &format!("- Before you write the menu, read `{path}`."));
         }
@@ -1124,24 +1143,55 @@ mod tests {
             brief_and_end(&office, e, t, true);
         }
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nothing changed since those tidies");
+        (office, users, kofi)
+    }
 
-        let reworded = "- On the menu, say crème brûlée and never creme brulee (Bo, 12 Dec 2026)";
-        reference(&office, "menu-words.md", &text(&format!("{reworded}\n- Prices are in euros.\n")));
+    const MENU_PROMPT: &str = "Tidy your skills and notes: the shared reference menu-words.md you use changed since your last tidy.";
+
+    #[tokio::test]
+    async fn a_reworded_reference_line_starts_no_tidy_but_an_added_one_does_for_those_who_use_it() {
+        let dir = temp_path("tidy-reference-reworded");
+        let (office, users, kofi) = menu_office(&dir).await;
+        reference(&office, "menu-words.md", &menu_words(&format!("{MENU_REWORDED}\n- Prices are in euros.\n")));
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a reworded line starts no tidy, though five employees use the reference");
 
-        reference(&office, "menu-words.md", &text(&format!("{reworded}\n- Prices are in euros.\n- Orders ship from Zürich on Mondays.\n")));
+        reference(&office, "menu-words.md", &menu_words(&format!("{MENU_REWORDED}\n- Prices are in euros.\n- Orders ship from Zürich on Mondays.\n")));
         assert_eq!(office.tidy_tick(now()).unwrap(), 5, "a line added outright starts a tidy for each of the five who use it");
         let queued: Vec<Run> = users.iter().map(|e| office.db().tidy_runs(&e.id).unwrap().remove(0)).collect();
-        assert!(queued.iter().all(|r| r.state == RunState::Queued && r.prompt == "Tidy your skills and notes: the shared reference menu-words.md you use changed since your last tidy."));
+        assert!(queued.iter().all(|r| r.state == RunState::Queued && r.prompt == MENU_PROMPT));
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
 
         let brief = brief_and_end(&office, &users[1], queued[1].clone(), true);
         let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let want = claude::PageChanges {
-            gone: lines(&["- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)"]),
-            new: lines(&[reworded, "- Orders ship from Zürich on Mondays."]),
-        };
+        let want = claude::PageChanges { gone: lines(&[MENU_WAS]), new: lines(&[MENU_REWORDED, "- Orders ship from Zürich on Mondays."]) };
         assert_eq!(brief.references, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want) }], "the rewording is still shown at the next tidy");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reworded_reference_line_reaches_those_who_use_it_after_thirty_days_unless_a_tidy_showed_it() {
+        let dir = temp_path("tidy-reference-reworded-wait");
+        let (office, users, kofi) = menu_office(&dir).await;
+        reference(&office, "menu-words.md", &menu_words(&format!("{MENU_REWORDED}\n- Prices are in euros.\n")));
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a reworded line starts no tidy at once");
+
+        let pat = &users[3];
+        let shown = brief_and_end(&office, pat, tidy_from(&office, pat, 0), true).references;
+        assert_eq!(shown[0].changes.as_ref().map(|c| c.new.clone()), Some(vec![MENU_REWORDED.to_string()]), "Pat tidied for another reason and was shown it");
+
+        let day = |n| now() + chrono::Duration::days(n);
+        assert_eq!(office.tidy_tick(day(29)).unwrap(), 0, "it waits 29 days");
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 4, "after 30 days it starts a tidy for each who uses it and was not shown it");
+        for e in &users {
+            let last = office.db().tidy_runs(&e.id).unwrap().remove(0);
+            if e.id == pat.id {
+                assert_eq!(last.state, RunState::Succeeded, "Pat's tidy already showed it");
+            } else {
+                assert!(last.state == RunState::Queued && last.prompt == MENU_PROMPT, "{}: {:?}", e.name, last.state);
+            }
+        }
+        assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

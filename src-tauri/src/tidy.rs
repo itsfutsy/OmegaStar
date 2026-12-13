@@ -72,7 +72,38 @@ pub fn grew_by_half(then: usize, now: usize) -> bool {
 }
 
 /// Words in a proposal line that propose splitting a skill.
-const SPLIT_WORDS: [&str; 6] = ["split", "break up", "break it up", "breaking up", "into two", "into separate"];
+const SPLIT_WORDS: [&str; 5] = ["split", "break up", "break it up", "breaking up", "into two"];
+
+/// Whether the word `w`, case folded, says no: "not", "never", "without", "don't" and the like. Pure.
+pub(crate) fn is_negation(w: &str) -> bool {
+    let w = w.replace('’', "'");
+    matches!(w.as_str(), "no" | "not" | "never" | "without" | "cannot" | "nor" | "none" | "nothing" | "nobody" | "dont" | "doesnt" | "cant" | "wont" | "isnt" | "arent" | "didnt" | "shouldnt" | "mustnt")
+        || w.ends_with("n't")
+}
+
+/// The words of `text` in order, as they are written: letters and digits, with an apostrophe inside a word kept
+/// ("don't"). Pure.
+pub(crate) fn words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’')).map(|w| w.trim_matches(['\'', '’'])).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether the proposal line `line` proposes splitting the skill `skill`: after one of `SPLIT_WORDS` the first skill it
+/// names (in backticks, or bare right after the word) is `skill`, and no word before it says no ("Do not split").
+/// Pure.
+fn proposes_split(line: &str, skill: &str) -> bool {
+    line.char_indices().any(|(i, _)| {
+        let Some(word) = SPLIT_WORDS.iter().find(|w| line[i..].get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w))) else { return false };
+        let starts_word = !line[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+        if !starts_word || words(&line[..i]).iter().any(|w| is_negation(&w.to_lowercase())) {
+            return false;
+        }
+        let rest = &line[i + word.len()..];
+        match rest.split('`').nth(1) {
+            Some(named) => named.trim() == skill,
+            None => rest.split_whitespace().next().is_some_and(|w| w.trim_matches(|c: char| !crate::health::is_name_char(c)) == skill),
+        }
+    })
+}
 
 /// Whether `line` starts with the skill name `skill`, bare, in backticks or in bold, after an optional list marker
 /// ("- ", "* ", "2. "): the form a tidy is asked to give its reason in. A longer name is not it. Pure.
@@ -101,18 +132,14 @@ fn about_file(line: &str, file: &str, others: &[String]) -> bool {
 }
 
 /// What a tidy decided about the file `file` of the skill `skill`, which it was shown getting long, and in whose words:
-/// split when a line of its proposal names the skill and proposes splitting it (that line), and otherwise, with the
+/// split when a line of its proposal proposes splitting it (`proposes_split`, that line), and otherwise, with the
 /// last line of its report that starts with the skill's name as the reason, reduced when the file is shorter than the
 /// `before` the tidy started from, or kept. A file other than SKILL.md must be named in the line too, and a line that
 /// names only `others`, the skill's other long files, is not about SKILL.md. `None` when it said nothing about the
 /// file in those forms, so the file keeps whatever was decided before. A reason is cut to 300 characters. Pure.
 pub fn size_decision(skill: &str, file: &str, others: &[String], before: Option<usize>, now: usize, report: &str, proposed: Option<&str>) -> Option<(SizeOutcome, String)> {
     let reason = |line: &str| crate::claude::clip(line.trim(), 300);
-    let splits = |line: &str| {
-        let lower = line.to_lowercase();
-        crate::health::mentions(line, skill) && SPLIT_WORDS.iter().any(|w| lower.contains(w))
-    };
-    if let Some(line) = proposed.into_iter().flat_map(str::lines).find(|l| splits(l) && about_file(l, file, others)) {
+    if let Some(line) = proposed.into_iter().flat_map(str::lines).find(|l| proposes_split(l, skill) && about_file(l, file, others)) {
         return Some((SizeOutcome::Split, reason(line)));
     }
     let line = report.lines().rfind(|l| starts_with_name(l, skill) && about_file(l, file, others))?;
@@ -840,6 +867,18 @@ mod tests {
         assert_eq!(size_decision("ada-payroll", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)), None, "said nothing about it");
         let merge = "Merge `ada-refunds` into `ada-billing`, since both bill the same customers.";
         assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, Some(merge)), None, "a merge makes it longer, not split");
+        for (plan, why) in [
+            ("Merge `ada-refunds` into `ada-billing`, then split `ada-payroll` into two.", "the split is of another skill"),
+            ("Merge `ada-refunds` and `ada-invoices` into separate sections of `ada-billing`.", "a merge into sections is not a split"),
+            ("Do not split `ada-billing`; keep it whole.", "a split it says no to"),
+            ("Don’t split ada-billing: the café runs it start to end.", "a split it says no to, bare"),
+            ("No need to split `ada-billing`.", "a split it says no to"),
+        ] {
+            assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)), None, "{why}: {plan}");
+        }
+        for plan in ["Merge `ada-refunds` into `ada-old`, then split `ada-billing` into invoices and refunds.", "- Break up ada-billing: invoices and refunds are two procedures."] {
+            assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)).map(|d| d.0), Some(SizeOutcome::Split), "{plan}");
+        }
 
         let log = vec!["log.md".to_string()];
         let whole = "`ada-billing` stays whole: SKILL.md is one procedure, run start to end.";
