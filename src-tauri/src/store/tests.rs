@@ -934,6 +934,25 @@ fn the_weekly_review_counts() {
 }
 
 #[test]
+fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let insert = |r: Run| assert!(db.insert_run(&r, &r.id).unwrap());
+    let reply = |card: bool| RunKind::Reply { to_run_id: "r0".into(), label: "Manual run".into(), task: false, card };
+    insert(run(&ada, reply(true), RunState::Running));
+    let mut due = run(&ada, reply(false), RunState::Running);
+    due.check = Some("c1".into());
+    insert(due);
+    assert!(db.ceo_conversation_running(Some(&ada.id)).unwrap(), "both are conversation turns");
+    assert!(!db.ceo_watching_running(Some(&ada.id)).unwrap(), "nobody is watching either turn");
+    insert(run(&ada, reply(false), RunState::Running));
+    assert!(db.ceo_watching_running(Some(&ada.id)).unwrap());
+    assert!(db.ceo_watching_running(None).unwrap());
+}
+
+#[test]
 fn a_conversation_with_you_is_found_while_it_runs() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();

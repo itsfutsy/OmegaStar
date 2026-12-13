@@ -817,7 +817,7 @@ End with at most three lines. The first opens with your number."
 
 /// Whether the scheduler skips a slot of `s` at `now`: a routine `e`'s manager, an agent, set or made to fire more
 /// with nobody watching, on an office day (`tz`) when `TASKS_PER_DAY` runs of `e`'s manager-set routines have already
-/// started, while neither of them is in a conversation with you. A removed routine's runs count too: it can no longer
+/// started, unless you are watching a conversation with either of them (`ceo_watching_running`). A removed routine's runs count too: it can no longer
 /// say who set it, so its runs count toward the limit rather than escape it.
 fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chrono_tz::Tz) -> Result<bool> {
     if !(s.set_by_manager && s.unattended) {
@@ -833,7 +833,7 @@ fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chr
     if started < handoffs::TASKS_PER_DAY as usize {
         return Ok(false);
     }
-    Ok(!db.ceo_conversation_running(Some(&manager.id))? && !db.ceo_conversation_running(Some(&e.id))?)
+    Ok(!db.ceo_watching_running(Some(&manager.id))? && !db.ceo_watching_running(Some(&e.id))?)
 }
 
 /// The instruction a schedule's run at `slot` is given. A weekly review keeps its stored instruction, so
