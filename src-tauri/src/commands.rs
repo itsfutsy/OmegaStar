@@ -243,8 +243,16 @@ fn read_report_file(path: &str) -> Result<String> {
 }
 
 #[tauri::command]
-pub async fn runs(office: O<'_>, employee_id: Option<String>, limit: u32) -> Result<Vec<Run>> {
-    office.runs(employee_id.as_deref(), limit)
+pub async fn runs(office: O<'_>, employee_id: Option<String>, work: Option<String>, limit: u32) -> Result<Vec<Run>> {
+    match work {
+        Some(w) => office.work_runs(&w, limit),
+        None => office.runs(employee_id.as_deref(), limit),
+    }
+}
+
+#[tauri::command]
+pub async fn work_list(office: O<'_>) -> Result<Vec<WorkPiece>> {
+    office.work_list()
 }
 
 #[tauri::command]
