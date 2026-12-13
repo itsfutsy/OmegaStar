@@ -384,13 +384,13 @@ impl Office {
 
     /// The routines of `e` that could run on a condition (`upgrade::conditional_command`): their own, enabled, with no
     /// condition yet, and only when they are autonomous, since a condition runs for nobody else. Not one their manager
-    /// set: only that manager changes it, and it never takes a condition.
+    /// set: only that manager changes it, and it never takes a condition. Nor the office review, which never checks one.
     fn routines_for_a_condition(&self, e: &Employee) -> Result<Vec<Schedule>> {
         if e.clearance != Clearance::Autonomous {
             return Ok(vec![]);
         }
         let mine = self.db().schedules(&e.id)?;
-        Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && !s.set_by_manager && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
+        Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && !s.office && !s.set_by_manager && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
     }
 
     /// Whether an upgrade tidy is queued or running anywhere in the office: the tick then queues no other, so upgrade
@@ -835,6 +835,7 @@ mod tests {
             Schedule { condition: Some("./zoë-orders.sh".into()), ..routine(&ada, "a3", watch) },
             Schedule { enabled: false, ..routine(&ada, "a4", watch) },
             Schedule { set_by_manager: true, ..routine(&ada, "a5", watch) },
+            Schedule { office: true, ..routine(&ada, "a6", watch) },
             routine(&kofi, "k1", watch),
         ] {
             office.db().save_schedule(&s, now()).unwrap();
@@ -848,7 +849,7 @@ mod tests {
         let brief = office.tidy_brief(&first, &ada).unwrap().unwrap();
         assert!(brief.restructure && brief.page == Some(vec![]), "Ada reports to you, so she also tidies the company page");
         let listed: Vec<String> = brief.upgrade.expect("and the new checks in the same tidy").into_iter().map(|s| s.id).collect();
-        assert_eq!(listed, vec!["a1"], "her own enabled routine of that shape with no condition yet, not a plain one, a conditioned, a disabled, one her manager set or a colleague's");
+        assert_eq!(listed, vec!["a1"], "her own enabled routine of that shape with no condition yet, not a plain one, a conditioned, a disabled, one her manager set, the office review or a colleague's");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "Kofi waits while Ada's upgrade tidy is queued");
 
         first.state = RunState::Succeeded;

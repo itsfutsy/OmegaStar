@@ -560,6 +560,7 @@ mod tests {
         assert_eq!(db.routine_counts(Some(&ada.id), since).unwrap().len(), 1);
         assert!(db.routine_total(&ada.id, "o1").unwrap().is_none() && db.recent_routine_runs(&ada.id, "o1", 10).unwrap().is_empty());
         assert_eq!(db.routine_total(&ada.id, "s1").unwrap().map(|t| t.runs), Some(1));
+        assert_eq!(db.routine_runs_since(&ada.id, since).unwrap(), vec!["s1".to_string()], "it takes none of the day's unattended slots");
         let _ = fs::remove_dir_all(&dir);
     }
 

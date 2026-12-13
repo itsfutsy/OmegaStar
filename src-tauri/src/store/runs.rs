@@ -177,12 +177,13 @@ impl Store {
     }
 
     /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
-    /// due checks and the runs you stopped are left out.
+    /// the office review, due checks and the runs you stopped are left out.
     pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT schedule_id FROM runs
              WHERE employee_id = ?1 AND schedule_id IS NOT NULL AND schedule_id NOT LIKE ", check_run!(), " AND created_at >= ?2
-               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0",
+               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0
+               AND COALESCE(json_extract(data, '$.kind.office'), 0) = 0",
         ))?;
         let rows = st.query_map(params![employee_id, ms(since)], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
