@@ -19,8 +19,8 @@ const OPS_KEPT: usize = 200;
 const OPS_FOR: Duration = Duration::from_secs(600);
 
 const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
-const WRITES: [&str; 13] = [
-    "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "set_archived", "unarchive_runs", "retry_run",
+const WRITES: [&str; 14] = [
+    "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
     "backup_now", "archive_alert",
 ];
 
@@ -344,6 +344,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "approve_proposal" => {
             let a: ProposalArgs = args(req)?;
             ok(office.approve_proposal_as_proposed(&a.proposal_id, a.note))
+        }
+        "extend_proposal" => {
+            let a: ProposalArgs = args(req)?;
+            ok(office.extend_proposal(&a.proposal_id, a.note))
         }
         "decline_proposal" => {
             let a: ProposalArgs = args(req)?;

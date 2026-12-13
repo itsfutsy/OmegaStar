@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdit } from "../lib/cardEdits";
-import { decisions, inboxLists, type Decision } from "../lib/decisions";
+import { inboxLists, inInbox, inLater, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery, useSkillScan } from "../lib/hooks";
 import { setMark } from "../lib/marks";
@@ -158,11 +158,8 @@ export function InboxScreen() {
 
   // ---------------------------------------------------------------- the rows of each view
   const proposals = useMemo(() => (allProposals ?? []).filter((p) => p.state === "open"), [allProposals]);
-  const inboxDecisions = useMemo(() => (items ? decisions(items.filter((i) => i.status.inbox)) : null), [items]);
-  const snoozedDecisions = useMemo(
-    () => (items ? decisions(items.filter((i) => i.status.state === "snoozed").sort((a, b) => a.status.snoozedUntil!.localeCompare(b.status.snoozedUntil!))) : null),
-    [items],
-  );
+  const inboxDecisions = useMemo(() => (items ? inInbox(items) : null), [items]);
+  const snoozedDecisions = useMemo(() => (items ? inLater(items) : null), [items]);
   const inboxRows = useMemo((): Row[] | null => {
     if (!inboxDecisions || !allProposals || (!alerts.data && !alerts.error)) return null;
     const lists = inboxLists(inboxDecisions.filter((d) => !pending.has(d.id)));

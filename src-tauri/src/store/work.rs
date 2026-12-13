@@ -24,6 +24,12 @@ pub(super) const TURNS_OF_CLAUSE: &str = "WHERE json_valid(data)
    AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) = ?
  ORDER BY created_at DESC, rowid DESC";
 
+/// The clause after `SELECT data FROM runs` that reads the later turns of many conversations, by their first runs' ids
+/// bound as one JSON array, oldest first, which `runs_by_turn_of` serves.
+pub(super) const TURNS_OF_MANY_CLAUSE: &str = "WHERE json_valid(data)
+   AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) IN (SELECT value FROM json_each(?))
+ ORDER BY created_at, rowid";
+
 /// The query that reads the open pieces of work `n` runs started, newest first, which `work_by_run` serves.
 pub(super) fn open_work_started_sql(n: usize) -> String {
     format!(
@@ -83,6 +89,22 @@ impl Store {
         Ok(v)
     }
 
+    /// Every open piece of work, oldest first.
+    pub fn open_works(&self) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE state = 'open' ORDER BY created_at")?;
+        let v = readable("work", st.query_map([], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// The `limit` pieces of work closed last, done or dropped, newest first.
+    pub fn closed_works(&self, limit: u32) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM work WHERE state != 'open' AND json_valid(data) ORDER BY json_extract(data, '$.closedAt') DESC, rowid DESC LIMIT ?",
+        )?;
+        let v = readable("work", st.query_map([limit], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// The pieces of work with these ids, oldest first.
     pub fn works(&self, ids: &[String]) -> Result<Vec<Work>> {
         if ids.is_empty() {
@@ -100,6 +122,16 @@ impl Store {
         }
         let p: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
         self.runs_where(&runs_in_work_clause(ids.len()), &p)
+    }
+
+    /// Every later turn of the conversations that start with these runs, in any piece of work or none, oldest first, in
+    /// one read.
+    pub fn turns_of(&self, roots: &[String]) -> Result<Vec<Run>> {
+        if roots.is_empty() {
+            return Ok(vec![]);
+        }
+        let roots = serde_json::to_string(roots)?;
+        self.runs_where(TURNS_OF_MANY_CLAUSE, &[&roots])
     }
 
     /// The open checks and waits attached to any of these pieces of work, soonest due first.

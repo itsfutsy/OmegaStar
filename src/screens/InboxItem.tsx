@@ -18,6 +18,7 @@ import { BlockedCard } from "../components/BlockedCard";
 import { Icon, LogoMark, type IconName } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { ProposalActions, ProposalRecord, hireTitle } from "../components/ProposalCard";
+import { extendeeName, pickedWay, wayOptions } from "../components/HireWays";
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
@@ -309,7 +310,7 @@ type Portal = (node: ReactNode) => ReactNode;
 export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailContext; foot: HTMLElement | null; slot: HTMLElement | null }) {
   const actions: Portal = (node) => (foot ? createPortal(node, foot) : null);
   if (row.kind === "alert") return <AlertBody a={row.a} ctx={ctx} actions={actions} />;
-  if (row.kind === "hire") return <HireBody p={row.p} ctx={ctx} actions={actions} />;
+  if (row.kind === "hire") return <HireBody key={row.p.id} p={row.p} ctx={ctx} actions={actions} />;
   if (row.kind === "parked") return <ParkedBody run={row.run} ctx={ctx} slot={slot} />;
   if (row.kind === "archived") return <ArchivedBody row={row} ctx={ctx} actions={actions} />;
   return <DecisionBody d={row.d} group={row.group} ctx={ctx} actions={actions} slot={slot} />;
@@ -463,11 +464,22 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
   const proposer = ctx.employees.find((e) => e.id === p.employeeId);
   const who = proposer ? firstName(proposer.name) : "them";
   const also = ctx.alsoFrom(p.employeeId, p.id);
+  // A proposal that also offers extending someone's role shows both ways, the proposer's pick chosen to start.
+  const [way, setWay] = useState(pickedWay(p));
+  const x = p.extend ?? null;
+  const grows = x ? extendeeName(x, ctx.snap) : "them";
+  const ways = x ? wayOptions(p, { who, extending: grows, hire: `Hire ${p.draft.name}` }) : [];
+  const pick = Math.max(0, ways.findIndex((o) => o.way === way));
   return (
     <>
       <From e={proposer ?? null} verb="wants to hire" about={null} at={p.createdAt} />
       <h2 className="d-title">{hireTitle(p)}</h2>
-      <ProposalRecord p={p} proposer={proposer} snap={ctx.snap} catalog={ctx.catalog} />
+      {ways.length ? (
+        <div className="hire-ways">
+          <ChoiceRows label={hireTitle(p)} options={ways} pick={pick} onPick={(k) => setWay(ways[k]?.way ?? "hire")} disabled={false} />
+        </div>
+      ) : null}
+      <ProposalRecord p={p} proposer={proposer} snap={ctx.snap} catalog={ctx.catalog} extending={x && way === "extend" ? x : null} />
       {also.length ? (
         <section className="d-sec d-also" aria-label={`Also waiting from ${who}`}>
           <h3 className="d-sec-h">Also waiting from {who} <span className="d-sec-n num">{also.length}</span></h3>
@@ -485,7 +497,10 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
         </section>
       ) : null}
       {actions(
-        <ProposalActions p={p} proposer={proposer} onReview={(from) => ctx.reviewProposal(p, from)} onDecline={(go) => ctx.settle([p.id], go)} />,
+        <ProposalActions
+          p={p} proposer={proposer} onReview={(from) => ctx.reviewProposal(p, from)} onDecline={(go) => ctx.settle([p.id], go)}
+          way={way} extending={grows} onExtend={(go) => ctx.settle([p.id], go)}
+        />,
       )}
     </>
   );

@@ -72,6 +72,10 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `team-week-long` | `team-week` with Ines's review holding a to-do and then four long choices that each say what they do, to check the bar at 960 |
 | `team-week-answered` | `team-week` with Ines's question already answered (Stop until it's back), so the row is back in the Archive and says so |
 | `team-week-first` | `full` with Ines's review her first: no number yet, one proposed in her report, nothing to ask |
+| `responsibility-change` | `full` plus Mae's responsibility card, still waiting: she proposes to decide refunds up to $100 alone (`duty-1`). Her Profile tab shows it in Support inbox, with Review |
+| `work` | `full` plus pieces of work in Activity's Everyone menu: the March price change held up by Theo's blocked run, the new app version waiting on Apple, the failing payouts, the reminders move with four hand-offs and one failed (`sms-*`), and the waitlist launch done yesterday. `full` has none, so its menu shows how a piece starts |
+| `work-twelve` | `work` plus eight more open pieces, so the menu shows eight and folds the rest under "4 more open", and the March studio newsletter, done today with Mae's card still open, so it asks you though it is finished |
+| `work-loading` | `work` with the list of pieces never arriving: the Everyone menu shows only the people until it does |
 
 ### Routes
 

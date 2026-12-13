@@ -1,7 +1,19 @@
 .sched-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.sched { display: flex; align-items: center; gap: 12px; padding-right: 2px; border-bottom: 1px solid var(--line); }
-.sched-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; text-align: left; padding: 10px 8px; margin: 0 -8px; border-radius: var(--r-card); transition: background var(--d-ui) var(--ease); }
+/* A row's band and the hairlines share one geometry: the list's edges, with 12px inside. */
+.sched { display: flex; align-items: center; gap: 12px; padding-right: 12px; border-bottom: 1px solid var(--line); }
+.sched-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; text-align: left; padding: 10px 12px; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease); }
 .sched-main:hover { background: var(--sunken); }
+/* The row a routine link landed on: a cobalt ring and a pale grey fill across the whole row, which fade after about two seconds.
+   With Reduce Motion on, the mark stays put instead of fading. */
+.sched.is-focus { position: relative; isolation: isolate; }
+.sched.is-focus::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--r-inner); pointer-events: none; animation: sched-land 2.6s var(--ease) both; }
+@keyframes sched-land {
+  0%, 75% { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--live); }
+  100% { background: transparent; box-shadow: inset 0 0 0 1.5px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sched.is-focus::before { animation: none; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--live); }
+}
 .sched-label { font-weight: 500; font-size: var(--t-base); }
 .sched-when { grid-column: 1; font-size: var(--t-sm); color: var(--muted); }
 .sched-next { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: var(--t-sm); color: var(--muted); }

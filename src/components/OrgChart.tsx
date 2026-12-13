@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Company, EmployeeView, PersonView } from "../api/types";
-import { employeeState, liveLines, numberParts, personLine, type MemberState } from "../lib/memberState";
+import { employeeState, liveLines, personLine, statusNumber, type MemberState } from "../lib/memberState";
 import { YOU_ID, visibleMembers, type OrgView } from "../lib/org";
 import { COMPACT, WIDE, layoutOrg, type ChartMetrics } from "../lib/orgLayout";
 import { shortTask } from "../lib/workTitle";
@@ -18,7 +18,7 @@ const LINE_H = { 2: 58, 3: 78, 4: 94 } as const;
 /** The text a card's last line carries: what they are working on, shortened at a clause, else their number. */
 function glanceOf(e: EmployeeView, s: MemberState): string | null {
   if (s.about) return shortTask(s.about);
-  const n = numberParts(e.status.number);
+  const n = statusNumber(e.status);
   return n ? [n.metric, n.value].filter(Boolean).join(" ") : null;
 }
 // The width a card's text has (card, less its padding, avatar and gap), for deciding when the last line wraps.

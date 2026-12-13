@@ -243,8 +243,16 @@ fn read_report_file(path: &str) -> Result<String> {
 }
 
 #[tauri::command]
-pub async fn runs(office: O<'_>, employee_id: Option<String>, limit: u32) -> Result<Vec<Run>> {
-    office.runs(employee_id.as_deref(), limit)
+pub async fn runs(office: O<'_>, employee_id: Option<String>, work: Option<String>, limit: u32) -> Result<Vec<Run>> {
+    match work {
+        Some(w) => office.work_runs(&w, limit),
+        None => office.runs(employee_id.as_deref(), limit),
+    }
+}
+
+#[tauri::command]
+pub async fn work_list(office: O<'_>) -> Result<Vec<WorkPiece>> {
+    office.work_list()
 }
 
 #[tauri::command]
@@ -354,6 +362,12 @@ pub async fn week_reviews(office: O<'_>) -> Result<Vec<Run>> {
 #[tauri::command]
 pub async fn employee_skills(office: O<'_>, employee_id: String) -> Result<Vec<OwnSkill>> {
     office.employee_skills(&employee_id)
+}
+
+/// An employee's responsibility changes still waiting on you, for their Profile. Desktop only, so not a remote command.
+#[tauri::command]
+pub async fn waiting_duties(office: O<'_>, employee_id: String) -> Result<Vec<WaitingDuty>> {
+    office.waiting_duties(&employee_id)
 }
 
 #[tauri::command]
@@ -506,6 +520,24 @@ pub async fn approve_proposal(
 #[tauri::command]
 pub async fn decline_proposal(office: O<'_>, proposal_id: String, note: Option<String>) -> Result<HireProposal> {
     office.decline_proposal(&proposal_id, note)
+}
+
+/// Takes a proposal's other way: the responsibility goes to the person it names, and nobody is hired.
+#[tauri::command]
+pub async fn extend_proposal(office: O<'_>, proposal_id: String, note: Option<String>) -> Result<Employee> {
+    office.extend_proposal(&proposal_id, note)
+}
+
+/// Asks the steward what to do about `want`, from the Hire sheet. None when nobody is on the team yet.
+#[tauri::command]
+pub async fn ask_hire(office: O<'_>, want: String) -> Result<Option<Run>> {
+    office.ask_hire(&want)
+}
+
+/// Where the Hire sheet's question, asked as run `run_id`, stands now.
+#[tauri::command]
+pub async fn hire_ask(office: O<'_>, run_id: String) -> Result<HireAsk> {
+    office.hire_ask(&run_id)
 }
 
 #[tauri::command]

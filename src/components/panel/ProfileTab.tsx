@@ -12,6 +12,7 @@ import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { ConfirmButton, ErrorNote, Section, Skeleton } from "../ui";
 import { ImageField } from "../ImageField";
+import { Responsibilities } from "./Responsibilities";
 
 function toEmployee(v: EmployeeView): Employee {
   const { presence: _p, live: _a, nextFire: _n, lastRun: _l, ...e } = v;
@@ -65,6 +66,8 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
   return (
     <div className="fileview">
       <div className="tab-scroll">
+        <Responsibilities e={e} />
+        <Limits e={e} name={name} />
         <Section title="About" className="tab-form">
           <ImageField name={d.name} hue={d.hue} image={d.image} onChange={(v) => set("image", v)} />
           <div className="form-2">
@@ -88,7 +91,6 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
             <textarea className="textarea" rows={2} value={d.objective} onChange={(ev) => set("objective", ev.target.value)} />
           </label>
         </Section>
-        <Owns e={e} name={name} />
         <Section title={`Tools ${name} can use`} action={<span className="section-note">From your Claude Code skills</span>} className="tab-form">
           <SkillPicker catalog={catalog.data} keys={d.skills.keys} builtins={d.skills.builtins} onChange={(s) => set("skills", s)} />
         </Section>
@@ -137,8 +139,17 @@ export function ProfileTab({ e, onGone }: { e: EmployeeView; onGone: () => void 
   );
 }
 
-/** What the employee owns: a file in their folder that every run reads, recorded so Undo works. */
-function Owns({ e, name }: { e: EmployeeView; name: string }) {
+/** The limits file as the section shows it: a title that opens the file ("# What Juniper owns") is dropped, since the
+ *  section's title already names it. Section headings ("## My limits") and the rest stay as written, and a file that is
+ *  only a title keeps it. */
+function limitsBody(text: string): string {
+  const rest = text.replace(/^\s*#[ \t][^\n]*(\n|$)/, "");
+  return rest.trim() ? rest : text;
+}
+
+/** The employee's limits, across every responsibility: the number they answer for, what they decide alone and what they ask first. A
+ *  file in their folder (`what-you-own.md`) that every run reads, recorded so Undo works. */
+function Limits({ e, name }: { e: EmployeeView; name: string }) {
   const q = useQuery(
     () => call("read_skill_file", { employeeId: e.id, skill: "@own", file: "what-you-own.md" }).catch((x: unknown) => {
       if (typeof x === "object" && x !== null && "code" in x && x.code === "notFound") return null;
@@ -173,8 +184,8 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
 
   const edit = text === null && q.data !== undefined ? <button className="btn btn-sm" onClick={() => { setText(q.data ?? ""); setBase(q.data ?? null); setErr(null); }}><Icon name="edit" size={12} /> Edit</button> : null;
   return (
-    <Section title={`What ${name} owns`} action={edit}>
-      <span className="field-help">The number {name} answers for, their limits, and what they decide alone. Only a conversation with you changes it.</span>
+    <Section title={`${name}'s limits`} action={edit}>
+      <span className="field-help">The number {name} answers for, what they decide alone and what they ask you first, across every responsibility. Only a conversation with you changes it.</span>
       {q.error ? <ErrorNote text={q.error} onRetry={q.reload} /> : null}
       {q.data === undefined && !q.error ? <Skeleton h={72} r={12} /> : null}
       {text !== null ? (
@@ -189,7 +200,7 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
           </div>
         </>
       ) : q.data?.trim() ? (
-        <div className="fileview-doc"><Markdown text={q.data} /></div>
+        <div className="fileview-doc"><Markdown text={limitsBody(q.data)} /></div>
       ) : q.data !== undefined ? (
         <span className="muted" style={{ fontSize: "var(--t-sm)" }}>Not set yet. {name} proposes it in their first weekly review.</span>
       ) : null}

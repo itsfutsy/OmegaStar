@@ -64,6 +64,17 @@ export function SlideOver({ open, onClose, width = 760, children, label, returnF
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  // While it shows, toasts centre in it (ui.css reads --sheet-w), so none straddles its edge.
+  useEffect(() => {
+    if (!shown) return;
+    const w = typeof width === "number" ? `${width}px` : width;
+    const root = document.documentElement.style;
+    root.setProperty("--sheet-w", w);
+    return () => {
+      if (root.getPropertyValue("--sheet-w") === w) root.removeProperty("--sheet-w");
+    };
+  }, [shown, width]);
+
   useEffect(() => {
     if (shown && ref.current && !ref.current.contains(document.activeElement)) {
       const first = ref.current.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current;
@@ -139,17 +150,18 @@ export function ConfirmButton({ label, confirmLabel, question, onConfirm, icon, 
 
 // ---------------------------------------------------------------- Popover
 
-/** Opens below its anchor, or with `side="right"` beside it, its bottom level with the anchor's (for the sidebar's foot). */
-export function Popover({ anchor, open, onClose, children, align = "end", width = 320, side = "below", label }: {
-  anchor: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode; align?: "start" | "end"; width?: number;
-  side?: "below" | "right"; label?: string;
+/** Opens below its anchor, or with `side="right"` beside it, its bottom level with the anchor's (for the sidebar's foot).
+ *  `alignTo` lines it up with another element instead, such as the group of controls the anchor sits in. */
+export function Popover({ anchor, alignTo, open, onClose, children, align = "end", width = 320, side = "below", label }: {
+  anchor: React.RefObject<HTMLElement | null>; alignTo?: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode;
+  align?: "start" | "end"; width?: number; side?: "below" | "right"; label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties | null>(null);
 
   useLayoutEffect(() => {
     if (!open || !anchor.current) return;
-    const r = anchor.current.getBoundingClientRect();
+    const r = (alignTo?.current ?? anchor.current).getBoundingClientRect();
     if (side === "right") {
       const bottom = Math.max(12, window.innerHeight - r.bottom - 6);
       setPos({ left: r.right + 14, bottom, maxHeight: window.innerHeight - bottom - 12 });
@@ -157,7 +169,7 @@ export function Popover({ anchor, open, onClose, children, align = "end", width 
     }
     const left = align === "end" ? Math.max(8, r.right - width) : Math.min(window.innerWidth - width - 8, r.left);
     setPos({ top: r.bottom + 6, left });
-  }, [open, anchor, align, width, side]);
+  }, [open, anchor, alignTo, align, width, side]);
 
   useEffect(() => {
     if (!open) return;

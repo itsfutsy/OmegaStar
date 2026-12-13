@@ -3,11 +3,12 @@
 // The URL picks what it shows; README.md beside this file lists every option.
 import type { Transport } from "../api/client";
 import type {
-  Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HumanRequest, OrgSnapshot,
-  RemoteStatus, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
+  Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
+  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { describeCron } from "../lib/cron";
+import { unmark } from "../lib/format";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
 import { storageSet } from "../lib/storage";
@@ -17,7 +18,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
+  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, workOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -33,6 +34,7 @@ const STATES = [
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
+  "responsibility-change", "work", "work-twelve", "work-loading",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -75,6 +77,9 @@ function worldFor(state: State): World {
     case "team-week-long": return teamWeekOffice("long");
     case "team-week-answered": return teamWeekOffice("answered");
     case "team-week-first": return teamWeekOffice("first");
+    case "responsibility-change": return responsibilityChangeOffice();
+    case "work": case "work-loading": return workOffice();
+    case "work-twelve": return workOffice(true);
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
@@ -299,7 +304,7 @@ export function previewTransport(): Transport {
     return {
       ...e, live, lastRun, working: live.filter((r) => r.state === "running").length,
       presence: live.some((r) => r.state === "running") ? "working" : live.length ? "queued" : attention ? "attention" : "idle",
-      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, lastReport: null, next: null },
+      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, score: null, lastReport: null, next: null },
     };
   }
   function snapshot(): OrgSnapshot {
@@ -547,6 +552,57 @@ export function previewTransport(): Transport {
     return e;
   }
 
+  /** What Juniper answers when you ask from the Hire sheet, picked by a word in the ask: "bill" extends Mae, "ad"
+   *  hires Wes (with a skill that isn't installed), "invoice" extends Ines, "help" extends Mae as a close call,
+   *  "support" or "ticket" needs nobody new (see COVERED), and "payroll" fails. Anything else gets the billing answer. */
+  const COVERED = "I read who owns what.\n\n**Mae** already answers studios' `support` tickets within a day, so nobody new is needed.";
+  function hireAnswer(want: string, runId: string): HireProposal | null {
+    if (/payroll/i.test(want)) return null;
+    const duty = (name: string, outcome: string, measure: string, skills: string[], decides: string, asksFirst: string): Responsibility =>
+      ({ id: nextId("resp"), name, outcome, measure, skills, routines: [], decides, asksFirst, since: iso(Date.now()) });
+    const base = { id: nextId("prop"), employeeId: "juniper", runId, state: "open" as const, note: null, hiredId: null, createdAt: iso(Date.now()), resolvedAt: null, missingSkills: [] as string[] };
+    const draft = (name: string, title: string, managerId: string, description: string, objective: string, keys: string[], hue: number) => ({
+      name, title, description, objective, managerId, skills: { builtins: true, keys }, clearance: "supervised" as const, allowRules: [],
+      model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue,
+    });
+    if (/\bads?\b|advert/i.test(want)) return {
+      ...base, missingSkills: ["ad-campaigns"],
+      draft: draft("Wes Hartley", "Paid Ads Lead", "theo", "Plans, writes and runs the paid ads for the March launch.", "Bring in trial signups from paid ads through the March launch, at a cost per signup you've agreed.", ["user:brand-voice"], 160),
+      reason: "Nobody runs ads today, and Theo is at his limit with 7 things waiting on you.",
+      extend: {
+        employeeId: "theo", after: duty("Paid ads", "Trial signups from paid ads through the March launch.", "Trial signups from ads", ["brand-voice"], "Ad wording within the brand voice.", "Any spend, and every new ad before it runs."),
+        why: "Theo would add ads to signups, the blog and the newsletter.", hireWhy: "Nobody runs ads today, and Theo is at his limit with 7 things waiting on you.", pick: "hire", close: false, applied: false,
+      },
+    };
+    if (/invoice/i.test(want)) return {
+      ...base,
+      draft: draft("Lena Brook", "Accounts Assistant", "ines", "Sends every studio its invoice on the 1st.", "Every studio invoiced on the 1st.", ["synced:spreadsheets"], 120),
+      reason: "Ines already does the month-end close and knows every studio's plan.",
+      extend: {
+        employeeId: "ines", after: duty("Invoices out", "Every studio invoiced on the 1st, with none missed.", "Invoices sent on the 1st", ["spreadsheets"], "Sending invoices at each studio's usual price.", "A new price, a discount or a write-off."),
+        why: "Ines already does the month-end close and knows every studio's plan.", hireWhy: "Invoicing is a few hours a month, too little for a role of its own.", pick: "extend", close: false, applied: false,
+      },
+    };
+    if (/help/i.test(want)) return {
+      ...base,
+      draft: draft("Cal Brennan", "Help Centre Writer", "mae", "Keeps the help centre in step with each release.", "Every help article matches the app within a week of a release.", [], 280),
+      reason: "Mae answers the questions these articles cover, so she knows which ones matter.",
+      extend: {
+        employeeId: "mae", after: duty("Help centre", "Every help article matches the app within a week of a release.", "Articles updated within a week of a release", ["help-centre", "ticket-triage"], "Rewording an article and replacing its screenshots.", "Removing an article or adding a new one."),
+        why: "Mae answers the questions these articles cover, so she knows which ones matter.", hireWhy: "A writer would be quicker with screenshots, but has little to do between releases.", pick: "extend", close: true, applied: false,
+      },
+    };
+    return {
+      ...base,
+      draft: draft("Sol Arden", "Billing Support", "mae", "Answers studio owners' billing questions.", "Every billing question answered within a day.", [], 200),
+      reason: "Mae already answers support and has the refunds skill.",
+      extend: {
+        employeeId: "mae", after: duty("Billing questions", "Every studio owner's billing question gets an answer within a day.", "Billing questions answered within a day", ["ticket-triage", "refunds"], "Refunds up to $50, and explaining any charge on an invoice.", "Anything about a chargeback, or changing a studio's plan."),
+        why: "Mae already answers support and has the refunds skill.", hireWhy: "A second person on the same inbox as Mae.", pick: "extend", close: false, applied: false,
+      },
+    };
+  }
+
   // ---------------------------------------------------------------- every command
 
   const h: Handlers = {
@@ -641,7 +697,8 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound(`Nothing is at ${path} any more.`);
       return text;
     },
-    runs: ({ employeeId, limit }) => w.runs.filter((r) => !employeeId || r.employeeId === employeeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
+    runs: ({ employeeId, work, limit }) => w.runs.filter((r) => (work ? r.work === work : !employeeId || r.employeeId === employeeId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
+    work_list: () => w.work,
     search_runs: ({ query, limit }) => {
       const q = query.toLowerCase();
       return w.runs.filter((r) => [r.prompt, r.summary ?? "", ...r.cards.map((c) => c.message)].some((t) => t.toLowerCase().includes(q))).slice(0, limit);
@@ -793,6 +850,16 @@ export function previewTransport(): Transport {
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
+    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked) on finished work runs, archived
+    // runs included. A run still working or queued holds its cards, and a chat lane run is not work.
+    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId && !isLive(r) && r.kind.type !== "chat" && !(r.kind.type === "answered" && r.kind.chat)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
+      r.cards.flatMap((c, index) => {
+        const p = c.proposal;
+        const wait = c.parked ? "parked" as const : !c.answer ? "open" as const : c.backAt ? "later" as const : null;
+        if (p?.type !== "responsibility" || !wait) return [];
+        const threadId = r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" ? r.kind.thread ?? r.id : r.id;
+        return [{ runId: r.id, threadId, index, before: p.before ?? null, after: p.after ?? null, wait, backAt: c.backAt }];
+      })),
     skill_health: ({ employeeId }) => w.health[employeeId] ?? { findings: [] },
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {
@@ -907,6 +974,50 @@ export function previewTransport(): Transport {
       emit("proposal:updated", p);
       return e;
     },
+    extend_proposal: ({ proposalId, note }) => {
+      const p = w.proposals.find((x) => x.id === proposalId);
+      if (!p) throw notFound("That proposal is gone.");
+      const x = p.extend;
+      const e = x && w.employees.find((m) => m.id === x.employeeId);
+      if (!x || !e) throw notFound("This proposal only offers a hire.");
+      e.responsibilities = [...(e.responsibilities ?? []).filter((r) => r.id !== x.after.id), x.after];
+      Object.assign(p, { state: "approved", note, resolvedAt: iso(Date.now()), extend: { ...x, applied: true } });
+      emit("proposal:updated", p);
+      changed();
+      return e;
+    },
+    ask_hire: ({ want }) => {
+      const r = newRun("juniper", { type: "manual" }, `${w.company?.ceoName ?? "You"} asked from the Hire sheet: "${want}"`);
+      const covered = /support|ticket/i.test(want);
+      const p = covered ? null : hireAnswer(want, r.id);
+      respond(r, p ? `I suggested ${p.extend?.pick === "extend" ? "extending a role" : "a hire"}.` : "I couldn't finish.");
+      window.setTimeout(() => {
+        if (covered) return finish(r, COVERED);
+        if (!p) {
+          Object.assign(r, { state: "failed", endedAt: iso(Date.now()), error: "The run stopped before it answered." });
+          emitRun(r);
+          return;
+        }
+        w.proposals.unshift(p);
+        emit("proposal:updated", p);
+      }, 3500);
+      return r;
+    },
+    // As the office decides it: the run's proposal, else its last line once it ended well, else failed once it stopped.
+    hire_ask: ({ runId }) => {
+      const r = w.runs.find((x) => x.id === runId);
+      if (!r) throw notFound("run not found");
+      const proposal = w.proposals.find((p) => p.runId === runId);
+      if (proposal) return { at: "proposed", proposal };
+      if (r.state === "queued" || r.state === "running") return { at: "working" };
+      if (r.state !== "succeeded") return { at: "failed" };
+      // Its last line with words as plain text, as the office's `plain_line` reads it: a heading, quote or list mark
+      // only with a space after it, `[words](link)` as its words (a link may hold one pair of brackets), and emphasis
+      // and code marks as `unmark` drops them.
+      const plain = (l: string) => unmark(l.trim().replace(/^(?:(?:#{1,6}|[-*+])\s+|>\s*)+/, "").replace(/\[([^[\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")).trim();
+      const line = (r.summary ?? "").split("\n").map(plain).filter((l) => /[\p{Alphabetic}\p{N}]/u.test(l)).pop() ?? null;
+      return { at: "answered", line };
+    },
     decline_proposal: ({ proposalId, note }) => {
       const p = w.proposals.find((x) => x.id === proposalId);
       if (!p) throw notFound("That proposal is gone.");
@@ -991,6 +1102,7 @@ export function previewTransport(): Transport {
       if (state === "error-boot" && name === "setup_status") throw BOOT_ERROR;
       if (state === "error" && name !== "setup_status") throw OFFICE_ERROR;
       if (state === "thread-error" && name === "thread") throw THREAD_ERROR;
+      if (state === "work-loading" && name === "work_list") return never();
       if (state === "slow-saves" && SAVES.includes(name)) await wait(1500);
       if (state === "failed-saves" && SAVES.includes(name)) { await wait(600); throw SAVE_ERROR; }
       await wait(0);

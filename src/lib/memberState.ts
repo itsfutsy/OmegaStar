@@ -1,4 +1,4 @@
-import type { EmployeeView, PersonView, Run } from "../api/types";
+import type { EmployeeStatus, EmployeeView, PersonView, Run } from "../api/types";
 import { whenInline } from "./format";
 import { workTitle } from "./workTitle";
 
@@ -22,22 +22,33 @@ export function employeeState(e: EmployeeView, employees: EmployeeView[], people
   return { tone: "plain", word: "Works when asked", about: null, run: null };
 }
 
+/** An employee's number as the header and the chart card show it. The typed weekly score comes first, so "Payouts
+ *  reconciled" reads "3 of 5" whole, as the profile row does. The joined line is split only when there is no score. */
+export function statusNumber(status: EmployeeStatus): { metric: string; value: string; change: string | null } | null {
+  const sc = status.score, value = sc?.value.trim();
+  if (sc && value) return { metric: sc.metric.trim(), value, change: moveWords(sc.change) };
+  return numberParts(status.number);
+}
+
 /** An employee's number ("metric value (change)") split into what it is and how it moved, so a card can show the value
  *  alone and the band can say the change in words: "Open loops 4, down 3". The change is the bracket that closes the
  *  line, matched by depth, so a change with brackets of its own ("+3 (41 last week)") stays whole. */
-export function numberParts(n: string | null): { metric: string; value: string; change: string | null } | null {
+function numberParts(n: string | null): { metric: string; value: string; change: string | null } | null {
   const t = n?.trim();
   if (!t) return null;
   const open = closingGroupStart(t);
   const base = (open < 0 ? t : t.slice(0, open)).trim();
   const cut = base.lastIndexOf(" ");
   const [metric, value] = cut > 0 ? [base.slice(0, cut), base.slice(cut + 1)] : ["", base];
-  const m = open < 0 ? null : /^([+\-−]?)\s*(.*)$/.exec(t.slice(open + 1, -1).trim());
-  let change: string | null = null;
-  if (m && m[2] && !/^0+([.,]0+)?%?$/.test(m[2])) {
-    change = m[1] === "-" || m[1] === "−" ? `down ${m[2]}` : m[1] === "+" || /^\d/.test(m[2]) ? `up ${m[2]}` : m[2];
-  }
-  return { metric, value, change };
+  return { metric, value, change: open < 0 ? null : moveWords(t.slice(open + 1, -1)) };
+}
+
+/** How a number moved, in words, from what its bracket says: "+3" is "up 3", "-2" "down 2", a bare figure is up, and
+ *  words ("first count") stay as written. Null when it did not move. */
+export function moveWords(change: string): string | null {
+  const m = /^([+\-−]?)\s*(.*)$/.exec(change.trim());
+  if (!m || !m[2] || /^0+([.,]0+)?%?$/.test(m[2])) return null;
+  return m[1] === "-" || m[1] === "−" ? `down ${m[2]}` : m[1] === "+" || /^\d/.test(m[2]) ? `up ${m[2]}` : m[2];
 }
 
 /** Where the bracket group that ends `t` opens, or -1 when `t` does not end in a balanced one. */
