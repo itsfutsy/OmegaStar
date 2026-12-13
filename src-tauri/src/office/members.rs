@@ -75,7 +75,7 @@ impl Office {
         });
         let report = db.last_report(&e.id, now - chrono::Duration::days(REPORT_DAYS))?;
         let status = EmployeeStatus {
-            number: db.latest_score(&e.id)?.map(|s| number(&s)),
+            number: db.latest_score(&e.id)?.map(|(_, s)| number(&s)),
             last_report: report.and_then(|r| Some(Dated { text: headline(r.summary.as_deref()?)?, at: r.ended_at.unwrap_or(r.created_at) })),
             next: slots.into_iter().chain(check).min_by_key(|d| d.at),
         };
@@ -103,12 +103,12 @@ impl Office {
             .into_iter()
             .map(|p| PersonView { open_requests: open.iter().filter(|r| r.person_id == p.id).count() as u32, person: p })
             .collect();
-        Ok(OrgSnapshot { company, employees, people, star_ask: db.star_ask_due()? })
+        Ok(OrgSnapshot { company, employees, people, asks: db.due_asks()? })
     }
 
-    /// You starred OmegaStar on GitHub or said no thanks: the sidebar's ask goes for good.
-    pub fn answer_star_ask(&self) -> Result<()> {
-        self.db().answer_star_ask()?;
+    /// You took the sidebar's `ask` up or said no thanks: it goes for good.
+    pub fn answer_ask(&self, ask: SidebarAsk) -> Result<()> {
+        self.db().answer_ask(ask)?;
         self.sink().org_changed();
         Ok(())
     }
@@ -123,7 +123,7 @@ impl Office {
             let mut taken: HashSet<String> = db.slugs()?.into_iter().collect();
             taken.extend(catalog.iter().map(|s| s.name.clone()));
             let slug = own_skills::slugify(&draft.name, &taken);
-            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now());
+            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![]);
             let (before, after, ()) = Self::plan_org(&db, |org| {
                 org.employees.push(e.clone());
                 Ok(())
@@ -152,7 +152,7 @@ impl Office {
         let e = {
             let db = self.db();
             let old = db.employee(&employee.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at);
+            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities);
             Self::edit_org(&db, |org| {
                 org.employees.retain(|x| x.id != e.id);
                 org.employees.push(e.clone());
@@ -624,7 +624,7 @@ mod tests {
         let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
         let mut review = Run::new(&ada.id, kind, "go".into(), t - day);
         (review.state, review.ended_at) = (RunState::Succeeded, Some(t - day));
-        review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), note: String::new() });
+        review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), ..Default::default() });
         assert!(db.insert_run(&review, &review.id).unwrap());
         let mut report = Run::new(&ada.id, RunKind::Manual, "go".into(), t - chrono::Duration::hours(2));
         (report.state, report.ended_at) = (RunState::Succeeded, Some(t - chrono::Duration::hours(1)));
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!((v.next_fire, v.status.next), (Some(hour), Some(Dated { text: "Inbox sweep".into(), at: hour })), "the next whole hour");
 
         let due = t - chrono::Duration::hours(1);
-        let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None };
+        let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None, work: None };
         db.save_check(&c).unwrap();
         assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Check: Did the fix hold?".into(), at: due }), "a check due sooner");
         let chase = due - chrono::Duration::hours(1);
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_status_line_reads_as_plain_text() {
-        let score = Score { metric: " Open tickets ".into(), value: "12".into(), change: " ".into(), note: "Down from 15.".into() };
+        let score = Score { metric: " Open tickets ".into(), value: "12".into(), change: " ".into(), note: "Down from 15.".into(), ..Default::default() };
         assert_eq!(number(&score), "Open tickets 12");
         assert_eq!(headline("# Weekly report\nAll quiet."), Some("Weekly report".into()));
         assert_eq!(headline("```\n---\n| **Spend** | 40 |"), Some("Spend | 40 |".into()));

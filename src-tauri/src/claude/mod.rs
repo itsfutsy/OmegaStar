@@ -317,8 +317,9 @@ pub struct Opening {
     /// For a check, news colleagues sent since it was set; for a routine, since it last ran or was set. Only news an
     /// earlier run already read, as `news` holds the rest: (when, who, what), oldest first.
     pub news_seen: Vec<(Ts, String, String)>,
-    /// Reports from the employee's team held for this run: (who, the task, the report), oldest first.
-    pub held: Vec<(String, String, String)>,
+    /// Reports from the employee's team held for this run: (who, the task, the report, the title of the piece of work
+    /// it belongs to), oldest first.
+    pub held: Vec<(String, String, String, Option<String>)>,
     /// The employee's cards a newer card replaced since their last run, with when, oldest first.
     pub replaced: Vec<(Ts, Card)>,
     /// The employee's cards you answered in the last 7 days, outside this session, with your answers, newest first.
@@ -326,6 +327,10 @@ pub struct Opening {
     /// Colleagues' open waits nobody has handed over yet, with the colleague's name, soonest due first: never the
     /// employee's own, nor those of someone who has left.
     pub waits: Vec<(String, Check)>,
+    /// The open pieces of work the employee owns or holds a hand-off in, besides `attached`, last touched first.
+    pub in_hand: Vec<WorkView>,
+    /// The piece of work this run belongs to, in full.
+    pub attached: Option<WorkView>,
 }
 
 /// The request a reply check, nudge or give-up is about.
@@ -354,6 +359,9 @@ pub struct TidyBrief {
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
+    /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
+    /// review lists them. Empty for an approved tidy.
+    pub unattended: Vec<String>,
 }
 
 /// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows

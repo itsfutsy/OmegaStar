@@ -32,12 +32,14 @@ const SOURCE_HOPS: usize = 12;
 /// What `ask_colleague` takes as `to` for news to every colleague.
 const EVERYONE: &str = "everyone";
 
-/// How a hand-off goes beyond who and what: `key` names the work, so the asker's repeat with the same key joins their one
-/// still queued or running instead of starting another; with `quiet` its report waits for the asker's next run.
+/// How a hand-off goes beyond who and what: `key` says which hand-off it is, so the asker's repeat with the same key joins
+/// their one still queued or running instead of starting another; with `quiet` its report waits for the asker's next
+/// run; `work` is the id of the piece of work it joins, when not the asking run's.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Handoff<'a> {
     pub key: &'a str,
     pub quiet: bool,
+    pub work: &'a str,
 }
 
 impl Office {
@@ -53,6 +55,7 @@ impl Office {
         let key = handoff_key(how.key);
         let (report, run, joined, ahead, place) = {
             let db = self.db();
+            let work = super::work::named_work(&db, &caller.id, how.work)?;
             let reports: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
             let report = find_employee(&reports, to)
                 .ok_or_else(|| AppError::invalid(format!("'{to}' is not one of your direct reports. Call team() for the list.")))?
@@ -76,7 +79,7 @@ impl Office {
                         )));
                     }
                     let mut run = Run::new(&report.id, RunKind::Delegated { parent_run_id: caller_run.to_string() }, task.trim().to_string(), at);
-                    (run.key, run.quiet) = (key, how.quiet);
+                    (run.key, run.quiet, run.work) = (key, how.quiet, work);
                     guard(&db, &mut run, chain, caller, &report)?;
                     (run, None)
                 }
@@ -129,6 +132,7 @@ impl Office {
         let key = handoff_key(how.key);
         let (colleague, run, joined, ahead, place) = {
             let db = self.db();
+            let work = super::work::named_work(&db, &caller.id, how.work)?;
             let others: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.id != caller.id).collect();
             let colleague = colleague_in(&others, to)?;
             let (up, chain) = chain_up(&db, caller_run)?;
@@ -156,7 +160,7 @@ impl Office {
                 None => {
                     let kind = RunKind::Asked { parent_run_id: caller_run.to_string(), asked_by: caller.id.clone(), task };
                     let mut run = Run::new(&colleague.id, kind, question.trim().to_string(), at);
-                    (run.key, run.quiet) = (key, how.quiet);
+                    (run.key, run.quiet, run.work) = (key, how.quiet, work);
                     guard(&db, &mut run, chain, caller, &colleague)?;
                     (run, None)
                 }
@@ -459,7 +463,7 @@ fn untouched(r: &Run) -> bool {
 }
 
 /// The colleague `to` names: by id, slug or name, or by a first name only one of them has.
-fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
+pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
     let key = to.trim().to_lowercase();
     let by_first: Vec<&Employee> = others.iter().filter(|e| e.name.split_whitespace().next().map(str::to_lowercase) == Some(key.clone())).collect();
     find_employee(others, to)
@@ -497,7 +501,7 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
     db.tx(|| {
         for mut n in db.unread_news(&run.employee_id)? {
             match &n.task {
-                Some(task) => o.held.push((name(&n.from), task.clone(), n.text.clone())),
+                Some(task) => o.held.push((name(&n.from), task.clone(), n.text.clone(), None)),
                 None => o.news.push((n.created_at, name(&n.from), n.text.clone())),
             }
             n.read_at = Some(o.now);
@@ -512,7 +516,8 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
         if let Some(batch) = batch.filter(|_| own_work(&run.kind)) {
             for id in &batch.reports {
                 let Some(mut h) = db.run(id)?.map(|r| r.run) else { continue };
-                o.held.push((name(&h.employee_id), h.prompt.clone(), report_to(db, &h, &run.employee_id, o.now)?));
+                let work = h.work.as_deref().map(|w| db.work(w)).transpose()?.flatten().map(|w| w.title);
+                o.held.push((name(&h.employee_id), h.prompt.clone(), report_to(db, &h, &run.employee_id, o.now)?, work));
                 h.noted_in = Some(run.id.clone());
                 db.save_run(&h)?;
             }
@@ -678,6 +683,7 @@ fn redeliver(db: &Store, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
     again.omega_wrote = ended.omega_wrote;
     again.reports = ended.reports.clone();
     again.redelivered = ended.redelivered + 1;
+    again.work = ended.work.clone();
     again.not_before = Some(at + REDELIVER_AFTER);
     Ok(Some((again, rec.session)))
 }
@@ -1165,6 +1171,7 @@ mod tests {
             employee_id: who.id.clone(),
             pr: None,
             wait: None,
+            work: None,
             what: "Try the café build on both phones".into(),
             how: "Open it on each phone.".into(),
             due_at: now(),
@@ -1632,7 +1639,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
 
     /// `key` with `quiet` off.
     fn keyed(key: &str) -> Handoff<'_> {
-        Handoff { key, quiet: false }
+        Handoff { key, ..Handoff::default() }
     }
 
     #[tokio::test]
@@ -1763,7 +1770,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let opening = caught_up(&o.db, &employees, &next);
         assert!(opening.news.is_empty(), "{:?}", opening.news);
-        let reports = vec![("Cy".to_string(), "Count the tins.".to_string(), "Cy did it.".to_string()), ("Bo".into(), "Count the jars.".into(), "Bo did it.".into())];
+        let reports = vec![("Cy".to_string(), "Count the tins.".to_string(), "Cy did it.".to_string(), None), ("Bo".into(), "Count the jars.".into(), "Bo did it.".into(), None)];
         assert_eq!(opening.held, reports);
         assert!(caught_up(&o.db, &employees, &Run::new(&ada.id, RunKind::Manual, "Go.".into(), now())).held.is_empty(), "shown once");
 
@@ -1796,7 +1803,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let held = caught_up(&o.db, &employees, &next).held;
         assert_eq!(held.len(), 2, "{held:?}");
-        let (from, task, text) = &held[1];
+        let (from, task, text, _) = &held[1];
         assert_eq!((from.as_str(), task.as_str()), ("Cy", "Count the tins."));
         assert_eq!(text, "This follows their earlier report: a check Cy set came due (Try the café build on both phones) and Cy carried on.\n\nCy did it.");
 
@@ -1880,6 +1887,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
             employee_id: ben.id.clone(),
             pr: None,
             wait: None,
+            work: None,
             what: "Chase the supplier order".into(),
             how: "Ask the supplier when it ships.".into(),
             due_at: now(),
@@ -1921,6 +1929,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
             employee_id: ben.id.clone(),
             pr: None,
             wait: None,
+            work: None,
             what: "Chase the supplier order".into(),
             how: "Ask the supplier when it ships.".into(),
             due_at: now(),
@@ -2019,7 +2028,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(caught_up(&o.db, &employees, &chat).held.is_empty());
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let took = caught_up(&o.db, &employees, &next).held;
-        let said = |who: &str, task: &str| (who.to_string(), task.to_string(), format!("{who} did it."));
+        let said = |who: &str, task: &str| (who.to_string(), task.to_string(), format!("{who} did it."), None);
         assert_eq!(took, vec![said("Bo", "Count the shelf."), said("Cy", "Count the till.")]);
         assert!(o.db.run(&both.id).unwrap().is_none(), "the held run is gone");
         assert_eq!(saved(&o.db, &shelf.id).noted_in, Some(next.id.clone()));
@@ -2053,6 +2062,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", Some(&ben.id));
         let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
         let office = held_office(&o).await;
+        office.track_work_tool(&morning.id, &ben, "", "Shelf count", "").unwrap();
         let r = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
         office.ask_colleague(&r.id, &ada, "Ben", "The shelf count is late.", "info", Handoff::default()).unwrap();
         drop(office);
@@ -2068,7 +2078,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let opening = caught_up(&o.db, &[ada.clone(), ben.clone()], &next);
         assert!(opening.news.is_empty(), "{:?}", opening.news);
         let report = "While they worked on it, they also sent you:\n\n- The shelf count is late.\n\nThen they reported back:\n\nThe shelf holds 40 tins.";
-        assert_eq!(opening.held, vec![("Ada".to_string(), "Count the shelf.".to_string(), report.to_string())]);
+        assert_eq!(opening.held, vec![("Ada".to_string(), "Count the shelf.".to_string(), report.to_string(), Some("Shelf count".to_string()))], "with the work it is part of");
         let left: Vec<String> = o.db.active_runs_of(&ben.id).unwrap().into_iter().map(|q| q.id).collect();
         assert_eq!(left, vec![next.id.clone()], "no run of Ben's is left for the message");
     }
@@ -2162,7 +2172,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let opening = caught_up(&o.db, &everyone, &next);
         let report = "While they worked on it, they also sent you:\n\n- The first shelf holds 30.\n- The second shelf holds 10.\n\nThen they reported back:\n\nThe shelf holds 40 tins.";
-        assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report], "both, in order, and not the one he read");
+        assert_eq!(opening.held.iter().map(|(_, _, said, _)| said.as_str()).collect::<Vec<_>>(), vec![report], "both, in order, and not the one he read");
         let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
         assert_eq!(news, vec!["The inbox is clear.".to_string()], "another run's news still comes as news");
         let cys: Vec<String> = o.db.unread_news(&cy.id).unwrap().into_iter().map(|n| n.text).collect();
@@ -2191,7 +2201,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
         assert_eq!(news, vec!["The shelf count is late.".to_string()], "as news, as before");
         let report = "While they worked on it, they also sent you:\n\n- The till is short.\n\nThen they reported back:\n\nThey did not finish (failed): The tool crashed.";
-        assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report]);
+        assert_eq!(opening.held.iter().map(|(_, _, said, _)| said.as_str()).collect::<Vec<_>>(), vec![report]);
     }
 
     #[test]

@@ -36,21 +36,21 @@ impl Store {
         )
     }
 
-    /// The number an employee's latest weekly review recorded, from the reviews among their schedules. A number
-    /// this build cannot read counts as none.
-    pub fn latest_score(&self, employee_id: &str) -> Result<Option<Score>> {
-        let score: Option<String> = self
+    /// The number an employee's latest weekly review recorded, and the review's slot, from the reviews among their
+    /// schedules. A number this build cannot read counts as none.
+    pub fn latest_score(&self, employee_id: &str) -> Result<Option<(Ts, Score)>> {
+        let score: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT json_extract(data, '$.score') FROM runs
+                "SELECT slot, json_extract(data, '$.score') FROM runs
                  WHERE schedule_id IN (SELECT id FROM schedules WHERE employee_id = ?1 AND json_valid(data) AND json_extract(data, '$.review') = 1)
                    AND json_valid(data) AND json_type(data, '$.score') = 'object'
                  ORDER BY slot DESC LIMIT 1",
                 [employee_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(score.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(score.and_then(|(slot, s)| Some((Ts::from_timestamp_millis(slot)?, serde_json::from_str(&s).ok()?))))
     }
 
     /// An employee's newest report since `since`: a work run that succeeded with something to say, other than a
