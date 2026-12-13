@@ -46,7 +46,7 @@ export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { emp
         <Tabs tabs={TABS} value={current} onChange={(t) => openMember(e.id, t, null, true)} />
       </div>
       <div key={current} className="mpage-body enter-rise">
-        {current === "work" ? <WorkTab e={e} /> : null}
+        {current === "work" ? <WorkTab e={e} focus={focus} /> : null}
         {current === "skills" ? <SkillsTab e={e} focus={focus} /> : null}
         {current === "profile" ? <ProfileTab e={e} onGone={onClose} /> : null}
       </div>

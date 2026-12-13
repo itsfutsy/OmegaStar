@@ -41,7 +41,7 @@ export function numberParts(n: string | null): { metric: string; value: string; 
 }
 
 /** Where the bracket group that ends `t` opens, or -1 when `t` does not end in a balanced one. */
-function closingGroupStart(t: string): number {
+export function closingGroupStart(t: string): number {
   if (!t.endsWith(")")) return -1;
   let depth = 0;
   for (let i = t.length - 1; i >= 0; i--) {

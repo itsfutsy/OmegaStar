@@ -65,6 +65,7 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `phone-ask` | `full` with no update waiting and both one-time asks due: the sidebar's card for the phone app (a phone button on the rail); either of its buttons answers it, and it goes (the star card waits for the app's next start, one ask a session) |
 | `star-ask` | `full` with no update waiting and only the one-time ask for a GitHub star due: the sidebar's star card (a star button on the rail); either of its buttons answers it, and it goes |
 | `review-cards` | `full` plus Theo's cards to review in place: a video to approve (`video-1`), two cuts side by side (`cut-1`), three clips to tick, each with its own video (`clips-1`), and three voiceovers to step through (`voice-1`). The clips are tiny test patterns in `clips/` |
+| `responsibility-change` | `full` plus Mae's responsibility card, still waiting: she proposes to decide refunds up to $100 alone (`duty-1`). Her Profile tab shows it in Support inbox, with Review |
 
 ### Routes
 

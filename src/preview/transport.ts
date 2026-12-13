@@ -17,7 +17,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, tool, type World,
+  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, tool, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards",
+  "review-cards", "responsibility-change",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -68,6 +68,7 @@ function worldFor(state: State): World {
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
+    case "responsibility-change": return responsibilityChangeOffice();
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {

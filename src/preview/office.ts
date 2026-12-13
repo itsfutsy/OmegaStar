@@ -3,7 +3,7 @@
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
   AccountUsage, AppSettings, BackupStatus, Card, CardAsk, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
-  OriginalSkill, OwnSkill, Person, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
+  OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
   SkillRevision, StagedImport, UsageLimits, Watch,
 } from "../api/types";
 
@@ -211,6 +211,14 @@ function employee(id: string, name: string, title: string, o: Partial<Employee>)
   };
 }
 
+/** One of an employee's responsibilities, begun `sinceDays` from today. */
+const duty = (id: string, name: string, outcome: string, sinceDays: number, o: Partial<Responsibility> = {}): Responsibility =>
+  ({ id, name, outcome, skills: [], routines: [], since: onDay(sinceDays, 9), ...o });
+/** Mae's one responsibility, every field set; the responsibility-change preview proposes a change to it. */
+export const MAE_SUPPORT = duty("support-inbox", "Support inbox", "Every studio gets a clear answer within a day.", -46, {
+  measure: "Answered within a day", skills: ["ticket-triage", "refunds"], routines: ["m-triage"],
+  decides: "Refunds up to $50.", asksFirst: "Anything about a chargeback." });
+
 const skillDoc = (name: string, description: string, body: string) => `---\nname: ${name}\ndescription: ${description}\n---\n\n${body.trim()}\n`;
 export const own = (name: string, description: string, updatedAt: string, files = ["SKILL.md"], o: Partial<OwnSkill> = {}): OwnSkill =>
   ({ name, description, role: false, managed: false, files, updatedAt, ...o });
@@ -323,6 +331,44 @@ export function fullOffice(): World {
     close: schedule("i-close", "ines", "Month-end close", "0 9 2 * *", "Close last month: reconcile, chase missing receipts, and send Lena the pack.", onDay(27, 9)),
   };
   w.schedules = [...Object.values(S), ...w.employees.map((e) => review(e.id))];
+
+  // ---- responsibilities: one for Mae and Ines, three for Juniper, five for Theo, Otto's long one; Rafi has none yet
+  const board = schedule("j-board", "juniper", "Board update draft", "0 9 1 * *", "Draft the one-page board update for Harriet, numbers first.", onDay(18, 9));
+  const costs = schedule("o-costs", "otto", "Server cost check", "30 7 * * 1", "Compare last week's server bill with the week before, and turn off anything idle for a week.", nextDow(1, 7, 30));
+  w.schedules.push(board, costs);
+  const duties: Record<string, Responsibility[]> = {
+    mae: [MAE_SUPPORT],
+    juniper: [
+      duty("monday-report", "Monday report", "Maren starts each week knowing what moved, what's stuck and what needs her.", -132, {
+        measure: "Mondays sent by 8:30 am", skills: ["weekly-report"], routines: ["j-monday"],
+        decides: "What goes in, and in what order.", asksFirst: "Anything that goes to Harriet or the board." }),
+      duty("open-loops", "Open loops", "Every open loop has an owner, a date and a next step.", -132, {
+        measure: "Open loops", skills: ["planning"],
+        decides: "When to chase, who to ask, and how to word a reminder.", asksFirst: "Anything sent to every studio, and anything about money." }),
+      duty("board-update", "Board update", "Harriet gets a one-page update before each board meeting, numbers first.", -55, {
+        skills: ["planning", "price-changes"], routines: ["j-board"],
+        decides: "The layout, and which numbers lead.", asksFirst: "Every word, before it goes to Harriet." }),
+    ],
+    ines: [duty("books-ready", "Books ready for Lena", "Every month closes within five working days, with nothing for Lena to chase.", -22, { measure: "Payouts reconciled" })],
+    theo: [
+      duty("trial-signups", "Trial signups", "More studios start a free trial each month, without discounts.", -38, {
+        measure: "Trial signups", skills: ["pricing-page"], decides: "Which page to test next.", asksFirst: "Any discount, coupon or free month." }),
+      duty("newsletter", "Newsletter", "One newsletter a month that studio owners open and click.", -38, {
+        measure: "Newsletter opens", skills: ["newsletter"], routines: ["t-news"],
+        decides: "The lead story and the subject line.", asksFirst: "The send date, and anything about price." }),
+      duty("blog", "Blog", "Two posts a month that bring studios in from search.", -38, { skills: ["newsletter"], routines: ["t-ideas"] }),
+      duty("pricing-page", "Pricing page", "The pricing page shows one plan and one price, with no small print.", -26, {
+        skills: ["pricing-page"], asksFirst: "Any change to a price or a plan's name." }),
+      duty("social-posts", "Social posts", "Five posts a week on the Fernbrook accounts, in Fernbrook's voice.", -12, {
+        measure: "Posts a week", decides: "What to post and when, from the approved list.", asksFirst: "Replies to anyone upset, and anything about a competitor." }),
+    ],
+    otto: [duty("booking-app-up", "Keep the booking app up, fast and cheap to run at every hour",
+      "Studios can book a class at any hour: the app stays up, pages open in under a second, last night's backup restores, and no certificate or domain ever lapses, for less than last quarter's server bill.", -51, {
+        measure: "Uptime", skills: ["certificates", "first-checks", "paging"], routines: ["o-certs", "o-backups", "o-costs"],
+        decides: "Restart a stuck server, roll back a deploy that breaks booking, renew a certificate or domain on the account we already have, add servers for a busy evening and remove them after, and turn off anything idle for a week. He says what he did, why, and what it cost in the next Monday report, every time.",
+        asksFirst: "Anything that adds more than $200 a month, deleting any data or backup, a new hosting company or other vendor, changing who can sign in to the servers, downtime a studio would notice, and any change to how card payments run. He asks on a card with the cost, the risk, and what happens if you say no." })],
+  };
+  for (const e of w.employees) if (duties[e.id]) e.responsibilities = duties[e.id];
 
   const runs: Run[] = [];
   const add = (r: Run, events: RunEvent[] = []) => {
@@ -818,6 +864,11 @@ export function fullOffice(): World {
       }
     }
   }
+  const limits = (answers: string, never: string, pronoun: string) => `**Answers for:** ${answers}\n\n**Never on ${pronoun} own:** ${never}`;
+  w.files["mae/@own/what-you-own.md"] = limits("tickets answered within a day.", "money beyond a refund, anything legal, or closing a studio's account.", "her");
+  w.files["ines/@own/what-you-own.md"] = limits("payouts reconciled.", "paying anyone, or anything that goes to Lena.", "her");
+  w.files["theo/@own/what-you-own.md"] = limits("trial signups.", "a price, a discount, or a post that isn't on the approved list.", "his");
+  w.files["otto/@own/what-you-own.md"] = limits("uptime.", "deleting data, a new vendor, or changing who can sign in.", "his");
   w.files["juniper/@own/what-you-own.md"] = "# What Juniper owns\n\n- The Monday report, and its format\n- Every plan that touches more than one person\n- Following up on anything Maren asks for in a conversation\n\nJuniper decides alone: when to chase, who to ask, how to word a reminder.\nJuniper asks first: anything sent to every studio, anything about money.";
   w.health = {
     juniper: { findings: [
@@ -945,6 +996,28 @@ export function inboxMoreOffice(): World {
     end: ago(22), mins: 5, summary: filed,
     denials: [{ tool: "mcp__linear__create_issue", brief: "Create \"Flaky: booking/waitlist-promotes-next-in-line\" in Fernbrook QA", suggestedRule: "mcp__linear__create_issue" }],
   }), [init(9), ...tool("l1", "Read", "test-results/flaky.json", "7 tests"), ...tool("l2", "mcp__linear__create_issue", "Flaky: booking/waitlist-promotes-next-in-line", "Blocked: not allowed", false), said(filed)]);
+  return w;
+}
+
+/** Mae proposes, from a run nobody watched, to decide refunds up to $100 alone: one responsibility card waiting, with
+ *  the rows the card's brief gets from Rust `duty_brief`. Her Profile tab shows it in Support inbox. */
+export function responsibilityChangeOffice(): World {
+  const w = fullOffice();
+  const after = { ...MAE_SUPPORT, decides: "Refunds up to $100." };
+  const why = "Most refund asks are $50 to $100, and each waits a day for you now.";
+  addOpen(w, mk("duty-1", "mae", { type: "manual" }, "Look at last month's refund asks.", {
+    end: ago(48), mins: 6, summary: "Most refund asks last month were between $50 and $100. I'd like to approve those myself.",
+    cards: [card(`Use Mae's responsibility "Support inbox"?`, { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
+      key: "responsibility:mae-okonkwo:support-inbox", why, proposal: { type: "responsibility", before: MAE_SUPPORT, after },
+      brief: [
+        { label: "Responsibility", text: after.outcome, shows: null },
+        { label: "Decides alone now", text: MAE_SUPPORT.decides!, shows: null },
+        { label: "Decides alone, proposed", text: after.decides, shows: null },
+        { label: "Asks first now", text: MAE_SUPPORT.asksFirst!, shows: null },
+        { label: "Asks first, proposed", text: after.asksFirst!, shows: null },
+      ],
+    })],
+  }));
   return w;
 }
 

@@ -2,6 +2,7 @@
 .sched { display: flex; align-items: center; gap: 12px; padding-right: 2px; border-bottom: 1px solid var(--line); }
 .sched-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; text-align: left; padding: 10px 8px; margin: 0 -8px; border-radius: var(--r-card); transition: background var(--d-ui) var(--ease); }
 .sched-main:hover { background: var(--sunken); }
+.sched.is-focus .sched-main { background: var(--accent-soft); }
 .sched-label { font-weight: 500; font-size: var(--t-base); }
 .sched-when { grid-column: 1; font-size: var(--t-sm); color: var(--muted); }
 .sched-next { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: var(--t-sm); color: var(--muted); }
