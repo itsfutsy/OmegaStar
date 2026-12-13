@@ -53,6 +53,8 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   const [who, setWho] = useState<string | null>(null);
   // A piece of work picked in the Everyone menu narrows the runs like a person does; picking one clears the other.
   const [piece, setPiece] = useState<string | null>(null);
+  // A piece belongs to Runs only: leaving Runs puts the picker back on Everyone.
+  if (view !== "runs" && piece !== null) setPiece(null);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
   const chosen = employees.find((e) => e.id === who);
@@ -88,7 +90,7 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   return (
     <div ref={page} className="activity" data-column={column}>
       <PageHeader title="Activity">
-        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={work.data ?? []} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} loading={!snap} /> : null}
+        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={view === "runs" ? work.data ?? [] : null} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} loading={!snap} /> : null}
         <div className="seg" role="group" aria-label="Show">
           <button aria-pressed={view === "runs"} onClick={() => go("runs")}>Runs</button>
           <button aria-pressed={view === "numbers"} onClick={() => go("numbers")}>Numbers</button>
@@ -107,10 +109,10 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   );
 }
 
-/** Whose activity: a quiet control that fits its words, opening a menu of everyone and then each piece of work. With a
- *  piece picked it shows the piece's owner and its whole title. */
+/** Whose activity: a quiet control that fits its words, opening a menu of everyone and, on Runs, each piece of work
+ *  (`work` is null on the other views). With a piece picked it shows the piece's owner and its whole title. */
 function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }: {
-  who: string | null; piece: WorkPiece | null; work: WorkPiece[]; employees: EmployeeView[];
+  who: string | null; piece: WorkPiece | null; work: WorkPiece[] | null; employees: EmployeeView[];
   onPick: (id: string | null) => void; onPickPiece: (id: string) => void; loading: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -138,7 +140,7 @@ function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }
               <Avatar name={e.name} hue={e.hue} image={e.image} size={18} />{e.name}
             </button>
           ))}
-          <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} />
+          {work ? <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} /> : null}
         </div>
       </Popover>
     </>
