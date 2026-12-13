@@ -294,6 +294,8 @@ export type Check = {
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
 };
+/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
 };
@@ -537,7 +539,7 @@ export type Commands = {
   import_skills: { args: { employeeId: string; skillIds: string[] }; ret: Run };
   staged_imports: { args: { employeeId: string }; ret: StagedImport[] };
   organize: { args: { employeeId: string }; ret: Run };
-  revert_run: { args: { runId: string }; ret: number };
+  revert_run: { args: { runId: string }; ret: RunUndone };
   import_originals: { args: { runId: string }; ret: OriginalSkill[] };
   remove_originals: { args: { runId: string; names: string[] }; ret: string[] };
   settle_originals: { args: { runId: string }; ret: Run };

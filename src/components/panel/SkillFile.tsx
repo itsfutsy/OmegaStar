@@ -56,6 +56,7 @@ export function FileView({ e, skill, file, history, onBack, onOpenRev, onChanged
       toast(rev ? "Saved. You can undo it under Changes." : "No changes to save.", rev ? "ok" : "neutral");
     } catch (x) {
       setErr(errorMessage(x));
+      q.reload();
     } finally {
       setSaving(false);
     }

@@ -437,7 +437,7 @@ pub async fn organize(office: O<'_>, employee_id: String) -> Result<Run> {
 }
 
 #[tauri::command]
-pub async fn revert_run(office: O<'_>, run_id: String) -> Result<u32> {
+pub async fn revert_run(office: O<'_>, run_id: String) -> Result<RunUndone> {
     office.revert_run(&run_id)
 }
 

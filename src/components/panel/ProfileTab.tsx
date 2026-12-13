@@ -165,6 +165,7 @@ function Owns({ e, name }: { e: EmployeeView; name: string }) {
       toast(rev ? "Saved. You can undo it under Changes in the Skills tab." : "No changes to save.", rev ? "ok" : "neutral");
     } catch (x) {
       setErr(errorMessage(x));
+      q.reload();
     } finally {
       setBusy(false);
     }

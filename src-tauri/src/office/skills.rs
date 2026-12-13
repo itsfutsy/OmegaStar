@@ -78,7 +78,7 @@ impl Office {
     /// made since (a run's, say) is kept beside yours, and one in the same place as yours refuses the save.
     pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, base: Option<&str>, text: &str) -> Result<Option<SkillRevision>> {
         let e = self.employee(employee_id)?;
-        let clash = || AppError::conflict("This file changed while you were editing it, in the same place as your change. Copy your text, press Cancel, open the file again and redo your change.");
+        let clash = || AppError::conflict("This file changed while you were editing it, in the same place as your change. Copy your text, press Cancel, then Edit, and redo your change.");
         Ok(self.revise(&e.id, skill, file, None, |now| merge(base, now, Some(text)).ok_or_else(clash))?.0)
     }
 
@@ -201,19 +201,29 @@ impl Office {
         self.enqueue_organize(&e.id, imported)
     }
 
-    /// Reverts every skill change a run made, back to the state before it. For an Organize run,
-    /// the imports it consumed wait in `imports/` again.
-    pub fn revert_run(&self, run_id: &str) -> Result<u32> {
+    /// Reverts every skill change a run made, back to the state before it, apart from a file whose place the run
+    /// changed has changed again since: that one stays as it is and is listed in `kept`. For an Organize run, the
+    /// imports it consumed wait in `imports/` again.
+    pub fn revert_run(&self, run_id: &str) -> Result<RunUndone> {
         let run = self.run(run_id)?;
         if !run.state.is_finished() {
             return Err(AppError::conflict("wait for the run to finish before reverting it"));
         }
         let revs: Vec<SkillRevision> = self.db().revisions(&run.employee_id)?.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id)).collect();
         // Newest first, each keeping what changed since in other places; one whose place changed again stays.
-        let mut n = 0;
+        let (mut n, mut kept) = (0, Vec::<SkillFileRef>::new());
         for r in &revs {
-            let (rev, _) = self.revise(&run.employee_id, &r.change.skill, &r.change.file, None, |now| Ok(undone(r, now).unwrap_or_else(|| now.map(String::from))))?;
+            let clashed = std::cell::Cell::new(false);
+            let (rev, _) = self.revise(&run.employee_id, &r.change.skill, &r.change.file, None, |now| {
+                let undo = undone(r, now);
+                clashed.set(undo.is_none());
+                Ok(undo.unwrap_or_else(|| now.map(String::from)))
+            })?;
             n += u32::from(rev.is_some());
+            let file = SkillFileRef { skill: r.change.skill.clone(), file: r.change.file.clone() };
+            if clashed.get() && !kept.contains(&file) {
+                kept.push(file);
+            }
         }
         let skills_dir = self.skills_dir(&run.employee_id);
         // A folder the run created can still hold files no revision tracks (binaries, big files).
@@ -233,7 +243,7 @@ impl Office {
             own_skills::restore_imports(&self.run_dir(run_id).join("imports"), &imports, &names, &skills_dir)?;
         }
         self.sink().org_changed();
-        Ok(n)
+        Ok(RunUndone { undone: n, kept })
     }
 
     fn organize_run(&self, run_id: &str) -> Result<(Run, Vec<ImportedSkill>)> {
@@ -625,7 +635,9 @@ mod tests {
         }
         record(&o.db, &employee_dir, &ada.id, own_skills::COMPANY, own_skills::COMPANY_FILE, Some(newer), None).unwrap();
 
-        assert_eq!(office.revert_run(&run.id).unwrap(), 1, "only the skill file is put back");
+        let undone = office.revert_run(&run.id).unwrap();
+        assert_eq!(undone.undone, 1, "only the skill file is put back");
+        assert_eq!(undone.kept, vec![SkillFileRef { skill: own_skills::COMPANY.into(), file: own_skills::COMPANY_FILE.into() }], "the page is reported as left");
         assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), "# Notes\n");
         assert_eq!(fs::read_to_string(&page).unwrap(), newer);
         let page_rev = o.db.revisions(&ada.id).unwrap().into_iter().find(|r| r.run_id.as_deref() == Some(run.id.as_str()) && r.change.skill == own_skills::COMPANY).unwrap();
@@ -729,7 +741,7 @@ mod tests {
         let o = office();
         let office = held_office(&o).await;
         let (run, notes, [was, ..]) = shell_then_edit_skill(&o, &office);
-        assert_eq!(office.revert_run(&run.id).unwrap(), 2);
+        assert_eq!(office.revert_run(&run.id).unwrap(), RunUndone { undone: 2, kept: vec![] });
         assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), was);
         assert_eq!(notes_history(&o, &run.employee_id).len(), 4);
     }
@@ -1122,7 +1134,7 @@ mod tests {
         let of = |run: &Run| o.db.revisions(&ada.id).unwrap().into_iter().find(|r| r.run_id.as_deref() == Some(run.id.as_str())).unwrap();
 
         // Undo run a: Monday is back, and run b's Sunday stays.
-        assert_eq!(office.revert_run(&a.id).unwrap(), 1);
+        assert_eq!(office.revert_run(&a.id).unwrap(), RunUndone { undone: 1, kept: vec![] });
         assert_eq!(on_disk(), week(&[("Saturday", "Sunday")]));
         // Run c changes the place run b changed, so undoing run b now would lose run c's change.
         office.edit_skill_tool(&c.id, &ada, &swap("Sunday", "Sunday ☀️")).unwrap();
@@ -1134,6 +1146,46 @@ mod tests {
         office.revert_revision(&of(&b).id).unwrap();
         assert_eq!(on_disk(), WEEK);
         assert_eq!(notes_history(&o, &ada.id).len(), 6);
+    }
+
+    #[tokio::test]
+    async fn undo_of_a_run_names_the_file_it_left_because_it_changed_again() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let recipes = notes.with_file_name("recipes");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(recipes.join("SKILL.md"), "# Recipes\n\n- Crème brûlée.\n").unwrap();
+        let [a, b] = [(); 2].map(|_| finished_run(&o, &ada));
+        office.edit_skill_tool(&a.id, &ada, &swap("Monday", "Tuesday")).unwrap();
+        office.edit_skill_tool(&a.id, &ada, &json!({ "skill": "recipes", "old": "Crème brûlée", "new": "Tarte tatin" })).unwrap();
+        // Run b changes the place run a changed in notes, so undoing run a there would lose run b's change.
+        office.edit_skill_tool(&b.id, &ada, &swap("Tuesday", "Wednesday")).unwrap();
+
+        let undone = office.revert_run(&a.id).unwrap();
+        assert_eq!(undone, RunUndone { undone: 1, kept: vec![SkillFileRef { skill: "notes".into(), file: "SKILL.md".into() }] });
+        assert_eq!(fs::read_to_string(recipes.join("SKILL.md")).unwrap(), "# Recipes\n\n- Crème brûlée.\n");
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), week(&[("Monday", "Wednesday")]));
+    }
+
+    #[tokio::test]
+    async fn undo_of_a_company_page_change_keeps_a_newer_change_elsewhere_on_the_page() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, _) = with_notes(&office, &o, "Ada", WEEK);
+        let run = finished_run(&o, &ada);
+        let employee_dir = office.employee_dir(&ada.id);
+        let page = own_skills::recorded_path(&employee_dir, own_skills::COMPANY, own_skills::COMPANY_FILE).unwrap();
+        let was = "# Company page\n\n## Tools\n\n- Bo keeps the café list.\n\n## Voice\n\n- Short lines.\n";
+        fs::write(&page, was).unwrap();
+        let by_run = was.replace("- Bo keeps", "- Cy reads the menu.\n- Bo keeps");
+        record(&o.db, &employee_dir, &ada.id, own_skills::COMPANY, own_skills::COMPANY_FILE, Some(&by_run), Some(&run.id)).unwrap();
+        // A later conversation adds a line in another section.
+        let newer = by_run.replace("- Short lines.", "- Short lines.\n- Plain words.");
+        record(&o.db, &employee_dir, &ada.id, own_skills::COMPANY, own_skills::COMPANY_FILE, Some(&newer), None).unwrap();
+
+        assert_eq!(office.revert_run(&run.id).unwrap(), RunUndone { undone: 1, kept: vec![] });
+        assert_eq!(fs::read_to_string(&page).unwrap(), was.replace("- Short lines.", "- Short lines.\n- Plain words."));
     }
 
     #[tokio::test]
