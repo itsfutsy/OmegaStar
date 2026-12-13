@@ -49,7 +49,7 @@ impl Office {
         record(&self.db(), &self.employee_dir(employee_id), employee_id, skill, file, text, None)
     }
 
-    pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, text: &str) -> Result<Option<SkillRevision>> {
+    pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, _base: Option<&str>, text: &str) -> Result<Option<SkillRevision>> {
         let e = self.employee(employee_id)?;
         self.record_edit(&e.id, skill, file, Some(text))
     }
@@ -321,6 +321,7 @@ impl Office {
                 }
             }
         };
+        self.edit_point(EditPoint::Editing);
         let changed = record(&self.db(), &dir, &caller.id, skill, file, Some(&text), Some(caller_run))?.is_some();
         Ok(json!({ "changed": changed, "skill": skill, "file": file }))
     }
@@ -341,6 +342,34 @@ impl Office {
             })
             .collect()
     }
+}
+
+/// A point in an edit of a skill file where a test can stop it (`Inner::edit_hook`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditPoint {
+    /// The edit knows what it will write and is about to write it.
+    Editing,
+    /// Another edit of the same file is under way, so this one waits for it.
+    Waiting,
+}
+
+/// What a test runs at each `EditPoint`, on the editing thread.
+#[cfg(test)]
+pub(super) type EditHook = Arc<dyn Fn(EditPoint) + Send + Sync>;
+
+impl Office {
+    /// Runs the test's hook at `point`, if it set one.
+    #[cfg(test)]
+    fn edit_point(&self, point: EditPoint) {
+        let hook = lock(&self.0.edit_hook).clone();
+        if let Some(hook) = hook {
+            hook(point);
+        }
+    }
+
+    /// Does nothing outside tests.
+    #[cfg(not(test))]
+    fn edit_point(&self, _: EditPoint) {}
 }
 
 /// What `edit_skill` writes: `new` in place of the one `old` in the file, or the whole file.
@@ -436,6 +465,13 @@ pub(super) fn record(db: &Store, employee_dir: &Path, employee_id: &str, skill: 
     let rev = own_skills::revision(fc, run_id.map(String::from), now());
     db.insert_revision(employee_id, &rev)?;
     Ok(Some(rev))
+}
+
+/// A short name for one exact text of a file, the same on every run and computer: what `edit_skill` answers as
+/// `version` and takes back as `base`. FNV-1a over the text's bytes. Pure.
+pub(super) fn version(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 /// The file holds `after` (a missing file holds `None`).
@@ -598,7 +634,7 @@ mod tests {
         fs::write(notes.join("SKILL.md"), &shell).unwrap();
         office.edit_skill_tool(&run.id, &ada, &json!({ "skill": "notes", "old": "Tuesdays", "new": "Thursdays 🍰" })).unwrap();
         let end = fs::read_to_string(notes.join("SKILL.md")).unwrap();
-        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen(&was, &end, true))).unwrap();
+        o.db.tx(|| record_changes(&o.db, &office.employee_dir(&ada.id), &ada.id, &run.id, run.created_at, seen(&was, &end, true))).unwrap();
         (run, notes, [was, shell, end])
     }
 
@@ -629,10 +665,10 @@ mod tests {
         let (ada, notes) = with_notes(&office, &o, "Ada", was);
         let run = finished_run(&o, &ada);
         fs::write(notes.join("SKILL.md"), "# Notes\n\n- Order cake.\n- Order bread.\n").unwrap();
-        office.save_skill_file(&ada.id, "notes", "SKILL.md", "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n").unwrap();
+        office.save_skill_file(&ada.id, "notes", "SKILL.md", Some("# Notes\n\n- Order cake.\n- Order bread.\n"), "# Notes\n\n- Order cake on Fridays.\n- Order bread.\n").unwrap();
         office.edit_skill_tool(&run.id, &ada, &json!({ "skill": "notes", "old": "bread", "new": "rolls" })).unwrap();
         let end = "# Notes\n\n- Order cake on Fridays.\n- Order rolls.\n";
-        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen(was, end, true))).unwrap();
+        o.db.tx(|| record_changes(&o.db, &office.employee_dir(&ada.id), &ada.id, &run.id, run.created_at, seen(was, end, true))).unwrap();
         let id = Some(run.id.as_str());
         assert_eq!(
             notes_history(&o, &ada.id),
@@ -658,7 +694,7 @@ mod tests {
             let end = "# Notes\n\n- Order cake on Fridays.\n- Order rolls.\n";
             let order = if shell_ends_first { ["shell-run", "tool-run"] } else { ["tool-run", "shell-run"] };
             for run in order {
-                o.db.tx(|| record_changes(&o.db, &e.id, run, since, seen(was, end, false))).unwrap();
+                o.db.tx(|| record_changes(&o.db, &office.employee_dir(&e.id), &e.id, run, since, seen(was, end, false))).unwrap();
             }
             assert_eq!(notes_history(&o, &e.id), vec![row(None, was, shell), row(Some("tool-run"), shell, end)], "{name}");
         }
@@ -681,7 +717,7 @@ mod tests {
         assert!(office.undone_edits(&other, &dir, &[]).is_empty(), "only the run's own edits");
 
         let seen = undone.into_iter().map(|change| Seen { change, wrote: false, own: true }).collect();
-        o.db.tx(|| record_changes(&o.db, &ada.id, &run.id, run.created_at, seen)).unwrap();
+        o.db.tx(|| record_changes(&o.db, &office.employee_dir(&ada.id), &ada.id, &run.id, run.created_at, seen)).unwrap();
         let id = Some(run.id.as_str());
         assert_eq!(notes_history(&o, &ada.id), vec![row(id, was, "# Notes\n\n"), row(id, "# Notes\n\n", was)]);
     }
@@ -825,5 +861,264 @@ mod tests {
         let employee_dir = Path::new("/office/employees/e1");
         let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
         assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
+    }
+
+    /// The file two runs both change in the tests below, before either does.
+    const WEEK: &str = "# Week\n\n- Shop at the café on Monday and Saturday.\n";
+
+    /// `WEEK` with each `(old, new)` swapped in, in turn.
+    fn week(swaps: &[(&str, &str)]) -> String {
+        swaps.iter().fold(WEEK.to_string(), |text, (old, new)| text.replacen(old, new, 1))
+    }
+
+    /// `edit_skill` arguments that swap `old` for `new` in Ada's `notes/SKILL.md`.
+    fn swap(old: &str, new: &str) -> Value {
+        json!({ "skill": "notes", "old": old, "new": new })
+    }
+
+    /// Guards a test from hanging when a lock it does not expect stops a thread: no wait in these tests should come near.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Sets the office's edit hook so the edit on the thread named "a" stops at `EditPoint::Editing` until `go` is
+    /// sent, and every thread's arrival there or at `EditPoint::Waiting` is told on the returned channel as
+    /// (thread name, point).
+    fn stop_a(office: &Office) -> (std::sync::mpsc::Receiver<(String, EditPoint)>, std::sync::mpsc::Sender<()>) {
+        let (told, events) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        *lock(&office.0.edit_hook) = Some(Arc::new(move |point| {
+            let name = std::thread::current().name().unwrap_or_default().to_string();
+            let a = name == "a" && point == EditPoint::Editing;
+            let _ = told.send((name, point));
+            if a {
+                lock(&wait).recv_timeout(HANG).expect("the test lets a go on");
+            }
+        }));
+        (events, go)
+    }
+
+    /// Waits for the thread named `who` to tell `what` on `events`, skipping what other threads tell.
+    fn wait_for(events: &std::sync::mpsc::Receiver<(String, EditPoint)>, who: &str, what: &[EditPoint]) -> EditPoint {
+        loop {
+            let (name, point) = events.recv_timeout(HANG).unwrap_or_else(|_| panic!("{who} never got to {what:?}"));
+            if name == who && what.contains(&point) {
+                return point;
+            }
+        }
+    }
+
+    /// What `edit_skill` answered run "run-a" and run "run-b" of `e`, each sending its arguments at once on its own
+    /// thread: run a has read the file and knows what to write when run b starts, and writes only once run b has
+    /// finished or is waiting for it. The moment a lost update needs, made every time.
+    fn at_once(office: &Office, e: &Employee, a: Value, b: Value) -> (Result<Value>, Result<Value>) {
+        let (events, go) = stop_a(office);
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let ta = std::thread::Builder::new().name("a".into()).spawn_scoped(s, || office.edit_skill_tool("run-a", e, &a)).unwrap();
+            wait_for(&events, "a", &[EditPoint::Editing]);
+            let tb = std::thread::Builder::new()
+                .name("b".into())
+                .spawn_scoped(s, || {
+                    let out = office.edit_skill_tool("run-b", e, &b);
+                    done_tx.send(()).unwrap();
+                    out
+                })
+                .unwrap();
+            // b either finishes while a waits (no lock) or stops behind a (a lock): either way a goes on now.
+            let start = std::time::Instant::now();
+            loop {
+                assert!(start.elapsed() < HANG, "b neither finished nor waited for a");
+                if done.try_recv().is_ok() {
+                    break;
+                }
+                if let Ok((name, EditPoint::Waiting)) = events.recv_timeout(std::time::Duration::from_millis(10)) {
+                    if name == "b" {
+                        break;
+                    }
+                }
+            }
+            go.send(()).unwrap();
+            (ta.join().unwrap(), tb.join().unwrap())
+        })
+    }
+
+    #[tokio::test]
+    async fn two_runs_changing_one_skill_at_once_both_keep_their_change() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+
+        let (a, b) = at_once(&office, &ada, swap("Monday", "Tuesday"), swap("Saturday", "Sunday"));
+
+        assert_eq!((a.unwrap()["changed"].clone(), b.unwrap()["changed"].clone()), (json!(true), json!(true)));
+        let both = week(&[("Monday", "Tuesday"), ("Saturday", "Sunday")]);
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), both, "Tuesday and Sunday");
+        let tuesday = week(&[("Monday", "Tuesday")]);
+        assert_eq!(notes_history(&o, &ada.id), vec![row(Some("run-a"), WEEK, &tuesday), row(Some("run-b"), &tuesday, &both)]);
+    }
+
+    #[tokio::test]
+    async fn a_replace_of_text_another_run_just_changed_is_refused_and_loses_nothing() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+
+        let (a, b) = at_once(&office, &ada, swap("Monday", "Tuesday"), swap("Monday", "Friday"));
+
+        assert_eq!(a.unwrap()["changed"], true);
+        let refused = b.unwrap_err().message;
+        assert!(refused.contains("`old` is not in notes/SKILL.md") && refused.contains("read the file again"), "{refused}");
+        let tuesday = week(&[("Monday", "Tuesday")]);
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), tuesday);
+        assert_eq!(notes_history(&o, &ada.id), vec![row(Some("run-a"), WEEK, &tuesday)]);
+    }
+
+    #[tokio::test]
+    async fn a_whole_file_write_needs_the_version_it_started_from() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let edit = |run: &str, args: Value| office.edit_skill_tool(run, &ada, &args);
+        let on_disk = || fs::read_to_string(notes.join("SKILL.md")).unwrap();
+
+        // Run a changes the file and learns its version; run b changes it again after that.
+        let read = edit("run-a", swap("Monday", "Tuesday")).unwrap();
+        assert_eq!(read["version"], json!(version(&on_disk())));
+        edit("run-b", swap("Saturday", "Sunday")).unwrap();
+        let both = on_disk();
+
+        // Run a's whole file, built from what it saw, would lose Sunday.
+        let stale = week(&[("Monday", "Tuesday"), ("café", "café and the bakery")]);
+        let refused = edit("run-a", json!({ "skill": "notes", "text": stale, "base": read["version"] })).unwrap_err().message;
+        assert!(refused.contains("changed since you read it") && refused.contains(&version(&both)), "{refused}");
+        // So would one that names no version at all.
+        let refused = edit("run-a", json!({ "skill": "notes", "text": stale })).unwrap_err().message;
+        assert!(refused.contains("`base`") && refused.contains(&version(&both)), "{refused}");
+        assert_eq!(on_disk(), both, "neither write landed");
+
+        // Read again, with run b's change carried in, the same write goes through.
+        let fresh = both.replacen("café", "café and the bakery", 1);
+        let out = edit("run-a", json!({ "skill": "notes", "text": fresh, "base": version(&both) })).unwrap();
+        assert_eq!((out["changed"].clone(), out["version"].clone()), (json!(true), json!(version(&fresh))));
+        assert_eq!(on_disk(), fresh);
+        // A new file needs no version.
+        assert_eq!(edit("run-a", json!({ "skill": "notes", "file": "references/shops.md", "text": "Café\n" })).unwrap()["changed"], true);
+        assert_eq!(notes_history(&o, &ada.id).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn edits_of_different_skills_never_wait_for_each_other() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let recipes = notes.with_file_name("recipes");
+        fs::create_dir_all(&recipes).unwrap();
+        fs::write(recipes.join("SKILL.md"), "# Recipes\n\n- Crème brûlée.\n").unwrap();
+        let (events, go) = stop_a(&office);
+
+        std::thread::scope(|s| {
+            let a = std::thread::Builder::new().name("a".into()).spawn_scoped(s, || office.edit_skill_tool("run-a", &ada, &swap("Monday", "Tuesday"))).unwrap();
+            wait_for(&events, "a", &[EditPoint::Editing]);
+            // While run a is midway through changing notes, run c changes recipes from start to end.
+            let c = std::thread::Builder::new()
+                .name("c".into())
+                .spawn_scoped(s, || office.edit_skill_tool("run-c", &ada, &json!({ "skill": "recipes", "old": "Crème brûlée", "new": "Tarte tatin" })))
+                .unwrap();
+            assert_eq!(wait_for(&events, "c", &[EditPoint::Editing, EditPoint::Waiting]), EditPoint::Editing, "recipes never waits for notes");
+            assert_eq!(c.join().unwrap().unwrap()["changed"], true);
+            go.send(()).unwrap();
+            assert_eq!(a.join().unwrap().unwrap()["changed"], true);
+        });
+        assert_eq!(fs::read_to_string(recipes.join("SKILL.md")).unwrap(), "# Recipes\n\n- Tarte tatin.\n");
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), week(&[("Monday", "Tuesday")]));
+    }
+
+    #[tokio::test]
+    async fn undo_after_two_runs_changed_one_skill_keeps_the_other_runs_change() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let [a, b, c] = [(); 3].map(|_| finished_run(&o, &ada));
+        let on_disk = || fs::read_to_string(notes.join("SKILL.md")).unwrap();
+        office.edit_skill_tool(&a.id, &ada, &swap("Monday", "Tuesday")).unwrap();
+        office.edit_skill_tool(&b.id, &ada, &swap("Saturday", "Sunday")).unwrap();
+        let of = |run: &Run| o.db.revisions(&ada.id).unwrap().into_iter().find(|r| r.run_id.as_deref() == Some(run.id.as_str())).unwrap();
+
+        // Undo run a: Monday is back, and run b's Sunday stays.
+        assert_eq!(office.revert_run(&a.id).unwrap(), 1);
+        assert_eq!(on_disk(), week(&[("Saturday", "Sunday")]));
+        // Run c changes the place run b changed, so undoing run b now would lose run c's change.
+        office.edit_skill_tool(&c.id, &ada, &swap("Sunday", "Sunday ☀️")).unwrap();
+        let refused = office.revert_revision(&of(&b).id).unwrap_err().message;
+        assert!(refused.contains("changed again"), "{refused}");
+        assert_eq!(on_disk(), week(&[("Saturday", "Sunday ☀️")]));
+        // Once run c's change is undone, run b's can be.
+        office.revert_revision(&of(&c).id).unwrap();
+        office.revert_revision(&of(&b).id).unwrap();
+        assert_eq!(on_disk(), WEEK);
+        assert_eq!(notes_history(&o, &ada.id).len(), 6);
+    }
+
+    #[tokio::test]
+    async fn saving_in_the_app_keeps_what_a_run_changed_while_you_edited() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let on_disk = || fs::read_to_string(notes.join("SKILL.md")).unwrap();
+        let save = |base: &str, text: &str| office.save_skill_file(&ada.id, "notes", "SKILL.md", Some(base), text);
+
+        // You open the file; a run changes Saturday; you save Tuesday.
+        let opened = office.read_skill_file(&ada.id, "notes", "SKILL.md").unwrap();
+        office.edit_skill_tool("run-b", &ada, &swap("Saturday", "Sunday")).unwrap();
+        let saved = save(&opened, &opened.replacen("Monday", "Tuesday", 1)).unwrap().unwrap();
+        let both = week(&[("Monday", "Tuesday"), ("Saturday", "Sunday")]);
+        assert_eq!((on_disk(), saved.after.as_deref()), (both.clone(), Some(both.as_str())));
+
+        // You open it again; a run changes Sunday; you change Sunday too: refused, and the run's change stays.
+        let opened = office.read_skill_file(&ada.id, "notes", "SKILL.md").unwrap();
+        office.edit_skill_tool("run-c", &ada, &swap("Sunday", "Sunday ☀️")).unwrap();
+        let refused = save(&opened, &opened.replacen("Sunday", "Saturday", 1)).unwrap_err().message;
+        assert!(refused.contains("changed while you were editing"), "{refused}");
+        assert_eq!(on_disk(), week(&[("Monday", "Tuesday"), ("Saturday", "Sunday ☀️")]));
+        assert_eq!(notes_history(&o, &ada.id).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_run_ending_after_another_runs_edit_does_not_record_undoing_it() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let dir = office.employee_dir(&ada.id);
+        let a = finished_run(&o, &ada);
+        // Run a changes Monday by shell, and its process ends: OmegaStar has its last look at the file.
+        let tuesday = week(&[("Monday", "Tuesday")]);
+        fs::write(notes.join("SKILL.md"), &tuesday).unwrap();
+        let a_saw = seen(WEEK, &tuesday, true);
+        // Run b changes Saturday with edit_skill before run a's end is recorded.
+        office.edit_skill_tool("run-b", &ada, &swap("Saturday", "Sunday")).unwrap();
+        o.db.tx(|| record_changes(&o.db, &dir, &ada.id, &a.id, a.created_at, a_saw)).unwrap();
+
+        let both = week(&[("Monday", "Tuesday"), ("Saturday", "Sunday")]);
+        assert_eq!(fs::read_to_string(notes.join("SKILL.md")).unwrap(), both);
+        assert_eq!(notes_history(&o, &ada.id), vec![row(Some(&a.id), WEEK, &tuesday), row(Some("run-b"), &tuesday, &both)]);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_put_back_another_runs_edit_records_putting_it_back() {
+        let o = office();
+        let office = held_office(&o).await;
+        let (ada, notes) = with_notes(&office, &o, "Ada", WEEK);
+        let dir = office.employee_dir(&ada.id);
+        let a = finished_run(&o, &ada);
+        let tuesday = week(&[("Monday", "Tuesday")]);
+        fs::write(notes.join("SKILL.md"), &tuesday).unwrap();
+        office.edit_skill_tool("run-b", &ada, &swap("Saturday", "Sunday")).unwrap();
+        // Run a writes its own text back over run b's change before it ends.
+        fs::write(notes.join("SKILL.md"), &tuesday).unwrap();
+        o.db.tx(|| record_changes(&o.db, &dir, &ada.id, &a.id, a.created_at, seen(WEEK, &tuesday, true))).unwrap();
+
+        let both = week(&[("Monday", "Tuesday"), ("Saturday", "Sunday")]);
+        let id = Some(a.id.as_str());
+        assert_eq!(notes_history(&o, &ada.id), vec![row(id, WEEK, &tuesday), row(Some("run-b"), &tuesday, &both), row(id, &both, &tuesday)]);
     }
 }

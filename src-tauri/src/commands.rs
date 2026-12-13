@@ -392,8 +392,8 @@ pub async fn read_skill_file(office: O<'_>, employee_id: String, skill: String, 
 }
 
 #[tauri::command]
-pub async fn save_skill_file(office: O<'_>, employee_id: String, skill: String, file: String, text: String) -> Result<Option<SkillRevision>> {
-    office.save_skill_file(&employee_id, &skill, &file, &text)
+pub async fn save_skill_file(office: O<'_>, employee_id: String, skill: String, file: String, base: Option<String>, text: String) -> Result<Option<SkillRevision>> {
+    office.save_skill_file(&employee_id, &skill, &file, base.as_deref(), &text)
 }
 
 #[tauri::command]

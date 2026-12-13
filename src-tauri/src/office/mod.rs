@@ -202,6 +202,9 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// Called at each point of a skill file edit (`skills::EditPoint`), so a test can make two edits meet there.
+    #[cfg(test)]
+    edit_hook: Mutex<Option<skills::EditHook>>,
 }
 
 #[derive(Clone)]
@@ -332,6 +335,8 @@ impl Office {
             old_files: Mutex::new(HashMap::new()),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            edit_hook: Mutex::new(None),
         }));
         office.adopt_chat_turns()?;
         for mut run in office.recover()? {
@@ -618,7 +623,7 @@ impl Office {
                 c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
             }
             db.tx(|| {
-                runs::record_changes(&db, &r.employee_id, &r.id, since, changes)?;
+                runs::record_changes(&db, &home, &r.employee_id, &r.id, since, changes)?;
                 db.save_run(&r)
             })?;
             let _ = fs::remove_file(&before_path);
