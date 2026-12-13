@@ -19,8 +19,8 @@ const PAGE_COPY: &str = "company-page.md";
 /// tidy to see what changed.
 const REFERENCE_COPIES: &str = "references";
 
-/// How long a change of only reworded lines in a shared reference waits, after its last edit, before it starts a tidy
-/// for those who use it and were not shown it since.
+/// How long a change of only reworded lines in a shared reference waits before it starts a tidy for someone who uses
+/// it, counted from when their last tidy that kept a copy of it started.
 const REWORDING_WAIT_DAYS: i64 = 30;
 
 /// The file in a tidy's run folder listing the skill files it was shown getting long, one `<skill>/<file>` a line:
@@ -73,16 +73,34 @@ impl Office {
     }
 
     /// How each shared reference `employee_id`'s skills point to changed since the newest succeeded tidy of theirs,
-    /// other than `except`, that kept copies: only those with a line gone or new (`guarded::reference_changes`), and
-    /// with `None` each it kept no copy of, as every one before any tidy kept copies.
+    /// other than `except`, that kept copies (`changes_from`).
     fn reference_changes(&self, employee_id: &str, except: &str) -> Result<Vec<claude::ReferenceChanges>> {
+        let kept = self.kept_copies(employee_id, except)?;
+        self.changes_from(employee_id, kept.as_ref().map(|(d, _)| d.as_path()))
+    }
+
+    /// The copies folder of the newest succeeded tidy of `employee_id`'s, other than `except`, that kept copies of
+    /// shared references, and when that tidy started (when it was queued, if it has no start time). None before any
+    /// tidy kept copies.
+    fn kept_copies(&self, employee_id: &str, except: &str) -> Result<Option<(PathBuf, Ts)>> {
+        Ok(self
+            .db()
+            .tidy_runs(employee_id)?
+            .into_iter()
+            .filter(|r| r.id != except && r.state == RunState::Succeeded)
+            .map(|r| (self.run_dir(&r.id).join(REFERENCE_COPIES), r.started_at.unwrap_or(r.created_at)))
+            .find(|(d, _)| d.is_dir()))
+    }
+
+    /// How each shared reference `employee_id`'s skills point to differs from its copy in `kept`: only those with a
+    /// line gone or new (`guarded::reference_changes`), and with `None` each with no copy there, as every one before
+    /// any tidy kept copies.
+    fn changes_from(&self, employee_id: &str, kept: Option<&Path>) -> Result<Vec<claude::ReferenceChanges>> {
         let used = self.references_used(employee_id);
         if used.is_empty() {
             return Ok(vec![]);
         }
         let now = own_skills::references(&self.0.data_dir.join("employees"));
-        let tidies = self.db().tidy_runs(employee_id)?;
-        let kept = tidies.iter().filter(|r| r.id != except && r.state == RunState::Succeeded).map(|r| self.run_dir(&r.id).join(REFERENCE_COPIES)).find(|d| d.is_dir());
         Ok(used
             .into_iter()
             .filter_map(|name| {
@@ -122,19 +140,17 @@ impl Office {
     /// The shared references `employee_id`'s skills point to that changed since their last tidy kept a copy, as of
     /// `at`: a line added, removed or replaced by one that may say something else, at once. A change of only reworded
     /// lines (`guarded::only_rewordings`) waits, so one rewording in a reference everyone uses starts no tidy for
-    /// everyone, but counts once the reference has gone `REWORDING_WAIT_DAYS` without an edit and still no tidy of
-    /// theirs was shown it: whether a line only reworded is a guess, so the change is never left undelivered. None
-    /// before a tidy kept a copy, so an office from before copies starts no tidy for them.
+    /// everyone, but counts once that last tidy is `REWORDING_WAIT_DAYS` old: whether a line only reworded is a
+    /// guess, and counting from their own tidy rather than the reference's last edit means rewording it again cannot
+    /// put the change off for good. None before a tidy kept a copy, so an office from before copies starts no tidy for
+    /// them.
     fn references_changed(&self, employee_id: &str, at: Ts) -> Result<Vec<String>> {
-        let dir = own_skills::references_dir(&self.0.data_dir.join("employees"));
-        let waited = |name: &str| {
-            let edited = fs::metadata(dir.join(name)).and_then(|m| m.modified()).map(Ts::from);
-            edited.is_ok_and(|t| at - t >= chrono::Duration::days(REWORDING_WAIT_DAYS))
-        };
+        let kept = self.kept_copies(employee_id, "")?;
+        let waited = kept.as_ref().is_some_and(|(_, since)| at - *since >= chrono::Duration::days(REWORDING_WAIT_DAYS));
         Ok(self
-            .reference_changes(employee_id, "")?
+            .changes_from(employee_id, kept.as_ref().map(|(d, _)| d.as_path()))?
             .into_iter()
-            .filter(|r| r.changes.as_ref().is_some_and(|c| !super::guarded::only_rewordings(c) || waited(&r.name)))
+            .filter(|r| r.changes.as_ref().is_some_and(|c| waited || !super::guarded::only_rewordings(c)))
             .map(|r| r.name)
             .collect())
     }
@@ -1173,25 +1189,42 @@ mod tests {
     async fn a_reworded_reference_line_reaches_those_who_use_it_after_thirty_days_unless_a_tidy_showed_it() {
         let dir = temp_path("tidy-reference-reworded-wait");
         let (office, users, kofi) = menu_office(&dir).await;
-        reference(&office, "menu-words.md", &menu_words(&format!("{MENU_REWORDED}\n- Prices are in euros.\n")));
-        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a reworded line starts no tidy at once");
+        let day = |n| now() + chrono::Duration::days(n);
+        // Rewords the menu line to `line` on the day `on`, and sets the reference's file time to it.
+        let reword_on = |line: &str, on: Ts| {
+            let path = reference(&office, "menu-words.md", &menu_words(&format!("{line}\n- Prices are in euros.\n")));
+            fs::File::options().write(true).open(path).unwrap().set_modified(on.into()).unwrap();
+        };
+        reword_on(MENU_REWORDED, day(0));
+        assert_eq!(office.tidy_tick(day(0)).unwrap(), 0, "a reworded line starts no tidy at once");
 
         let pat = &users[3];
-        let shown = brief_and_end(&office, pat, tidy_from(&office, pat, 0), true).references;
+        let mut pats = tidy_from(&office, pat, 0);
+        let shown = brief_and_end(&office, pat, pats.clone(), true).references;
         assert_eq!(shown[0].changes.as_ref().map(|c| c.new.clone()), Some(vec![MENU_REWORDED.to_string()]), "Pat tidied for another reason and was shown it");
+        pats = office.db().tidy_runs(&pat.id).unwrap().into_iter().find(|r| r.id == pats.id).unwrap();
+        pats.started_at = Some(day(10));
+        office.db().save_run(&pats).unwrap();
 
-        let day = |n| now() + chrono::Duration::days(n);
+        reword_on("- Never creme brulee on the menu, say crème brûlée (Cy, 2 Jan 2027)", day(20));
+        assert_eq!(office.tidy_tick(day(20)).unwrap(), 0, "rewording it again starts no tidy either");
         assert_eq!(office.tidy_tick(day(29)).unwrap(), 0, "it waits 29 days");
-        assert_eq!(office.tidy_tick(day(30)).unwrap(), 4, "after 30 days it starts a tidy for each who uses it and was not shown it");
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 4, "30 days after the tidy that kept the day-0 copy, it starts a tidy for each who uses it and was not shown a rewording since, though the reference was edited 10 days ago");
         for e in &users {
             let last = office.db().tidy_runs(&e.id).unwrap().remove(0);
             if e.id == pat.id {
-                assert_eq!(last.state, RunState::Succeeded, "Pat's tidy already showed it");
+                assert_eq!(last.state, RunState::Succeeded, "Pat's tidy on day 10 showed a rewording of it");
             } else {
                 assert!(last.state == RunState::Queued && last.prompt == MENU_PROMPT, "{}: {:?}", e.name, last.state);
             }
         }
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
+
+        reword_on("- On the menu say crème brûlée, never creme brulee (Zoë, 22 Jan 2027)", day(40));
+        assert_eq!(office.tidy_tick(day(39)).unwrap(), 0, "Pat's copy from day 10 is 29 days old");
+        assert_eq!(office.tidy_tick(day(40)).unwrap(), 1, "Pat's copy from day 10 is 30 days old, though the reference was edited that day");
+        let last = office.db().tidy_runs(&pat.id).unwrap().remove(0);
+        assert!(last.state == RunState::Queued && last.prompt == MENU_PROMPT, "Pat: {:?}", last.state);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
