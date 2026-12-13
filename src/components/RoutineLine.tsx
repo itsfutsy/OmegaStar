@@ -1,11 +1,10 @@
 import type { LinePart, LineTag } from "../lib/routineLine";
 import "./RoutineLine.css";
 
-/** A routine's sentence, or its counts alone, with a failure in the failed colour. Where one line cuts it short, the
- *  whole of it shows on hover. */
+/** A routine's sentence, or its counts alone, with a failure in the failed colour. It wraps, never cut short. */
 export function RoutineWords({ parts, className }: { parts: LinePart[]; className?: string }) {
   return (
-    <span className={className} title={parts.map((p) => p.text).join("")}>
+    <span className={className}>
       {parts.map((p, i) => (p.bad ? <span key={i} className="routine-bad">{p.text}</span> : p.text))}
     </span>
   );

@@ -639,8 +639,7 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
         <div className="num-list">
           {/* Which numbers are since the routine began and which are for the span picked. */}
           <div className="num-cols" aria-hidden>
-            <span />
-            <span><Roll value={span === "week" ? "Since it began" : ""} /></span>
+            <span className="num-sub-main"><span className="num-sub-name" /><span className="num-sub-what"><Roll value={span === "week" ? "Since it began" : ""} /></span></span>
             <span className="num-cols-span"><Roll value={span === "today" ? "Today" : "This week"} /></span>
           </div>
           {rows.map(({ e, x, routines, other, review }) => {
@@ -670,16 +669,17 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
                       <div className="num-subs">
                         {routines.map((r) => (
                           <button key={r.scheduleId} className="num-sub" onClick={() => openMember(e.id, "work")}>
-                            <span className="num-sub-name" title={r.label}><span className="num-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
-                            {r.line ? <RoutineWords className="num-sub-what" parts={joinCounts(routineCounts(r.line, now))} /> : <span />}
+                            <span className="num-sub-main">
+                              <span className="num-sub-name"><span className="num-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
+                              {r.line ? <RoutineWords className="num-sub-what" parts={joinCounts(routineCounts(r.line, now))} /> : null}
+                            </span>
                             <span className="num-runs num">{plural(r.runs, "run")}</span>
                             <span className="num-cost num">${dollars(r.costUsd)}</span>
                           </button>
                         ))}
                         {other.runs > 0 ? (
                           <div className="num-sub num-sub-other">
-                            <span className="num-sub-name">Other runs</span>
-                            <span />
+                            <span className="num-sub-main"><span className="num-sub-name">Other runs</span></span>
                             <span className="num-runs num">{plural(other.runs, "run")}</span>
                             <span className="num-cost num">${dollars(other.costUsd)}</span>
                           </div>

@@ -154,21 +154,25 @@ button.act-fold-head:hover { background: var(--sunken); }
 .num-fold svg { transition: transform var(--d-ui) var(--ease); }
 .num-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .num-subs { padding: 0 0 8px; }
-/* Each routine on one line of fixed tracks, its name under its person's: name and tags, its counts since it began, then
-   this week's runs and cost under the person's own. The header over the list shares the tracks. */
+/* Each routine's row: its name and tags with its counts since it began, then this week's runs and cost under the
+   person's own. The header over the list shares the tracks. */
 .num-sub, .num-cols {
-  width: 100%; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) 64px 72px; align-items: center; column-gap: 12px;
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 64px 72px; align-items: baseline; column-gap: 12px;
   padding: 5px 12px 5px 68px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
 }
 .num-sub { min-height: 32px; }
-.num-cols { padding-top: 0; padding-bottom: 6px; font-size: var(--t-xs); font-weight: 600; color: var(--muted); white-space: nowrap; }
-.num-cols-span { grid-column: 3 / span 2; justify-self: end; }
+.num-cols { align-items: center; padding-top: 0; padding-bottom: 6px; font-size: var(--t-xs); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.num-cols-span { grid-column: 2 / span 2; justify-self: end; }
 .num-sub:hover { background: var(--sunken); }
 .num-sub:focus-visible { outline: none; box-shadow: var(--focus); }
-.num-sub-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
-.num-sub-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The counts sit beside the name, every row's starting at one place, while the whole sentence fits there. When it
+   doesn't, it moves onto its own line under the name and wraps, and the name takes the full width: the counts are never
+   cut off. The name's tiny grow against the counts' huge one keeps the column in place when both share a line. */
+.num-sub-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; row-gap: 2px; min-width: 0; }
+.num-sub-name { flex: 1 1 calc((100% - 12px) * 0.425); display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink-2); }
+.num-sub-label { min-width: 0; overflow-wrap: anywhere; }
 .num-sub-name .routine-tag { font-size: var(--t-xs); }
-.num-sub-what { min-width: 0; font-size: var(--t-sm); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num-sub-what { flex: 100000 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--ink-2); }
 .num-sub-other .num-sub-name { color: var(--muted); }
 .num-sub-other:hover { background: none; }
 .num-sub .num-cost { font-weight: 500; color: var(--ink-2); }
