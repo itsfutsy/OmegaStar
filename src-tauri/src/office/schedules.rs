@@ -77,7 +77,7 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo)];
+            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo), review_instruction_before_cheaper(&ceo)];
             let new = review_instruction(&ceo);
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
@@ -756,8 +756,27 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
 }
 
 /// The instruction of the weekly review OmegaStar seeds for every employee: a performance conversation that
-/// measures the number, says what worked and what didn't, and ends on the one change to make and the work to stop.
+/// measures the number, says what worked and what didn't, makes each routine cheaper, and ends on the one change to
+/// make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
+    format!(
+        "Your weekly review. OmegaStar adds what it counted this week below.
+1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
+2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
+3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each routine cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. Once {ceo} has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: call responsibility to add it to what the routine's responsibility decides alone, and {ceo} sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, vendors or credentials, and never for what that responsibility's asks first already names.
+4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
+5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
+6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
+7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone outside a responsibility. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
+Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before the review asked to make each routine cheaper, so a
+/// review nobody edited since can be brought up to date.
+fn review_instruction_before_cheaper(ceo: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
@@ -872,16 +891,20 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
 
     // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
     let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
-    let routines: Vec<String> = db
-        .routine_counts(Some(&e.id), since)?
+    let counts = db.routine_counts(Some(&e.id), since)?;
+    let (histories, schedules) = if counts.is_empty() { Default::default() } else { (routine_histories(db.routine_runs(&e.id)?, ceo), db.schedules(&e.id)?) };
+    // A condition runs only for an autonomous employee: anyone else's routine starts at every slot, whatever it stores.
+    let conditions = e.clearance == Clearance::Autonomous;
+    let routines: Vec<String> = counts
         .into_iter()
         .map(|c| {
-            let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
             let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
             // A run reported to the CEO reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
-            format!("- {}{quiet}: {runs}{to}: {reached} {}, changed a skill in {}, failed {}{cost}", c.label, c.reached, c.skill_changed, c.failed)
+            let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions).map(|s| s.condition.is_some());
+            let history = histories.get(&c.schedule_id).map(|h| h.line(reached, ceo, condition, &tz)).unwrap_or_default();
+            format!("- {}{quiet}: {}{to}: {reached} {}, changed a skill in {}, failed {}{cost}{history}", c.label, runs_text(c.runs), c.reached, c.skill_changed, c.failed)
         })
         .collect();
     if !routines.is_empty() {
@@ -891,9 +914,10 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         } else {
             (format!(" Every run of a routine reported to {ceo} reaches them."), format!(" not reported to {ceo}"))
         };
+        let unconditioned = if conditions { "" } else { " Your clearance does not let a routine run a condition, so yours start at every slot." };
         sections.push(format!(
-            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
-For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
+            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.{unconditioned}\n\
+For each routine{other} that rarely reaches anyone, say what it does on those runs.",
             routines.join("\n")
         ));
     }
@@ -957,6 +981,75 @@ pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz
         }
     }
     Ok(rules)
+}
+
+/// Runs a routine's history looks back over to say how often it asked on a card.
+const RECENT_RUNS: usize = 5;
+
+/// "1 run" or "N runs". Pure.
+fn runs_text(n: impl Into<u64>) -> String {
+    match n.into() {
+        1 => "1 run".to_string(),
+        n => format!("{n} runs"),
+    }
+}
+
+/// A routine's finished runs since its first, as the weekly review gives them: how many, how many reached someone,
+/// how many of the last few asked on a card, and how many of its decisions in a row were approved as recommended
+/// (None when none has been answered yet).
+#[derive(Debug, Default, PartialEq)]
+struct RoutineHistory {
+    runs: usize,
+    reached: usize,
+    began: Ts,
+    recent: usize,
+    asked: usize,
+    in_a_row: Option<usize>,
+}
+
+impl RoutineHistory {
+    /// The history as it follows a routine's line in the brief, counting reached under `reached`, the words the
+    /// line uses. `condition` is whether it has one, or None to say nothing of it (one that would not run, or a
+    /// routine since removed). Days read in `tz`. Pure.
+    fn line(&self, reached: &str, ceo: &str, condition: Option<bool>, tz: &chrono_tz::Tz) -> String {
+        let of = if self.recent == 1 { "its 1 run".to_string() } else { format!("the last {}", self.recent) };
+        let mut parts = vec![runs_text(self.runs as u64), format!("{reached} {}", self.reached), format!("asked {ceo} on a card in {} of {of}", self.asked)];
+        if let Some(n) = self.in_a_row {
+            parts.push(format!("its cards approved as recommended {n} {} in a row", if n == 1 { "time" } else { "times" }));
+        }
+        if let Some(has) = condition {
+            parts.push(if has { "has a condition" } else { "no condition" }.to_string());
+        }
+        format!(". Since its first run on {}: {}", self.began.with_timezone(tz).format("%-d %B %Y"), parts.join(", "))
+    }
+}
+
+/// Each routine's history, by schedule id, from its finished runs newest first. A run asked `ceo` when it raised a
+/// card that is not news. Its decisions in a row count the answered choices and lists from the newest back, until one
+/// `ceo` answered otherwise than recommended (`cards::as_recommended`). Pure.
+fn routine_histories(runs: Vec<RoutineRun>, ceo: &str) -> HashMap<String, RoutineHistory> {
+    let mut histories: HashMap<String, (RoutineHistory, bool)> = HashMap::new();
+    for run in runs {
+        let (h, broken) = histories.entry(run.schedule_id).or_default();
+        h.runs += 1;
+        h.reached += usize::from(run.reached);
+        h.began = run.at;
+        if h.recent < RECENT_RUNS {
+            h.recent += 1;
+            h.asked += usize::from(run.cards.iter().any(|c| c.ask != CardAsk::News));
+        }
+        for card in run.cards.iter().rev() {
+            match crate::cards::as_recommended(card, ceo) {
+                Some(true) if !*broken => *h.in_a_row.get_or_insert(0) += 1,
+                Some(_) => {
+                    h.in_a_row.get_or_insert(0);
+                    *broken = true;
+                }
+                None => {}
+            }
+        }
+    }
+    histories.into_iter().map(|(id, (h, _))| (id, h)).collect()
 }
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
@@ -1078,6 +1171,26 @@ mod tests {
     }
 
     #[test]
+    fn the_review_asks_to_make_each_routine_cheaper() {
+        let text = review_instruction("Pat");
+        assert!(text.contains(
+            "\n3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match. \
+Make each routine cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. \
+Once Pat has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: call responsibility to add it to what \
+the routine's responsibility decides alone, and Pat sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, \
+vendors or credentials, and never for what that responsibility's asks first already names.\n4. "
+        ), "{text}");
+        for stage in ["Automated", "Assisted", "Learning", "Autonomous", "autonomous", "\u{2014}", ";"] {
+            assert!(!text.contains(stage), "{stage:?} in {text}");
+        }
+        assert_eq!(text.matches("condition").count(), 1, "said once, here and not in the brief");
+        let before = review_instruction_before_cheaper("Pat");
+        assert!(before.contains("\n3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.\n4. "));
+        let step = |t: &str| t.lines().find(|l| l.starts_with("3. ")).unwrap().to_string();
+        assert_eq!(before.replace(&step(&before), &step(&text)), text, "only step 3 changed");
+    }
+
+    #[test]
     fn the_brief_gives_usage_in_dollars() {
         assert_eq!(usd(0.0), None, "no run recorded a cost");
         assert_eq!(usd(0.004).as_deref(), Some("under $0.01"));
@@ -1152,14 +1265,22 @@ mod tests {
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
         assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
-        assert!(brief.contains("- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23\n"), "{brief}");
+        let first = |hours: i64| (t - chrono::Duration::hours(hours)).format("%-d %B %Y").to_string();
+        let sweep_line = format!(
+            "- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23. \
+Since its first run on {}: 2 runs, reached someone in 1, asked Pat on a card in 1 of the last 2\n",
+            first(50)
+        );
+        assert!(brief.contains(&sweep_line), "{brief}");
         assert!(
-            brief.contains(
-                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n\n\
+            brief.contains(&format!(
+                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0. \
+Since its first run on {}: 1 run, raised a card or handed work in 0, asked Pat on a card in 0 of its 1 run\n\n\
 A run reached someone when it raised a card or handed work to a colleague. Every run of a routine reported to Pat reaches them. \
-Costs are at API list price.\n\
-For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
-            ),
+Costs are at API list price. Your clearance does not let a routine run a condition, so yours start at every slot.\n\
+For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs.\n\n",
+                first(20)
+            )),
             "{brief}"
         );
         for activity in ["did something", "did nothing", "found nothing"] {
@@ -1217,6 +1338,97 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[test]
+    fn the_review_brief_gives_each_routine_its_history_since_its_first_run() {
+        let dir = temp_dir("brief-history");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee_named("ada") };
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("bo") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let routine_of = |e: &Employee, id: &str, label: &str, quiet: bool, condition: Option<&str>| {
+            let s = Schedule { id: id.into(), label: label.into(), quiet, condition: condition.map(String::from), ..routine(&e.id, "0 9 * * *") };
+            db.save_schedule(&s, t).unwrap();
+            s
+        };
+        let ran = |e: &Employee, s: &Schedule, hours: i64, cards: Vec<Card>| {
+            let at = t - chrono::Duration::hours(hours);
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            r.needs_you = cards.iter().map(|c| c.message.clone()).collect();
+            r.cards = cards;
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        };
+        let choice = |how: AnswerHow, text: &str| {
+            let mut c = Card::new("Reorder oat milk?", None, Some("ask:oat-milk".into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at: t, how, text: text.into(), held: false });
+            c
+        };
+        let agreed = || choice(AnswerHow::Tapped, "Chose: Order 6.");
+        let news = Card::new("Oat milk is in.", None, Some("ask:oat-milk-in".into()), CardAsk::News);
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended, file: None };
+        let mut replies = Card::new("Send these replies?", None, Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items: vec![item("d1", true), item("d2", true), item("d3", false)] });
+        replies.answer = Some(CardAnswer { at: t, how: AnswerHow::Tapped, text: "Send d1, d2. No answer on d3.".into(), held: false });
+        let mut edited = agreed();
+        edited.edited = true;
+
+        // Zoë's café orders, newest first: five decisions as recommended in a row, with a Later, a replaced card and
+        // news that are no decision, then one Pat answered in their own words, then an older one as recommended.
+        let orders = routine_of(&ada, "orders", "Zoë's café orders", true, Some("./new-orders.sh"));
+        ran(&ada, &orders, 1, vec![agreed()]);
+        ran(&ada, &orders, 25, vec![news.clone()]);
+        ran(&ada, &orders, 49, vec![replies]);
+        ran(&ada, &orders, 73, vec![agreed()]);
+        ran(&ada, &orders, 97, vec![choice(AnswerHow::Dismissed, "Later"), agreed()]);
+        ran(&ada, &orders, 121, vec![]);
+        ran(&ada, &orders, 200, vec![choice(AnswerHow::Replaced, ""), agreed()]);
+        ran(&ada, &orders, 300, vec![choice(AnswerHow::Typed, "Only 4 this week.")]);
+        ran(&ada, &orders, 400, vec![agreed()]);
+        // Bo's supplier bills: one run, its one card edited before Pat tapped the recommended choice.
+        let bills = routine_of(&ada, "bills", "Bo's supplier bills", false, None);
+        ran(&ada, &bills, 2, vec![edited]);
+
+        let first = |hours: i64| (t - chrono::Duration::hours(hours)).format("%-d %B %Y").to_string();
+        let since = t - chrono::Duration::days(7);
+        let brief = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(
+            brief.contains(&format!(
+                "- Zoë's café orders (quiet): 6 runs: reached someone in 5, changed a skill in 0, failed 0. Since its first run on {}: \
+9 runs, reached someone in 8, asked Pat on a card in 4 of the last 5, its cards approved as recommended 5 times in a row, has a condition\n",
+                first(400)
+            )),
+            "{brief}"
+        );
+        assert!(
+            brief.contains(&format!(
+                "- Bo's supplier bills: 1 run, each reported to Pat: raised a card or handed work in 1, changed a skill in 0, failed 0. Since its first run on {}: \
+1 run, raised a card or handed work in 1, asked Pat on a card in 1 of its 1 run, its cards approved as recommended 0 times in a row, no condition\n",
+                first(2)
+            )),
+            "{brief}"
+        );
+        assert!(!brief.contains("Your clearance does not let"), "an autonomous employee's conditions run: {brief}");
+        for stage in ["Automated", "Assisted", "Learning", "Autonomous", "autonomous"] {
+            assert!(!brief.contains(stage), "no stage names: {brief}");
+        }
+
+        // A supervised employee's stored condition never runs, so the brief does not say the routine has one.
+        db.save_employee(&bo).unwrap();
+        let watch = routine_of(&bo, "watch", "Ada's price watch", true, Some("./prices.sh"));
+        ran(&bo, &watch, 3, vec![]);
+        let theirs = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(theirs.contains("- Ada's price watch (quiet): 1 run: reached someone in 0, changed a skill in 0, failed 0. Since its first run on "), "{theirs}");
+        assert!(theirs.contains(": 1 run, reached someone in 0, asked Pat on a card in 0 of its 1 run\n"), "{theirs}");
+        assert!(!theirs.contains("has a condition") && !theirs.contains("no condition"), "{theirs}");
+        assert!(theirs.contains("Costs are at API list price. Your clearance does not let a routine run a condition, so yours start at every slot.\n"), "{theirs}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_a_top_level_employees_routine_is_said_to_report_to_the_ceo() {
         let dir = temp_dir("brief-report");
         let db = Store::open(&dir.join("office.db")).unwrap();
@@ -1235,11 +1447,11 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         }
         let since = t - chrono::Duration::days(7);
         let top = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n"), "{top}");
+        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0. Since its first run on "), "{top}");
         assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
         assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
-        assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0\n"), "{report}");
+        assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0. Since its first run on "), "{report}");
         assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
         assert!(report.contains("For each routine that rarely reaches anyone"), "{report}");
 
@@ -1441,19 +1653,23 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let one_sentence = Schedule { id: "s6".into(), instruction: review_instruction_before_performance("Pat"), ..seeded.clone() };
         assert!(one_sentence.instruction.contains("\nYour report is one sentence on what you changed this week."));
         let one_sentence_edited = Schedule { id: "s7".into(), instruction: format!("{}\nCount the signups too.", one_sentence.instruction), ..seeded.clone() };
+        // As builds stored it before the review asked to make each routine cheaper.
+        let costly = Schedule { id: "s8".into(), instruction: review_instruction_before_cheaper("Pat"), ..seeded.clone() };
+        let costly_edited = Schedule { id: "s9".into(), instruction: costly.instruction.replace("Your report is five labelled lines", "Count Zoë's signups too. Your report is five labelled lines"), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &costly, &costly_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved, &one_sentence] {
+        for s in [&first, &latest, &unmoved, &one_sentence, &costly] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
             assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
             assert!(stored.instruction.contains("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop."));
+            assert!(stored.instruction.contains(" Make each routine cheaper: give a condition to one that only looks"), "{}", stored.instruction);
         }
-        for s in [&edited, &unmoved_edited, &one_sentence_edited] {
+        for s in [&edited, &unmoved_edited, &one_sentence_edited, &costly_edited] {
             assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
         }
 
