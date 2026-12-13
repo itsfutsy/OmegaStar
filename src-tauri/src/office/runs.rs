@@ -167,14 +167,15 @@ impl Office {
         Ok(())
     }
 
-    /// Kills every live run (on Quit): children would otherwise outlive the Office.
+    /// Kills every live run and routine condition (on Quit): children would otherwise outlive the Office.
     pub fn shutdown(&self) {
         self.0.closing.store(true, Ordering::SeqCst);
         let pids: Vec<u32> = lock(&self.0.active).values_mut().filter_map(|a| {
             a.cancelled = true;
             a.pid
         }).collect();
-        for pid in pids {
+        let polls: Vec<u32> = lock(&self.0.polling).values().flatten().copied().collect();
+        for pid in pids.into_iter().chain(polls) {
             claude::kill_tree(pid);
         }
         let _ = fs::remove_file(self.0.data_dir.join(RUNNING_MARKER));

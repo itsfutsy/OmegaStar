@@ -32,6 +32,9 @@ pub struct ScheduleDraft {
     /// Only during business hours: a slot outside them is skipped.
     #[serde(default)]
     pub active_hours: bool,
+    /// A command OmegaStar runs before each run (`Schedule::condition`); empty or `None` removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -61,6 +64,10 @@ pub struct Schedule {
     /// Runs only during business hours (`WatchSettings::hours`): a slot outside them is skipped, not caught up.
     #[serde(default)]
     pub active_hours: bool,
+    /// A command OmegaStar runs itself at each due slot of an autonomous employee's routine: the run starts only when it
+    /// prints something or fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -79,6 +86,7 @@ impl Schedule {
             model: self.model.clone(),
             effort: self.effort,
             active_hours: self.active_hours,
+            condition: self.condition.clone(),
         }
     }
 }

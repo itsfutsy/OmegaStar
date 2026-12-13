@@ -135,6 +135,7 @@ export type Schedule = {
   model: string | null; effort: Effort | null;   // null: the employee's own
   review?: boolean;          // the weekly review OmegaStar seeds for every employee
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
+  condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   nextFire: string | null;
 };
 export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review"> & { id?: string };

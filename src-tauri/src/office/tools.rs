@@ -12,6 +12,8 @@ const TITLE_CHARS: usize = 60;
 const QUIET_AFTER_CLOSE: chrono::Duration = chrono::Duration::minutes(15);
 /// A card raised in a conversation you sent a message in within this long shows there, with no notification.
 const LIVE: chrono::Duration = chrono::Duration::minutes(15);
+/// Why a supervised employee's routine cannot have a condition: OmegaStar would run a command their own runs could not.
+const CONDITION_NEEDS_AUTONOMY: &str = "Only an autonomous employee's routine can have a condition: OmegaStar runs it without asking. Run the command as the routine's first step instead.";
 
 impl Office {
     /// The live run a token belongs to, and its employee.
@@ -264,6 +266,7 @@ impl Office {
                 model: None,
                 effort: None,
                 active_hours: false,
+                condition: None,
             },
         };
         let text = |k: &str| args.get(k).and_then(|v| v.as_str());
@@ -291,6 +294,12 @@ impl Office {
         }
         if let Some(v) = text("effort") {
             d.effort = effort_arg(v)?;
+        }
+        if let Some(v) = text("condition") {
+            if !v.trim().is_empty() && caller.clearance != Clearance::Autonomous {
+                return Err(AppError::invalid(CONDITION_NEEDS_AUTONOMY));
+            }
+            d.condition = Some(v.to_string());
         }
         if d.cron.trim().is_empty() {
             return Err(AppError::invalid("cron is required"));
@@ -1407,6 +1416,26 @@ mod tests {
         assert_eq!(effort_arg(" xhigh ").unwrap(), Some(Effort::Xhigh));
         assert_eq!(effort_arg("default").unwrap(), None);
         assert_eq!(effort_arg("quick").unwrap_err().message, "effort must be low, medium, high, xhigh or max");
+    }
+
+    #[tokio::test]
+    async fn a_schedule_takes_a_condition_only_from_an_autonomous_employee() {
+        let o = office();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee(&o.db, "Ada", None) };
+        o.db.save_employee(&ada).unwrap();
+        let bo = employee(&o.db, "Bo", None);
+        let office = held_office(&o).await;
+        let watch = json!({ "label": "Café orders", "cron": "*/10 * * * *", "instruction": "Answer each new order.", "condition": " ./new-orders.sh " });
+
+        let made = office.schedule_tool(&ada, &watch).unwrap();
+        assert_eq!(made["schedule"]["condition"], "./new-orders.sh");
+        let id = made["schedule"]["id"].as_str().unwrap().to_string();
+        let relabelled = office.schedule_tool(&ada, &json!({ "id": id, "label": "Orders" })).unwrap();
+        assert_eq!(relabelled["schedule"]["condition"], "./new-orders.sh", "a change leaves the condition as it was");
+        let cleared = office.schedule_tool(&ada, &json!({ "id": id, "condition": "" })).unwrap();
+        assert!(cleared["schedule"].get("condition").is_none(), "{cleared}");
+        assert_eq!(office.schedule_tool(&bo, &watch).unwrap_err().message, CONDITION_NEEDS_AUTONOMY);
+        drop(office);
     }
 
     #[tokio::test]
