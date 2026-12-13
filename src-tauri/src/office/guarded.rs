@@ -256,7 +256,7 @@ impl Office {
             return Err(AppError::invalid(format!("Leave the front matter of {name} as it is: only a conversation with {ceo} changes who keeps it.")));
         }
         let date = now().with_timezone(&self.settings()?.zone()).format("%-d %b %Y").to_string();
-        let signed = signed(&wanted, &base, &caller.name, &date);
+        let signed = signed(&wanted, &base, &caller.name, &date, &signers(&self.db())?);
         if signed == base {
             return Ok(json!({ "changed": false, "reference": name }));
         }
@@ -798,18 +798,23 @@ fn summed_lines<'a>(changes: impl Iterator<Item = (&'a str, &'a str)>) -> (Vec<S
     (added, removed)
 }
 
-/// `line` without the `(name, date)` endings company lines carry, a full stop after one allowed. The name is at most
-/// three words of letters (an apostrophe, hyphen or full stop allowed), and the date reads as "9 Mar 2026" or
-/// "9 March 2026", so "(from $8, 1 Jan 2027)" is part of what the line says. Pure.
-fn unsigned(line: &str) -> &str {
+/// The names that sign lines in this office, folded: each employee's and the CEO's.
+pub(super) fn signers(db: &Store) -> Result<HashSet<String>> {
+    let ceo = db.company()?.map(|c| c.ceo_name);
+    Ok(db.employees()?.into_iter().map(|e| e.name).chain(ceo).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect())
+}
+
+/// `line` without the `(name, date)` endings company lines carry, a full stop after one allowed. The name is one of
+/// `signers` and the date reads as "9 Mar 2026" or "9 March 2026", so "(due, 28 Feb 2027)" and "(from $8, 1 Jan 2027)"
+/// are part of what the line says. Pure.
+fn unsigned<'a>(line: &'a str, signers: &HashSet<String>) -> &'a str {
     let mut line = line.trim_end();
     loop {
         let bare = line.strip_suffix('.').unwrap_or(line);
         let Some((said, sign)) = bare.strip_suffix(')').and_then(|l| l.rsplit_once('(')) else { return line };
         let Some((who, date)) = sign.split_once(',') else { return line };
         let dated = ["%d %b %Y", "%d %B %Y"].iter().any(|f| chrono::NaiveDate::parse_from_str(date.trim(), f).is_ok());
-        let named = who.split_whitespace().count() <= 3 && who.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '\'' | '’' | '-' | '.'));
-        if who.trim().is_empty() || !named || !dated {
+        if !dated || !signers.contains(&who.trim().to_lowercase()) {
             return line;
         }
         line = said.trim_end();
@@ -819,7 +824,7 @@ fn unsigned(line: &str) -> &str {
 /// `text` with each line of its body that is not in `base` (compared trimmed) ending with `({name}, {date})` in place of
 /// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings and front
 /// matter stay as they are, and so do line endings. Pure.
-fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
+fn signed(text: &str, base: &str, name: &str, date: &str, signers: &HashSet<String>) -> String {
     let had: HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
     let (front, body) = own_skills::front_matter(text);
     let mut out = front.to_string();
@@ -828,7 +833,7 @@ fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
         if content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
             out += line;
         } else {
-            out += &format!("{} ({name}, {date}){}", unsigned(content), &line[content.len()..]);
+            out += &format!("{} ({name}, {date}){}", unsigned(content, signers), &line[content.len()..]);
         }
     }
     out
@@ -957,35 +962,30 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
 /// taken out pairs with one put in at the same place that rewords it, and every line put in with one taken out
 /// (`rewords`). A line added or removed outright, replaced by one that may say something else, or taken out in one
 /// place and put in at another, as is or reworded, makes it false: the same words in another place, whatever the list
-/// mark, are a move. A change only to heading lines, or only to a line's `(Name, 5 Nov 2026)` ending, can wait. Pure.
-pub(super) fn only_rewordings(hunks: &[claude::ReferenceHunk]) -> bool {
+/// mark, are a move. A change only to heading lines, or only to a line's `(Name, 5 Nov 2026)` ending by one of
+/// `signers`, can wait. Pure.
+pub(super) fn only_rewordings(hunks: &[claude::ReferenceHunk], signers: &HashSet<String>) -> bool {
     let body = |side: fn(&claude::ReferenceHunk) -> &Vec<String>| {
         hunks.iter().enumerate().flat_map(|(at, h)| side(h).iter().filter(|l| heading_level(l).is_none()).map(move |l| (at, l))).collect::<Vec<_>>()
     };
     let (gone, new) = (body(|h| &h.gone), body(|h| &h.new));
-    let said = |l: &str| tidy::words(unsigned(l)).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>();
+    let said = |l: &str| tidy::words(unsigned(l, signers)).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>();
     if gone.len() != new.len() || gone.iter().any(|(at, g)| new.iter().any(|(there, n)| at != there && said(g) == said(n))) {
         return false;
     }
     let mut new: Vec<Option<(usize, &String)>> = new.into_iter().map(Some).collect();
-    gone.iter().all(|(at, g)| match new.iter_mut().find(|n| n.is_some_and(|(there, n)| there == *at && rewords(g, n))) {
+    gone.iter().all(|(at, g)| match new.iter_mut().find(|n| n.is_some_and(|(there, n)| there == *at && rewords(g, n, signers))) {
         Some(n) => n.take().is_some(),
         None => false,
     })
 }
 
-/// Whether all a change to a shared reference did was give lines a new `(Name, 5 Nov 2026)` ending in place: shown at
-/// the next tidy, never a reason to start one. Pure.
-pub(super) fn only_signatures(hunks: &[claude::ReferenceHunk]) -> bool {
-    hunks.iter().all(|h| h.gone.len() == h.new.len() && h.gone.iter().zip(&h.new).all(|(g, n)| spaced(unsigned(g)) == spaced(unsigned(n))))
-}
-
 /// Whether `a` and `b` say the same thing in other words, leaning towards no: they share at least 3 in 4 of the longer
-/// line's words (case folded, punctuation and the `(Name, 5 Nov 2026)` ending dropped), and no word only one of them
+/// line's words (case folded, punctuation and a `(Name, 5 Nov 2026)` ending by one of `signers` dropped), and no word only one of them
 /// has holds a digit, says no ("not", "never", "don't"), or starts with a capital letter past the line's first word, as
 /// a name does. Pure.
-fn rewords(a: &str, b: &str) -> bool {
-    let (wa, wb) = (tidy::words(unsigned(a)), tidy::words(unsigned(b)));
+fn rewords(a: &str, b: &str, signers: &HashSet<String>) -> bool {
+    let (wa, wb) = (tidy::words(unsigned(a, signers)), tidy::words(unsigned(b, signers)));
     let fold = |ws: &[&str]| ws.iter().map(|w| w.to_lowercase()).collect::<HashSet<_>>();
     let (fa, fb) = (fold(&wa), fold(&wb));
     let longer = fa.len().max(fb.len());
@@ -1339,20 +1339,22 @@ mod tests {
 
     #[test]
     fn office_signs_each_line_a_keeper_adds_or_rewrites_with_their_name_and_today() {
+        let signers: HashSet<String> = ["ada", "bo", "zoë"].map(String::from).into();
         let base = "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n";
         let text = "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n\n## Café\n- Zoë answers (Bo, 9 Dec 2026)\n- Two lines are fine (Ada, 1 Jan 2020).\n";
         assert_eq!(
-            signed(text, base, "Ada", "13 Dec 2026"),
+            signed(text, base, "Ada", "13 Dec 2026", &signers),
             "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n\n## Café\n- Zoë answers (Ada, 13 Dec 2026)\n- Two lines are fine (Ada, 13 Dec 2026)\n",
             "a line already there, a heading and a blank line stay; a forged or old ending gives way to the office's"
         );
         let crlf = "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n- New";
-        assert_eq!(signed(crlf, "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n", "Ada", "13 Dec 2026"), "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n- New (Ada, 13 Dec 2026)", "line endings and a missing last newline stay");
+        assert_eq!(signed(crlf, "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n", "Ada", "13 Dec 2026", &signers), "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n- New (Ada, 13 Dec 2026)", "line endings and a missing last newline stay");
         let long = format!("- {}é", "ü".repeat(9000));
-        assert_eq!(signed(&format!("{long}\n"), "", "Zoë", "1 Jan 2027"), format!("{long} (Zoë, 1 Jan 2027)\n"));
-        assert_eq!(unsigned("- A rule (Ada, 9 Dec 2026) (Bo, 9 December 2026)."), "- A rule", "every ending goes");
-        for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)", "- Price rises to $10 (from $8, 1 Jan 2027)", "- Closed (the shop and the café, 25 Dec 2026)"] {
-            assert_eq!(unsigned(line), line, "not an ending: {line}");
+        assert_eq!(signed(&format!("{long}\n"), "", "Zoë", "1 Jan 2027", &signers), format!("{long} (Zoë, 1 Jan 2027)\n"));
+        assert_eq!(signed("- Pay the BAS (due, 28 Feb 2027)\n", "", "Ada", "13 Dec 2026", &signers), "- Pay the BAS (due, 28 Feb 2027) (Ada, 13 Dec 2026)\n", "a date the line gives is kept");
+        assert_eq!(unsigned("- A rule (ada, 9 Dec 2026) (Bo, 9 December 2026).", &signers), "- A rule", "every ending goes");
+        for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)", "- Price rises to $10 (from $8, 1 Jan 2027)", "- Pay the BAS (due, 28 Feb 2027)", "- Closed (the shop and the café, 25 Dec 2026)"] {
+            assert_eq!(unsigned(line, &signers), line, "not an ending: {line}");
         }
     }
 
@@ -1565,15 +1567,16 @@ mod tests {
 
     #[test]
     fn a_line_reworded_in_a_reference_is_told_apart_from_one_added_removed_or_replaced() {
+        let signers: HashSet<String> = ["ada", "bo"].map(String::from).into();
         let changes = |gone: &[&str], new: &[&str]| vec![claude::ReferenceHunk { headings: vec![], gone: gone.iter().map(|x| x.to_string()).collect(), new: new.iter().map(|x| x.to_string()).collect() }];
         let was = "- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)";
         let reworded = "- On the menu, say Crème Brûlée and never creme brulee (Bo, 12 Dec 2026)";
-        assert!(only_rewordings(&changes(&[was], &[reworded])), "the same words in another order, case and signature");
-        assert!(only_rewordings(&changes(&[was, "- Prices are in euros."], &["- All prices are in euros!", reworded])), "each pairs with its own rewording");
-        assert!(!only_rewordings(&changes(&["- Prices are in euros."], &["- Never quote a price by phone."])), "replaced by a line that says something else");
-        assert!(!only_rewordings(&changes(&[was], &[reworded, "- Orders ship from Zürich on Mondays."])), "a line added outright");
-        assert!(!only_rewordings(&changes(&[was, "- Prices are in euros."], &[reworded])), "a line removed outright");
-        assert!(!only_rewordings(&changes(&[was, was], &[reworded, "- Orders ship from Zürich on Mondays."])), "one new line rewords only one gone line");
+        assert!(only_rewordings(&changes(&[was], &[reworded]), &signers), "the same words in another order, case and signature");
+        assert!(only_rewordings(&changes(&[was, "- Prices are in euros."], &["- All prices are in euros!", reworded]), &signers), "each pairs with its own rewording");
+        assert!(!only_rewordings(&changes(&["- Prices are in euros."], &["- Never quote a price by phone."]), &signers), "replaced by a line that says something else");
+        assert!(!only_rewordings(&changes(&[was], &[reworded, "- Orders ship from Zürich on Mondays."]), &signers), "a line added outright");
+        assert!(!only_rewordings(&changes(&[was, "- Prices are in euros."], &[reworded]), &signers), "a line removed outright");
+        assert!(!only_rewordings(&changes(&[was, was], &[reworded, "- Orders ship from Zürich on Mondays."]), &signers), "one new line rewords only one gone line");
         for (gone, new, why) in [
             ("- Prices are in euros.", "- Prices are in euros, and never quote a price by phone or give any discount without Pat's OK.", "a clause added"),
             ("- Merge a pull request once the checks pass.", "- Never merge a pull request once the checks pass.", "a negation added"),
@@ -1583,12 +1586,13 @@ mod tests {
             ("- Cancellations go to Pat, who writes the note and keeps the log.", "- Cancellations go to Zoë, who writes the note and keeps the log.", "a name changed"),
             ("- Releases: Sam.", "- Releases: Kim.", "a name in a short line"),
         ] {
-            assert!(!only_rewordings(&changes(&[gone], &[new])), "{why} is a change: {new}");
+            assert!(!only_rewordings(&changes(&[gone], &[new]), &signers), "{why} is a change: {new}");
         }
     }
 
     #[test]
     fn a_reference_diff_shows_each_change_in_order_under_the_headings_above_it() {
+        let signers: HashSet<String> = ["ada", "bo"].map(String::from).into();
         let hunk = |headings: &[&str], gone: &[&str], new: &[&str]| {
             let own = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
             claude::ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
@@ -1597,27 +1601,29 @@ mod tests {
         assert_eq!(reference_diff(before, "# Menu\n## Always say\n-   Crème brûlée (Ada, 3 Nov 2026)\n## Never say\n- Creme brulee.\n"), vec![], "front matter and spacing");
         let c = reference_diff(before, "# Menu\n## Always say\n- Crème brûlée (Bo, 9 Dec 2026)\n## Never say\n- Creme brulee.\n");
         assert_eq!(c, vec![hunk(&["# Menu", "## Always say"], &["- Crème brûlée (Ada, 3 Nov 2026)"], &["- Crème brûlée (Bo, 9 Dec 2026)"])], "a new signature is shown");
-        assert!(only_rewordings(&c), "and can wait");
+        assert!(only_rewordings(&c, &signers), "and can wait");
         for (was, is, material) in [
             ("- Price rises to $10 (from $8, 1 Jan 2027)", "- Price rises to $10 (from $8, 1 Mar 2027)", true),
-            ("- Closed all day (Christmas, 25 Dec 2026)", "- Closed all day (New Year, 1 Jan 2027)", false),
+            ("- Closed all day (Christmas, 25 Dec 2026)", "- Closed all day (New Year, 1 Jan 2027)", true),
+            ("- Pay the BAS (due, 28 Oct 2026)", "- Pay the BAS (due, 28 Feb 2027)", true),
+            ("- Pay the BAS (due, 28 Oct 2026) (Ada, 3 Nov 2026)", "- Pay the BAS (due, 28 Oct 2026) (Bo, 9 Dec 2026)", false),
         ] {
             let c = reference_diff(&format!("# Hours\n{was}\n"), &format!("# Hours\n{is}\n"));
             assert_eq!(c, vec![hunk(&["# Hours"], &[was], &[is])], "a date in a line is never dropped");
-            assert_eq!(only_rewordings(&c), !material, "{is}");
+            assert_eq!(only_rewordings(&c, &signers), !material, "{is}");
         }
         let c = reference_diff(before, "# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n- Creme brulee.\n\n## Never say\n");
         assert_eq!(c, vec![hunk(&["# Menu", "## Always say"], &[], &["- Creme brulee."]), hunk(&["# Menu", "## Never say"], &["- Creme brulee."], &[])], "a line moved keeps the headings in place");
-        assert!(!only_rewordings(&c), "a move is material");
+        assert!(!only_rewordings(&c, &signers), "a move is material");
         let moved = |line: &str| reference_diff(before, &format!("# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n{line}\n\n## Never say\n"));
-        assert!(!only_rewordings(&moved("* Creme brulee.")), "so is one whose list mark changed on the way");
-        assert!(!only_rewordings(&moved("- Brulee creme.")), "and one reworded on the way");
+        assert!(!only_rewordings(&moved("* Creme brulee."), &signers), "so is one whose list mark changed on the way");
+        assert!(!only_rewordings(&moved("- Brulee creme."), &signers), "and one reworded on the way");
         let lines = |n: usize, tag: &str| (0..n).map(|i| format!("- Line {i} {tag}\n")).collect::<String>();
         let huge = reference_diff(&lines(2_100, "was"), &lines(2_100, "is"));
         assert_eq!((huge.len(), huge[0].gone.len(), huge[0].new.len()), (1, 2_100, 2_100), "past the limit the whole stretch shows as changed");
         let c = reference_diff(before, "# Menu\n\n### Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n\n## Never say\n\n- Creme brulee.\n");
         assert_eq!(c, vec![hunk(&["# Menu"], &["## Always say"], &["### Always say"])], "a heading changed is shown as that line");
-        assert!(only_rewordings(&c), "a change to headings alone can wait");
+        assert!(only_rewordings(&c, &signers), "a change to headings alone can wait");
         assert_eq!(heading_level("#1 rule: be kind"), None);
         assert_eq!(heading_level("##"), Some(2));
     }

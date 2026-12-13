@@ -262,6 +262,7 @@ impl Office {
             }
         };
         let waited = at - since >= chrono::Duration::days(REWORDING_WAIT_DAYS);
+        let signers = super::guarded::signers(&self.db())?;
         let dir = own_skills::references_dir(&self.0.data_dir.join("employees"));
         let edited = |name: &str| fs::metadata(dir.join(name)).ok().and_then(|m| last_changed(&m)).is_some_and(|t| t > since);
         Ok(self
@@ -269,7 +270,7 @@ impl Office {
             .into_iter()
             .filter(|r| match &r.changes {
                 _ if r.deleted => true,
-                Some(c) => !super::guarded::only_signatures(c) && (waited || !super::guarded::only_rewordings(c)),
+                Some(c) => waited || !super::guarded::only_rewordings(c, &signers),
                 None => waited && edited(&r.name),
             })
             .map(|r| r.name)
@@ -1315,10 +1316,10 @@ mod tests {
         office.save_company_page("# Company page\n\n## What we sell\n\n- Garden tools for small and tiny gardens.\n").unwrap();
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a page wording change starts no tidy anywhere");
 
-        reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n\n-   Say café,  never cafe   (Zoë, 9 Dec 2026)\n\n- Prices are in euros and pounds.\n");
+        reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n\n-   Say café,  never cafe   (Kofi, 9 Dec 2026)\n\n- Prices are in euros and pounds.\n");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "spacing and front matter are not a change, and a new attribution waits for the next tidy");
 
-        reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n-   Say café,  never cafe   (Zoë, 9 Dec 2026)\n- Prices are in euros and pounds.\n- Orders ship from Lyon on Mondays.\n");
+        reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n-   Say café,  never cafe   (Kofi, 9 Dec 2026)\n- Prices are in euros and pounds.\n- Orders ship from Lyon on Mondays.\n");
         let queued = ticked(&office, &ada, now()).expect("a line changed in a reference Ada uses");
         assert_eq!(queued.prompt, "Tidy your skills and notes: the shared reference public-copy.md you use changed since your last tidy.");
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
@@ -1759,18 +1760,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_title_heading_added_starts_no_tidy_and_is_shown_at_the_next_and_a_signature_edit_never_starts_one() {
+    async fn a_title_heading_added_starts_no_tidy_and_a_new_signature_waits_30_days_but_a_new_due_date_starts_one() {
         let dir = temp_path("tidy-reference-title");
-        let (office, ada) = one_user(&dir, "say.md", "- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n").await;
-        reference(&office, "say.md", "# Menu words\n\n- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n");
+        let day = |n| now() + chrono::Duration::days(n);
+        let (office, ada) = one_user(&dir, "say.md", "- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n- Pay the BAS (due, 28 Oct 2026)\n").await;
+        reference(&office, "say.md", "# Menu words\n\n- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n- Pay the BAS (due, 28 Oct 2026)\n");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a title added starts no tidy");
         let told = tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now());
         assert_eq!(told, changes_of("say.md", vec![hunk(&[], &[], &["# Menu words"])]), "the next tidy is shown it");
 
-        reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Zoë, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n");
-        assert_eq!(office.tidy_tick(now() + chrono::Duration::days(40)).unwrap(), 0, "spacing and a new signature start none, even after 30 days");
-        let resigned = vec![hunk(&["#   Menu words"], &["- Say crème brûlée (Ada, 3 Nov 2026)"], &["- Say   crème brûlée (Zoë, 14 Dec 2026)"])];
-        assert_eq!(tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now()), changes_of("say.md", resigned), "the new signature is shown at the next, the spacing is not");
+        reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Ada, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n- Pay the BAS (due, 28 Oct 2026)\n");
+        assert_eq!(office.tidy_tick(day(29)).unwrap(), 0, "spacing and a new signature start none early");
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 1, "but are delivered 30 days on");
+        let queued = office.db().tidy_runs(&ada.id).unwrap().remove(0);
+        let resigned = vec![hunk(&["#   Menu words"], &["- Say crème brûlée (Ada, 3 Nov 2026)"], &["- Say   crème brûlée (Ada, 14 Dec 2026)"])];
+        assert_eq!(tidied_on(&office, &ada, queued, day(30)), changes_of("say.md", resigned), "the new signature is shown, the spacing is not");
+
+        reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Ada, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n- Pay the BAS (due, 28 Feb 2027)\n");
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 1, "a date the line gives is what it says, not a signature");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
