@@ -523,6 +523,7 @@ alone. In a conversation with Pat it stands; from any other run, OmegaStar shows
             review: false,
             active_hours: false,
             condition: None,
+            condition_log: None,
             next_fire: None,
         }];
         s.employee.responsibilities = vec![
