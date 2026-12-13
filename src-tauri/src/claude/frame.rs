@@ -724,6 +724,7 @@ mod tests {
             set_by_manager,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
         let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \

@@ -626,6 +626,7 @@ mod tests {
             set_by_manager: false,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         db.save_schedule(&schedule("r1", "Weekly review", "30 7 * * 1", true), t).unwrap();
         db.save_schedule(&schedule("s1", "Inbox sweep", "0 * * * *", false), t).unwrap();

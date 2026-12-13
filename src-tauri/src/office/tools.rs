@@ -277,7 +277,7 @@ impl Office {
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
         let tz = self.settings()?.zone();
         let shown = |s: Schedule, setter: Option<Employee>| -> Result<Value> {
-            let mut v = serde_json::to_value(s)?;
+            let mut v = super::schedules::for_agent(&s, &tz)?;
             if let Some(o) = v.as_object_mut() {
                 o.remove("setByManager");
                 o.remove("unattended");
@@ -442,7 +442,7 @@ impl Office {
                 return Err(e);
             }
         }
-        let mut out = json!({ "schedule": s, "when": when });
+        let mut out = json!({ "schedule": super::schedules::for_agent(&s, &tz)?, "when": when });
         if let Some(o) = out["schedule"].as_object_mut() {
             o.remove("setByManager");
             o.remove("unattended");

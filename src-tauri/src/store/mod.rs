@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS waiters(
   work_id TEXT NOT NULL, employee_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(work_id, employee_id)
 );
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
+CREATE TABLE IF NOT EXISTS condition_results(
+  schedule_id TEXT PRIMARY KEY, condition TEXT NOT NULL, last_at INTEGER NOT NULL, last_outcome TEXT NOT NULL, last_failure TEXT,
+  saved INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
 

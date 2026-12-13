@@ -533,6 +533,7 @@ alone. In a conversation with Pat it stands; from any other run, OmegaStar shows
             review: false,
             active_hours: false,
             condition: None,
+            condition_log: None,
             set_by_manager: false,
             unattended: false,
             next_fire: None,
@@ -673,6 +674,7 @@ it in your report.\n";
             set_by_manager: false,
             unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         let mut review = schedule("Weekly review");
         review.quiet = false;

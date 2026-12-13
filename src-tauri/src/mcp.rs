@@ -364,7 +364,7 @@ fn tools() -> Value {
     let mut list = json!([
         {
             "name": "schedules",
-            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, condition, next fire, and setBy when your manager set it), then yourReports: every routine of your direct reports, with for (whose it is) and setByYou, the time now in the office's time zone, and that zone.",
+            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, condition, next fire, and setBy when your manager set it), then yourReports: every routine of your direct reports, with for (whose it is) and setByYou, the time now in the office's time zone, and that zone. A routine with a condition has conditionResults: when it last ran, what it came to, the runs it saved and its failures since it was set. A condition that keeps failing is yours to fix with the schedule tool.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
