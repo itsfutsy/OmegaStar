@@ -262,6 +262,18 @@ fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
     Ok(db.settings()?.unwrap_or_default().zone())
 }
 
+/// Once, on the first launch of a build that records who keeps each shared reference: records each keeper its top
+/// line names (`keeper: <slug>`) in the references folder under `employees_dir`. A reference with no such line has no
+/// keeper. After that only `edit_reference` in a conversation with you changes a keeper, and no top line ever does.
+fn seed_keepers(db: &Store, employees_dir: &Path) {
+    let keepers: BTreeMap<String, String> = own_skills::references(employees_dir).into_iter().filter_map(|(name, text)| Some((name, own_skills::reference_keeper(&text)?))).collect();
+    match db.seed_reference_keepers(&keepers) {
+        Ok(true) => log!("recorded the keepers of {} shared references from their top lines", keepers.len()),
+        Ok(false) => {}
+        Err(e) => log!("recording the keepers of the shared references failed: {e}"),
+    }
+}
+
 /// Sets the office's time zone to the computer's (`detected`) the first time one can be read, and leaves it alone after.
 /// Until then the office keeps to UTC, and a launch never fails over it.
 fn seed_zone(db: &Store, detected: Option<String>) {
@@ -303,6 +315,7 @@ impl Office {
         }
         let store = Store::open(&data_dir.join(crate::store::DB_FILE))?;
         seed_zone(&store, crate::model::detect_zone());
+        seed_keepers(&store, &data_dir.join("employees"));
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
         let (rate_limits, rate_hold) = store.rate_limits().unwrap_or_default();
         let sandbox = crate::sandbox::is_sandbox(&data_dir);

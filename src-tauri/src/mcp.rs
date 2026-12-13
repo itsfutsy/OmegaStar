@@ -182,12 +182,13 @@ fn tools() -> Value {
     });
     let edit_reference = json!({
         "name": "edit_reference",
-        "description": "Change a shared reference you keep (`keeper: <your slug>` at its top), in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is.",
+        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
         "inputSchema": obj(json!({
             "name": { "type": "string", "description": "The reference's file name, such as forums.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the reference." },
             "new": { "type": "string", "description": "What goes in its place." },
-            "text": { "type": "string", "description": "The whole reference, instead of old and new." }
+            "text": { "type": "string", "description": "The whole reference, instead of old and new." },
+            "keeper": { "type": "string", "description": "The slug of the colleague who keeps it from now on, or empty for nobody. Only in a conversation, when the person you work for says so." }
         }), &["name"]),
     });
     // The wait tools are built apart too, for the same limit.

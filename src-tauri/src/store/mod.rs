@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS news(
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
+CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
 "#;
 
 /// The file the office database lives in, inside the data folder.

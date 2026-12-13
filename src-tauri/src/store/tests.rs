@@ -871,6 +871,48 @@ fn the_weekly_review_counts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A working conversation counts as you watching; the turn a card tap starts and a due check's turn do not.
+#[test]
+fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let insert = |r: Run| assert!(db.insert_run(&r, &r.id).unwrap());
+    let reply = |card: bool| RunKind::Reply { to_run_id: "r0".into(), label: "Manual run".into(), task: false, card };
+    insert(run(&ada, reply(true), RunState::Running));
+    let mut due = run(&ada, reply(false), RunState::Running);
+    due.check = Some("c1".into());
+    insert(due);
+    assert!(db.ceo_conversation_running(Some(&ada.id)).unwrap(), "both are conversation turns");
+    assert!(!db.ceo_watching_running(Some(&ada.id)).unwrap(), "nobody is watching either turn");
+    insert(run(&ada, reply(false), RunState::Running));
+    assert!(db.ceo_watching_running(Some(&ada.id)).unwrap());
+    assert!(db.ceo_watching_running(None).unwrap());
+}
+
+/// The keepers are seeded once, kept across a reopen, and change only through `set_reference_keeper`.
+#[test]
+fn reference_keepers_are_seeded_once_and_change_only_when_set() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let seed = |pairs: &[(&str, &str)]| db.seed_reference_keepers(&pairs.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()).unwrap();
+    assert!(seed(&[("forums.md", "Ada")]));
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("ada"), "slugs are lower case");
+    assert!(!seed(&[("forums.md", "bo"), ("cafe.md", "bo")]), "a second seed changes nothing");
+    assert_eq!((db.reference_keeper("forums.md").unwrap().as_deref(), db.reference_keeper("cafe.md").unwrap()), (Some("ada"), None));
+    db.set_reference_keeper("forums.md", Some("bo")).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("bo"));
+    db.set_reference_keeper("forums.md", None).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    assert!(!db.seed_reference_keepers(&BTreeMap::from([("forums.md".to_string(), "ada".to_string())])).unwrap(), "nor after the office opens again");
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_conversation_with_you_is_found_while_it_runs() {
     let dir = temp_dir();

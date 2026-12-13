@@ -84,8 +84,9 @@ When it changes a line already on the page, put that line in `replaces`, so the 
 only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
 colleagues need lives in a shared reference with its keeper's name: point to it by its path there, never into a colleague's \
 folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
-change a reference you keep (`keeper: <slug>` at its top) in a run nobody is watching, use the `omega` tool \
-`edit_reference`; to change one you do not keep, ask its keeper.\n\n\
+change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
+not keep, ask its keeper. Its keeper is whoever `edit_reference` names, and only {ceo} changes that, in a conversation, \
+with its `keeper`.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
 instead of writing it.\n\n",
@@ -437,7 +438,7 @@ you chase it or drop it."), "{h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
         assert!(h.contains("A fact colleagues need lives in a shared reference with its keeper's name: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
-        assert!(h.contains("To change a reference you keep (`keeper: <slug>` at its top) in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper."), "{h}");
+        assert!(h.contains("To change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` names, and only Pat changes that, in a conversation, with its `keeper`."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
         assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something or fails."), "{h}");
 
