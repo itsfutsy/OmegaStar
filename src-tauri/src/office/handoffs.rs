@@ -85,6 +85,8 @@ impl Office {
             let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (conversation, !conversation, false) };
             (report, run, joined, ahead, place)
         };
+        #[cfg(test)]
+        line_up(caller_run);
         let (conversation, held, elsewhere) = place;
         let back = handoff_note(&report.name, "Their report", ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
@@ -165,6 +167,8 @@ impl Office {
             let place = if joined.is_some() { comes_back(&db, &run, here.as_deref())? } else { (here.is_some(), false, false) };
             (colleague, run, joined, ahead, place)
         };
+        #[cfg(test)]
+        line_up(caller_run);
         let (conversation, held, elsewhere) = place;
         let back = handoff_note(&colleague.name, what, ahead, conversation, held, run.quiet, elsewhere);
         let (run, note) = match joined {
@@ -304,6 +308,20 @@ impl Office {
         } else {
             format!("{to} is already working on your earlier request with this key, so OmegaStar started no second run, but could not pass this on while it works. Once it comes back, send what it does not cover.")
         }
+    }
+}
+
+/// Test seam: hand-offs from the runs listed here wait at their barrier once they have looked for earlier work to join
+/// and let go of the store, so a test can line two up at that point.
+#[cfg(test)]
+static LINE_UP: Mutex<Vec<(String, Arc<std::sync::Barrier>)>> = Mutex::new(Vec::new());
+
+/// Waits at the barrier `LINE_UP` lists for `caller_run`, if any.
+#[cfg(test)]
+fn line_up(caller_run: &str) {
+    let barrier = lock(&LINE_UP).iter().find(|(id, _)| id == caller_run).map(|(_, b)| b.clone());
+    if let Some(b) = barrier {
+        b.wait();
     }
 }
 
@@ -1663,8 +1681,11 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let late = office.ask_colleague(&talking.id, &ada, "Cy", "And the screenshots.", "task", keyed("store listing: android")).unwrap();
         assert_eq!(run_id(&late), first);
         let note = late["note"].as_str().unwrap();
-        assert!(note.starts_with("Cy is already working on your earlier request with this key, so OmegaStar started no second run, but could not pass this on while it works."), "{note}");
+        assert!(note.starts_with("Cy is already working on your earlier request with this key, so OmegaStar started no second run. That run could not take this in while it works, so OmegaStar left it for Cy at the top of their next run, and the report on your earlier request may not cover it."), "{note}");
         assert_eq!(saved(&o.db, &first).prompt, "Fill in the store listing.");
+        let next = Run::new(&cy.id, RunKind::Manual, "Go.".into(), now());
+        let news: Vec<(String, String)> = caught_up(&o.db, &[ada.clone(), cy.clone()], &next).news.into_iter().map(|(_, who, text)| (who, text)).collect();
+        assert_eq!(news, vec![("Ada".to_string(), "Ada added this to their request \"Fill in the store listing.\" while you were working on it, too late for that run to hear it. Do what it asks that your report did not cover, and tell Ada you did:\n\nAnd the screenshots.".to_string())]);
         assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 1);
 
         // Another key is other work, even from where the earlier one came while it waits to start.
@@ -1735,6 +1756,95 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(saved(&o.db, &first).prompt, "Écris la fiche.\n\nLater, Ada added:\n\nAjoute les photos.");
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Écris la fiche d'hiver.", keyed("fiche boutique hiver")).unwrap()), first);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn an_urgent_keyed_request_joining_a_quiet_one_keeps_its_key_and_urgency() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let cy = employee(&o.db, "Cy", None);
+        let plan = saved_run(&o.db, &ada, RunKind::Manual, "Plan.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        let first = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Count the tins in the café.", "task", Handoff { key: "", quiet: true }).unwrap());
+        let urgent = office.ask_colleague(&plan.id, &ada, "Cy", "Count the jars too, today.", "task", keyed("Stock count")).unwrap();
+        assert_eq!(run_id(&urgent), first, "{urgent}");
+        assert!(urgent["note"].as_str().unwrap().ends_with("Otherwise finish now: OmegaStar starts a new run for you when it arrives."), "urgent wins: {urgent}");
+
+        // Once it has started, the keyed repeat still finds it.
+        let mut r = saved(&o.db, &first);
+        r.state = RunState::Running;
+        o.db.save_run(&r).unwrap();
+        let late = office.ask_colleague(&plan.id, &ada, "Cy", "Comptez aussi les bocaux, s'il vous plaît.", "task", keyed("stock COUNT")).unwrap();
+        assert_eq!(run_id(&late), first, "{late}");
+        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 1);
+        let next = saved_run(&o.db, &cy, RunKind::Manual, "Go.", RunState::Queued, 0, None);
+        let news: Vec<String> = caught_up(&o.db, &[ada.clone(), cy.clone()], &next).news.into_iter().map(|(_, _, text)| text).collect();
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert!(news[0].starts_with("Ada added this to their request \"Count the tins in the café.\n\nLater, Ada added:\n\nCount the jars too, today.\" while you"), "{}", news[0]);
+        assert!(news[0].ends_with(":\n\nComptez aussi les bocaux, s'il vous plaît."), "{}", news[0]);
+
+        // Its report starts a run for Ada, as the urgent request asked.
+        finish(&o.db, &r, RunState::Succeeded, "Counted.");
+        let plan = finish(&o.db, &plan, RunState::Succeeded, "Planned.");
+        let due = due_answers(&o.db, &plan).unwrap();
+        assert_eq!(due.len(), 1, "a run, not a quiet note");
+        assert!(due[0].0.prompt.contains("Count the tins in the café."), "{}", due[0].0.prompt);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn quiet_requests_joined_stay_quiet_and_other_work_stays_apart() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let employees = vec![ada.clone(), bo.clone()];
+        let plan = saved_run(&o.db, &ada, RunKind::Manual, "Plan.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        let hush = |key| Handoff { key, quiet: true };
+        let first = run_id(&office.ask_colleague(&plan.id, &ada, "Bo", "Which shelf?", "question", hush("")).unwrap());
+        let again = office.ask_colleague(&plan.id, &ada, "Bo", "And which aisle?", "question", hush("shelves")).unwrap();
+        assert_eq!(run_id(&again), first);
+        assert!(again["note"].as_str().unwrap().ends_with("it waits at the top of your next run and starts no run, unless their run fails."), "{again}");
+        // A task handed to Bo with the same key is other work from the question: it starts its own run.
+        let task = run_id(&office.delegate(&plan.id, &ada, "Bo", "Restock the shelves.", keyed("shelves")).unwrap());
+        assert_ne!(task, first);
+        assert_eq!(run_id(&office.ask_colleague(&plan.id, &ada, "Bo", "Is the shelf done?", "question", hush("shelves")).unwrap()), first, "a question joins the question");
+        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
+
+        finish(&o.db, &saved(&o.db, &first), RunState::Succeeded, "Shelf two, aisle four.");
+        let plan = finish(&o.db, &plan, RunState::Succeeded, "Planned.");
+        assert!(!due_answers(&o.db, &plan).unwrap().iter().any(|(r, _)| r.prompt.contains("Shelf two")), "quiet stays quiet");
+        let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        assert!(caught_up(&o.db, &employees, &next).held.iter().any(|(_, _, text)| text == "Shelf two, aisle four."));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn keyed_handoffs_at_the_same_moment_start_one_run() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", None);
+        let plan = saved_run(&o.db, &ada, RunKind::Manual, "Plan.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&LINE_UP).push((plan.id.clone(), Arc::new(std::sync::Barrier::new(2))));
+        let (at, by, from) = (&office, &ada, plan.id.as_str());
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let ask = |words: &'static str| s.spawn(move || run_id(&at.ask_colleague(from, by, "Cy", words, "task", keyed("prix d'été")).unwrap()));
+            let (a, b) = (ask("Price the jars."), ask("Price the lids."));
+            vec![a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(ids[0], ids[1], "both calls name the one run");
+        assert_eq!(o.db.active_runs_of(&cy.id).unwrap().len(), 1);
+        let tasks: Vec<String> = std::thread::scope(|s| {
+            let hand = |words: &'static str| s.spawn(move || run_id(&at.delegate(from, by, "Bo", words, keyed("tins")).unwrap()));
+            let (a, b) = (hand("Count the tins."), hand("Count the tin lids."));
+            vec![a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(tasks[0], tasks[1]);
+        assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 1);
+        lock(&LINE_UP).retain(|(id, _)| *id != plan.id);
         drop(office);
     }
 
