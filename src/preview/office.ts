@@ -4,7 +4,7 @@
 import type {
   AccountUsage, AppSettings, BackupStatus, Card, CardAsk, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
   OriginalSkill, OwnSkill, Person, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
-  SkillRevision, StagedImport, UsageLimits, Watch,
+  SkillRevision, StagedImport, UsageLimits, Watch, WorkPartState, WorkPiece,
 } from "../api/types";
 
 // ---------------------------------------------------------------- time
@@ -73,6 +73,8 @@ export type World = {
   revisions: Record<string, SkillRevision[]>;
   health: Record<string, SkillHealth>;
   checks: Check[];
+  /** The pieces of work the Activity page lists, as Rust `work_list` reads them from `runs` and `checks`. */
+  work: WorkPiece[];
   staged: Record<string, StagedImport[]>;
   originals: Record<string, OriginalSkill[]>;
   /** What a text file holds, by its full path: a card's file, or a notes file a reply names. */
@@ -153,7 +155,7 @@ export function emptyOffice(): World {
   return {
     setup: setupStatus(company), company, employees: [], people: [], status: {}, schedules: [], runs: [], events: {},
     open: [], inbox: [], archive: [], related: {}, requests: [], proposals: [], catalog: CATALOG, skills: {}, files: {},
-    revisions: {}, health: {}, checks: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
+    revisions: {}, health: {}, checks: [], work: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
     settings: structuredClone(SETTINGS), usage: emptyUsage(), backup: backupStatus(), update: null,
   };
 }
@@ -965,6 +967,122 @@ export function liveMoreOffice(): World {
     steps.push(...tool(`s${i}`, name, brief, result));
   }
   w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...steps, said(slow.summary ?? ""), done(slow)];
+  return w;
+}
+
+/** Stopped by a permission and waiting for your approval. Mirrors Rust `stopped` in office/work.rs. */
+const stopped = (r: Run) => r.state === "succeeded" && r.denials.length > 0 && r.kind.type !== "tidy";
+/** Broke for a reason you can act on. Mirrors Rust `broke` in office/work.rs. */
+const broke = (r: Run) => (r.state === "failed" || r.state === "lost") && !r.limited;
+const latestOf = (times: (string | null)[]) => times.filter((t): t is string => !!t).sort().pop();
+
+/** Sample piece of work `id`, read from the runs and checks of `w` that carry its id, as Rust `piece` reads it. */
+function piece(w: World, id: string, title: string, owner: string, closed?: { at: string; result: string }): WorkPiece {
+  const runs = w.runs.filter((r) => r.work === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const checks = w.checks.filter((c) => c.work === id && c.state === "open").sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const parts: WorkPiece["parts"] = [];
+  for (const r of runs.filter((x) => x.employeeId !== owner)) {
+    const state: WorkPartState = r.state === "queued" ? "queued" : r.state === "running" ? "working" : stopped(r) ? "blocked" : broke(r) ? "failed" : "reported";
+    const at = parts.findIndex((p) => p.employeeId === r.employeeId);
+    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state });
+    else parts[at] = { employeeId: r.employeeId, runId: r.id, state };
+  }
+  const latest = runs.filter((r) => !r.archivedAt && !runs.some((x) => x.employeeId === r.employeeId && x.createdAt > r.createdAt));
+  const blockedAt = latestOf(latest.filter(stopped).map((r) => r.endedAt));
+  const failedAt = latestOf(latest.filter(broke).map((r) => r.endedAt));
+  const cardAt = latestOf(runs.filter((r) => !r.archivedAt && r.cards.some((c) => c.answer === null && c.ask.type !== "news")).map((r) => r.endedAt ?? r.createdAt));
+  const wait = checks.find((c) => c.wait && !c.wait.arrived), check = checks.find((c) => !c.wait);
+  const [stands, since]: [WorkPiece["stands"], string | undefined] = closed ? ["done", closed.at]
+    : blockedAt ? ["blocked", blockedAt]
+    : cardAt ? ["asks", cardAt]
+    : runs.some((r) => r.state === "queued" || r.state === "running") ? ["working", undefined]
+    : failedAt ? ["failed", failedAt]
+    : wait ? ["waits", wait.createdAt]
+    : check ? ["checks", check.dueAt]
+    : ["idle", undefined];
+  return {
+    id, title, owner, state: closed ? "done" : "open", createdAt: runs[0]?.createdAt ?? ago(60), runId: runs[0]?.id ?? "", closedAt: closed?.at ?? null,
+    result: closed?.result ?? null, stands, ...(since ? { since } : {}), ...(stands === "waits" && wait ? { waitsOn: wait.what } : {}), parts, runs: runs.length,
+  };
+}
+
+/** What needs you first, then the newest, then the closed ones, as Rust `work_list` orders them. */
+function workOrder(pieces: WorkPiece[]): WorkPiece[] {
+  const rank = (p: WorkPiece) => (["blocked", "asks", "failed"].includes(p.stands) ? 0 : p.state === "open" ? 1 : 2);
+  return [...pieces].sort((a, b) => rank(a) - rank(b) || (a.state === "open" ? b.createdAt.localeCompare(a.createdAt) : (b.closedAt ?? "").localeCompare(a.closedAt ?? "")));
+}
+
+/**
+ * The busy office with pieces of work: the March price change held up by Theo's blocked run, the new app version
+ * waiting on Apple, the payouts failing, the reminders move with four hand-offs and one failed, and the waitlist
+ * launch done yesterday. With `twelve`, eight more open pieces, so the list runs past what the menu shows at once.
+ */
+export function workOffice(twelve = false): World {
+  const w = fullOffice();
+  const tag = (id: string, ...runIds: string[]) => { for (const r of w.runs) if (runIds.includes(r.id)) r.work = id; };
+  const put = (r: Run, events: RunEvent[] = [init(8), ...(r.summary ? [said(r.summary)] : []), ...(r.state === "running" || r.state === "queued" ? [] : [done(r)])]) => {
+    w.runs.push(r);
+    w.events[r.id] = events;
+  };
+  tag("w-price", "plan-1", "plan-2", "billing-1", "mail-1", "price-line-1");
+  put(mk("app-1", "juniper", { type: "manual" }, "Send the new booking app version to Apple for review.", {
+    end: onDay(-1, 15, 40), mins: 6, summary: "Sent version 2.5 to Apple for review. I'll watch for their answer.", work: "w-app",
+  }));
+  w.checks.push({
+    id: "chk-w1", employeeId: "juniper", what: "Apple's review of booking app version 2.5", how: "Look in App Store Connect; if it was rejected, read why and fix it",
+    dueAt: onDay(2, 9), state: "open", createdAt: onDay(-1, 15, 46), runId: "app-1", closedAt: null, result: null, wait: { arrived: null }, work: "w-app",
+  });
+  tag("w-recon", "recon-1", "recon-2", "recon-3");
+  const move = "Move every studio's booking reminders from the old SMS provider to the new one";
+  put(mk("sms-1", "otto", { type: "task", label: move, from: null, context: "" }, `${move}. No reminder should go missing during the switch.`, {
+    end: onDay(-3, 10, 40), mins: 24, title: move, work: "w-sms",
+    summary: "Planned the move in four parts and handed them out: delivery tests to Rafi, the texts to Theo, the notice to Mae and the budget line to Ines.",
+  }));
+  const from = { type: "delegated", parentRunId: "sms-1" } as const;
+  put(mk("sms-mae", "mae", from, "Tell studios their reminders come from a new sender name.", {
+    end: onDay(-1, 11, 15), mins: 9, work: "w-sms", summary: "Done: the notice is in tomorrow's studio newsletter and on the help centre.",
+  }));
+  put(mk("sms-rafi", "rafi", from, "Test reminder delivery on the new provider in every time zone.", {
+    state: "failed", end: ago(64), mins: 2, work: "w-sms", error: "Network error: couldn't reach the provider's test API (timed out after 30s)",
+  }));
+  put(mk("sms-theo", "theo", from, "Rewrite the reminder texts so each fits in one message.", { state: "running", end: ago(12), work: "w-sms" }),
+    [init(8), ...tool("r1", "Read", "reminders/templates.yml", "9 texts"), said("Working on it: 6 of the 9 texts are under 160 characters so far.")]);
+  put(mk("sms-ines", "ines", from, "Add the new provider's monthly cost to the budget.", { state: "queued", end: ago(5), work: "w-sms" }));
+  tag("w-waitlist", "followup-1");
+  const pieces = [
+    piece(w, "w-price", "March price change", "juniper"),
+    piece(w, "w-app", "New booking app version", "juniper"),
+    piece(w, "w-recon", "Reconcile payouts", "ines"),
+    piece(w, "w-sms", move, "otto"),
+    piece(w, "w-waitlist", "Waitlist launch", "juniper", { at: onDay(-1, 16, 5), result: "Waitlists are on for every studio, with the help articles and screenshots up to date." }),
+  ];
+  if (twelve) {
+    tag("w-refund", "refund-1", "refund-2");
+    tag("w-widget", "widget-1", "widget-2");
+    tag("w-welcome", "welcome-2");
+    tag("w-pricing", "pp-1", "pp-2");
+    tag("w-deploy", "deploy-1");
+    tag("w-slow", "slow-1");
+    tag("w-lena", "nudge-1", "check-1");
+    tag("w-board", "board-1", "stats-1");
+    w.checks = w.checks.map((c) => (c.id === "chk-2" ? { ...c, work: "w-slow" } : c));
+    w.checks.push({
+      id: "chk-w3", employeeId: "ines", what: "Lena's answer on the annual-plan question", how: "Look in the inbox for her reply.",
+      dueAt: onDay(1, 9), state: "open", createdAt: onDay(-2, 10, 20), runId: "nudge-1", closedAt: null, result: null, wait: { arrived: null }, work: "w-lena",
+    });
+    pieces.push(
+      piece(w, "w-refund", "Refund policy rewrite", "mae"),
+      piece(w, "w-widget", "Booking widget on the new Safari", "rafi"),
+      piece(w, "w-welcome", "Welcome email for new studios", "mae"),
+      piece(w, "w-pricing", "Pricing page for the new price", "theo"),
+      piece(w, "w-deploy", "Staging after this morning's deploy", "otto"),
+      piece(w, "w-slow", "Slow booking page on Tuesday evenings", "otto"),
+      piece(w, "w-lena", "Annual-plan question for Lena", "ines"),
+      piece(w, "w-board", "January board update", "juniper"),
+    );
+  }
+  w.runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  w.work = workOrder(pieces);
   return w;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call } from "../api/client";
-import type { EmployeeUsage, EmployeeView, PersonView, RoutineUsage, Run, RunUsage, SkillRevision } from "../api/types";
+import type { EmployeeUsage, EmployeeView, PersonView, RoutineUsage, Run, RunUsage, SkillRevision, WorkPiece } from "../api/types";
 import { changeWords, dayHeading, firstName, listNames, MOD, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
 import { refreshOrg, useNow, useOrg, useQuery, useRunDetail, type Query } from "../lib/hooks";
 import { curve, ms, reducedMotion } from "../lib/motion";
@@ -18,6 +18,7 @@ import { toItems } from "../components/Transcript";
 import { Icon } from "../components/Icon";
 import { Avatar, PageHeader, Popover, Roll, Section, Skeleton } from "../components/ui";
 import { EmptyPage, ErrorCard } from "./ActivityParts";
+import { WorkMenu, WorkStrip } from "./ActivityWork";
 import "./Activity.css";
 
 /** How far back the week's numbers look: a week, with a day's slack for a review that ran late. */
@@ -50,18 +51,23 @@ function useWide(px: number): [(el: HTMLElement | null) => void, boolean] {
 export function ActivityScreen({ view }: { view: ActivityView }) {
   const { snap, error } = useOrg();
   const [who, setWho] = useState<string | null>(null);
+  // A piece of work picked in the Everyone menu narrows the runs like a person does; picking one clears the other.
+  const [piece, setPiece] = useState<string | null>(null);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
   const chosen = employees.find((e) => e.id === who);
   const name = chosen ? firstName(chosen.name) : null;
   const runs = useQuery(() => call("runs", { employeeId: null, limit: 300 }), [], ["run:updated"]);
+  // The open pieces and those finished this week: one small read, kept fresh as runs and checks change.
+  const work = useQuery(() => call("work_list"), [], ["run:updated", "org:changed"]);
+  const picked = piece ? work.data?.find((w) => w.id === piece) ?? null : null;
   const hired = !snap || employees.length > 0;
   const [page, wide] = useWide(WIDE);
 
   // Every view's data loads with the page, so switching views shows what is there at once, never a skeleton between.
   const numbersData = useNumbersData();
   const changes = useChanges(employees);
-  const swapKey = `${view}~${who ?? ""}`;
+  const swapKey = `${view}~${who ?? ""}~${piece ?? ""}`;
 
   const side = useScrollFade<HTMLElement>();
   const main = useScrollFade<HTMLDivElement>();
@@ -74,6 +80,7 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   if (!snap && error) body = <ErrorCard title="Couldn't load activity" text={error} onRetry={refreshOrg} />;
   else if (!snap) body = <PageSkeleton view={view} wide={wide} />;
   else if (!hired) body = <FirstUse view={view} />;
+  else if (view === "runs" && piece) body = <PieceRuns piece={piece} w={picked} all={runs} employees={employees} people={people} />;
   else if (view === "runs") body = <Runs q={runs} who={who} name={name} employees={employees} people={people} wide={wide} />;
   else if (view === "numbers") body = <Numbers data={numbersData} who={who} employees={employees} />;
   else body = <SkillChanges q={changes} who={who} name={name} employees={employees} people={people} runs={runs.data} />;
@@ -81,7 +88,7 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   return (
     <div ref={page} className="activity" data-column={column}>
       <PageHeader title="Activity">
-        {hired && (snap || !error) ? <WhoPicker who={who} employees={employees} onPick={setWho} loading={!snap} /> : null}
+        {hired && (snap || !error) ? <WhoPicker who={who} piece={picked} work={work.data ?? []} employees={employees} onPick={(id) => { setPiece(null); setWho(id); }} onPickPiece={(id) => { setWho(null); setPiece(id); }} loading={!snap} /> : null}
         <div className="seg" role="group" aria-label="Show">
           <button aria-pressed={view === "runs"} onClick={() => go("runs")}>Runs</button>
           <button aria-pressed={view === "numbers"} onClick={() => go("numbers")}>Numbers</button>
@@ -100,29 +107,38 @@ export function ActivityScreen({ view }: { view: ActivityView }) {
   );
 }
 
-/** Whose activity: a quiet control that fits its words, opening a menu of everyone. */
-function WhoPicker({ who, employees, onPick, loading }: { who: string | null; employees: EmployeeView[]; onPick: (id: string | null) => void; loading: boolean }) {
+/** Whose activity: a quiet control that fits its words, opening a menu of everyone and then each piece of work. With a
+ *  piece picked it shows the piece's owner and its whole title. */
+function WhoPicker({ who, piece, work, employees, onPick, onPickPiece, loading }: {
+  who: string | null; piece: WorkPiece | null; work: WorkPiece[]; employees: EmployeeView[];
+  onPick: (id: string | null) => void; onPickPiece: (id: string) => void; loading: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const chosen = employees.find((e) => e.id === who);
+  const owner = piece ? employees.find((e) => e.id === piece.owner) : undefined;
   const pick = (id: string | null) => { setOpen(false); onPick(id); anchor.current?.focus(); };
+  const pickPiece = (id: string) => { setOpen(false); onPickPiece(id); anchor.current?.focus(); };
+  const everyone = who === null && !piece;
   return (
     <>
-      <button ref={anchor} type="button" className="btn btn-ghost btn-sm act-who" aria-haspopup="menu" aria-expanded={open} disabled={loading} onClick={() => setOpen((o) => !o)}>
-        <Roll value={chosen ? chosen.name : "Everyone"} /> <Icon name="chevronDown" size={13} />
+      <button ref={anchor} type="button" className="btn btn-ghost btn-sm act-who" data-piece={!!piece} aria-haspopup="menu" aria-expanded={open} disabled={loading} onClick={() => setOpen((o) => !o)}>
+        {owner ? <Avatar name={owner.name} hue={owner.hue} image={owner.image} size={18} /> : null}
+        {piece ? <span className="act-who-label">{piece.title}</span> : <Roll value={chosen ? chosen.name : "Everyone"} />} <Icon name="chevronDown" size={13} />
       </button>
-      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={220}>
-        <div className="menu" role="menu" aria-label="Whose activity">
-          <button type="button" role="menuitem" className="menu-item" aria-checked={who === null} onClick={() => pick(null)}>
-            <span className="act-who-mark">{who === null ? <Icon name="check" size={13} /> : null}</span>Everyone
+      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={380}>
+        <div className="menu act-who-menu" role="menu" aria-label="Whose activity">
+          <button type="button" role="menuitemradio" className="menu-item" aria-checked={everyone} onClick={() => pick(null)}>
+            <span className="act-who-mark">{everyone ? <Icon name="check" size={13} /> : null}</span>Everyone
           </button>
           <div className="menu-sep" />
           {employees.map((e) => (
-            <button key={e.id} type="button" role="menuitem" className="menu-item" aria-checked={who === e.id} onClick={() => pick(e.id)}>
+            <button key={e.id} type="button" role="menuitemradio" className="menu-item" aria-checked={who === e.id} onClick={() => pick(e.id)}>
               <span className="act-who-mark">{who === e.id ? <Icon name="check" size={13} /> : null}</span>
               <Avatar name={e.name} hue={e.hue} image={e.image} size={18} />{e.name}
             </button>
           ))}
+          <WorkMenu work={work} picked={piece?.id ?? null} employees={employees} onPick={pickPiece} />
         </div>
       </Popover>
     </>
@@ -416,15 +432,12 @@ function needingYou(runs: Run[]): Run[] {
 }
 
 function Runs({ q, who, name, employees, people, wide }: { q: Query<Run[]>; who: string | null; name: string | null; employees: EmployeeView[]; people: PersonView[]; wide: boolean }) {
-  const [filter, setFilter] = useState<Filter>("all");
   const mine = useMemo(() => (q.data ?? []).filter((r) => who === null || r.employeeId === who), [q.data, who]);
   const needs = useMemo(() => needingYou(mine), [mine]);
   // Each run is listed once: what is going on now is under Live work, what needs you leads, the days hold the rest.
   const lead = useMemo(() => new Set(needs.map((r) => r.id)), [needs]);
   const past = useMemo(() => mine.filter((r) => !isLive(r) && !lead.has(r.id)), [mine, lead]);
-  const runs = useMemo(() => past.filter((r) => shows(r, filter)), [past, filter]);
-  const groups = useMemo(() => groupByDay(runs), [runs]);
-  const handedOn = useMemo(() => new Set((q.data ?? []).flatMap((r) => (r.kind.type === "delegated" || r.kind.type === "asked" ? [r.kind.parentRunId] : []))), [q.data]);
+  const handedOn = useMemo(() => handedOnIn(q.data ?? []), [q.data]);
   // With one person chosen, their name on every row says nothing: rows show the kind of run instead, as their Work tab does.
   const employee = (r: Run) => (who ? undefined : employees.find((e) => e.id === r.employeeId));
   if (q.error && !q.data) return <ErrorCard title="Couldn't load runs" text={q.error} onRetry={q.reload} />;
@@ -442,25 +455,71 @@ function Runs({ q, who, name, employees, people, wide }: { q: Query<Run[]>; who:
       {nothing ? (
         <EmptyPage title={name ? `Nothing from ${name} yet` : "Nothing has run yet"} text="Runs show up here the moment they start: on a schedule, when you press Run now, or when a colleague hands one over." />
       ) : (
-        <section className="act-runs" aria-label="Runs">
-          <div className="act-filters" role="group" aria-label="Show">
-            {FILTERS.map((f) => (
-              <button key={f.id} type="button" className="chip" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>{f.label}</button>
-            ))}
-          </div>
-          <Crossfade k={filter}>
-            {runs.length === 0 ? (
-              <div className="act-end">
-                <p className="act-end-title">Nothing here in the latest runs</p>
-                <p className="act-end-text">{filter === "failed" ? "Anything that still needs you is at the top. " : ""}To find older work, search with {MOD} K.</p>
-              </div>
-            ) : (
-              <RunList groups={groups} handedOn={handedOn} employee={employee} employees={employees} people={people} filter={filter} />
-            )}
-          </Crossfade>
-          {q.error ? <ErrorCard title="Couldn't refresh the runs" text={q.error} onRetry={q.reload} /> : null}
-        </section>
+        <RunsSection q={q} past={past} handedOn={handedOn} employee={employee} employees={employees} people={people} />
       )}
+    </>
+  );
+}
+
+/** The runs that handed work to a colleague, so a routine's run that handed something on never folds away as quiet. */
+const handedOnIn = (runs: Run[]) => new Set(runs.flatMap((r) => (r.kind.type === "delegated" || r.kind.type === "asked" ? [r.kind.parentRunId] : [])));
+
+/** The run history under its filter chips, by day; `foot` ends it with a line under a rule. */
+function RunsSection({ q, past, handedOn, employee, employees, people, foot }: {
+  q: Query<Run[]>; past: Run[]; handedOn: Set<string>; employee: (r: Run) => EmployeeView | undefined; employees: EmployeeView[]; people: PersonView[]; foot?: ReactNode;
+}) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const runs = useMemo(() => past.filter((r) => shows(r, filter)), [past, filter]);
+  const groups = useMemo(() => groupByDay(runs), [runs]);
+  return (
+    <section className="act-runs" aria-label="Runs">
+      <div className="act-filters" role="group" aria-label="Show">
+        {FILTERS.map((f) => (
+          <button key={f.id} type="button" className="chip" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>{f.label}</button>
+        ))}
+      </div>
+      <Crossfade k={filter}>
+        {runs.length === 0 ? (
+          <div className="act-end">
+            <p className="act-end-title">Nothing here in the latest runs</p>
+            <p className="act-end-text">{filter === "failed" ? "Anything that still needs you is at the top. " : ""}To find older work, search with {MOD} K.</p>
+          </div>
+        ) : (
+          <RunList groups={groups} handedOn={handedOn} employee={employee} employees={employees} people={people} filter={filter} />
+        )}
+      </Crossfade>
+      {q.error ? <ErrorCard title="Couldn't refresh the runs" text={q.error} onRetry={q.reload} /> : null}
+      {foot ? <p className="act-foot act-work-foot">{foot}</p> : null}
+    </section>
+  );
+}
+
+/**
+ * One piece of work's runs, whoever ran them: the strip saying where it stands, its blocked or failed reports under
+ * Needs you, then all its other runs by day, the ones going now included (the rail still shows everyone's). Until the
+ * piece's own runs arrive it shows those of them already in the page's latest runs.
+ */
+function PieceRuns({ piece, w, all, employees, people }: { piece: string; w: WorkPiece | null; all: Query<Run[]>; employees: EmployeeView[]; people: PersonView[] }) {
+  const q = useQuery(() => call("runs", { employeeId: null, work: piece, limit: 300 }), [piece], ["run:updated"]);
+  const runs = useMemo(() => q.data ?? (all.data ?? []).filter((r) => r.work === piece), [q.data, all.data, piece]);
+  const needs = useMemo(() => needingYou(runs), [runs]);
+  const lead = useMemo(() => new Set(needs.map((r) => r.id)), [needs]);
+  const past = useMemo(() => runs.filter((r) => !lead.has(r.id)), [runs, lead]);
+  const handedOn = useMemo(() => handedOnIn(runs), [runs]);
+  const employee = (r: Run) => employees.find((e) => e.id === r.employeeId);
+  if (q.error && !q.data && !all.data) return <ErrorCard title="Couldn't load this piece's runs" text={q.error} onRetry={q.reload} />;
+  if (!q.data && !all.data) return <RunsSkeleton />;
+  const count = Math.max(runs.length, w?.runs ?? 0);
+  return (
+    <>
+      {w ? <WorkStrip w={w} employees={employees} /> : null}
+      {needs.length ? (
+        <Section title="Needs you" count={needs.length} className="act-needs">
+          <NeedsList runs={needs} employee={employee} employees={employees} people={people} />
+        </Section>
+      ) : null}
+      <RunsSection q={q} past={past} handedOn={handedOn} employee={employee} employees={employees} people={people}
+        foot={`${count === 1 ? "1 run" : `${count} runs`} in this piece of work. Everyone's runs are under Everyone.`} />
     </>
   );
 }
