@@ -1,7 +1,7 @@
 // The team's week: everyone's weekly review in one Inbox row. How each review reads in it (its number, its change
 // in words), which routine a review's card is about, and what you said to it. Pure.
-import type { Card, EmployeeView, Run, Schedule, Score, Thread } from "../api/types";
-import { firstName } from "./format";
+import type { Card, CardRoutine, EmployeeView, Run, Score, Thread } from "../api/types";
+import { capitalize, firstName } from "./format";
 import { isOpen, rowThreads } from "./threads";
 
 /** A review's number with what it says: the newest run in the review's thread that recorded one, else the review
@@ -23,26 +23,12 @@ export function changeWords(change: string): string {
 /** A routine and its owner. */
 export type Routine = { label: string; owner: EmployeeView };
 
-/** Every word a card says: its question, why, choices, list lines and brief. */
-const cardText = (c: Card): string => {
-  const a = c.ask;
-  const asked = a.type === "choices" ? a.choices : a.type === "items" ? a.items.map((i) => i.text) : [];
-  return [c.message, c.why ?? "", ...asked, ...c.brief.map((b) => b.text)].join("\n").toLowerCase();
-};
-
-/** The routine a review's card is about: the longest routine name the card says, the asker's own first. A weekly
- *  review never counts, since every card in the week comes from one. Null when it names none. The phone gets the same
- *  pick from the computer (`threads::review_routines`). */
-export function routineOf(card: Card, askerId: string, routines: Schedule[], employees: EmployeeView[]): Routine | null {
-  const text = cardText(card);
-  const named = routines
-    .filter((s) => !s.review && s.label.trim() && text.includes(s.label.trim().toLowerCase()))
-    .sort((a, b) => Number(b.employeeId === askerId) - Number(a.employeeId === askerId) || b.label.length - a.label.length);
-  for (const s of named) {
-    const owner = employees.find((e) => e.id === s.employeeId);
-    if (owner) return { label: s.label.trim(), owner };
-  }
-  return null;
+/** The routine a review's card is about, as the computer picked it for both apps (`threads::review_routines`), with
+ *  its owner. Null when the card names none or its owner no longer works here. */
+export function routineOf(at: { run: Run; index: number }, routines: CardRoutine[], employees: EmployeeView[]): Routine | null {
+  const r = routines.find((x) => x.runId === at.run.id && x.card === at.index);
+  const owner = r && employees.find((e) => e.id === r.ownerId);
+  return r && owner ? { label: r.label, owner } : null;
 }
 
 /** Whose routine it is and its name, as the yes beside its button says it: "Ines's Reconcile payouts", or when the
@@ -52,20 +38,41 @@ export function yesFor(card: Card, asker: EmployeeView, routine: Routine | null)
   return `${firstName(routine.owner.name)}'s ${routine.label}`;
 }
 
-/** What a review asks you, in a few words after its asker's name: "asks to stop Reconcile payouts", "asks about
- *  Mae's Ticket triage" when the routine is someone else's, or "asks you something" when the card names none. */
+/** Words in a question that ask to stop something. */
+const STOP = /\b(stop|pause|turn off|switch off)\b/i;
+
+/** What a review asks you, in a few words after its asker's name: "asks to stop Reconcile payouts" when its question
+ *  asks to stop it, "asks about Mae's Ticket triage" when the routine is someone else's, or "asks you something" when
+ *  the card names none. */
 export function asksWhat(card: Card, askerId: string, routine: Routine | null): string {
   if (!routine) return "asks you something";
   const what = routine.owner.id === askerId ? routine.label : `${firstName(routine.owner.name)}'s ${routine.label}`;
-  return /\b(stop|pause|turn off|switch off)\b/i.test(cardText(card)) ? `asks to stop ${what}` : `asks about ${what}`;
+  return STOP.test(card.message) ? `asks to stop ${what}` : `asks about ${what}`;
+}
+
+/** By a review thread's root id, the line its row says about what it asks you: "Asks to stop Reconcile payouts, in the
+ *  card above" for the run whose card the item shows (`shown`), and "..., in its own Inbox item" for any other, since
+ *  each asking run is an item of its own. A review asking nothing has no line. */
+export function asksByReview(week: Thread[], shown: string, routines: CardRoutine[], employees: EmployeeView[]): Record<string, string> {
+  return Object.fromEntries(week.flatMap((t) => {
+    const runs = [t.root, ...t.replies].filter((r) => r.cards.some(isOpen));
+    const run = runs.find((r) => r.id === shown) ?? runs[0];
+    const asker = run && employees.find((x) => x.id === run.employeeId);
+    if (!run || !asker) return [];
+    const index = run.cards.findIndex(isOpen);
+    const what = capitalize(asksWhat(run.cards[index], asker.id, routineOf({ run, index }, routines, employees)));
+    return [[t.root.id, `${what}, ${run.id === shown ? "in the card above" : "in its own Inbox item"}`]];
+  }));
 }
 
 /** The runs in the week holding a card that waits on you, oldest first. */
 export const asking = (week: Thread): Run[] =>
   rowThreads(week).flatMap((t) => [t.root, ...t.replies]).filter((r) => r.cards.some(isOpen));
 
-/** What you said to the week's cards, as the filed week says it: "You chose Stop until it's back for Ines.", one line
- *  per card you answered, oldest first. */
+/** What you said to the week's cards, as the filed week says it, one line per card you answered, oldest first: "You
+ *  said yes to Ines's stop." for the choice she recommended on a question asking to stop something, "You said yes to
+ *  Ines." for her recommended choice on any other, "You told Ines: Keep it running." for another choice, "You said no
+ *  to Ines." for a no, and "You answered Ines." for anything else. */
 export function saidLines(week: Thread, employees: EmployeeView[]): string[] {
   const runs = rowThreads(week).flatMap((t) => [t.root, ...t.replies]);
   return runs.flatMap((r) => {
@@ -76,9 +83,11 @@ export function saidLines(week: Thread, employees: EmployeeView[]): string[] {
       if (!a || a.held || c.ask.type === "news") return [];
       if (a.how === "rejected") return [`You said no to ${who}.`];
       if (a.how === "dismissed" || a.how === "withdrawn") return [];
-      const chose = c.ask.type === "choices" ? c.ask.choices.find((x) => a.text === x || a.text.startsWith(`Chose: ${x}`)) : undefined;
-      if (a.how === "tapped" && chose) return [`You chose ${chose.replace(/[.!]+$/, "")} for ${who}.`];
-      return [`You answered ${who}.`];
+      const ask = c.ask;
+      const chose = ask.type === "choices" ? ask.choices.findIndex((x) => a.text === x || a.text === `Chose: ${x}.`) : -1;
+      if (a.how !== "tapped" || ask.type !== "choices" || chose < 0) return [`You answered ${who}.`];
+      if (chose !== ask.recommended) return [`You told ${who}: ${ask.choices[chose].replace(/[.!]+$/, "")}.`];
+      return [STOP.test(c.message) ? `You said yes to ${who}'s stop.` : `You said yes to ${who}.`];
     });
   });
 }

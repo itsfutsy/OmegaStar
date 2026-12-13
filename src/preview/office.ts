@@ -2,7 +2,7 @@
 // fitness studios, run by Maren Holt with six AI employees and three real people. Every name, figure and address
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
-  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
+  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
   OriginalSkill, OwnSkill, Person, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
   SkillRevision, StagedImport, UsageLimits, Watch,
 } from "../api/types";
@@ -84,6 +84,8 @@ export type World = {
   usage: UsageLimits;
   backup: BackupStatus;
   update: string | null;
+  /** The routine each card on a weekly review names, as the computer picks it (`threads::review_routines`). */
+  cardRoutines?: CardRoutine[];
 };
 
 export const HOME = "/Users/maren";
@@ -973,9 +975,10 @@ export function inboxMoreOffice(): World {
 }
 
 /** The team's week: everyone's Friday review as one row. `ask` puts Ines's question about her failing routine on her
- *  review, so the row waits in the Inbox; `answered` has it answered, so the row is back in the Archive; `first` gives
- *  Ines no number yet, her first review, with nothing to ask. */
-export function teamWeekOffice(how: "ask" | "answered" | "first"): World {
+ *  review, so the row waits in the Inbox; `two` adds Rafi asking to pause his own routine, so the week is two items;
+ *  `answered` has Ines's answered, so the row is back in the Archive; `first` gives Ines no number yet, her first
+ *  review, with nothing to ask. */
+export function teamWeekOffice(how: "ask" | "two" | "answered" | "first"): World {
   const w = fullOffice();
   const ines = w.runs.find((r) => r.id === "review-ines")!;
   if (how === "first") {
@@ -988,8 +991,15 @@ export function teamWeekOffice(how: "ask" | "answered" | "first"): World {
   const stop = card("Turn off the daily Reconcile payouts until the bank export is back?", { type: "choices", choices: ["Stop until it's back", "Keep it running"], recommended: 0, details: [] },
     { why: "It has failed its last 3 runs, and each failure is another row here.", key: "ask:stop-reconcile-payouts" });
   if (how === "answered") stop.answer = { at: lastDow(1, 8, 2), how: "tapped", text: "Chose: Stop until it's back.", held: false };
-  Object.assign(ines, { cards: [stop], needsYou: how === "ask" ? [stop.message] : [] });
-  if (how === "ask") {
+  Object.assign(ines, { cards: [stop], needsYou: how === "answered" ? [] : [stop.message] });
+  w.cardRoutines = [{ runId: "review-ines", card: 0, label: "Reconcile payouts", ownerId: "ines" }];
+  if (how === "two") {
+    const pause = card("Pause the Nightly regression sweep until the worst three flaky tests are quarantined?", { type: "choices", choices: ["Pause it", "Keep it running"], recommended: 0, details: [] },
+      { why: "Every night it flags the same 7 tests, so nobody reads its report.", key: "ask:pause-regression-sweep" });
+    Object.assign(w.runs.find((r) => r.id === "review-rafi")!, { cards: [pause], needsYou: [pause.message] });
+    w.cardRoutines.push({ runId: "review-rafi", card: 0, label: "Nightly regression sweep", ownerId: "rafi" });
+  }
+  if (how !== "answered") {
     w.archive = w.archive.filter((id) => id !== "review-juniper");
     w.open.unshift("review-juniper");
     w.inbox.unshift("review-juniper");

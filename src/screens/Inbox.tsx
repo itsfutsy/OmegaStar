@@ -122,7 +122,7 @@ export function InboxScreen() {
   const view: InboxView = route.page === "inbox" ? route.view ?? "inbox" : "inbox";
   const routeItem = route.page === "inbox" ? route.item ?? null : null;
   const { snap } = useOrg();
-  const { items, ctx, error } = useStatuses();
+  const { items, ctx, routines, error } = useStatuses();
   const allProposals = useProposals();
   const catalog = useSkillScan().catalog ?? undefined;
   const pending = usePending();
@@ -132,10 +132,7 @@ export function InboxScreen() {
   const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
-  // Every routine, so the team's week names the one a review asks about.
-  const ids = employees.map((e) => e.id);
-  const routines = useQuery(() => Promise.all(ids.map((id) => call("schedules", { employeeId: id }).catch(() => []))).then((x) => x.flat()), [ids], ["org:changed"]);
-  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: routines.data ?? [] }), [employees, people, routines.data]);
+  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines }), [employees, people, routines]);
   const [filter, setFilter] = useState<Word | null>(null);
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);

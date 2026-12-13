@@ -11,7 +11,7 @@ import { Avatar } from "../ui";
 /**
  * The team's week as one list: a row per review, oldest first, with who, what they count, the number and its change
  * in one column, and next week's change under it. `asks`: by a review thread's root id, the line saying what that
- * review asks you in the card above, in rust. One row opens at a time, in place: its note and five lines (the
+ * review asks you and where to answer it. One row opens at a time, in place: its note and five lines (the
  * objective, what worked, what didn't, next week and any work to stop), then last week's change, each said once. A
  * review that recorded none of those lines shows its report instead.
  */
@@ -53,7 +53,7 @@ export function WeekRows({ week, employees, asks }: { week: Thread[]; employees:
               {!on && (score?.nextChange || ask) ? (
                 <span className="wk-sub">
                   {score?.nextChange ? <span className="wk-next">Next week: {score.nextChange}</span> : null}
-                  {ask ? <span className="wk-ask">{ask}, in the card above</span> : null}
+                  {ask ? <span className="wk-ask">{ask}</span> : null}
                 </span>
               ) : null}
             </button>

@@ -1,18 +1,18 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
-import type { Alert, BriefRow, Card, CardReply, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, Schedule, SkillInfo, Thread } from "../api/types";
+import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
 import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
 import { saveEdit, savingEdit } from "../lib/cardEdits";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
-import { capitalize, dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
+import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
 import { useQuery, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
 import { navigate, openChat } from "../lib/router";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
 import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
-import { asking, asksWhat, routineOf, saidLines, yesFor } from "../lib/teamWeek";
+import { asking, asksByReview, asksWhat, routineOf, saidLines, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
 import { BlockedCard } from "../components/BlockedCard";
 import { Icon, LogoMark, type IconName } from "../components/Icon";
@@ -191,9 +191,9 @@ function ageLong(iso: string | null): string {
   return dateLong(iso);
 }
 
-/** `routines`: every employee's routines, so the team's week can name the one a review's card is about; empty while
- *  they load. */
-export type RowContext = { employees: EmployeeView[]; people: PersonView[]; routines?: Schedule[] };
+/** `routines`: the routine each open card on a weekly review names, so the team's week can say whose routine a yes is
+ *  about; empty while they load. */
+export type RowContext = { employees: EmployeeView[]; people: PersonView[]; routines?: CardRoutine[] };
 
 /** What a row shows in the list: who, the title, the line under it, its word (or, in Later, the parked tag) and its age. */
 export type RowView = { title: string; meta: string; avatar: ReactNode; word: Word | "Parked" | null; side: string; sideTip: string; unread: boolean };
@@ -241,7 +241,7 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
   const week = weekCard(d);
   const lead = week ? week.item.employee : e;
   const { title } = week ? { title: "Your team's week" } : ask(d, who, employees, people);
-  const meta = week ? `${plural(rowThreads(week.item.thread).length, "review")} · ${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards).card, e.id, routines, employees))}`
+  const meta = week ? `${plural(rowThreads(week.item.thread).length, "review")} · ${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards), routines, employees))}`
     : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees) : `${who} · ${topic(d.thread, employees, people)}`;
   const snoozed = d.item.status.snoozedUntil;
   return {
@@ -500,8 +500,10 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
 
 /** A card decision's cards, answered in place: its lead card with its buttons in the bar (`slot`), or a run's several
  *  questions together, the to-dos that go with them, and who else asks the same. */
-function CardBody({ d, group, e, employees, act, actions, slot }: {
+function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }: {
   d: CardDecision<Item>; group: Group<Item> | null; e: EmployeeView; employees: EmployeeView[]; act: ItemActions; actions: Portal; slot: HTMLElement | null;
+  /** A choice is answered in the bar alone (`CardView`'s `inBar`). */
+  inBar?: boolean;
 }) {
   const who = firstName(e.name);
   const also = names(d.also.map((r) => r.employeeId).filter((id) => id !== e.id), employees);
@@ -518,7 +520,7 @@ function CardBody({ d, group, e, employees, act, actions, slot }: {
         <>
           <div className="d-card d-card-main">
             <CardView
-              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot}
+              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot} inBar={inBar}
               under={(id) => tasks.filter((x) => after(x) === id).map((x) => line(x))}
             />
           </div>
@@ -535,8 +537,9 @@ function CardBody({ d, group, e, employees, act, actions, slot }: {
 
 /**
  * The team's week with a card from one of its reviews waiting on you: everyone's names and when, the title, how many
- * things need a yes, then that review's own card as the Inbox answers it anywhere, under who asks. Beside its buttons,
- * whose routine the yes is about, by name. Under it, the week as one list, the asking review's row saying so in rust.
+ * things need a yes and where each is, then that review's question under who asks, answered in the bar. Beside its
+ * buttons, whose routine the yes is about, by name. Under it, the week as one list, each asking review's row saying
+ * what it asks and where.
  */
 function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>; group: Group<Item> | null; ctx: DetailContext; actions: Portal; slot: HTMLElement | null }) {
   const { employees, routines = [] } = ctx;
@@ -545,30 +548,27 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
   const act = ctx.actionsFor(d);
   const week = rowThreads(d.item.thread);
   const lead = leadOf(d.cards);
-  const routine = routineOf(lead.card, e.id, routines, employees);
+  const routine = routineOf(lead, routines, employees);
   const n = asking(d.item.thread).length;
-  const asks = Object.fromEntries(week.flatMap((t) => {
-    const run = [t.root, ...t.replies].find((r) => r.cards.some(isOpen));
-    const card = run?.cards.find(isOpen);
-    const asker = run && employees.find((x) => x.id === run.employeeId);
-    return card && asker ? [[t.root.id, capitalize(asksWhat(card, asker.id, routineOf(card, asker.id, routines, employees)))]] : [];
-  }));
+  const others = n - 1;
+  const where = others === 0 ? "One thing needs a yes. Open a row for its review."
+    : `${Count(n)} things need a yes. ${who}'s is here, the ${others === 1 ? "other is in its own Inbox item" : "others are each in their own Inbox item"}.`;
   return (
     <>
       <From e={null} verb={<b>{names(week.map((t) => t.root.employeeId), employees)}</b>} about={null} at={since(d)} />
       <Title text="Your team's week" />
-      <p className="d-why">{n > 1 ? `${Count(n)} things need a yes.` : "One thing needs a yes."} Open a row for its review.</p>
+      <p className="d-why">{where}</p>
       <section className="d-sec" aria-label="Needs your yes">
         <h3 className="d-sec-h">Needs your yes</h3>
         <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} />
         <p className="wk-yes-t"><b>{who}</b>{lead.card.message}</p>
         {lead.card.why ? <p className="d-q-why">{lead.card.why}</p> : null}
-        <CardBody d={d} group={group} e={e} employees={employees} act={act} actions={actions} slot={slot} />
+        <CardBody d={d} group={group} e={e} employees={employees} act={act} actions={actions} slot={slot} inBar />
       </section>
       <Asked runs={askedAbout(d.thread, d.run)} who={who} />
       <section className="d-sec" aria-label="This week's reviews">
         <h3 className="d-sec-h">This week's reviews</h3>
-        <WeekRows week={week} employees={employees} asks={asks} />
+        <WeekRows week={week} employees={employees} asks={asksByReview(week, lead.run.id, routines, employees)} />
       </section>
       {actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>)}
     </>

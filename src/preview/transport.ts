@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "team-week", "team-week-answered", "team-week-first",
+  "review-cards", "team-week", "team-week-two", "team-week-answered", "team-week-first",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -69,6 +69,7 @@ function worldFor(state: State): World {
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
     case "team-week": return teamWeekOffice("ask");
+    case "team-week-two": return teamWeekOffice("two");
     case "team-week-answered": return teamWeekOffice("answered");
     case "team-week-first": return teamWeekOffice("first");
     default: {
@@ -703,7 +704,8 @@ export function previewTransport(): Transport {
     },
     conversations: () => {
       const threads = w.open.filter((id) => byId(id) && !byId(id)!.archivedAt).map((id) => threadOf(id)).sort((a, b) => activityAt(b).localeCompare(activityAt(a)));
-      return { threads, inbox: w.inbox.filter((id) => threads.some((t) => t.root.id === id)) };
+      const open = (r: { runId: string; card: number }) => { const c = byId(r.runId)?.cards[r.card]; return !!c && !c.answer; };
+      return { threads, inbox: w.inbox.filter((id) => threads.some((t) => t.root.id === id)), routines: (w.cardRoutines ?? []).filter(open) };
     },
     thread: ({ runId }) => threadOf(rootOf(need(runId)), false),
     set_archived: ({ runId, archived }) => {

@@ -290,7 +290,11 @@ export type Thread = { root: Run; replies: Run[]; related: Thread[] };
 export type Conversations = {
   threads: Thread[];           // open threads of every employee, one per root, most recently active first
   inbox: string[];             // root ids of the threads that lead an Inbox row: what needs you
+  routines?: CardRoutine[];    // the routine each open card on a weekly review names; left out when none does
 };
+/** The routine an open card on a weekly review names: the card (`runId`, `card` index), the routine's name and whose
+ *  it is. The computer picks it once for both apps. */
+export type CardRoutine = { runId: string; card: number; label: string; ownerId: string };
 export type OwnSkill = {
   name: string; description: string; role: boolean; managed: boolean;
   files: string[]; updatedAt: string;
