@@ -306,9 +306,14 @@ fn bare(line: &str) -> &str {
     cards::page_bullet(line).unwrap_or(line.trim())
 }
 
+/// A line is a heading, not a bullet whose text starts with `#`.
+fn heading(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
 /// The lines of a page or reference as proposals compare them, without blank lines and headings.
 fn bare_lines(text: &str) -> Vec<&str> {
-    text.lines().map(bare).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    text.lines().filter(|l| !heading(l)).map(bare).filter(|l| !l.is_empty()).collect()
 }
 
 /// The shared references `page` points to by their path in `folder`. Pure.
@@ -322,8 +327,8 @@ fn named_references(page: &str, folder: &str) -> Vec<String> {
 /// page now must be on the new page word for word or in `lines`, and every line of a reference it changes must still be
 /// on the page or in a reference, or in `lines`. A moved line must be word for word in its reference, which the new page
 /// names by its path in `folder`; a merged or shortened line's new form must be on the new page or in a reference; a
-/// reference the new page names must exist; and a line new in a reference must be one `lines` accounts for, so nothing
-/// enters a reference unseen. Lines are compared as `bare_lines`, and a heading in `lines` is let be. Pure.
+/// reference the new page names must exist, and one the proposal writes lines to must be named by the new page; and a
+/// line new in a reference must be one `lines` accounts for, so nothing enters a reference unseen. Lines are compared as `bare_lines`, and a heading in `lines` is let be. Pure.
 pub(super) fn proposal_losses(page: &str, refs_now: &BTreeMap<String, String>, new_page: &str, new_refs: &BTreeMap<String, String>, lines: &[LineFate], folder: &str) -> Vec<String> {
     let mut out: Vec<String> = new_refs.keys().filter(|n| !own_skills::reference_name(n)).map(|n| format!("\"{n}\" is not a reference name: use letters, digits, - and _, ending in .md.")).collect();
     let after: BTreeMap<&str, Vec<&str>> = refs_now.iter().chain(new_refs).map(|(n, t)| (n.as_str(), bare_lines(t))).collect();
@@ -340,7 +345,7 @@ pub(super) fn proposal_losses(page: &str, refs_now: &BTreeMap<String, String>, n
     let was = |l: &str| page_lines.contains(&l) || refs_now.values().any(|t| bare_lines(t).contains(&l));
     for f in lines {
         let l = bare(&f.line);
-        if l.starts_with('#') {
+        if heading(&f.line) {
             continue;
         }
         if !was(l) {
@@ -365,6 +370,8 @@ pub(super) fn proposal_losses(page: &str, refs_now: &BTreeMap<String, String>, n
         Fate::Merged(new) | Fate::Shortened(new) => Some(bare(new)),
         Fate::Dropped(_) => None,
     }).collect();
+    let moved_to = |n: &str| lines.iter().any(|f| matches!(&f.fate, Fate::Moved(m) if m == n));
+    out.extend(new_refs.iter().filter(|(n, t)| !bare_lines(t).is_empty() && !named.contains(n) && !moved_to(n)).map(|(n, _)| format!("The new page does not point to {folder}/{n}, so nobody would open it.")));
     for (name, text) in new_refs {
         let now = refs_now.get(name).map(|t| bare_lines(t)).unwrap_or_default();
         out.extend(bare_lines(text).into_iter().filter(|l| !now.contains(l) && !accounted.contains(l)).map(|l| format!("New in {name}, which holds only lines moved from the page: \"{l}\"")));
@@ -711,6 +718,11 @@ mod tests {
         assert_eq!(losses(&new_page, &refs, &[moved.clone(), dropped.clone(), heading]), Vec::<String>::new(), "a heading in lines is no loss");
         let nowhere = fate("Old fax line.", Fate::Merged("A line on neither.".into()));
         assert_eq!(losses(&new_page, &refs, &[moved.clone(), nowhere]), ["Its new form is on neither the new page nor a reference: \"A line on neither.\""]);
+        let hidden = BTreeMap::from([("forums.md".to_string(), refs["forums.md"].clone()), ("hidden.md".to_string(), "- Fax on Fridays.\n".to_string())]);
+        let shortened = fate("Old fax line.", Fate::Shortened("Fax on Fridays.".into()));
+        assert_eq!(losses(&new_page, &hidden, &[moved.clone(), shortened]), [format!("The new page does not point to {folder}/hidden.md, so nobody would open it.")]);
+        let hash_page = "# Page\n\n- #general is for launches only.\n";
+        assert_eq!(proposal_losses(hash_page, &BTreeMap::new(), "# Page\n", &BTreeMap::new(), &[], folder), ["Not on the new page and not in lines: \"#general is for launches only.\""], "a bullet that starts with # is a line, not a heading");
         let bad_name = BTreeMap::from([("../x.md".to_string(), "- x\n".to_string())]);
         assert_eq!(losses(&new_page, &bad_name, &[moved.clone(), dropped.clone()])[0], "\"../x.md\" is not a reference name: use letters, digits, - and _, ending in .md.");
     }
