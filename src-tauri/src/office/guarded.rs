@@ -53,6 +53,14 @@ impl Office {
         lock(&self.0.company_saved).is_some_and(|at| at >= since)
     }
 
+    /// The company page or a shared reference at `path` no longer holds what `run` left in it (`now`), or you saved the
+    /// page in You since the run started: something changed it after the put-back was decided, so writing the run's
+    /// `before` back would lose that change. Hold `company_writing`, so nothing lands between this and the write.
+    fn company_changed_since_run(&self, run: &Run, path: &Path, file: &str, now: Option<&String>) -> bool {
+        fs::read_to_string(path).ok().as_ref() != now
+            || (file == own_skills::COMPANY_FILE && self.company_saved_since(run.started_at.unwrap_or(run.created_at)))
+    }
+
     /// Raises a flag on a live run without a desktop notification.
     fn flag(&self, run_id: &str, message: String) {
         if let Some(a) = lock(&self.0.active).get_mut(run_id) {
@@ -63,7 +71,9 @@ impl Office {
     /// Handles a run that changed the company page or what its employee owns while you were not in it:
     /// `PutBack` writes `before` back (`None` removes the file) and puts the employee's version to you on a card you can
     /// use with one tap (`propose_guarded`), and `FlagOnly`, or a put-back that removed the file, shows you what it tried
-    /// in one headline. `Leave` does nothing.
+    /// in one headline. `Leave` does nothing. The caller decides before taking `company_writing`, so a put-back of the
+    /// company page checks again under it: when the page changed since the run left it (a save in You, a card used), it
+    /// is left as it is and shown like `FlagOnly`, so neither change is lost.
     pub(super) fn put_back_guarded(
         &self,
         run: &Run,
@@ -74,7 +84,7 @@ impl Office {
         action: GuardedAction,
     ) -> Result<()> {
         let (skill, file) = (key.0.as_str(), key.1.as_str());
-        let put_back = match action {
+        let mut put_back = match action {
             GuardedAction::Leave => return Ok(()),
             GuardedAction::PutBack => true,
             GuardedAction::FlagOnly => false,
@@ -86,8 +96,13 @@ impl Office {
                 // Let go before `ask_card`, which takes the database: never the database while holding this.
                 let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
                 let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
-                own_skills::write_recorded(&path, skill, before.map(String::as_str))?;
-                now.filter(|_| reference.is_none()).map(|text| self.guarded_card(e, skill, before.map(String::as_str), text))
+                if skill == own_skills::COMPANY && self.company_changed_since_run(run, &path, file, now) {
+                    put_back = false;
+                    None
+                } else {
+                    own_skills::write_recorded(&path, skill, before.map(String::as_str))?;
+                    now.filter(|_| reference.is_none()).map(|text| self.guarded_card(e, skill, before.map(String::as_str), text))
+                }
             };
             if let Some(card) = card {
                 match card.and_then(|card| self.ask_card(&run.id, e, card, false)) {
@@ -981,6 +996,13 @@ mod tests {
         office.run(&run.id).unwrap().cards.remove(index)
     }
 
+    /// Writes `text` over the company page as a run leaves it: straight to the file, with your last save in You made
+    /// before that run started.
+    fn run_left_page(office: &Office, text: &str) {
+        fs::write(own_skills::company_page_path(&office.0.data_dir.join("employees")), text).unwrap();
+        *lock(&office.0.company_saved) = None;
+    }
+
     const USE: CardReply = CardReply::Choice { index: 0 };
     const STALE: &str = "Nothing was changed, because the company page changed since Ada proposed this. Ada was told to propose it again against the page as it is now.";
 
@@ -1135,6 +1157,7 @@ mod tests {
             fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
         };
         let theirs = format!("{page}- Kofi opens the café.\n");
+        run_left_page(&office, &theirs);
         let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
         office.put_back_guarded(&week, &e, &key, Some(&page), Some(&theirs), GuardedAction::PutBack).unwrap();
         assert_eq!(office.company_page().unwrap().text, page, "put back until you decide");
@@ -1167,6 +1190,7 @@ mod tests {
             fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
         };
         let theirs = SELL.replace("- Refunds: Bo.", "- Refunds: Bo, by Friday.");
+        run_left_page(&office, &theirs);
         let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
         office.put_back_guarded(&week, &e, &key, Some(&SELL.to_string()), Some(&theirs), GuardedAction::PutBack).unwrap();
         let edited = SELL.replace("- Refunds: Bo.", "- Refunds: Zoë.");
@@ -1177,6 +1201,98 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, edited);
         let told = card_of(&office, &week, 0).answer.unwrap().text;
         assert_eq!(told, "Not used, and nothing was changed: the company page changed since your edit to it was put back, in a way your edit cannot be combined with. If a line of it still matters, propose that line with propose_company_line.");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The page a run of Ada's wrote over `SELL` in a run nobody was watching, and your edit of that page in You.
+    const RUN_WROTE: &str = "- Kofi closes the café.\n";
+    const YOU_ADD: &str = "- Seeds ship on Fridays (Zoë).\n";
+
+    /// `SELL` with the run's line, as the run left it, and that page with your line added in You.
+    fn run_and_yours() -> (String, String) {
+        let theirs = format!("{SELL}{RUN_WROTE}");
+        let mine = theirs.replace("## What we sell\n\n", &format!("## What we sell\n\n{YOU_ADD}"));
+        (theirs, mine)
+    }
+
+
+    #[tokio::test]
+    async fn a_save_in_you_after_a_put_back_was_decided_is_kept() {
+        let dir = temp_path("put-back-after-save");
+        let (office, e, tidy, _) = tidy_office(&dir).await;
+        let (theirs, mine) = run_and_yours();
+        run_left_page(&office, &theirs);
+        office.save_company_page(&mine, Some(&theirs)).unwrap();
+        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
+        office.put_back_guarded(&tidy, &e, &key, Some(&SELL.to_string()), Some(&theirs), GuardedAction::PutBack).unwrap();
+        assert_eq!(office.company_page().unwrap().text, mine, "your save stands");
+        let active = lock(&office.0.active);
+        let a = &active[&tidy.id];
+        assert!(a.cards.is_empty());
+        assert!(a.needs_you.iter().any(|m| m.contains("so it was not put back") && m.contains("Kofi closes the café.")), "{:?}", a.needs_you);
+        drop(active);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_put_back_and_a_save_in_you_at_once_keep_both() {
+        let dir = temp_path("put-back-and-save");
+        let (office, e, tidy, _) = tidy_office(&dir).await;
+        let (theirs, mine) = run_and_yours();
+        run_left_page(&office, &theirs);
+        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
+        let rt = tokio::runtime::Handle::current();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let (office, rt, start, e, tidy, key, theirs, mine) = (&office, &rt, &start, &e, &tidy, &key, &theirs, &mine);
+            s.spawn(move || {
+                let _rt = rt.enter();
+                start.wait();
+                office.put_back_guarded(tidy, e, key, Some(&SELL.to_string()), Some(theirs), GuardedAction::PutBack).unwrap();
+            });
+            s.spawn(move || {
+                start.wait();
+                office.save_company_page(mine, Some(theirs)).unwrap();
+            });
+        });
+        let page = office.company_page().unwrap().text;
+        assert!(page.contains(YOU_ADD), "your line, whichever went first: {page}");
+        let active = lock(&office.0.active);
+        let a = &active[&tidy.id];
+        if page.contains(RUN_WROTE) {
+            assert!(a.cards.is_empty() && a.needs_you.iter().any(|m| m.contains("so it was not put back")), "kept and shown: {:?}", a.needs_you);
+        } else {
+            assert_eq!(fs::read_to_string(a.cards[0].file.as_deref().unwrap()).unwrap(), theirs, "put back and on a card");
+        }
+        drop(active);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_undo_and_a_save_in_you_at_once_keep_your_save() {
+        let dir = temp_path("undo-and-save");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, SELL).await;
+        let tidied = propose_merge(&office, &e, &tidy);
+        office.answer_card(&tidy.id, 0, USE).unwrap();
+        let rev = office.skill_history(&e.id).unwrap().remove(0);
+        let mine = tidied.replace("## What we sell\n\n", &format!("## What we sell\n\n{YOU_ADD}"));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let (office, start, rev, mine, tidied) = (&office, &start, &rev, &mine, &tidied);
+            s.spawn(move || {
+                start.wait();
+                let _ = office.revert_revision(&rev.id);
+            });
+            s.spawn(move || {
+                start.wait();
+                office.save_company_page(mine, Some(tidied)).unwrap();
+            });
+        });
+        let page = office.company_page().unwrap().text;
+        assert!(page.contains(YOU_ADD), "your line, whichever went first: {page}");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

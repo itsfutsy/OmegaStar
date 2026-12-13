@@ -45,8 +45,12 @@ impl Office {
         fs::read_to_string(&path).map_err(|_| AppError::not_found(format!("{skill}/{file} not found")))
     }
 
+    /// Writes and records your edit of one file. The company page's writes take `company_writing` after the database,
+    /// so they never land inside another writer's check and write.
     fn record_edit(&self, employee_id: &str, skill: &str, file: &str, text: Option<&str>) -> Result<Option<SkillRevision>> {
-        record(&self.db(), &self.employee_dir(employee_id), employee_id, skill, file, text, None)
+        let db = self.db();
+        let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
+        record(&db, &self.employee_dir(employee_id), employee_id, skill, file, text, None)
     }
 
     pub fn save_skill_file(&self, employee_id: &str, skill: &str, file: &str, text: &str) -> Result<Option<SkillRevision>> {
@@ -58,12 +62,19 @@ impl Office {
         self.db().revisions(employee_id)
     }
 
+    /// Undoes one revision, writing back the file as it was before it. A guarded file is undone only while it still holds
+    /// what the revision wrote (`safe_to_undo`); for the company page that check and the write happen under
+    /// `company_writing`, so a save in You cannot land between them and be overwritten.
     pub fn revert_revision(&self, revision_id: &str) -> Result<SkillRevision> {
-        let (employee_id, rev) = self.db().revision(revision_id)?.ok_or_else(|| AppError::not_found("revision not found"))?;
-        if !safe_to_undo(&self.employee_dir(&employee_id), &rev)? {
+        let db = self.db();
+        let (employee_id, rev) = db.revision(revision_id)?.ok_or_else(|| AppError::not_found("revision not found"))?;
+        // The page's lock after the database, as everywhere.
+        let _writing = (rev.change.skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
+        let dir = self.employee_dir(&employee_id);
+        if !safe_to_undo(&dir, &rev)? {
             return Err(AppError::conflict("This changed again since then, so undoing it would lose the newer change. Edit it instead."));
         }
-        self.record_edit(&employee_id, &rev.change.skill, &rev.change.file, rev.before.as_deref())?
+        record(&db, &dir, &employee_id, &rev.change.skill, &rev.change.file, rev.before.as_deref(), None)?
             .ok_or_else(|| AppError::conflict("the file already matches that revision"))
     }
 
@@ -181,7 +192,12 @@ impl Office {
             return Err(AppError::conflict("wait for the run to finish before reverting it"));
         }
         let revs: Vec<SkillRevision> = self.db().revisions(&run.employee_id)?.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id)).collect();
-        let n = undo(&self.db(), &self.employee_dir(&run.employee_id), &run.employee_id, &revs)?;
+        let n = {
+            let db = self.db();
+            // The page's lock after the database, so a save in You cannot land between a check and its undo.
+            let _writing = revs.iter().any(|r| r.change.skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
+            undo(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &revs)?
+        };
         let skills_dir = self.skills_dir(&run.employee_id);
         // A folder the run created can still hold files no revision tracks (binaries, big files).
         let created: HashSet<&str> =
