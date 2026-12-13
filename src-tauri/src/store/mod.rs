@@ -137,6 +137,13 @@ macro_rules! card_waiting {
     };
 }
 
+/// Whether routine run `r` reached someone: it notified you or handed work to a colleague (`RoutineUsage::reached`).
+macro_rules! routine_reached {
+    () => {
+        "(COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id))"
+    };
+}
+
 /// The schedule ids of due checks (`CHECK_PREFIX`), as a LIKE pattern.
 macro_rules! check_run {
     () => {
