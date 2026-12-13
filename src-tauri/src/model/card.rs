@@ -175,8 +175,13 @@ pub enum Proposal {
     },
     /// Writes the employee's version of what they own, saved as the card's file, into their what-you-own.md.
     Owns,
-    /// Writes the employee's version of the company page, saved as the card's file, into the page.
-    CompanyPage,
+    /// Writes the employee's version of the company page, saved as the card's file, into the page, together with the
+    /// shared `references` it adds or changes, saved by name in a `references` folder beside it. A card saved before
+    /// references loads with none.
+    CompanyPage {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        references: Vec<String>,
+    },
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
     /// Changes the employee's own title, description or objective (`update_profile`).
@@ -409,7 +414,10 @@ mod tests {
         let older = serde_json::from_value::<Proposal>(json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds." })).unwrap();
         assert_eq!(older, Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec![] }, "a card saved before replaces");
         assert_eq!(serde_json::to_value(Proposal::Owns).unwrap(), json!({ "type": "owns" }));
-        assert_eq!(serde_json::to_value(Proposal::CompanyPage).unwrap(), json!({ "type": "companyPage" }));
+        assert_eq!(serde_json::to_value(Proposal::CompanyPage { references: vec![] }).unwrap(), json!({ "type": "companyPage" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage" })).unwrap(), Proposal::CompanyPage { references: vec![] }, "a card saved before references");
+        let with = Proposal::CompanyPage { references: vec!["forums.md".into()] };
+        assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"] }));
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);

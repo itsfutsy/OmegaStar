@@ -57,7 +57,8 @@ under `.claude` and never in your user profile. Change or add a skill file only 
         sep = std::path::MAIN_SEPARATOR,
     );
 
-    let page = crate::own_skills::company_page_path(s.employee_dir.parent().unwrap_or(&s.employee_dir));
+    let employees = s.employee_dir.parent().unwrap_or(&s.employee_dir);
+    let (page, refs) = (crate::own_skills::company_page_path(employees), crate::own_skills::references_dir(employees));
     h += &format!(
         "## What carries over\n\n\
 Nothing you only say or think lasts past this run. What you learn and keep has six homes:\n\n\
@@ -79,13 +80,15 @@ first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
-When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Only a \
-conversation with {ceo} edits the page itself; an edit in any other run is put back.\n\n\
+When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Lines \
+only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. Only a \
+conversation with {ceo} edits the page or a reference itself; an edit in any other run is put back.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
 instead of writing it.\n\n",
         company = c.name,
         page = page.display(),
+        refs = refs.display(),
     );
 
     h += "## Granted skills\n\nCatalog skills you may compose by name, as granted right now. Never copy their content. \
@@ -422,6 +425,8 @@ to hear when a pull request is merged or closed, call `wake_on_pr(url)`."), "{h}
 you chase it or drop it."), "{h}");
         let page = std::path::Path::new("/office/employees").join("CLAUDE.md");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
+        let refs = std::path::Path::new("/office/employees").join("references");
+        assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
 
         let mut s = snap();

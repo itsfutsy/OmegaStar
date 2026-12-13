@@ -98,7 +98,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "withdraw_proposal" => office.withdraw_proposal_tool(&me, s("id")),
         "propose_changes" => office.propose_changes_tool(&run_id, s("plan")),
         "supersede_rule" => office.supersede_rule_tool(&run_id, s("rule"), s("by")),
-        "propose_company_page" => office.propose_company_page_tool(&run_id, &me, s("text")),
+        "propose_company_page" => office.propose_company_page_tool(&run_id, &me, args),
         "check_later" => office.check_later_tool(&run_id, &me, args),
         "my_checks" => office.my_checks(&me),
         "check_done" => office.check_done_tool(&me, s("id"), s("result")),
@@ -128,6 +128,14 @@ fn tools() -> Value {
         &["steps"],
     );
     task["description"] = "A to-do only they can do, e.g. approving a new payee in the bank's site. They press Done or Can't.".into();
+    // An item of propose_company_page's lines is built apart for the same limit.
+    let line_fate = obj(json!({
+        "line": { "type": "string", "description": "The line as the page or reference has it now." },
+        "moved": { "type": "string", "description": "The file name of the shared reference it moved to, word for word." },
+        "merged": { "type": "string", "description": "The line it is now part of." },
+        "shortened": { "type": "string", "description": "The line as it now reads." },
+        "dropped": { "type": "string", "description": "Why it is no longer needed." }
+    }), &["line"]);
     // The tidy's own tools are built apart too, for the same limit.
     let tidy_tools = [
         json!({
@@ -140,8 +148,12 @@ fn tools() -> Value {
         }),
         json!({
             "name": "propose_company_page",
-            "description": "Only in a tidy run that is asked to tidy the company page: put your tidied version of the whole page to the person you work for on a card. They see what changes and can use it with one tap. Never write the page yourself.",
-            "inputSchema": obj(json!({ "text": { "type": "string", "description": "The whole company page as it should read, in markdown." } }), &["text"]),
+            "description": "Only in a tidy run that is asked to tidy the company page: put your tidied version of the whole page, and any shared reference it adds or changes, to the person you work for on one card. They see what changes and where each line went, and can use it with one tap. OmegaStar refuses a proposal that loses a line: every line of the page now is on the new page word for word or in lines. Never write the page or a reference yourself.",
+            "inputSchema": obj(json!({
+                "text": { "type": "string", "description": "The whole company page as it should read, in markdown." },
+                "references": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each shared reference you add or change, by file name (such as 'forums.md'), to its whole text as it should read." },
+                "lines": { "type": "array", "description": "Every line of the page, or of a reference you change, that is not kept word for word, and where it went.", "items": line_fate }
+            }), &["text"]),
         }),
     ];
     // So is the one that changes a skill file.

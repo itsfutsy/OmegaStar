@@ -367,11 +367,13 @@ pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path) ->
 }
 
 /// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
-/// back an edit the run only read costs less than letting one it wrote stand. Pure.
+/// back an edit the run only read costs less than letting one it wrote stand. A file in a folder beside the
+/// employees' own (a shared reference) is named by that folder, so removing the folder counts. Pure.
 pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
     let calls = claude::own_calls(transcript);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let near = if path.parent() == Some(employee_dir) { name } else { format!("../{name}") };
+    let shared = employee_dir.parent().and_then(|all| path.strip_prefix(all).ok()).and_then(|rel| rel.components().next());
+    let near = if path.parent() == Some(employee_dir) { name } else { format!("../{}", shared.map_or(name, |c| c.as_os_str().to_string_lossy().into_owned())) };
     let full = path.to_string_lossy();
     let named = calls.iter().any(|(tool, input)| tool == "Bash" && input["command"].as_str().is_some_and(|c| c.contains(full.as_ref()) || c.contains(&near)));
     named || edits_file(&calls, path, employee_dir)
@@ -761,6 +763,12 @@ mod tests {
         let bash = [call("t1", "Bash", json!({ "command": "cat >> ../CLAUDE.md <<'EOF'\n- A line.\nEOF" })), result("t1", false)];
         assert!(!wrote(&bash, page), "a shell command is never enough");
         assert!(may_have_written(&bash.join("\n"), page, employee_dir), "though a guarded file counts it");
+        let reference = Path::new("/office/employees/references/forums.md");
+        for command in ["sed -i '' 's/a/b/' ../references/forums.md", "rm -rf ../references", "cd ../references && echo x >> forums.md"] {
+            let shell = [call("t1", "Bash", json!({ "command": command })), result("t1", false)];
+            assert!(may_have_written(&shell.join("\n"), reference, employee_dir), "a shared reference is named by its folder: {command}");
+        }
+        assert!(!may_have_written(&bash.join("\n"), reference, employee_dir), "a command on the page names no reference");
         let multi = [call("t1", "MultiEdit", json!({ "file_path": "what-you-own.md", "edits": [] })), result("t1", false)];
         assert!(wrote(&multi, own));
 

@@ -415,13 +415,22 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
     let page = match &brief.page {
         Some(findings) if reason != TidyReason::Approved => {
             let found = if findings.is_empty() { String::new() } else { format!("OmegaStar measured on the page:\n\n{}\n", finding_lines(findings)) };
+            let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap_or(&s.employee_dir));
+            let (refs, most) = (refs.display(), crate::health::PAGE_CHARS);
             format!(
-                "5. **Tidy the company page.** You look after the company page for everyone. Bring it to one line per subject \
-that says how it is now. Where two lines say the same, or a newer word from {ceo} changed an older line, keep one line with \
-the newest word and its date. Fold each line under \"Right now\" or \"Decisions\" into the section it affects, and drop the \
-ones that are no longer true. Remove sections left empty, and those two log sections. Keep every other line word for word. \
-Then call `propose_company_page(text)` once, with the whole page as it should read: {ceo} sees what changes on a card. \
-Never write the page yourself. Done when that card is raised, or the page already says each thing once.\n\n{found}"
+                "5. **Tidy the company page.** You look after the company page for everyone. Every employee reads it in every \
+run, so it holds only what every employee needs in every run, one line per subject that says how it is now, in under {most} \
+characters. Where two lines say the same, or a newer word from {ceo} changed an older line, keep one line with the newest \
+word and its date. Fold each line under \"Right now\" or \"Decisions\" into the section it affects, and drop the ones that \
+are no longer true. A line only some employees need on some tasks moves word for word, with its date, to a shared \
+reference: a file in `{refs}`, one per subject, holding only lines moved from the page. The page keeps one line per reference that says when to open it, such as \
+\"Before you write a public post, read `{refs}/public-copy.md`.\" A line that says more than every employee needs may be \
+shortened, keeping what it means and its date. Remove sections left empty, and those two log sections. \
+Keep every other line word for word. Then call `propose_company_page` once, with the whole page as it should read, each \
+reference you add or change as it should read, and in `lines` where each line not kept word for word went: moved, merged, \
+shortened or dropped. OmegaStar refuses a proposal that loses a line, and {ceo} sees every change on one card. Never write \
+the page or a reference yourself. Done when that card is raised, or the page already holds only what every employee \
+needs, each thing once.\n\n{found}"
             )
         }
         _ => String::new(),
@@ -637,7 +646,8 @@ mod tests {
         assert!(f.contains("## Your skills, as how things are now") && f.contains("rewrites your whole family into that form"), "{f}");
         assert!(f.contains("Change an old mark such as `(Pat, 5 Nov 2026)` into `(taught 2026-11-05)`") && f.contains("What you do not finish goes in your notes for the next tidy."), "{f}");
         assert!(f.contains("5. **Tidy the company page.**") && f.contains("Fold each line under \"Right now\" or \"Decisions\" into the section it affects"), "{f}");
-        assert!(f.contains("call `propose_company_page(text)` once") && f.contains("Never write the page yourself."), "{f}");
+        assert!(f.contains("call `propose_company_page` once") && f.contains("Never write the page or a reference yourself."), "{f}");
+        assert!(f.contains("A line only some employees need on some tasks moves word for word, with its date, to a shared reference") && f.contains("in under 6000 characters"), "{f}");
         assert!(f.contains("- Said twice (`company page`): Two lines on shipping days."), "{f}");
         let approved = frame(&s, &tidy(TidyReason::Approved));
         assert!(!approved.contains("as how things are now") && !approved.contains("Tidy the company page"), "an approved tidy makes only the approved changes: {approved}");

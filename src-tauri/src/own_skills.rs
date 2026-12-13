@@ -251,6 +251,9 @@ pub const COMPANY_FILE: &str = "CLAUDE.md";
 pub const OWN: &str = "@own";
 pub const OWN_FILE: &str = "what-you-own.md";
 
+/// The shared references sit in this folder beside the company page and are recorded under the page's name.
+pub const REFERENCES: &str = "references";
+
 pub fn guarded(skill: &str) -> bool {
     skill == COMPANY || skill == OWN
 }
@@ -258,6 +261,16 @@ pub fn guarded(skill: &str) -> bool {
 /// The company page: a CLAUDE.md above every employee's folder, so Claude Code loads it in every run.
 pub fn company_page_path(employees_dir: &Path) -> PathBuf {
     employees_dir.join(COMPANY_FILE)
+}
+
+/// The shared references: lines only some employees need on some tasks, opened when the company page says.
+pub fn references_dir(employees_dir: &Path) -> PathBuf {
+    employees_dir.join(REFERENCES)
+}
+
+/// A shared reference's file name: ASCII letters, digits, `-` and `_`, ending `.md`.
+pub fn reference_name(name: &str) -> bool {
+    name.strip_suffix(".md").is_some_and(|stem| !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
 const COMPANY_PAGE: &str = "# Company page
@@ -291,12 +304,14 @@ pub fn seed_company_page(employees_dir: &Path) -> Result<()> {
 }
 
 /// Where a recorded file lives: a skill file under `skills/`, a notes file under `workspace/`, the
-/// company page above the employee's folder, or what they own in it.
+/// company page and its shared references above the employee's folder, or what they own in it.
 pub fn recorded_path(employee_dir: &Path, skill: &str, file: &str) -> Result<PathBuf> {
     if guarded(skill) {
+        let reference = file.strip_prefix("references/").filter(|name| skill == COMPANY && reference_name(name));
         let (want, dir) = if skill == COMPANY { (COMPANY_FILE, employee_dir.parent()) } else { (OWN_FILE, Some(employee_dir)) };
-        return match dir {
-            Some(dir) if file == want => Ok(dir.join(file)),
+        return match (dir, reference) {
+            (Some(dir), Some(name)) => Ok(references_dir(dir).join(name)),
+            (Some(dir), None) if file == want => Ok(dir.join(file)),
             _ => Err(AppError::invalid(format!("invalid file '{skill}/{file}'"))),
         };
     }
@@ -310,11 +325,17 @@ pub fn recorded_path(employee_dir: &Path, skill: &str, file: &str) -> Result<Pat
 }
 
 /// Writes (`Some`) or deletes (`None`) a recorded file. Deleting a notes or guarded file never removes
-/// the folder it sits in. A link in a notes or guarded file's place is replaced, never written through:
-/// a run could have aimed it at any file.
+/// the folder it sits in. A link in a notes or guarded file's place, or in place of the references folder,
+/// is replaced, never written through: a run could have aimed it at any file.
 pub fn write_recorded(path: &Path, skill: &str, text: Option<&str>) -> Result<()> {
     if skill != NOTES && !guarded(skill) {
         return write_file(path, text);
+    }
+    if let Some(dir) = path.parent().filter(|d| skill == COMPANY && d.file_name().is_some_and(|n| n == REFERENCES)) {
+        if is_link(dir) {
+            fs::remove_file(dir)?;
+        }
+        fs::create_dir_all(dir)?;
     }
     let link = is_link(path);
     if link || (text.is_none() && path.exists()) {
@@ -326,21 +347,41 @@ pub fn write_recorded(path: &Path, skill: &str, text: Option<&str>) -> Result<()
     Ok(())
 }
 
-/// The company page and what the employee owns, keyed like skill files, each only while it exists. No size
-/// cap: a page too large to read would look missing, and putting that back would delete it. Kept apart from
-/// the skills snapshot: a run that should not change them has its change put back instead of recorded.
+/// The company page, its shared references and what the employee owns, keyed like skill files, each only
+/// while it exists. No size cap: a page too large to read would look missing, and putting that back would
+/// delete it. Kept apart from the skills snapshot: a run that should not change them has its change put back
+/// instead of recorded.
 pub fn guarded_snapshot(employee_dir: &Path) -> Snapshot {
     let mut snap = Snapshot::new();
-    let files = [(COMPANY, COMPANY_FILE, employee_dir.parent()), (OWN, OWN_FILE, Some(employee_dir))];
-    for (skill, file, dir) in files {
-        let Some(path) = dir.map(|d| d.join(file)) else { continue };
-        // A link reads as missing, so its target is never quoted and a put-back replaces it with the file.
-        let is_file = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
-        if let (true, Ok(text)) = (is_file, fs::read_to_string(&path)) {
-            snap.insert((skill.to_string(), file.to_string()), text);
+    let mut files = vec![(COMPANY, COMPANY_FILE.to_string()), (OWN, OWN_FILE.to_string())];
+    files.extend(employee_dir.parent().map(reference_names).unwrap_or_default().into_iter().map(|n| (COMPANY, format!("{REFERENCES}/{n}"))));
+    for (skill, file) in files {
+        if let Some(text) = recorded_path(employee_dir, skill, &file).ok().and_then(|p| read_guarded(&p)) {
+            snap.insert((skill.to_string(), file), text);
         }
     }
     snap
+}
+
+/// A guarded file's text. A link reads as missing, so its target is never quoted and a put-back replaces it with the file.
+fn read_guarded(path: &Path) -> Option<String> {
+    fs::symlink_metadata(path).ok().filter(|m| m.is_file()).and_then(|_| fs::read_to_string(path).ok())
+}
+
+/// The names of the shared references on disk. A link in the folder's place holds none.
+fn reference_names(employees_dir: &Path) -> Vec<String> {
+    let dir = references_dir(employees_dir);
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return vec![];
+    }
+    let names = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+    names.filter(|n| reference_name(n)).collect()
+}
+
+/// The shared references as they are now, by file name.
+pub fn references(employees_dir: &Path) -> BTreeMap<String, String> {
+    let dir = references_dir(employees_dir);
+    reference_names(employees_dir).into_iter().filter_map(|n| Some((n.clone(), read_guarded(&dir.join(&n))?))).collect()
 }
 
 pub struct FileChange {
@@ -676,7 +717,9 @@ mod tests {
         let employee = Path::new("/office/employees/e1");
         assert_eq!(recorded_path(employee, COMPANY, COMPANY_FILE).unwrap(), Path::new("/office/employees/CLAUDE.md"));
         assert_eq!(recorded_path(employee, OWN, OWN_FILE).unwrap(), Path::new("/office/employees/e1/what-you-own.md"));
-        for (skill, file) in [(COMPANY, "x.md"), (COMPANY, "../CLAUDE.md"), (OWN, "../what-you-own.md"), (OWN, COMPANY_FILE), (NOTES, "../state.md")] {
+        assert_eq!(recorded_path(employee, COMPANY, "references/forums_2.md").unwrap(), Path::new("/office/employees/references/forums_2.md"));
+        let bad = ["references/../CLAUDE.md", "references/a/b.md", "references/.md", "references/notes.txt", "references/café.md", "references/"];
+        for (skill, file) in [(COMPANY, "x.md"), (COMPANY, "../CLAUDE.md"), (OWN, "../what-you-own.md"), (OWN, COMPANY_FILE), (OWN, "references/x.md"), (NOTES, "../state.md")].into_iter().chain(bad.map(|f| (COMPANY, f))) {
             assert!(recorded_path(employee, skill, file).is_err(), "{skill}/{file}");
         }
         assert!(guarded(COMPANY) && guarded(OWN) && !guarded(NOTES) && !guarded("ada"));
@@ -720,6 +763,13 @@ mod tests {
         let large = "- A line about the company.\n".repeat(SNAPSHOT_MAX_BYTES as usize / 10);
         fs::write(company_page_path(&root), &large).unwrap();
         assert_eq!(guarded_snapshot(&employee)[&(COMPANY.to_string(), COMPANY_FILE.to_string())], large, "a large page is not taken for a missing one");
+        fs::create_dir_all(references_dir(&root).join("sub.md")).unwrap();
+        fs::write(references_dir(&root).join("forums.md"), "- Café rule.\n").unwrap();
+        fs::write(references_dir(&root).join("notes.txt"), "Not a reference.\n").unwrap();
+        let snap = guarded_snapshot(&employee);
+        assert_eq!(snap.len(), 3, "a folder or a file not named like a reference is not one: {:?}", snap.keys());
+        assert_eq!(snap[&(COMPANY.to_string(), "references/forums.md".to_string())], "- Café rule.\n");
+        assert_eq!(references(&root), BTreeMap::from([("forums.md".to_string(), "- Café rule.\n".to_string())]));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -742,6 +792,15 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone"), &own).unwrap();
         write_recorded(&own, OWN, None).unwrap();
         assert!(!is_link(&own), "a dangling link is removed too");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("x.md"), "Not ours.\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, references_dir(&root)).unwrap();
+        assert!(references(&root).is_empty(), "a folder link is not read through");
+        let reference = recorded_path(&employee, COMPANY, "references/x.md").unwrap();
+        write_recorded(&reference, COMPANY, Some("- Ours.\n")).unwrap();
+        assert_eq!(fs::read_to_string(elsewhere.join("x.md")).unwrap(), "Not ours.\n", "the link's target is untouched");
+        assert_eq!(references(&root)["x.md"], "- Ours.\n");
         let _ = fs::remove_dir_all(&root);
     }
 }
