@@ -1681,7 +1681,8 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
         assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
         // The manager cannot give a routine they set a condition, so the line says nothing of one, even when Bo could run it.
-        db.save_employee(&Employee { clearance: Clearance::Autonomous, ..bo.clone() }).unwrap();
+        let bo = Employee { clearance: Clearance::Autonomous, ..bo.clone() };
+        db.save_employee(&bo).unwrap();
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
         let set_line = report.lines().find(|l| l.starts_with(&format!("- Daily digest (set by {}): ", ada.name))).expect(&report);
         assert!(!set_line.contains("condition"), "{set_line}");
