@@ -624,7 +624,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
 
     /// Every skill name `e` may be given work under: their own skills, then the catalog skills granted to them, each
     /// once, in order.
-    fn skill_names(&self, e: &Employee) -> Vec<String> {
+    pub(super) fn skill_names(&self, e: &Employee) -> Vec<String> {
         let mut own: Vec<String> = own_skills::own_skill_names(&self.skills_dir(&e.id)).into_iter().collect();
         own.sort();
         let granted = self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).map(|g| g.name);
@@ -905,7 +905,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
             }
         }
         let extend = match args.get("extend").filter(|v| !v.is_null()) {
-            Some(v) => Some(self.hire_extend(caller, v)?),
+            Some(v) => Some(self.hire_extend(v)?),
             None => None,
         };
         let (proposal, lane, ceo) = {
@@ -992,9 +992,9 @@ you as a new run. Never create the hire any other way."
 
     /// The other way a `propose_hire` call offers in `extend`: the responsibility someone already on the team would take
     /// on, checked as `responsibility` checks one for its own employee. A new one needs a name and an outcome; with `id`
-    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own. It names
-    /// someone other than `caller`, as `colleagues` lists them: their own role is not theirs to propose.
-    fn hire_extend(&self, caller: &Employee, v: &Value) -> Result<HireExtend> {
+    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own. It may name
+    /// the proposer, since in a one-person office they are the only one to extend.
+    fn hire_extend(&self, v: &Value) -> Result<HireExtend> {
         let line = |k: &str| v.get(k).and_then(Value::as_str).map(claude::one_line).unwrap_or_default();
         let (who, why, hire_why) = (line("employee"), line("why"), line("hireWhy"));
         for (k, text) in [("extend.why", &why), ("extend.hireWhy", &hire_why)] {
@@ -1016,9 +1016,6 @@ you as a new run. Never create the hire any other way."
         let e = find_employee(&everyone, &who)
             .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `colleagues` lists them.")))?
             .clone();
-        if e.id == caller.id {
-            return Err(AppError::invalid("extend names someone other than you, as `colleagues` lists them."));
-        }
         if let Some(k) = change.skills.as_deref().and_then(|s| self.unknown_skill(&e, s)) {
             let theirs = self.skill_names(&e);
             return Err(AppError::invalid(if theirs.is_empty() {
@@ -2059,6 +2056,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn in_a_one_person_office_the_one_asked_can_offer_to_take_it_on_themselves() {
+        let o = office();
+        let support = Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() };
+        let mae = Employee { responsibilities: vec![support], ..employee(&o.db, "Mae", None) };
+        o.db.save_employee(&mae).unwrap();
+        let r = saved_run(&o.db, &mae, RunKind::Manual, "Who should answer refund emails?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
+        // An id she does not have is still refused, with her real ones named.
+        let wrong = office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", json!({ "id": "refunds", "outcome": "More." }))).unwrap_err().message;
+        assert_eq!(wrong, "Mae has no responsibility with id `refunds`. Theirs are `support` (Support). Leave id out to give them a new one.");
+
+        let widen = json!({ "id": "support", "outcome": "Answered, refund emails included.", "skills": ["remboursements-été"] });
+        office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", widen)).unwrap();
+        let card = office.proposals().unwrap().remove(0);
+        let x = card.extend.clone().unwrap();
+        assert_eq!((card.employee_id.as_str(), x.employee_id.as_str()), (mae.id.as_str(), mae.id.as_str()), "she proposed taking it on herself");
+        office.extend_proposal(&card.id, None).unwrap();
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!((x.after.outcome.as_str(), x.after.skills.as_slice()), ("Answered, refund emails included.", ["remboursements-été".to_string()].as_slice()));
+        assert_eq!(o.db.employees().unwrap().len(), 1, "nobody was hired");
+        // She hears it as hers, not as someone to hand context to.
+        let told = o.db.active_runs_of(&mae.id).unwrap().into_iter().find(|r| matches!(r.kind, RunKind::HireDecided { approved: true, .. })).unwrap();
+        assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: you take on \"Support\", and nobody was hired."), "{}", told.prompt);
+        assert!(told.prompt.ends_with("It is under What you own from your next run. Finish with a short report on how you will cover it."), "{}", told.prompt);
+        assert!(!told.prompt.contains("ask_colleague"), "{}", told.prompt);
+        drop(office);
+    }
+
+    #[tokio::test]
     async fn an_extend_naming_someone_or_something_unknown_is_refused_and_a_plain_hire_stays_as_it_was() {
         let o = office();
         let juniper = employee(&o.db, "Juniper", None);
@@ -2069,8 +2096,6 @@ mod tests {
         let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
         let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
         assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `colleagues` lists them.");
-        // `colleagues` leaves the caller out, and so does extend.
-        assert_eq!(refused("Juniper", new.clone()), "extend names someone other than you, as `colleagues` lists them.");
         employee(&o.db, "Theo", None);
         assert_eq!(refused("Theo", json!({ "id": "nope", "outcome": "More." })), "Theo has no responsibilities yet. Leave id out to give them a new one.");
         assert_eq!(refused("Theo", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Theo's skills, and they have none yet: leave skills out.");

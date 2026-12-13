@@ -607,7 +607,7 @@ fn extend_schema() -> Value {
         "type": "object",
         "description": "The other way: give the work to someone already on the team instead. Add it when someone already does something close (`colleagues` lists who owns what). The person you work for sees both ways and picks one. If they pick this one, OmegaStar adds the responsibility exactly as written here and nobody is hired.",
         "properties": {
-            "employee": { "type": "string", "description": "Who would take it on, by name, slug or id, as `colleagues` lists them." },
+            "employee": { "type": "string", "description": "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you." },
             "responsibility": {
                 "type": "object",
                 "description": "What they would take on. A new responsibility needs name and outcome. To widen one they already have, pass its id and only the fields that change.",
@@ -691,7 +691,7 @@ mod tests {
         // Who can take the work on is found among everyone, not only the caller's own reports.
         let hire = tools.as_array().unwrap().iter().find(|t| t["name"] == "propose_hire").unwrap();
         let extend = &hire["inputSchema"]["properties"]["extend"];
-        assert_eq!(extend["properties"]["employee"]["description"], "Who would take it on, by name, slug or id, as `colleagues` lists them.");
+        assert_eq!(extend["properties"]["employee"]["description"], "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you.");
         let mut said = vec![];
         strings(extend, &mut said);
         assert!(said.iter().all(|t| !t.contains("`team`")), "{said:?}");

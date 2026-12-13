@@ -385,7 +385,9 @@ impl Office {
         }
         let Some(steward) = self.steward()? else { return Ok(None) };
         let ceo = ceo_of(&self.db())?;
-        self.run_now(&steward.id, Some(ask_hire_instruction(&want, &ceo))).map(Some)
+        let duties: Vec<String> = steward.responsibilities.iter().map(|r| format!("`{}` ({})", r.id, r.name)).collect();
+        let instruction = ask_hire_instruction(&want, &ceo, &duties, &self.skill_names(&steward));
+        self.run_now(&steward.id, Some(instruction)).map(Some)
     }
 
     /// Where the Hire sheet's question, asked as run `run_id`, stands now.
@@ -425,6 +427,13 @@ impl Office {
             let note = p.note.as_deref().map(|n| format!("\n\n{ceo}'s note:\n{n}"));
             let extended = p.extend.as_ref().filter(|x| x.applied);
             let prompt = match (hired, extended) {
+                (_, Some(x)) if x.employee_id == p.employee_id => format!(
+                    "{ceo} chose the other way in your hire proposal: you take on \"{}\", and nobody was hired.{}\n\nWhy you proposed it:\n{}\n\n\
+It is under What you own from your next run. Finish with a short report on how you will cover it.",
+                    x.after.name,
+                    note.unwrap_or_default(),
+                    p.reason
+                ),
                 (_, Some(x)) => {
                     let who = db.employee(&x.employee_id)?.map(|e| e.name).unwrap_or_else(|| "they".into());
                     format!(
@@ -527,7 +536,7 @@ fn plain_line(line: &str) -> String {
         let inside = &rest[open + 1..];
         let link = inside.split_once(']').filter(|(words, _)| !words.contains('[')).and_then(|(words, tail)| {
             let target = tail.strip_prefix('(')?;
-            Some((words, &target[target.find(')')? + 1..]))
+            Some((words, &target[link_end(target)? + 1..]))
         });
         match link {
             Some((words, after)) => {
@@ -544,16 +553,36 @@ fn plain_line(line: &str) -> String {
     threads::unmark(&out).trim().to_string()
 }
 
-/// What the steward is told when you ask from the Hire sheet. Pure.
-fn ask_hire_instruction(want: &str, ceo: &str) -> String {
+/// The byte index of the `)` that closes a link whose target starts `target`, past any brackets inside it, as in
+/// `https://en.wikipedia.org/wiki/A_(b))`. None when it never closes. Pure.
+fn link_end(target: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in target.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What the steward is told when you ask from the Hire sheet. `duties` are their own responsibilities as `id` (name)
+/// and `skills` their skill names, since `colleagues` leaves them out and `extend` may name them. Pure.
+fn ask_hire_instruction(want: &str, ceo: &str, duties: &[String], skills: &[String]) -> String {
+    let list = |items: &[String]| if items.is_empty() { "none yet".to_string() } else { items.join(", ") };
     format!(
         "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
-Work out who should do this. `colleagues` lists everyone else and what they own, and `extend` names one of them. \
+Work out who should do this. `colleagues` lists everyone else and what they own. `extend` names one of them, or you by your own name. \
+Your own responsibilities are {}, and your skills are {}. \
 When someone already covers it as their role reads now, propose nothing and finish with one line that says who covers it. \
 Otherwise call `propose_hire` once, now, with the hire you would make. When someone already does something close, \
 add `extend` with that person and what they would take on, and set its pick to the way you recommend. \
 {ceo} sees your answer in the Hire sheet and picks one way there. \
-Raise no cards and ask no colleague. Finish with one line on the way you picked and why."
+Raise no cards and ask no colleague. Finish with one line on the way you picked and why.",
+        list(duties),
+        list(skills)
     )
 }
 
@@ -704,20 +733,26 @@ mod tests {
         let office = open_office(&dir).await;
         assert_eq!(office.ask_hire("Send invoices.").unwrap(), None, "nobody to ask yet, so the sheet shows the form");
         let bo = employee_named("Bo");
-        let juniper = Employee { hired_at: bo.hired_at + chrono::Duration::seconds(1), ..employee_named("Juniper") };
+        let billing = Responsibility { id: "billing".into(), name: "Facturation été".into(), outcome: "Invoices out.".into(), ..Default::default() };
+        let juniper = Employee { hired_at: bo.hired_at + chrono::Duration::seconds(1), responsibilities: vec![billing], ..employee_named("Juniper") };
         let bo = Employee { manager_id: Some(juniper.id.clone()), ..bo };
         office.db().save_employee(&bo).unwrap();
         office.db().save_employee(&juniper).unwrap();
+        fs::create_dir_all(office.skills_dir(&juniper.id).join("remboursements-été")).unwrap();
         assert_eq!(office.ask_hire("  ").unwrap_err().message, "Say what you want done.");
         assert!(office.ask_hire(&"é".repeat(ASK_HIRE_CHARS + 1)).is_err());
 
         let run = office.ask_hire("Answer billing questions\nwithin a day, même le weekend.").unwrap().unwrap();
         assert_eq!((run.employee_id.as_str(), &run.kind), (juniper.id.as_str(), &RunKind::Manual), "Bo was hired first but reports to Juniper");
-        assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat"));
+        let duties = ["`billing` (Facturation été)".to_string()];
+        assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat", &duties, &["remboursements-été".into()]));
         assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
         assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
         assert!(run.prompt.contains("propose nothing and finish with one line that says who covers it"));
-        assert!(run.prompt.contains("`colleagues` lists everyone else and what they own, and `extend` names one of them."), "{}", run.prompt);
+        // `colleagues` leaves the steward out, so the prompt names their own ids and skills for an extend that names them.
+        assert!(run.prompt.contains("`colleagues` lists everyone else and what they own. `extend` names one of them, or you by your own name."), "{}", run.prompt);
+        assert!(run.prompt.contains("Your own responsibilities are `billing` (Facturation été), and your skills are remboursements-été."), "{}", run.prompt);
+        assert!(ask_hire_instruction("Refunds.", "Pat", &[], &[]).contains("Your own responsibilities are none yet, and your skills are none yet."));
         assert!(!run.prompt.contains("`team`") && !run.prompt.contains("room"), "team lists only the steward's own reports: {}", run.prompt);
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Working, "held, so still waiting");
         // A run that ends at once (no Claude Code, a spawn error) can end before the sheet listens: asked then, it says failed.
@@ -739,6 +774,8 @@ mod tests {
             ("[a] then [b](https://example.com/u)", "[a] then b"),
             ("See [Mae] for [Refunds (été)](https://example.com/r)", "See [Mae] for Refunds (été)"),
             ("[half open", "[half open"),
+            ("See [Ines](https://en.wikipedia.org/wiki/A_(b)) about it", "See Ines about it"),
+            ("[Été](https://example.com/été_(2026)) then [Mae](u)", "Été then Mae"),
             ("-5 refunds a week, so Mae keeps them", "-5 refunds a week, so Mae keeps them"),
             ("#3 on her list", "#3 on her list"),
             ("*Mae* reads mcp__notes__read and help_centre", "Mae reads mcp__notes__read and help_centre"),
