@@ -510,9 +510,9 @@ role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
         let unwatched = if brief.unattended.is_empty() {
             ""
         } else {
-            " A rule listed above as written with nobody watching is not protected this way when its words are new and it \
-carries no mark such as `(taught ...)`: keep or remove each as that list says. One that repeats a rule you had before \
-that run is still put back."
+            " A rule listed above as written with nobody watching is not protected this way when it carries no mark, such as \
+`(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run, word for word or with \
+most of its words: keep or remove each as that list says. OmegaStar puts any other back if removed."
         };
         format!(
             "Work in this order.\n\n\
@@ -753,7 +753,8 @@ mod tests {
         assert!(section.starts_with("Rules your runs wrote with nobody watching:\n- `ops` SKILL.md: ") && section.contains("Zoë's café"), "{section}");
         assert!(f.contains(&format!("## What OmegaStar measured\n\n{section}\n\n")), "word for word as the weekly review gives it: {f}");
         assert!(!f.contains("Nothing flagged."), "{f}");
-        assert!(f.contains("A rule listed above as written with nobody watching is not protected this way when its words are new"), "{f}");
+        assert!(f.contains("is not protected this way when it carries no mark, such as `(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run"), "{f}");
+        assert!(f.contains("OmegaStar puts any other back if removed."), "{f}");
 
         s.tidy = Some(TidyBrief::default());
         let none = frame(&s, &tidy);

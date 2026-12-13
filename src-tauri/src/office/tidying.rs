@@ -31,15 +31,17 @@ fn unattended_since(db: &Store, employee_id: &str, except: Option<&str>, at: Ts)
     Ok(last.map(|r| r.created_at).unwrap_or(at - chrono::Duration::days(7)).max(at - chrono::Duration::days(UNATTENDED_DAYS)))
 }
 
-/// The rules among `rules` a tidy may remove, in the file each was written to: a line with no provenance mark whose
-/// words no skill file of `employee_id` held before the run that wrote it, or at `since`. Any other line keeps the
-/// safety net, so a rule you taught that a run moved, reworded, or took out and put back is never lost to a tidy.
-fn removable(db: &Store, employee_id: &str, skills_dir: &Path, since: Ts, rules: &[schedules::UnattendedRule]) -> Result<Vec<tidy::Written>> {
+/// The rules among `rules` a tidy may remove, each only in the file it was written to: a line with no provenance
+/// (`tidy::provenance`) whose words no skill file of `employee_id` held at any time before the run that wrote it, as
+/// far back as OmegaStar keeps revisions, and as the safety net matches a taught line: word for word, moved, split,
+/// folded into another line, or reworded keeping most of its words (`tidy::said_before`). Every other listed line
+/// keeps the safety net. The whole history is read only when a listed line has no provenance.
+fn removable(db: &Store, employee_id: &str, skills_dir: &Path, rules: &[schedules::UnattendedRule]) -> Result<Vec<tidy::Written>> {
     let fresh: Vec<&schedules::UnattendedRule> = rules.iter().filter(|r| !tidy::provenance(&r.written.line)).collect();
     if fresh.is_empty() {
         return Ok(vec![]);
     }
-    let revisions = db.revisions_since(employee_id, since)?;
+    let revisions = db.revisions_since(employee_id, Ts::default())?;
     let now = own_skills::snapshot(skills_dir);
     let mut earlier_by_run: HashMap<&str, own_skills::Snapshot> = HashMap::new();
     let mut out = vec![];
@@ -53,7 +55,7 @@ fn removable(db: &Store, employee_id: &str, skills_dir: &Path, since: Ts, rules:
 }
 
 /// What the skill files held before the run `run_id` first wrote to them, and at any moment from the start of
-/// `revisions` (oldest first) up to then, as one family to look a line up in. A file the run's window never touched
+/// `revisions` (oldest first) up to then, as one family to look a line up in. A file no revision since then touched
 /// holds now what it held then. Pure.
 fn before_run(revisions: &[SkillRevision], now: &own_skills::Snapshot, run_id: &str) -> own_skills::Snapshot {
     let Some(start) = revisions.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).map(|r| r.at).min() else { return now.clone() };
@@ -69,7 +71,7 @@ fn before_run(revisions: &[SkillRevision], now: &own_skills::Snapshot, run_id: &
             earlier.insert((skill, file), text);
         }
     }
-    // Every text a file held in the window before the run: a rule taken out by an earlier run still counts.
+    // Every text a file held before the run: a rule taken out by an earlier run still counts.
     for (i, r) in revisions.iter().filter(|r| r.at <= start).enumerate() {
         let texts = [r.before.as_ref(), r.after.as_ref().filter(|_| r.run_id.as_deref() != Some(run_id))];
         for (j, text) in texts.into_iter().flatten().enumerate() {
@@ -100,7 +102,7 @@ impl Office {
         } else {
             let since = unattended_since(&db, &e.id, Some(&run.id), run.created_at)?;
             let rules = schedules::unattended_rule_lines(&db, &e.id, since, &db.settings()?.unwrap_or_default().zone())?;
-            let may_go = removable(&db, &e.id, &self.skills_dir(&e.id), since, &rules)?;
+            let may_go = removable(&db, &e.id, &self.skills_dir(&e.id), &rules)?;
             (rules, may_go)
         };
         drop(db);
@@ -706,6 +708,65 @@ mod tests {
         assert_eq!(without, vec![dated, plain, reworded, taken_out, new], "{without:?}");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What a tidy starting now may remove of `rule`, which one run took out of `ops` SKILL.md `deleted_days` ago and
+    /// another put back an hour ago, with the last tidy `tidied_days` ago: (rules listed, may go, what the safety net
+    /// puts back once the tidy deletes the rule).
+    async fn put_back_after(rule: &str, tidied_days: i64, deleted_days: i64) -> (usize, Vec<tidy::Written>, Vec<String>) {
+        let dir = temp_path(&format!("tidy-put-back-{tidied_days}-{deleted_days}"));
+        let _ = fs::remove_dir_all(&dir);
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let t = now();
+        let mut last = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t - chrono::Duration::days(tidied_days));
+        last.state = RunState::Succeeded;
+        let routine = |i: usize, minutes: i64| {
+            let kind = RunKind::Scheduled { schedule_id: format!("s{i}"), slot: t, label: format!("Routine {i}"), quiet: true, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::minutes(minutes));
+            r.state = RunState::Succeeded;
+            r
+        };
+        let (took, put) = (routine(0, deleted_days * 24 * 60), routine(1, 60));
+        let office = held(&dir, &e, &[&last, &took, &put]).await;
+        let without = "# Ops\n\n## Rules\n\n- Check the queue first every morning.\n".to_string();
+        let with = format!("{without}{rule}\n");
+        let rev = |run: &Run, before: &str, after: &str, minutes: i64| SkillRevision {
+            change: SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            id: uuid::Uuid::new_v4().to_string(),
+            run_id: Some(run.id.clone()),
+            at: t - chrono::Duration::minutes(minutes),
+            before: Some(before.into()),
+            after: Some(after.into()),
+        };
+        office.db().insert_revision(&e.id, &rev(&took, &with, &without, deleted_days * 24 * 60 - 5)).unwrap();
+        office.db().insert_revision(&e.id, &rev(&put, &without, &with, 50)).unwrap();
+        let mut tidy = ticked(&office, &e, t).expect("a tidy starts");
+        tidy.state = RunState::Running;
+        office.db().save_run(&tidy).unwrap();
+        start(&office, &tidy);
+        let listed = office.tidy_brief(&tidy, &e).unwrap().unwrap().unattended.len();
+        let may_go = lock(&office.0.active)[&tidy.id].unattended.clone();
+        let snap = |text: &str| crate::own_skills::Snapshot::from([(("ops".to_string(), "SKILL.md".to_string()), text.to_string())]);
+        let restored = tidy::dropped(&snap(&with), &snap(&without), &[], &may_go).into_iter().map(|l| l.line).collect();
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+        (listed, may_go, restored)
+    }
+
+    #[tokio::test]
+    async fn a_taught_rule_a_run_took_out_before_the_window_and_another_put_back_keeps_the_safety_net() {
+        let plain = "- Send the weekly payroll summary to Bo every Friday afternoon";
+        // Taken out before the last tidy, eight days ago, and put back since.
+        let (listed, may_go, restored) = put_back_after(plain, 8, 9).await;
+        assert_eq!((listed, may_go, restored), (1, vec![], vec![plain.to_string()]));
+        // Taken out 16 days ago, past the 14 days a tidy reads, with the last tidy 20 days ago.
+        let (listed, may_go, restored) = put_back_after(plain, 20, 16).await;
+        assert_eq!((listed, may_go, restored), (1, vec![], vec![plain.to_string()]));
+        // A dated tail with a full stop, or with no year, is provenance of its own.
+        for dated in ["- Never pay a supplier invoice over 500 dollars without asking (Ada, 4 Nov 2026).", "- Never pay a supplier invoice over 500 dollars without asking (Ada, 4 Nov)"] {
+            let (_, may_go, restored) = put_back_after(dated, 8, 9).await;
+            assert_eq!((may_go, restored), (vec![], vec![dated.to_string()]));
+        }
     }
 
     #[tokio::test]

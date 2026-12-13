@@ -220,10 +220,23 @@ pub(crate) fn marked(line: &str) -> bool {
 }
 
 /// Whether `line` carries any provenance: a `(taught ...)` or `(confirmed by ...)` mark, or an older closing
-/// parenthetical with a date, such as "(Ada, 5 Nov 2026)". Pure.
+/// parenthetical with a date, such as "(Ada, 5 Nov 2026)", "(Ada, 5 Nov 2026)." or "(Ada, 5 Nov)". Pure.
 pub(crate) fn provenance(line: &str) -> bool {
     let lower = line.to_lowercase();
-    mark_at(&lower).is_some() || without_dated_tail(&lower) != lower.trim_end()
+    if mark_at(&lower).is_some() {
+        return true;
+    }
+    let t = lower.trim_end().trim_end_matches(['.', ',', ';', ':']).trim_end();
+    let Some(open) = t.ends_with(')').then(|| t.rfind('(')).flatten() else { return false };
+    let tail = &t[open..];
+    !dates(tail).is_empty() || day_and_month(tail)
+}
+
+/// Whether `s` names a day of a month with no year, as "4 Nov" or "Nov 4" do. Pure.
+fn day_and_month(s: &str) -> bool {
+    let words: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let day = |w: &str| w.len() <= 2 && w.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
+    words.windows(2).any(|p| (day(p[0]) && month(p[1]).is_some()) || (month(p[0]).is_some() && day(p[1])))
 }
 
 /// Whether `line`'s words were already in the family `earlier`: there word for word, moved, split, folded into
@@ -654,6 +667,24 @@ mod tests {
         assert_eq!(dates("- Ship on Fridays (Ada, 5 Nov 2026)"), [day(2026, 11, 5)]);
         assert_eq!(dates("(Ada, 4 and 5 November 2026; Bo, 2026-12-01)"), [day(2026, 11, 4), day(2026, 11, 5), day(2026, 12, 1)]);
         assert!(dates("- Ship 20 boxes in May to Fernbrook and 3 more after 2026 starts").is_empty());
+    }
+
+    #[test]
+    fn provenance_is_any_mark_or_dated_tail_however_it_ends() {
+        let rule = "- Never pay a supplier invoice over 500 dollars without asking";
+        for marked in [
+            format!("{rule} (taught 2026-11-04)"),
+            format!("{rule} (confirmed by Ada 2026-11-04)"),
+            format!("{rule} (Ada, 4 Nov 2026)"),
+            format!("{rule} (Ada, 4 Nov 2026)."),
+            format!("{rule} (Ada, 4 Nov)"),
+            format!("{rule} (Zoë, Nov 4)."),
+        ] {
+            assert!(provenance(&marked), "{marked}");
+        }
+        for plain in [rule.to_string(), format!("{rule} (over 500 dollars)."), format!("{rule} (see the Acme folder)")] {
+            assert!(!provenance(&plain), "{plain}");
+        }
     }
 
     #[test]
