@@ -252,6 +252,15 @@ pub struct Score {
     pub note: String,
 }
 
+/// A follow-up report a hand-off owes its asker: the run that carried the work on after the first report, which ended
+/// while the asker's run still worked, and the line saying how it carried on. It goes once the asker's run ends.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Owed {
+    pub run_id: String,
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -386,6 +395,10 @@ pub struct Run {
     /// stopped none.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
+    /// For a delegated or asked run: follow-ups that ended while its asker's run still worked, in the order they ended.
+    /// The asker's run takes them when it ends (`handoffs::due_answers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
 }
 
 impl Run {
@@ -438,6 +451,7 @@ impl Run {
             key: None,
             quiet: false,
             loose_ends: None,
+            owed: vec![],
         }
     }
 
@@ -770,8 +784,10 @@ mod tests {
         run.as_object_mut().unwrap().remove("cards");
         run["kind"].as_object_mut().unwrap().remove("card");
         run.as_object_mut().unwrap().remove("looseEnds");
+        run.as_object_mut().unwrap().remove("owed");
         let run: Run = serde_json::from_value(run).unwrap();
         assert!(run.cards.is_empty());
+        assert!(run.owed.is_empty(), "an older run owes nothing");
         assert_eq!(run.loose_ends, None, "an older run finished with nothing left");
         assert_eq!(run.kind, RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false });
     }

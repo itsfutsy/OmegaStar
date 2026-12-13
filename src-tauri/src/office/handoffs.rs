@@ -568,24 +568,30 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
     for id in ids {
         let Some(mut c) = db.run(&id)?.map(|d| d.run) else { continue };
         let Some(parent_run_id) = c.parent_run_id().map(String::from) else { continue };
-        if c.delivered_at.is_some() || !c.state.is_finished() {
+        if !c.state.is_finished() || (c.delivered_at.is_some() && c.owed.is_empty()) {
             continue;
         }
         let Some(parent) = db.run(&parent_run_id)? else { continue };
         if !parent.run.state.is_finished() {
             continue; // still working: it collects with await_reports, or gets it when it ends
         }
-        c.delivered_at = Some(at);
+        let first = c.delivered_at.is_none();
+        let owed = std::mem::take(&mut c.owed);
+        c.delivered_at.get_or_insert(at);
         db.save_run(&c)?;
-        if c.state == RunState::Cancelled {
-            continue; // you stopped it
+        // Its first report, unless the asker collected it already or you stopped it.
+        if first && c.state != RunState::Cancelled {
+            if c.quiet && c.state == RunState::Succeeded {
+                leave_report(db, &c, &parent.run.employee_id, report_to(db, &c, &parent.run.employee_id, at)?, at)?;
+            } else if held(db, &c, &parent)? {
+                hold(db, &ceo, &c, &parent, at)?;
+            } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
+                due.push(d);
+            }
         }
-        if c.quiet && c.state == RunState::Succeeded {
-            leave_report(db, &c, &parent.run.employee_id, report_to(db, &c, &parent.run.employee_id, at)?, at)?;
-        } else if held(db, &c, &parent)? {
-            hold(db, &ceo, &c, &parent, at)?;
-        } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
-            due.push(d);
+        for o in owed {
+            let Some(later) = db.run(&o.run_id)?.map(|d| d.run) else { continue };
+            due.extend(bring_follow_up(db, &ceo, &c, &parent, &later, &o.note, at)?);
         }
     }
     due.extend(redeliver(db, ended, at)?);
@@ -685,15 +691,16 @@ fn redeliver(db: &Store, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
 /// The run that brings what came of `ended` to whoever handed its work over, when `ended` carried on that work after
 /// its first report (`handed_origin`): a check, wait or pull request watch set in it came due, or you answered a card
 /// or replied. It says so above the report, and they get it once, as `ended` ends once; after a quiet hand-off, one
-/// that succeeded is left for their next run instead (`leave_report`). None for a run you stopped,
+/// that succeeded is left for their next run instead (`leave_report`). When the asker's run still works, the hand-off
+/// owes it the follow-up instead (`Run::owed`), and it comes once that run ends. None for a run you stopped,
 /// a check's run that leaves its check or a new one open (it moved the date, and the run that closes the last one
 /// brings the result), and work nobody handed over.
 fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, String)>> {
     if ended.state == RunState::Cancelled {
         return Ok(None);
     }
-    let Some(handed) = handed_origin(db, ended)?.filter(|r| r.state.is_finished()) else { return Ok(None) };
-    let Some(parent) = handed.parent_run_id().map(|p| db.run(p)).transpose()?.flatten().filter(|p| p.run.state.is_finished()) else { return Ok(None) };
+    let Some(mut handed) = handed_origin(db, ended)?.filter(|r| r.state.is_finished()) else { return Ok(None) };
+    let Some(parent) = handed.parent_run_id().map(|p| db.run(p)).transpose()?.flatten() else { return Ok(None) };
     let from = colleague_name(db, &ended.employee_id)?;
     let what = match (ended.check_id(), &ended.kind) {
         (Some(id), _) => {
@@ -712,12 +719,25 @@ fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, 
         _ => format!("{ceo} replied to {from} on it"),
     };
     let note = format!("This follows their earlier report: {what} and {from} carried on.");
-    let report = report_to(db, ended, &parent.run.employee_id, at)?;
-    if handed.quiet && ended.state == RunState::Succeeded {
-        leave_report(db, &handed, &parent.run.employee_id, format!("{note}\n\n{report}"), at)?;
+    if !parent.run.state.is_finished() {
+        if !handed.owed.iter().any(|o| o.run_id == ended.id) {
+            handed.owed.push(Owed { run_id: ended.id.clone(), note });
+            db.save_run(&handed)?;
+        }
         return Ok(None);
     }
-    answered_run(db, ceo, &handed, &parent, &report, Some(&note))
+    bring_follow_up(db, ceo, &handed, &parent, ended, &note, at)
+}
+
+/// Brings `parent`'s employee the follow-up `ended` carried on `handed` with, under `note`: left for their next run
+/// after a quiet hand-off that succeeded (`leave_report`), else a run of its own (`answered_run`).
+fn bring_follow_up(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, ended: &Run, note: &str, at: Ts) -> Result<Option<(Run, String)>> {
+    let report = report_to(db, ended, &parent.run.employee_id, at)?;
+    if handed.quiet && ended.state == RunState::Succeeded {
+        leave_report(db, handed, &parent.run.employee_id, format!("{note}\n\n{report}"), at)?;
+        return Ok(None);
+    }
+    answered_run(db, ceo, handed, parent, &report, Some(note))
 }
 
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
