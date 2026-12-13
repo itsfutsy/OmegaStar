@@ -18,14 +18,65 @@ const PAGE_COPY: &str = "company-page.md";
 /// Why a tidy that rewrites an employee's skills as how things are now was queued.
 const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
 
+/// How far back a tidy reads the rules runs wrote with nobody watching, at most: two of its weekly paces.
+const UNATTENDED_DAYS: i64 = 14;
+
 /// Since when a tidy of `employee_id` reads the rules their runs wrote with nobody watching: when their newest tidy
 /// other than `except` that succeeded and was not an approved one was queued (an approved tidy only makes its plan's
-/// changes), or a week before `at` when there is none.
+/// changes), or a week before `at` when there is none, and never more than `UNATTENDED_DAYS` before `at`.
 fn unattended_since(db: &Store, employee_id: &str, except: Option<&str>, at: Ts) -> Result<Ts> {
     let last = db.tidy_runs(employee_id)?.into_iter().find(|r| {
         Some(r.id.as_str()) != except && r.state == RunState::Succeeded && !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })
     });
-    Ok(last.map(|r| r.created_at).unwrap_or(at - chrono::Duration::days(7)))
+    Ok(last.map(|r| r.created_at).unwrap_or(at - chrono::Duration::days(7)).max(at - chrono::Duration::days(UNATTENDED_DAYS)))
+}
+
+/// The rules among `rules` a tidy may remove, in the file each was written to: a line with no provenance mark whose
+/// words no skill file of `employee_id` held before the run that wrote it, or at `since`. Any other line keeps the
+/// safety net, so a rule you taught that a run moved, reworded, or took out and put back is never lost to a tidy.
+fn removable(db: &Store, employee_id: &str, skills_dir: &Path, since: Ts, rules: &[schedules::UnattendedRule]) -> Result<Vec<tidy::Written>> {
+    let fresh: Vec<&schedules::UnattendedRule> = rules.iter().filter(|r| !tidy::provenance(&r.written.line)).collect();
+    if fresh.is_empty() {
+        return Ok(vec![]);
+    }
+    let revisions = db.revisions_since(employee_id, since)?;
+    let now = own_skills::snapshot(skills_dir);
+    let mut earlier_by_run: HashMap<&str, own_skills::Snapshot> = HashMap::new();
+    let mut out = vec![];
+    for rule in fresh {
+        let earlier = earlier_by_run.entry(rule.run_id.as_str()).or_insert_with(|| before_run(&revisions, &now, &rule.run_id));
+        if !tidy::said_before(&rule.written.line, earlier) {
+            out.push(rule.written.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// What the skill files held before the run `run_id` first wrote to them, and at any moment from the start of
+/// `revisions` (oldest first) up to then, as one family to look a line up in. A file the run's window never touched
+/// holds now what it held then. Pure.
+fn before_run(revisions: &[SkillRevision], now: &own_skills::Snapshot, run_id: &str) -> own_skills::Snapshot {
+    let Some(start) = revisions.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).map(|r| r.at).min() else { return now.clone() };
+    let mut earlier = own_skills::Snapshot::new();
+    let keys: std::collections::BTreeSet<(String, String)> = now.keys().cloned().chain(revisions.iter().map(|r| (r.change.skill.clone(), r.change.file.clone()))).collect();
+    for (skill, file) in keys {
+        let first_after = revisions.iter().find(|r| r.at >= start && r.change.skill == skill && r.change.file == file);
+        let then = match first_after {
+            Some(r) => r.before.clone(),
+            None => now.get(&(skill.clone(), file.clone())).cloned(),
+        };
+        if let Some(text) = then {
+            earlier.insert((skill, file), text);
+        }
+    }
+    // Every text a file held in the window before the run: a rule taken out by an earlier run still counts.
+    for (i, r) in revisions.iter().filter(|r| r.at <= start).enumerate() {
+        let texts = [r.before.as_ref(), r.after.as_ref().filter(|_| r.run_id.as_deref() != Some(run_id))];
+        for (j, text) in texts.into_iter().flatten().enumerate() {
+            earlier.insert((format!("{}#{i}.{j}", r.change.skill), r.change.file.clone()), text.clone());
+        }
+    }
+    earlier
 }
 
 impl Office {
@@ -44,18 +95,20 @@ impl Office {
         let told = taught.len();
         taught.truncate(tidy::TAUGHT_LIMIT);
         // What runs wrote with nobody watching: an approved tidy only makes its plan's changes.
-        let rules = if approved {
-            vec![]
+        let (rules, may_go) = if approved {
+            (vec![], vec![])
         } else {
             let since = unattended_since(&db, &e.id, Some(&run.id), run.created_at)?;
-            schedules::unattended_rule_lines(&db, &e.id, since, &db.settings()?.unwrap_or_default().zone())?
+            let rules = schedules::unattended_rule_lines(&db, &e.id, since, &db.settings()?.unwrap_or_default().zone())?;
+            let may_go = removable(&db, &e.id, &self.skills_dir(&e.id), since, &rules)?;
+            (rules, may_go)
         };
         drop(db);
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.taught_through = taught.last().map(|(at, _)| *at);
-            a.unattended = rules.iter().map(|(written, _)| written.clone()).filter(|w| !tidy::marked(&w.line)).collect();
+            a.unattended = may_go;
         }
-        let unattended = rules.into_iter().map(|(_, listed)| listed).collect();
+        let unattended = rules.into_iter().map(|r| r.listed).collect();
         let restructure = !approved && self.restructure_due(&e.id)?;
         // The page's findings the last tidy already saw were put to you then, so a change you turned down is not
         // proposed again until the page has something new.
@@ -248,10 +301,13 @@ impl Office {
             let why = if restructure.contains(&e.id) && last.as_ref().is_none_or(|r| r.created_at < restructure_since) {
                 Some(RESTRUCTURE.to_string())
             } else {
-                // Counted only once a tidy could start: what runs wrote with nobody watching since the last one.
-                let unattended = {
+                // Read only when the tidy's weekly pace lets one start: what runs wrote with nobody watching since the last one.
+                let paced = last.as_ref().is_none_or(|r| at - r.created_at >= chrono::Duration::days(tidy::COOLDOWN_DAYS));
+                let unattended = if paced {
                     let db = self.db();
                     schedules::unattended_rule_lines(&db, &e.id, unattended_since(&db, &e.id, None, at)?, &tz)?.len()
+                } else {
+                    0
                 };
                 let findings = self.tidy_findings(&e, false)?;
                 let sizes = tidy::sizes(&self.employee_dir(&e.id), &e.slug, &findings);
@@ -587,6 +643,69 @@ mod tests {
         }
         office.db().save_run(&tidy).unwrap();
         brief
+    }
+
+    #[tokio::test]
+    async fn a_taught_rule_a_run_moved_reworded_or_put_back_keeps_the_safety_net() {
+        let dir = temp_path("tidy-moved");
+        let e = Employee { auto_tidy: true, ..fixtures::employee() };
+        let t = now();
+        let kind = |id: &str, l: &str| RunKind::Scheduled { schedule_id: id.into(), slot: t, label: l.into(), quiet: true, model: None, effort: None, review: false };
+        let mut a = Run::new(&e.id, kind("s1", "Inbox sweep"), "go".into(), t - chrono::Duration::hours(3));
+        a.state = RunState::Succeeded;
+        let mut b = Run::new(&e.id, kind("s2", "Bank check"), "go".into(), t - chrono::Duration::hours(2));
+        b.state = RunState::Succeeded;
+        let mut runs = told(&e, 0);
+        runs.extend([a.clone(), b.clone()]);
+        let office = held(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        // Taught in the older "(Name, date)" style, with no mark at all, and one a run reworded.
+        let dated = "- Never pay a supplier invoice over 500 dollars without asking (Ada, 4 Nov 2026)";
+        let plain = "- Send the weekly payroll summary to Bo every Friday afternoon";
+        let reworded_from = "- Answer every message from Zoë's café within one working day";
+        let reworded = "- Answer every message from Zoë's café within a working day";
+        let taken_out = "- Keep Kofi's supplier contracts in the shared Acme folder";
+        let new = "- Archive the daily bank digest straight after reading it";
+        let skill_with = format!("# Ops\n\n## Rules\n\n{dated}\n{plain}\n{reworded_from}\n{taken_out}\n- Check the queue first every morning.\n");
+        let skill_without = "# Ops\n\n## Rules\n\n- Check the queue first every morning.\n".to_string();
+        let rules_without = "# Ops rules\n\n## Rules\n\n- Reply to the bank within a day.\n".to_string();
+        let rules_moved = format!("# Ops rules\n\n## Rules\n\n- Reply to the bank within a day.\n{dated}\n{plain}\n{reworded}\n");
+        let rules_with = format!("{rules_moved}{taken_out}\n{new}\n");
+        let rev = |file: &str, run: &Run, before: &str, after: &str, minutes: i64| SkillRevision {
+            change: SkillChange { skill: "ops".into(), file: file.into(), change: ChangeKind::Modified },
+            id: uuid::Uuid::new_v4().to_string(),
+            run_id: Some(run.id.clone()),
+            at: t - chrono::Duration::minutes(minutes),
+            before: Some(before.into()),
+            after: Some(after.into()),
+        };
+        // Run a moves three taught rules from SKILL.md to rules.md, rewording one, and drops a fourth; run b puts the
+        // fourth back and adds a rule of its own.
+        office.db().insert_revision(&e.id, &rev("SKILL.md", &a, &skill_with, &skill_without, 100)).unwrap();
+        office.db().insert_revision(&e.id, &rev("rules.md", &a, &rules_without, &rules_moved, 99)).unwrap();
+        office.db().insert_revision(&e.id, &rev("rules.md", &b, &rules_moved, &rules_with, 50)).unwrap();
+        let mut tidy = ticked(&office, &e, t).expect("a tidy starts");
+        tidy.state = RunState::Running;
+        office.db().save_run(&tidy).unwrap();
+        start(&office, &tidy);
+        let brief = office.tidy_brief(&tidy, &e).unwrap().unwrap();
+        assert_eq!(brief.unattended.len(), 5, "all are listed for the tidy to judge: {:?}", brief.unattended);
+
+        // Only the rule no file held before is the tidy's to remove.
+        let may_go = lock(&office.0.active)[&tidy.id].unattended.clone();
+        assert_eq!(may_go, vec![tidy::Written { skill: "ops".into(), file: "rules.md".into(), line: new.into() }]);
+        let snap = |rules: &str| {
+            crate::own_skills::Snapshot::from([
+                (("ops".to_string(), "SKILL.md".to_string()), skill_without.clone()),
+                (("ops".to_string(), "rules.md".to_string()), rules.to_string()),
+            ])
+        };
+        // The tidy deletes them all: everything the safety net put back before is put back still.
+        let lost: Vec<String> = tidy::dropped(&snap(&rules_with), &snap(&rules_without), &[], &may_go).into_iter().map(|l| l.line).collect();
+        let without: Vec<String> = tidy::dropped(&snap(&rules_with), &snap(&rules_without), &[], &[]).into_iter().map(|l| l.line).collect();
+        assert_eq!(lost, vec![dated, plain, reworded, taken_out], "{lost:?}");
+        assert_eq!(without, vec![dated, plain, reworded, taken_out, new], "{without:?}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

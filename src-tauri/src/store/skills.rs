@@ -70,6 +70,16 @@ impl Store {
         Ok(v)
     }
 
+    /// Every revision of the employee's own skills since `since`, oldest first, by any run or by hand.
+    pub fn revisions_since(&self, employee_id: &str, since: Ts) -> Result<Vec<SkillRevision>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM skill_revisions WHERE employee_id = ?1 AND at >= ?2 AND json_valid(data)
+               AND json_extract(data, '$.skill') NOT LIKE '@%' ORDER BY at, rowid",
+        )?;
+        let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since)], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// (skill, file, when) of every edit since `since`, without the file texts.
     pub fn edits_since(&self, employee_id: &str, since: Ts) -> Result<Vec<(String, String, Ts)>> {
         let mut st = self.conn.prepare(

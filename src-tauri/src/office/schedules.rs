@@ -878,17 +878,22 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         .map(|c| {
             let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
             let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
+            // A run reported to the CEO reaches them already, so its count says what it did besides.
+            let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
-            format!(
-                "- {}{quiet}: {runs}{to}: reached someone in {}, changed a skill in {}, failed {}{cost}",
-                c.label, c.reached, c.skill_changed, c.failed
-            )
+            format!("- {}{quiet}: {runs}{to}: {reached} {}, changed a skill in {}, failed {}{cost}", c.label, c.reached, c.skill_changed, c.failed)
         })
         .collect();
     if !routines.is_empty() {
+        // A routine reported to the CEO reaches them with every run: only the others are asked whether they reach anyone.
+        let (every, other) = if reported.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (format!(" Every run of a routine reported to {ceo} reaches them."), format!(" not reported to {ceo}"))
+        };
         sections.push(format!(
-            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague. Costs are at API list price.\n\
-For each routine that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
+            "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
+For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
             routines.join("\n")
         ));
     }
@@ -915,7 +920,7 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
     }
 
     if !e.auto_tidy {
-        let listed: Vec<String> = unattended_rule_lines(db, &e.id, since, &tz)?.into_iter().map(|(_, listed)| listed).collect();
+        let listed: Vec<String> = unattended_rule_lines(db, &e.id, since, &tz)?.into_iter().map(|r| r.listed).collect();
         let rules = claude::unattended_rules(&listed);
         if !rules.is_empty() {
             sections.push(rules);
@@ -928,10 +933,18 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
     Ok(format!("## What OmegaStar counted since {}\n\n{}", day(since), sections.join("\n\n")))
 }
 
-/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first, each as (the line as
-/// written where it was written, the line listed): the listed line gives its skill, file, the run that wrote it and the day, read in `tz`.
+/// A rule a run wrote with nobody watching: the line where it was written, the run that wrote it, and the line as
+/// the review and the tidy list it.
+pub(super) struct UnattendedRule {
+    pub written: tidy::Written,
+    pub run_id: String,
+    pub listed: String,
+}
+
+/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first: the listed line gives its
+/// skill, file, the run that wrote it and the day, read in `tz`.
 /// The weekly review lists them for an employee who does not tidy on their own, and the tidy for one who does.
-pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<(tidy::Written, String)>> {
+pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<UnattendedRule>> {
     let mut rules = vec![];
     for (rev, run) in db.unattended_revisions(employee_id, since)? {
         let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
@@ -939,7 +952,8 @@ pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz
             let when = rev.at.with_timezone(tz).format("%A");
             let rule = claude::clip(&claude::one_line(&line), 200);
             let listed = format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind));
-            rules.push((tidy::Written { skill: rev.change.skill.clone(), file: rev.change.file.clone(), line }, listed));
+            let written = tidy::Written { skill: rev.change.skill.clone(), file: rev.change.file.clone(), line };
+            rules.push(UnattendedRule { written, run_id: run.id.clone(), listed });
         }
     }
     Ok(rules)
@@ -1141,9 +1155,10 @@ mod tests {
         assert!(brief.contains("- Inbox sweep (quiet): 2 runs: reached someone in 1, changed a skill in 1, failed 0, $1.23\n"), "{brief}");
         assert!(
             brief.contains(
-                "- Daily report: 1 run, each reported to Pat: reached someone in 0, changed a skill in 0, failed 0\n\n\
-A run reached someone when it raised a card or handed work to a colleague. Costs are at API list price.\n\
-For each routine that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
+                "- Daily report: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n\n\
+A run reached someone when it raised a card or handed work to a colleague. Every run of a routine reported to Pat reaches them. \
+Costs are at API list price.\n\
+For each routine not reported to Pat that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.\n\n"
             ),
             "{brief}"
         );
@@ -1220,10 +1235,13 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
         }
         let since = t - chrono::Duration::days(7);
         let top = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: reached someone in 0, changed a skill in 0, failed 0\n"), "{top}");
+        assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0\n"), "{top}");
+        assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
+        assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
         assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0\n"), "{report}");
         assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
+        assert!(report.contains("For each routine that rarely reaches anyone"), "{report}");
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

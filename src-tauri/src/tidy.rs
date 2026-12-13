@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 /// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
-const COOLDOWN_DAYS: i64 = 7;
+pub(crate) const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
@@ -217,6 +217,20 @@ pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
 pub(crate) fn marked(line: &str) -> bool {
     let lower = line.to_lowercase();
     lower.contains("(taught ") || lower.contains("(confirmed by ")
+}
+
+/// Whether `line` carries any provenance: a `(taught ...)` or `(confirmed by ...)` mark, or an older closing
+/// parenthetical with a date, such as "(Ada, 5 Nov 2026)". Pure.
+pub(crate) fn provenance(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    mark_at(&lower).is_some() || without_dated_tail(&lower) != lower.trim_end()
+}
+
+/// Whether `line`'s words were already in the family `earlier`: there word for word, moved, split, folded into
+/// another line or reworded, as the safety net finds a taught line. Pure.
+pub fn said_before(line: &str, earlier: &Snapshot) -> bool {
+    let family = Family::new(earlier);
+    family.keeps(line) || family.near(line)
 }
 
 /// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
