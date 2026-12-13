@@ -298,7 +298,7 @@ mod tests {
 Open checks and waits:\n- Ada waits for: Store review of the listing (chase by {}, wait id `{}`)\n\n\
 Cards not answered yet:\n- Approve the listing price? (key `listing-price`)\n\n\
 Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}: Handed the copy to Bo and asked Cy about screenshots.",
-            claude::office_time(saved(&o.db, &start.id).created_at, &tz).split(' ').take(3).collect::<Vec<_>>().join(" "),
+            claude::office_time(o.db.work(&id).unwrap().unwrap().created_at, &tz).split(' ').take(3).collect::<Vec<_>>().join(" "),
             claude::office_time(wait["check"]["dueAt"].as_str().unwrap().parse().unwrap(), &tz).split(' ').take(3).collect::<Vec<_>>().join(" "),
             text(&wait["check"], "id"),
             claude::office_time(reported, &tz),
