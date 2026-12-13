@@ -177,10 +177,13 @@ pub enum Proposal {
     Owns,
     /// Writes the employee's version of the company page, saved as the card's file, into the page, together with the
     /// shared `references` it adds or changes, saved by name in a `references` folder beside it. A card saved before
-    /// references loads with none.
+    /// references loads with none. `id` is also written in the base file saved beside them, so a later proposal that
+    /// replaces those files is never used through this card; a card saved before ids loads with none.
     CompanyPage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         references: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
@@ -417,10 +420,11 @@ mod tests {
         let older = serde_json::from_value::<Proposal>(json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds." })).unwrap();
         assert_eq!(older, Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec![] }, "a card saved before replaces");
         assert_eq!(serde_json::to_value(Proposal::Owns).unwrap(), json!({ "type": "owns" }));
-        assert_eq!(serde_json::to_value(Proposal::CompanyPage { references: vec![] }).unwrap(), json!({ "type": "companyPage" }));
-        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage" })).unwrap(), Proposal::CompanyPage { references: vec![] }, "a card saved before references");
-        let with = Proposal::CompanyPage { references: vec!["forums.md".into()] };
-        assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"] }));
+        assert_eq!(serde_json::to_value(Proposal::CompanyPage { references: vec![], id: None }).unwrap(), json!({ "type": "companyPage" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage" })).unwrap(), Proposal::CompanyPage { references: vec![], id: None }, "a card saved before references and ids");
+        let with = Proposal::CompanyPage { references: vec!["forums.md".into()], id: Some("p1".into()) };
+        assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" })).unwrap(), with);
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);

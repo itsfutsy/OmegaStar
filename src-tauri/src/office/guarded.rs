@@ -82,10 +82,14 @@ impl Office {
         // A shared reference changes only with the page, so its put-back is shown, not proposed on its own.
         let reference = file.strip_prefix("references/").filter(|_| skill == own_skills::COMPANY);
         if put_back {
-            let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
-            own_skills::write_recorded(&path, skill, before.map(String::as_str))?;
-            if let Some(text) = now.filter(|_| reference.is_none()) {
-                let card = self.guarded_card(e, skill, before.map(String::as_str), text);
+            let card = {
+                // Let go before `ask_card`, which takes the database: never the database while holding this.
+                let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
+                let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
+                own_skills::write_recorded(&path, skill, before.map(String::as_str))?;
+                now.filter(|_| reference.is_none()).map(|text| self.guarded_card(e, skill, before.map(String::as_str), text))
+            };
+            if let Some(card) = card {
                 match card.and_then(|card| self.ask_card(&run.id, e, card, false)) {
                     Ok(_) => return Ok(()),
                     Err(err) => log!("run {}: proposing {skill}/{file} to you failed: {err}", run.id),
@@ -154,20 +158,13 @@ impl Office {
                 lost.join("\n")
             )));
         }
-        let mut card = self.guarded_card(caller, own_skills::COMPANY, Some(&page), &format!("{text}\n"))?;
-        let saved = self.employee_dir(&caller.id).join("workspace").join("proposals").join(own_skills::REFERENCES);
-        if saved.exists() {
-            fs::remove_dir_all(&saved)?;
-        }
-        if !refs.is_empty() {
-            fs::create_dir_all(&saved)?;
-        }
-        for (name, t) in &refs {
-            own_skills::write_recorded(&saved.join(name), own_skills::NOTES, Some(t))?;
-        }
         let base = refs.keys().map(|n| (format!("{}/{n}", own_skills::REFERENCES), refs_now.get(n).cloned()));
-        self.save_base(caller, base.chain([(own_skills::COMPANY_FILE.to_string(), Some(page.clone()))]).collect())?;
-        card.proposal = Some(Proposal::CompanyPage { references: refs.keys().cloned().collect() });
+        let base = base.chain([(own_skills::COMPANY_FILE.to_string(), Some(page.clone()))]).collect();
+        let mut card = {
+            // Let go before `ask_card`, which takes the database: never the database while holding this.
+            let _writing = lock(&self.0.company_writing);
+            self.company_card(caller, Some(&page), &format!("{text}\n"), &refs, base)?
+        };
         if !lines.is_empty() {
             card.why = Some(claude::clip(&fates_summary(&lines), cards::WHY_CHARS));
             card.brief = fates_brief(&lines);
@@ -179,25 +176,46 @@ impl Office {
 
     /// The card that puts the version of what `e` owns (`skill` OWN) or of the company page in `text` to you, saved to
     /// `workspace/proposals/` in their folder: Use it writes it in (`carry_out`). A newer proposal about the same file
-    /// takes the older one's place, with no new notification. The company page's is made against `before`, kept beside
-    /// it (`save_base`).
+    /// takes the older one's place, with no new notification. The company page's is made against `before`
+    /// (`company_card`). Hold `company_writing` for the company page.
     fn guarded_card(&self, e: &Employee, skill: &str, before: Option<&str>, text: &str) -> Result<Card> {
         if skill == own_skills::COMPANY {
-            let base = self.employee_dir(&e.id).join("workspace").join("proposals").join(BASE);
-            if base.exists() {
-                fs::remove_file(base)?;
-            }
-            let card = self.guarded_card_saved(e, skill, before, text)?;
-            self.save_base(e, BTreeMap::from([(own_skills::COMPANY_FILE.to_string(), before.map(String::from))]))?;
-            return Ok(card);
+            let base = BTreeMap::from([(own_skills::COMPANY_FILE.to_string(), before.map(String::from))]);
+            return self.company_card(e, before, text, &BTreeMap::new(), base);
         }
         self.guarded_card_saved(e, skill, before, text)
+    }
+
+    /// The card that puts `e`'s version of the company page in `text`, made against `before`, and the shared
+    /// references in `refs` (name, text) to you. Each employee has one proposal folder, so what an earlier proposal left
+    /// in it goes first, and the files it was made against (`base`) are kept beside it under a new id the card carries
+    /// too (`save_base`): an earlier card can then never use this one's files. Hold `company_writing`.
+    fn company_card(&self, e: &Employee, before: Option<&str>, text: &str, refs: &BTreeMap<String, String>, base: BTreeMap<String, Option<String>>) -> Result<Card> {
+        let dir = self.employee_dir(&e.id).join("workspace").join("proposals");
+        let (base_path, saved) = (dir.join(BASE), dir.join(own_skills::REFERENCES));
+        if base_path.exists() {
+            fs::remove_file(&base_path)?;
+        }
+        if saved.exists() {
+            fs::remove_dir_all(&saved)?;
+        }
+        let mut card = self.guarded_card_saved(e, own_skills::COMPANY, before, text)?;
+        if !refs.is_empty() {
+            fs::create_dir_all(&saved)?;
+        }
+        for (name, t) in refs {
+            own_skills::write_recorded(&saved.join(name), own_skills::NOTES, Some(t))?;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.save_base(e, &Base { id: id.clone(), files: base })?;
+        card.proposal = Some(Proposal::CompanyPage { references: refs.keys().cloned().collect(), id: Some(id) });
+        Ok(card)
     }
 
     /// `guarded_card`, with the proposed file saved.
     fn guarded_card_saved(&self, e: &Employee, skill: &str, before: Option<&str>, text: &str) -> Result<Card> {
         let (name, key, message, proposal) = if skill == own_skills::COMPANY {
-            ("company-page.md", format!("company-page:{}", e.slug), format!("Use {}'s change to the company page?", e.name), Proposal::CompanyPage { references: vec![] })
+            ("company-page.md", format!("company-page:{}", e.slug), format!("Use {}'s change to the company page?", e.name), Proposal::CompanyPage { references: vec![], id: None })
         } else {
             ("what-you-own.md", format!("owns:{}", e.slug), format!("Use {}'s update to what they own?", e.name), Proposal::Owns)
         };
@@ -237,16 +255,16 @@ impl Office {
         Ok(e)
     }
 
-    /// Keeps `files`, each file of the company page a proposal of `e`'s changes (`CLAUDE.md`, `references/<name>`) with
-    /// its text when proposed (None: it did not exist), beside the proposal, so using it later keeps what changed since.
-    fn save_base(&self, e: &Employee, files: BTreeMap<String, Option<String>>) -> Result<()> {
+    /// Keeps `base`, the files of the company page a proposal of `e`'s changes, beside the proposal, so using it later
+    /// keeps what changed since.
+    fn save_base(&self, e: &Employee, base: &Base) -> Result<()> {
         let path = self.employee_dir(&e.id).join("workspace").join("proposals").join(BASE);
-        own_skills::write_recorded(&path, own_skills::NOTES, Some(&serde_json::to_string(&files)?))
+        own_skills::write_recorded(&path, own_skills::NOTES, Some(&serde_json::to_string(base)?))
     }
 
-    /// The files of the company page `card`'s proposal was made against, as `save_base` kept them. None for a proposal
-    /// made before they were kept, or when they cannot be read.
-    fn proposal_base(card: &Card) -> Option<BTreeMap<String, Option<String>>> {
+    /// The base kept beside `card`'s proposal folder now (`save_base`), which may be a later proposal's. None when there
+    /// is none, as for a proposal made before bases were kept, or when it cannot be read.
+    fn proposal_base(card: &Card) -> Option<Base> {
         let dir = Path::new(card.file.as_deref()?).parent()?;
         serde_json::from_str(&fs::read_to_string(dir.join(BASE)).ok()?).ok()
     }
@@ -254,63 +272,73 @@ impl Office {
     /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, or writes the
     /// employee's saved version (the card's file) into what they own or the company page. You decided, so it stands like
     /// your own edit: a run that changed the same file meanwhile has its change shown to you, not put back over it. The
-    /// company page and its shared references keep what changed on them since the proposal (`reconciled`), and when
-    /// that cannot be done safely nothing is written and the proposer is told to propose it again (`Carried::Stale`).
+    /// company page and its shared references keep what changed on them since the proposal (`reconciled`). When that
+    /// cannot be done safely, or a later proposal of the same employee's took its files' place (the base kept beside
+    /// them is not its own), nothing is written and both the proposer and you are told why (`Carried::Stale`). One made
+    /// before bases were kept is used only when it can be told safe without one (`proposal_losses`, `unseen_lines`).
     pub(super) fn carry_out(&self, db: &Store, run: &Run, card: &Card) -> Result<Carried> {
         let saved = || -> Result<String> {
             let path = card.file.as_deref().ok_or_else(|| AppError::invalid("That proposal has no saved version."))?;
             fs::read_to_string(path).map_err(|_| AppError::not_found(format!("Nothing is at {path} any more.")))
         };
+        let name = || -> Result<String> { Ok(db.employee(&run.employee_id)?.map_or_else(|| "the employee".to_string(), |e| e.name)) };
         match &card.proposal {
             Some(p @ Proposal::CompanyLine { section, line, replaces }) => {
                 let _writing = lock(&self.0.company_writing);
                 let text = self.company_page()?.text;
                 if let Some(why) = cards::settled_by(p, &text, &[]) {
-                    return Ok(Carried::Stale(format!("Not used, and nothing was changed. {why}")));
+                    return Ok(Carried::Stale { told: format!("Not used, and nothing was changed. {why}"), why: changed_since(&name()?) });
                 }
                 self.write_company_page(&with_line(&text, section, line, replaces))?;
             }
-            Some(Proposal::CompanyPage { references }) => {
-                let file = card.file.as_deref().map(Path::new).and_then(Path::parent).map(|d| d.join(own_skills::REFERENCES));
+            Some(Proposal::CompanyPage { references, id }) => {
+                let dir = card.file.as_deref().map(Path::new).and_then(Path::parent).map(Path::to_path_buf);
                 let mut texts = vec![];
                 for name in references {
-                    let path = file.as_ref().map(|d| d.join(name)).filter(|_| own_skills::reference_name(name));
+                    let path = dir.as_ref().map(|d| d.join(own_skills::REFERENCES).join(name)).filter(|_| own_skills::reference_name(name));
                     let text = path.and_then(|p| fs::read_to_string(p).ok()).ok_or_else(|| AppError::not_found(format!("The proposed {name} is gone, so nothing was changed.")))?;
                     texts.push((format!("{}/{name}", own_skills::REFERENCES), text));
                 }
                 texts.push((own_skills::COMPANY_FILE.to_string(), saved()?));
                 let _writing = lock(&self.0.company_writing);
+                let tidy = matches!(run.kind, RunKind::Tidy { .. });
                 let now: BTreeMap<String, Option<String>> = texts.iter().map(|(f, _)| (f.clone(), self.company_file(f))).collect();
                 let employees = self.0.data_dir.join("employees");
                 let refs_now = own_skills::references(&employees);
                 let page_now = now.get(own_skills::COMPANY_FILE).cloned().flatten().unwrap_or_default();
-                let carried = match Self::proposal_base(card).filter(|base| texts.iter().all(|(f, _)| base.contains_key(f))) {
-                    Some(base) => {
-                        let present: Vec<&str> = std::iter::once(&page_now).chain(refs_now.values()).flat_map(|t| bare_lines(t)).collect();
-                        match reconciled(&base, &now, &texts, &present) {
-                            None => Carried::Stale(TOLD_STALE.into()),
-                            Some(merged) if texts.iter().all(|(f, _)| now.get(f) == base.get(f)) => {
-                                texts = merged;
-                                Carried::AsShown
-                            }
-                            Some(merged) => {
-                                texts = merged;
-                                Carried::Combined("Used: your change to the company page is on it now, combined with what changed on it since you proposed it.".into())
-                            }
+                let present: Vec<&str> = std::iter::once(&page_now).chain(refs_now.values()).flat_map(|t| bare_lines(t)).collect();
+                let carried = match (id, Self::proposal_base(card)) {
+                    // Its own base, covering exactly the files it writes.
+                    (Some(id), Some(base)) if base.id == *id => match reconciled(&base.files, &now, &texts, &present) {
+                        Some(merged) if base.files.keys().eq(texts.iter().map(|(f, _)| f).collect::<std::collections::BTreeSet<_>>()) => {
+                            let carried = if merged == texts { Carried::AsShown } else { Carried::Combined(TOLD_COMBINED.into()) };
+                            texts = merged;
+                            carried
                         }
-                    }
-                    None => {
+                        _ => page_not_used(&name()?, tidy, false),
+                    },
+                    // A later proposal of the same employee's took the folder.
+                    (Some(_), Some(_)) | (None, Some(_)) => page_not_used(&name()?, tidy, true),
+                    // Its base is gone, so what changed since cannot be told.
+                    (Some(_), None) => page_not_used(&name()?, tidy, false),
+                    // Made before bases were kept: used only when it loses nothing, brings nothing back and adds only
+                    // what its card says.
+                    (None, None) => {
                         let (page_new, new_refs) = texts.split_last().map(|((_, page), refs)| {
                             (page.as_str(), refs.iter().map(|(f, t)| (f.trim_start_matches("references/").to_string(), t.clone())).collect::<BTreeMap<_, _>>())
                         }).unwrap_or_default();
                         let folder = own_skills::references_dir(&employees).to_string_lossy().into_owned();
+                        let saved_refs: Vec<String> = dir.map(|d| d.join(own_skills::REFERENCES)).and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+                        let its_own = saved_refs.len() == references.len() && saved_refs.iter().all(|n| references.contains(n));
                         match brief_fates(&card.brief) {
-                            Some(lines) if proposal_losses(&page_now, &refs_now, page_new, &new_refs, &lines, &folder).is_empty() => Carried::AsShown,
-                            _ => Carried::Stale(TOLD_STALE.into()),
+                            Some(lines) if its_own
+                                && proposal_losses(&page_now, &refs_now, page_new, &new_refs, &lines, &folder).is_empty()
+                                && unseen_lines(&present, page_new, &new_refs, &lines, &folder).is_empty() => Carried::AsShown,
+                            _ => page_not_used(&name()?, tidy, false),
                         }
                     }
                 };
-                if !matches!(carried, Carried::Stale(_)) {
+                if !matches!(carried, Carried::Stale { .. }) {
                     self.record_together(db, &run.employee_id, &texts)?;
                 }
                 return Ok(carried);
@@ -336,22 +364,27 @@ impl Office {
 impl Office {
     /// Writes each (file, text) of the company page and its shared references, then keeps a revision of each that
     /// changed, all in one transaction, so they change together: when a write fails, or the revisions cannot be kept,
-    /// every file already written gets its earlier text back and no revision is kept.
+    /// every file it began to write, even one written only part way, gets its earlier text back and no revision is kept.
     fn record_together(&self, db: &Store, employee_id: &str, texts: &[(String, String)]) -> Result<()> {
+        self.record_together_with(db, employee_id, texts, &|path, text| own_skills::write_recorded(path, own_skills::COMPANY, text))
+    }
+
+    /// `record_together`, writing each file with `write`.
+    fn record_together_with(&self, db: &Store, employee_id: &str, texts: &[(String, String)], write: &dyn Fn(&Path, Option<&str>) -> Result<()>) -> Result<()> {
         let dir = self.employee_dir(employee_id);
         let at = now();
         let mut done: Vec<(PathBuf, SkillRevision)> = vec![];
         let written = texts.iter().try_for_each(|(file, text)| -> Result<()> {
             let path = own_skills::recorded_path(&dir, own_skills::COMPANY, file)?;
             let Some(fc) = own_skills::file_change(own_skills::COMPANY, file, fs::read_to_string(&path).ok(), Some(text.clone())) else { return Ok(()) };
-            own_skills::write_recorded(&path, own_skills::COMPANY, Some(text))?;
-            done.push((path, own_skills::revision(fc, None, at)));
-            Ok(())
+            // Remembered before the write, so a write that fails part way is put back too.
+            done.push((path.clone(), own_skills::revision(fc, None, at)));
+            write(&path, Some(text))
         });
         let kept = written.and_then(|()| db.tx(|| done.iter().try_for_each(|(_, rev)| db.insert_revision(employee_id, rev))));
         if let Err(err) = kept {
             for (path, rev) in done.iter().rev() {
-                if let Err(e) = own_skills::write_recorded(path, own_skills::COMPANY, rev.before.as_deref()) {
+                if let Err(e) = write(path, rev.before.as_deref()) {
                     log!("putting {} back after a failed write: {e}", path.display());
                 }
             }
@@ -364,8 +397,26 @@ impl Office {
 /// The file beside a company page proposal that keeps the files it was made against (`save_base`).
 const BASE: &str = "company-page-base.json";
 
-/// What its proposer hears when a company page proposal could not be used.
+/// What a tidy hears when its company page proposal could not be used.
 const TOLD_STALE: &str = "Not used, and nothing was changed: the company page or a shared reference changed since you proposed this, in a way your version cannot be combined with. Propose it again against the page as it is now.";
+
+/// What a run whose edit to the company page was put back hears when that edit could not be used. Only a tidy proposes
+/// the whole page, so it is pointed to a line.
+const TOLD_PUT_BACK: &str = "Not used, and nothing was changed: the company page changed since your edit to it was put back, in a way your edit cannot be combined with. If a line of it still matters, propose that line with propose_company_line.";
+
+/// What its proposer hears when a later proposal of theirs took a company page proposal's place.
+const TOLD_REPLACED: &str = "Not used, and nothing was changed: a newer proposal of yours to the company page took this one's place.";
+
+/// What its proposer hears when a company page proposal was used together with what changed since.
+const TOLD_COMBINED: &str = "Used: your change to the company page is on it now, combined with what changed on it since you proposed it.";
+
+/// The files of the company page a proposal was made against, each (`CLAUDE.md`, `references/<name>`) with its text
+/// then (None: it did not exist), under the id its card carries (`Proposal::CompanyPage`).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Base {
+    id: String,
+    files: BTreeMap<String, Option<String>>,
+}
 
 /// What carrying out a proposal did, for the answer its proposer hears.
 #[derive(Debug, PartialEq)]
@@ -374,18 +425,43 @@ pub(super) enum Carried {
     AsShown,
     /// Written together with what changed in the same files since it was proposed; what its proposer is told.
     Combined(String),
-    /// Nothing written, because what changed since cannot be combined with it; what its proposer is told.
-    Stale(String),
+    /// Nothing written: `told` is what its proposer hears, `why` what you are told.
+    Stale { told: String, why: String },
+}
+
+/// What you are told when a proposal of `name`'s was not used because the company page changed since. Pure.
+fn changed_since(name: &str) -> String {
+    format!("Nothing was changed, because the company page changed since {name} proposed this. {name} was told to propose it again against the page as it is now.")
+}
+
+/// A company page proposal of `name`'s that was not used: `replaced` by a later proposal of theirs, or out of date with
+/// the page. A `tidy` can propose the whole page again; any other run had its edit put back, and can propose a line.
+/// Pure.
+fn page_not_used(name: &str, tidy: bool, replaced: bool) -> Carried {
+    let (told, why) = match (replaced, tidy) {
+        (true, _) => (TOLD_REPLACED, format!("Nothing was changed, because a newer proposal of {name}'s to the company page took this one's place.")),
+        (false, true) => (TOLD_STALE, changed_since(name)),
+        (false, false) => (TOLD_PUT_BACK, format!("Nothing was changed, because the company page changed since {name}'s edit was put back. {name} was told to propose any line of it that still matters on its own.")),
+    };
+    Carried::Stale { told: told.into(), why }
 }
 
 /// `proposed`, made against `base`, with what changed from `base` to `now` kept beside it: `proposed` itself when
 /// nothing did, a three-way merge of the lines when something did, and None when both changed the same lines. A
-/// missing file reads as empty. Pure.
+/// missing file reads as empty. A missing final newline is no change: each is compared and merged with one, and a
+/// merge keeps the ending `now` has. Pure.
 fn combined(base: Option<&str>, now: Option<&str>, proposed: &str) -> Option<String> {
-    if now == base || now == Some(proposed) {
+    let ended = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
+    let (base, now_text) = (ended(base.unwrap_or_default()), now.unwrap_or_default());
+    let (now_ended, proposed_ended) = (ended(now_text), ended(proposed));
+    if now_ended == base || now_ended == proposed_ended {
         return Some(proposed.to_string());
     }
-    diffy::merge(base.unwrap_or_default(), now.unwrap_or_default(), proposed).ok()
+    let merged = diffy::merge(&base, &now_ended, &proposed_ended).ok()?;
+    if now_text.is_empty() || now_text.ends_with('\n') {
+        return Some(merged);
+    }
+    Some(merged.strip_suffix('\n').map(String::from).unwrap_or(merged))
 }
 
 /// The (file, text) to write for a proposal's `texts`, made against `base`, now that the files read `now`, each
@@ -558,6 +634,24 @@ pub(super) fn proposal_losses(page: &str, refs_now: &BTreeMap<String, String>, n
         out.extend(bare_lines(text).into_iter().filter(|l| !now.contains(l) && !accounted.contains(l)).map(|l| format!("New in {name}, which holds only lines moved from the page: \"{l}\"")));
     }
     out
+}
+
+/// The lines a proposal made before bases were kept would write that are in no file now (`present`, the page and every
+/// shared reference as `bare_lines`), quoted; empty when there are none. Without its base nobody can tell a line new in
+/// it from one taken off since, so only the new form of a line its card says was merged or shortened, and a line that
+/// points into the references `folder`, may be new. Pure.
+fn unseen_lines(present: &[&str], new_page: &str, new_refs: &BTreeMap<String, String>, lines: &[LineFate], folder: &str) -> Vec<String> {
+    let new_forms: Vec<&str> = lines.iter().filter_map(|f| match &f.fate {
+        Fate::Merged(new) | Fate::Shortened(new) => Some(bare(new)),
+        Fate::Moved(_) | Fate::Dropped(_) => None,
+    }).collect();
+    let pointer = format!("{folder}/");
+    std::iter::once(new_page)
+        .chain(new_refs.values().map(String::as_str))
+        .flat_map(bare_lines)
+        .filter(|l| !present.contains(l) && !new_forms.contains(l) && !l.contains(&pointer))
+        .map(|l| format!("\"{l}\""))
+        .collect()
 }
 
 /// The card's one line on where the lines went, such as "Moves 12 lines to shared references, merges 2, drops 1." Pure.
@@ -785,7 +879,11 @@ mod tests {
         propose(&tidy, json!({ "text": tidied, "lines": merged })).unwrap();
         assert_eq!(office.company_page().unwrap().text, page, "only your tap writes it");
         let card = lock(&office.0.active)[&tidy.id].cards[0].clone();
-        assert_eq!((card.message.as_str(), card.key.as_deref(), card.proposal.clone()), ("Use Ada's change to the company page?", Some("company-page:ada"), Some(Proposal::CompanyPage { references: vec![] })));
+        assert_eq!((card.message.as_str(), card.key.as_deref()), ("Use Ada's change to the company page?", Some("company-page:ada")));
+        let Some(Proposal::CompanyPage { references, id: Some(id) }) = card.proposal.clone() else { panic!("{:?}", card.proposal) };
+        assert!(references.is_empty());
+        let base: Base = serde_json::from_str(&fs::read_to_string(Path::new(card.file.as_deref().unwrap()).with_file_name(BASE)).unwrap()).unwrap();
+        assert_eq!((base.id, base.files), (id, BTreeMap::from([(own_skills::COMPANY_FILE.to_string(), Some(page.to_string()))])), "kept beside it under the card's id");
         assert_eq!(card.why.as_deref(), Some("Merges 1."));
         assert_eq!(card.brief, [BriefRow { label: "Merged".into(), text: "- \"Garden tools (Ada, 5 Nov 2026)\" into \"Garden tools and seeds (Ada, 9 Nov 2026)\"".into(), shows: None }]);
         assert_eq!(fs::read_to_string(card.file.as_deref().unwrap()).unwrap(), format!("{tidied}\n"));
@@ -814,7 +912,7 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, page, "only your tap writes it");
         assert!(!folder.exists(), "nor any reference");
         let card = lock(&office.0.active)[&tidy.id].cards[0].clone();
-        assert_eq!(card.proposal, Some(Proposal::CompanyPage { references: vec!["forums.md".into()] }));
+        assert!(matches!(&card.proposal, Some(Proposal::CompanyPage { references, id: Some(_) }) if references == &["forums.md"]), "{:?}", card.proposal);
         assert_eq!(card.why.as_deref(), Some("Moves 1 line to shared references, shortens 1, drops 1."));
         let rows: Vec<(&str, &str)> = card.brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
         assert_eq!(rows, [
@@ -974,15 +1072,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Makes `run`'s first card look like one raised before proposals kept their base: no base file, no proposal id.
+    fn old_shape(office: &Office, run: &Run) {
+        let mut r = office.run(&run.id).unwrap();
+        let card = &mut r.cards[0];
+        let _ = fs::remove_file(Path::new(card.file.as_deref().unwrap()).with_file_name("company-page-base.json"));
+        let mut p = serde_json::to_value(&card.proposal).unwrap();
+        p.as_object_mut().unwrap().remove("id");
+        card.proposal = serde_json::from_value(p).unwrap();
+        office.db().save_run(&r).unwrap();
+    }
+
     #[tokio::test]
     async fn a_tidy_proposed_before_bases_were_kept_is_used_only_when_it_loses_nothing() {
         let dir = temp_path("page-no-base");
         let (office, e, tidy, _, _) = finished_tidy(&dir, SELL).await;
-        let old_shape = |card: &Card| {
-            let _ = fs::remove_file(Path::new(card.file.as_deref().unwrap()).with_file_name("company-page-base.json"));
-        };
         propose_merge(&office, &e, &tidy);
-        old_shape(&card_of(&office, &tidy, 0));
+        old_shape(&office, &tidy);
         let edited = format!("{SELL}- Café orders: Zoë.\n");
         office.save_company_page(&edited, None).unwrap();
         assert_eq!(office.answer_card(&tidy.id, 0, USE).unwrap_err().message, STALE, "a line on the page now that it would lose");
@@ -994,11 +1100,127 @@ mod tests {
             fixtures::saved_run(&db, &e, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.", RunState::Succeeded, 1, None)
         };
         let tidied = propose_merge(&office, &e, &again);
-        old_shape(&card_of(&office, &again, 0));
+        old_shape(&office, &again);
         office.answer_card(&again.id, 0, USE).unwrap();
         assert_eq!(office.company_page().unwrap().text, tidied, "every line it drops is one its card says where it went");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_old_tidy_with_no_base_never_brings_back_a_line_taken_off_since() {
+        let dir = temp_path("page-no-base-back");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, SELL).await;
+        propose_merge(&office, &e, &tidy);
+        old_shape(&office, &tidy);
+        let edited = SELL.replace("- Refunds: Bo.\n", "");
+        office.save_company_page(&edited, None).unwrap();
+        assert_eq!(office.answer_card(&tidy.id, 0, USE).unwrap_err().message, STALE);
+        assert_eq!(office.company_page().unwrap().text, edited, "the line you took off stays off");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_older_card_never_uses_a_newer_proposals_files() {
+        let dir = temp_path("page-replaced");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
+        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
+        let page = format!("# Company page\n\n## How things work here\n\n- Cards stay plain (Ada, 1 Nov 2026)\n- Forum replies are one line (Ada, 2 Nov 2026)\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
+        office.save_company_page(&page, None).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("forums.md"), "# Forums\n\n- Reply within a day.\n").unwrap();
+        let week = {
+            let db = office.db();
+            fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
+        };
+        let theirs = format!("{page}- Kofi opens the café.\n");
+        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
+        office.put_back_guarded(&week, &e, &key, Some(&page), Some(&theirs), GuardedAction::PutBack).unwrap();
+        assert_eq!(office.company_page().unwrap().text, page, "put back until you decide");
+
+        let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
+        let forums = "# Forums\n\n- Reply within a day.\n- Forum replies are one line (Ada, 2 Nov 2026)\n";
+        let lines = json!([{ "line": "Forum replies are one line (Ada, 2 Nov 2026)", "moved": "forums.md" }]);
+        office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+
+        let err = office.answer_card(&week.id, 0, USE).unwrap_err();
+        assert_eq!(err.message, "Nothing was changed, because a newer proposal of Ada's to the company page took this one's place.");
+        assert_eq!(office.company_page().unwrap().text, page, "not the tidy's page");
+        assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), "# Forums\n\n- Reply within a day.\n");
+        assert_eq!(card_of(&office, &week, 0).answer.unwrap().text, "Not used, and nothing was changed: a newer proposal of yours to the company page took this one's place.");
+        assert!(card_of(&office, &tidy, 0).answer.is_none(), "the tidy's card is a different proposal, so it still waits");
+
+        office.answer_card(&tidy.id, 0, USE).unwrap();
+        assert_eq!(office.company_page().unwrap().text, tidied);
+        assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), forums, "the moved line is in the reference the page points to");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_put_back_that_clashes_with_a_change_since_tells_its_run_what_it_can_do() {
+        let dir = temp_path("page-put-back-clash");
+        let (office, e, _, _, _) = finished_tidy(&dir, SELL).await;
+        let week = {
+            let db = office.db();
+            fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
+        };
+        let theirs = SELL.replace("- Refunds: Bo.", "- Refunds: Bo, by Friday.");
+        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
+        office.put_back_guarded(&week, &e, &key, Some(&SELL.to_string()), Some(&theirs), GuardedAction::PutBack).unwrap();
+        let edited = SELL.replace("- Refunds: Bo.", "- Refunds: Zoë.");
+        office.save_company_page(&edited, None).unwrap();
+
+        let err = office.answer_card(&week.id, 0, USE).unwrap_err();
+        assert_eq!(err.message, "Nothing was changed, because the company page changed since Ada's edit was put back. Ada was told to propose any line of it that still matters on its own.");
+        assert_eq!(office.company_page().unwrap().text, edited);
+        let told = card_of(&office, &week, 0).answer.unwrap().text;
+        assert_eq!(told, "Not used, and nothing was changed: the company page changed since your edit to it was put back, in a way your edit cannot be combined with. If a line of it still matters, propose that line with propose_company_line.");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_write_that_fails_part_way_is_put_back() {
+        let dir = temp_path("page-part-way");
+        let (office, e, _, _) = tidy_office(&dir).await;
+        let employees = office.0.data_dir.join("employees");
+        let folder = own_skills::references_dir(&employees);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.md"), "- Old ünïcode line.\n").unwrap();
+        office.save_company_page("# Café\n\n- Zoë opens.\n", None).unwrap();
+        let texts = [
+            ("references/a.md".to_string(), "- New line.\n".to_string()),
+            (own_skills::COMPANY_FILE.to_string(), "# Café\n\n- Zoë opens.\n- Kofi closes, after the last café order of the day.\n".to_string()),
+        ];
+        let failed = std::cell::Cell::new(false);
+        let disk_full = |path: &Path, text: Option<&str>| -> Result<()> {
+            match text {
+                Some(t) if path.ends_with(own_skills::COMPANY_FILE) && !failed.get() => {
+                    failed.set(true);
+                    fs::write(path, t.chars().take(t.chars().count() / 2).collect::<String>())?;
+                    Err(std::io::Error::other("disk full").into())
+                }
+                _ => own_skills::write_recorded(path, own_skills::COMPANY, text),
+            }
+        };
+        let db = office.db();
+        assert!(office.record_together_with(&db, &e.id, &texts, &disk_full).is_err());
+        drop(db);
+        assert_eq!(office.company_page().unwrap().text, "# Café\n\n- Zoë opens.\n", "the half-written page gets its text back");
+        assert_eq!(fs::read_to_string(folder.join("a.md")).unwrap(), "- Old ünïcode line.\n");
+        assert!(office.skill_history(&e.id).unwrap().is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_no_final_newline_still_combines() {
+        assert_eq!(combined(Some("a\nb"), Some("a\nb\nc"), "x\nb\n").as_deref(), Some("x\nb\nc"), "keeps the file's own ending");
+        assert_eq!(combined(Some("a\nb"), Some("a\nb"), "x\nb\n").as_deref(), Some("x\nb\n"), "nothing changed since: as proposed");
+        assert_eq!(combined(Some("a\nb\n"), Some("a\nb"), "x\nb\n").as_deref(), Some("x\nb\n"), "only the ending changed since");
+        assert_eq!(combined(Some("a\nb\n"), Some("z\nb\n"), "x\nb\n"), None, "the same line changed both ways");
     }
 
     #[tokio::test]

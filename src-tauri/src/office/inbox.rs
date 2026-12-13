@@ -401,8 +401,10 @@ impl Office {
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
     /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. A company page proposal
-    /// that could not be used, because the page changed since in a way it cannot be combined with, is still answered,
-    /// its proposer told to propose it again, and then returns the error that says so, with nothing changed. An answer
+    /// that could not be used, because the page changed since in a way it cannot be combined with or a later proposal
+    /// took its place, is still answered, its proposer told what it can do, and then returns the error that says so,
+    /// with nothing changed. Two company page proposals with the same key are different versions of the page, so such
+    /// a card is answered alone. An answer
     /// in your own words goes the same way as a tap. A question about the card answers nothing: it goes now
     /// (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
@@ -410,7 +412,7 @@ impl Office {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets, page_before, stale, told) = {
+        let (card, ceo, targets, page_before, stale, told, topic) = {
             let db = self.db();
             let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
@@ -418,6 +420,8 @@ impl Office {
                 return Err(AppError::conflict("It is still working, so answer the card when it finishes."));
             }
             let ceo = ceo_of(&db)?;
+            // Two company page proposals with the same key are different versions of the page: each is answered alone.
+            let topic = card.topic().filter(|_| !matches!(card.proposal, Some(Proposal::CompanyPage { .. })));
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
             let (mut page_before, mut carried) = (None, Carried::AsShown);
@@ -425,26 +429,24 @@ impl Office {
                 page_before = Some(self.company_page()?.text);
                 carried = self.carry_out(&db, &run, &card)?;
             }
-            let stale = match &carried {
-                Carried::Stale(_) => Some(db.employee(&run.employee_id)?.map_or_else(|| "the employee".to_string(), |e| e.name)),
-                _ => None,
-            };
-            let told = match &carried {
-                Carried::AsShown => None,
-                Carried::Combined(t) | Carried::Stale(t) => Some(t.clone()),
+            let (stale, told) = match carried {
+                Carried::AsShown => (None, None),
+                Carried::Combined(told) => (None, Some(told)),
+                Carried::Stale { told, why } => (Some(why), Some(told)),
             };
             let mut targets = vec![run];
-            if let Some(topic) = card.topic() {
-                targets.extend(db.open_topic_runs(&topic)?.into_iter().filter(|r| r.id != run_id));
+            if let Some(topic) = topic.as_deref() {
+                targets.extend(db.open_topic_runs(topic)?.into_iter().filter(|r| r.id != run_id));
             }
-            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at, told.as_deref()))?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told)
+            let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: topic.clone() };
+            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &given))?;
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic)
         };
         if matches!(card.proposal, Some(Proposal::Profile(_))) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
         }
         let mut replies = self.send_card_answers(&targets);
-        if let Some(topic) = card.topic() {
+        if let Some(topic) = topic {
             // Runs still working on the same thing hear it now, in the turn they are in, where it fits their card. Told
             // and marked under one lock, so a run ending meanwhile either keeps the answer or is found by the read below.
             for a in lock(&self.0.active).values_mut() {
@@ -467,7 +469,8 @@ impl Office {
                 let db = self.db();
                 db.open_topic_runs(&topic).and_then(|mut late| {
                     late.retain(|r| !targets.iter().any(|(t, _)| t.id == r.id));
-                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &reply, &ceo, at, told.as_deref()))?;
+                    let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: Some(topic.clone()) };
+                    let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &given))?;
                     Ok(late.into_iter().zip(said).collect::<Vec<_>>())
                 })
             };
@@ -476,8 +479,8 @@ impl Office {
                 Err(e) => log!("answering the runs that finished waiting on {topic} failed: {e}"),
             }
         }
-        if let Some(name) = stale {
-            return Err(AppError::conflict(format!("Nothing was changed, because the company page changed since {name} proposed this. {name} was told to propose it again against the page as it is now.")));
+        if let Some(why) = stale {
+            return Err(AppError::conflict(why));
         }
         if let Some(before) = page_before {
             if let Err(e) = self.settle_company_lines(&before) {
@@ -834,11 +837,10 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
 /// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
 /// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
-/// sends (`take_held`). `told` is what a proposal's proposer hears instead of the usual answer (`answered`). Call inside a
-/// transaction.
-#[allow(clippy::too_many_arguments)]
-fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, reply: &CardReply, ceo: &str, at: Ts, told: Option<&str>) -> Result<Vec<Option<String>>> {
-    let topic = card.topic();
+/// sends (`take_held`). Call inside a transaction.
+fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
+    let Given { reply, ceo, at, told, ref topic } = *given;
+    let topic = topic.clone();
     let mut said = vec![];
     for (n, r) in runs.iter_mut().enumerate() {
         // A run back in the queue after the usage limit is never sent it: its retry carries on anyway.
@@ -867,6 +869,17 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         db.save_run(r)?;
     }
     Ok(said)
+}
+
+/// Your answer as `answer_cards` puts it on every card it reaches.
+struct Given<'a> {
+    reply: &'a CardReply,
+    ceo: &'a str,
+    at: Ts,
+    /// What a proposal's proposer hears instead of the usual answer (`answered`).
+    told: Option<&'a str>,
+    /// The cards about the same thing it answers too, wherever they wait (`Card::topic`); None answers only its card.
+    topic: Option<String>,
 }
 
 /// Puts `reply` on `c` (`cards::answer`). A proposal its proposer hears `told` about, when given, says that instead: it
