@@ -88,7 +88,7 @@
 .hire-failed p { margin: 0; color: var(--ink); }
 .hire-answered { display: flex; flex-direction: column; gap: 6px; font-size: var(--t-base); line-height: 1.5; }
 .hire-answered p { margin: 0; color: var(--ink); }
-.preview-skill-missing { gap: 4px; background: var(--warn-soft); color: var(--warn); }
+.preview-skill-missing { gap: 4px; max-width: 100%; white-space: nowrap; background: var(--warn-soft); color: var(--warn); }
 .preview-skill-missing svg { flex: none; }
 @media (max-width: 1100px) {
   .sheet-how { display: none; }

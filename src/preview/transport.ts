@@ -532,7 +532,7 @@ export function previewTransport(): Transport {
   /** What Juniper answers when you ask from the Hire sheet, picked by a word in the ask: "bill" extends Mae, "ad"
    *  hires Wes (with a skill that isn't installed), "invoice" extends Ines, "help" extends Mae as a close call,
    *  "support" or "ticket" needs nobody new (see COVERED), and "payroll" fails. Anything else gets the billing answer. */
-  const COVERED = "I read who owns what and who has room.\n\nMae already answers studios' support tickets within a day, so nobody new is needed.";
+  const COVERED = "I read who owns what.\n\n**Mae** already answers studios' `support` tickets within a day, so nobody new is needed.";
   function hireAnswer(want: string, runId: string): HireProposal | null {
     if (/payroll/i.test(want)) return null;
     const duty = (name: string, outcome: string, measure: string, skills: string[], decides: string, asksFirst: string): Responsibility =>
@@ -972,7 +972,9 @@ export function previewTransport(): Transport {
       if (proposal) return { at: "proposed", proposal };
       if (r.state === "queued" || r.state === "running") return { at: "working" };
       if (r.state !== "succeeded") return { at: "failed" };
-      const line = (r.summary ?? "").split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? null;
+      // Its last line as plain words, without list marks, emphasis, code marks or link targets.
+      const plain = (l: string) => l.trim().replace(/^[#>*+\- ]+/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").trim();
+      const line = (r.summary ?? "").split("\n").map(plain).filter(Boolean).pop() ?? null;
       return { at: "answered", line };
     },
     decline_proposal: ({ proposalId, note }) => {

@@ -8,7 +8,7 @@
 .hire-dl dd { margin: 0; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .hire-dl .mono { font-size: 12.5px; }
 .hire-skills { display: flex; flex-wrap: wrap; gap: 6px; }
-.hire-skill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: var(--r-inner); background: var(--sunken); font-size: 12px; font-weight: 600; color: var(--ink); }
+.hire-skill { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 8px; white-space: nowrap; border-radius: var(--r-inner); background: var(--sunken); font-size: 12px; font-weight: 600; color: var(--ink); }
 .hire-skill-missing { background: var(--warn-soft); color: var(--warn); }
 .hire-skill-missing svg { flex: none; }
 
@@ -35,4 +35,12 @@
 @container detail (max-width: 600px) {
   .hire-rec { gap: 16px; padding: 20px; }
   .hire-dl { grid-template-columns: 84px minmax(0, 1fr); gap: 10px 14px; }
+}
+
+/* A narrow window: each label above its value, so the values keep the width. */
+@media (max-width: 1100px) {
+  .hire-rec { gap: 18px; padding: 20px 22px 22px; }
+  .hire-dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .hire-dl dt { font-size: var(--t-sm); }
+  .hire-dl dd + dt { margin-top: 10px; }
 }

@@ -117,13 +117,19 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const target = proposal ?? answer;
   const proposer = target ? snap?.employees.find((e) => e.id === target.employeeId) : undefined;
   const proposerName = proposer ? firstName(proposer.name) : "They";
+  /** What became of a proposal answered or withdrawn while this sheet showed it. */
+  const settledLine = (state: HireProposal["state"]) =>
+    state === "declined" ? "You declined this in the Inbox."
+    : state === "withdrawn" ? (proposer ? `${proposerName} withdrew this proposal. Nothing was changed.` : "Whoever proposed this has left, so it was withdrawn. Nothing was changed.")
+    : "You already answered this in the Inbox.";
 
   // The answer is the open proposal the ask's run made, seen live or from `hire_ask` when the run ends.
   const all = useProposals();
   const waiting = phase.at === "thinking" ? phase.runId : null;
   const arrived = waiting ? all?.find((p) => p.runId === waiting && p.state === "open") : undefined;
   if (arrived && phase.at === "thinking") setPhase({ at: "answer", p: arrived });
-  // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed.
+  // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed. It asks
+  // once as soon as it listens too, since a run that fails at once can end before this listens.
   useEffect(() => {
     if (!waiting) return;
     const still = (cur: Phase) => cur.at === "thinking" && cur.runId === waiting;
@@ -131,10 +137,12 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       if (out.at === "proposed") setPhase((cur) => (still(cur) ? { at: "answer", p: out.proposal } : cur));
       else if (out.at !== "working") setPhase((cur) => (still(cur) ? (out.at === "answered" ? { at: "answered", line: out.line } : { at: "failed" }) : cur));
     };
-    return subscribe("run:updated", (r) => {
-      if (r.id !== waiting || !ENDED.has(r.state)) return;
-      call("hire_ask", { runId: waiting }).then(settle, () => setPhase((cur) => (still(cur) ? { at: "failed" } : cur)));
+    const check = () => call("hire_ask", { runId: waiting }).then(settle, () => setPhase((cur) => (still(cur) ? { at: "failed" } : cur)));
+    const stop = subscribe("run:updated", (r) => {
+      if (r.id === waiting && ENDED.has(r.state)) void check();
     });
+    void check();
+    return stop;
   }, [waiting]);
   // The answer fills the form, and the way starts on the proposer's pick.
   const [filled, setFilled] = useState<string | null>(null);
@@ -194,6 +202,20 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       refreshOrg();
       onClose();
       toast(`${firstName(e.name)} takes on ${p.extend?.after.name ?? "it"} from their next run.`, "ok", { label: "Open", run: () => openChat(e.id) });
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  // No to the proposal you're reviewing, with the note, as the Inbox's Decline does.
+  const decline = async (p: HireProposal) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call("decline_proposal", { proposalId: p.id, note: note.trim() || null });
+      onClose();
+      toast(`Declined. ${proposerName} hears why and adjusts the plan.`, "ok");
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -275,12 +297,12 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       <SheetHead
         title={proposal ? `${proposerName}'s hire proposal` : "Hire an employee"}
         lede={proposal
-          ? `${proposerName} proposed this hire. Change anything you like, then hire. To say no, close this and press Decline.`
+          ? `${proposerName} proposed this hire. Change anything you like, then hire.`
           : asked ? `Say what you want done. ${stewardName} checks who does what, then suggests giving it to someone or hiring.`
           : "An agent on your Claude Code who works on their own and grows skills as you teach them."}
         onClose={onClose}
       />
-      <div className={`sheet-body ${extending ? "sheet-body-one" : ""}`}>
+      <div className={`sheet-body ${extending || settled ? "sheet-body-one" : ""}`}>
         <form className="sheet-form" onSubmit={(e) => { e.preventDefault(); void main(); }} noValidate>
           {asked ? <AskField inputRef={askRef} value={want} onChange={setWant} locked={at !== "ask" && at !== "failed"} onAsk={() => void ask()} /> : null}
           {at === "thinking" ? <p className="status status-live hire-thinking" role="status">{stewardName} is checking who does what now</p> : null}
@@ -299,8 +321,8 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
           ) : null}
           {settled && live ? (
             <div className="hire-answered" role="status">
-              <span className="field-label">{proposerName}'s proposal</span>
-              <p>{live.state === "declined" ? "You declined this in the Inbox." : "You already answered this in the Inbox."}</p>
+              <span className="field-label">{proposer ? `${proposerName}'s proposal` : "The proposal"}</span>
+              <p>{settledLine(live.state)}</p>
             </div>
           ) : null}
           {answer && !settled ? (
@@ -315,7 +337,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
               <span className="field-label"><Icon name="userPlus" size={12} /> Why {proposerName} proposes it</span>
               <Markdown text={proposal.reason} />
               {proposal.missingSkills.length ? (
-                <span className="faint">Also asked for, not in your Claude Code skills: <span className="mono">{proposal.missingSkills.join(", ")}</span>. Install them and grant them later.</span>
+                <span className="muted">Also asked for, not in your Claude Code skills: <span className="mono">{proposal.missingSkills.join(", ")}</span>. Install them and grant them later.</span>
               ) : null}
             </div>
           ) : answer ? null : (
@@ -385,7 +407,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <span className="msg-label">How this works</span>
             <ol className="preview-steps">
               <li><b>You say what you want done,</b> in your own words.</li>
-              <li><b>{stewardName} checks who does what now,</b> and who has room.</li>
+              <li><b>{stewardName} checks who does what now,</b> and whether someone already covers it.</li>
               <li><b>You pick one of two ways:</b> extend someone's role, or hire someone new. Both can change later.</li>
             </ol>
           </aside>
@@ -443,6 +465,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
           ? <button className="btn btn-ghost" onClick={() => { setPhase({ at: "ask" }); setError(null); window.setTimeout(() => askRef.current?.focus()); }}>Ask again</button>
           : settled ? null
           : <button className="btn btn-ghost" onClick={onClose}>Cancel</button>}
+        {proposal && !settled ? <button className="btn" disabled={busy} onClick={() => void decline(proposal)}>Decline</button> : null}
         <button
           className="btn btn-primary" disabled={busy || at === "thinking" || ((at === "ask" || at === "failed") && !want.trim())}
           onClick={() => void main()} aria-keyshortcuts={MOD === "⌘" ? "Meta+Enter" : "Control+Enter"}
