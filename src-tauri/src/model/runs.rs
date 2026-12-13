@@ -738,6 +738,16 @@ pub struct RoutineUsage {
     pub cost_usd: f64,
 }
 
+/// One finished run of a routine, as the weekly review reads a routine's history: when it started, whether it
+/// reached someone (notified you or handed work to a colleague, as `RoutineUsage::reached` counts), and its cards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineRun {
+    pub schedule_id: String,
+    pub at: Ts,
+    pub reached: bool,
+    pub cards: Vec<Card>,
+}
+
 /// A file attached to a message: its name and its bytes in base64.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewAttachment {

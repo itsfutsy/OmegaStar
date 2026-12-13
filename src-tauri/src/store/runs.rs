@@ -199,6 +199,31 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every finished run of `employee_id`'s routines since each began, newest first, as `routine_counts` counts
+    /// them: reviews and due checks are not routines, and a run reached someone when it notified you or handed work
+    /// to a colleague. A run whose cards this build cannot read is left out and logged.
+    pub fn routine_runs(&self, employee_id: &str) -> Result<Vec<RoutineRun>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT r.schedule_id, r.created_at,
+               COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR EXISTS (SELECT 1 FROM runs c WHERE c.parent_run_id = r.id),
+               COALESCE(json_extract(r.data, '$.cards'), '[]')
+             FROM runs r
+             WHERE r.employee_id = ?1 AND r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), "
+               AND r.state NOT IN ", active!(), " AND json_valid(r.data)
+               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0
+             ORDER BY r.created_at DESC, r.rowid DESC",
+        ))?;
+        let rows = st.query_map([employee_id], |r| {
+            Ok(RoutineRun {
+                schedule_id: r.get(0)?,
+                at: Ts::from_timestamp_millis(r.get(1)?).unwrap_or_default(),
+                reached: r.get(2)?,
+                cards: from_row(r, 3)?,
+            })
+        })?;
+        readable("runs", rows)
+    }
+
     /// Each employee's finished runs since `since`: how many, the cards they raised, the work they handed to
     /// colleagues since then, how many failed, and what they cost.
     pub fn employee_usage(&self, since: Ts) -> Result<Vec<EmployeeUsage>> {
