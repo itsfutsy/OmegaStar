@@ -1665,7 +1665,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         db.save_schedule(&review, t).unwrap();
         let ran = |s: &Schedule, hours: i64, cards: Vec<Card>| {
             let at = ago(hours);
-            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review };
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review, office: s.office };
             let mut r = Run::new(&ada.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -1792,7 +1792,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         // Managed by a person rather than an agent, the report goes to the CEO.
         let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
         db.save_employee(&theo).unwrap();
-        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false, office: false };
         let mut r = Run::new(&theo.id, kind, "go".into(), t);
         r.state = RunState::Succeeded;
         r.ended_at = Some(t);

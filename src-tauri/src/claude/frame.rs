@@ -1024,6 +1024,7 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };

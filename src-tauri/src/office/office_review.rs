@@ -59,6 +59,7 @@ pub(super) fn place_office_review(db: &Store) -> Result<()> {
                 condition: None,
                 set_by_manager: false,
                 unattended: false,
+                condition_log: None,
                 office: true,
                 next_fire: None,
             };
@@ -324,6 +325,7 @@ mod tests {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            condition_log: None,
             office: false,
             next_fire: None,
         }
@@ -556,7 +558,8 @@ mod tests {
         let labels: Vec<String> = db.routine_counts(None, since).unwrap().into_iter().map(|c| c.label).collect();
         assert_eq!(labels, vec!["Daily report"]);
         assert_eq!(db.routine_counts(Some(&ada.id), since).unwrap().len(), 1);
-        assert!(db.routine_runs(&ada.id).unwrap().iter().all(|r| r.schedule_id == "s1"));
+        assert!(db.routine_total(&ada.id, "o1").unwrap().is_none() && db.recent_routine_runs(&ada.id, "o1", 10).unwrap().is_empty());
+        assert_eq!(db.routine_total(&ada.id, "s1").unwrap().map(|t| t.runs), Some(1));
         let _ = fs::remove_dir_all(&dir);
     }
 

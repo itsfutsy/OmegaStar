@@ -1582,6 +1582,7 @@ fn condition_results_racing_on_separate_connections_all_count() {
         condition: Some("./new-orders.sh".into()),
         set_by_manager: false,
         unattended: false,
+        office: false,
         next_fire: None,
         condition_log: None,
     };
