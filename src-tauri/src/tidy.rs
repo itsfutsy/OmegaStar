@@ -163,6 +163,11 @@ pub fn due(s: &Situation) -> Option<String> {
     None
 }
 
+/// Whether the cooldown since a tidy queued at `last` is over by `now`, so another may start whatever it finds.
+pub fn rested(last: Ts, now: Ts) -> bool {
+    now - last >= chrono::Duration::days(COOLDOWN_DAYS)
+}
+
 /// Whether the plan's windows leave room for an automatic tidy. Unknown usage does not hold one.
 pub fn room_for_a_tidy(usage: &UsageLimits) -> bool {
     let under = |w: &Option<UsageWindow>, limit: f64| w.as_ref().map(|w| w.percent < limit).unwrap_or(true);

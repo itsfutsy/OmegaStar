@@ -1351,29 +1351,59 @@ fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
 }
 
 #[test]
-fn everyone_already_hired_is_due_a_restructure_once() {
+fn everyone_already_hired_is_due_each_upgrade_once() {
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
-    assert!(db.restructure_due().unwrap().1.is_empty(), "a new office starts in the current form");
+    assert!(db.upgrades().unwrap().due.is_empty(), "a new office starts current");
     let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
     db.save_employee(&ada).unwrap();
     db.save_employee(&kofi).unwrap();
-    // As an office from an older build: employees, and no mark yet.
-    db.conn.execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
+    // As an office from a build before the restructure: employees, and no mark yet.
+    db.conn.execute("DELETE FROM meta WHERE key IN ('restructure_due', 'office_upgrade')", []).unwrap();
     drop(db);
     let db = Store::open(&path).unwrap();
-    let mut due = db.restructure_due().unwrap().1;
-    due.sort();
-    let mut both = vec![ada.id.clone(), kofi.id.clone()];
-    both.sort();
-    assert_eq!(due, both);
+    let u = db.upgrades().unwrap();
+    for e in [&ada, &kofi] {
+        assert_eq!(u.of(&e.id).iter().map(|(v, _)| *v).collect::<Vec<_>>(), vec![1, 2], "{}", e.name);
+    }
     let maren = employee("Maren", None);
     db.save_employee(&maren).unwrap();
-    db.restructured(&ada.id).unwrap();
+    db.upgraded(&ada.id, chrono::Utc::now()).unwrap();
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert_eq!(db.restructure_due().unwrap().1, vec![kofi.id.clone()], "a new hire is never added, and it is set only once");
+    let u = db.upgrades().unwrap();
+    assert!(u.of(&ada.id).is_empty() && u.of(&maren.id).is_empty(), "a new hire is never added, and it is set only once");
+    assert_eq!(u.of(&kofi.id).len(), 2);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_office_saved_with_the_restructure_still_due_reads_as_version_one() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
+    db.save_employee(&ada).unwrap();
+    db.save_employee(&kofi).unwrap();
+    // As the current release leaves it: the restructure marked two days ago, Ada still due it, and no upgrade key.
+    db.conn.execute("DELETE FROM meta WHERE key = 'office_upgrade'", []).unwrap();
+    let since = chrono::Utc::now() - chrono::Duration::days(2);
+    let old = serde_json::json!([since, [ada.id]]).to_string();
+    db.conn.execute("INSERT INTO meta(key, value) VALUES ('restructure_due', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1", [&old]).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    let u = db.upgrades().unwrap();
+    let versions = |id: &str| u.of(id).iter().map(|(v, _)| *v).collect::<Vec<_>>();
+    assert_eq!(versions(&ada.id), vec![1, 2], "Ada still has the restructure to do, and the new version");
+    assert_eq!(versions(&kofi.id), vec![2], "Kofi did the restructure");
+    assert_eq!(u.of(&ada.id)[0].1, since, "the restructure keeps when it came due");
+    let maren = employee("Maren", None);
+    db.save_employee(&maren).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.upgrades().unwrap(), u, "reopening marks nobody twice, and a new hire is never due");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

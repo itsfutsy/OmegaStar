@@ -3,6 +3,7 @@
 
 use crate::log::log;
 use crate::model::*;
+use crate::upgrade::Upgrades;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -68,8 +69,12 @@ CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT N
 /// The file the office database lives in, inside the data folder.
 pub const DB_FILE: &str = "office.db";
 
-/// The meta key of (when it was set, the employees still due a tidy that rewrites their skills as how things are now).
+/// The meta key an older build kept the restructure under: (when it was set, the employees still due a tidy that rewrites
+/// their skills as how things are now). It is version 1 of the office upgrade (`UPGRADE`), read once and left as it was.
 const RESTRUCTURE_DUE: &str = "restructure_due";
+
+/// The meta key of the office upgrade (`upgrade::Upgrades`).
+const UPGRADE: &str = "office_upgrade";
 
 /// The meta key of the last backup's outcome, which the backup's own hash leaves out.
 pub const BACKUP_STATUS: &str = "backup_status";
@@ -184,7 +189,7 @@ impl Store {
         store.migrate_cards()?;
         store.drop_unrecorded_revisions()?;
         store.surface_hidden_cards()?;
-        store.mark_restructure_due()?;
+        store.mark_upgrades_due()?;
         if store.meta::<Ts>("skill_use_counted_since")?.is_none() {
             store.set_meta("skill_use_counted_since", &chrono::Utc::now())?;
         }
@@ -250,29 +255,39 @@ impl Store {
         })
     }
 
-    /// Once: everyone already hired is due a tidy that rewrites their skills as how things are now, since older builds
-    /// let taught rules pile up as dated logs. Anyone hired later starts that way, so is never added.
-    fn mark_restructure_due(&self) -> Result<()> {
-        if self.meta::<(Ts, Vec<String>)>(RESTRUCTURE_DUE)?.is_some() {
-            return Ok(());
-        }
-        let ids: Vec<String> = self.employees()?.into_iter().map(|e| e.id).collect();
-        self.set_meta(RESTRUCTURE_DUE, &(chrono::Utc::now(), ids))
+    /// Once per upgrade version: everyone already hired is due the office upgrade's new versions (`upgrade::Upgrades`),
+    /// done by their next tidy. Version 1 rewrote skills that older builds let pile up as dated logs, and an office that
+    /// kept it under `RESTRUCTURE_DUE` reads as version 1 with whoever is still due it. Anyone hired later starts
+    /// current, so is never added. Written once per version: opening it again changes nothing.
+    fn mark_upgrades_due(&self) -> Result<()> {
+        self.tx(|| {
+            let (mut u, stored) = match self.meta::<Upgrades>(UPGRADE)? {
+                Some(u) => (u, true),
+                None => (Upgrades::from_restructure(self.meta(RESTRUCTURE_DUE)?), false),
+            };
+            let hired: Vec<String> = self.employees()?.into_iter().map(|e| e.id).collect();
+            if u.bring_up(&hired, chrono::Utc::now()) || !stored {
+                self.set_meta(UPGRADE, &u)?;
+            }
+            Ok(())
+        })
     }
 
-    /// When OmegaStar marked restructures due, and who is still due one.
-    pub fn restructure_due(&self) -> Result<(Ts, Vec<String>)> {
-        Ok(self.meta(RESTRUCTURE_DUE)?.unwrap_or_default())
+    /// Where the office stands with its upgrade: who is still due which version.
+    pub fn upgrades(&self) -> Result<Upgrades> {
+        Ok(self.meta(UPGRADE)?.unwrap_or_default())
     }
 
-    /// `employee_id`'s skills were restructured, so later tidies are ordinary ones.
-    pub fn restructured(&self, employee_id: &str) -> Result<()> {
-        let (since, mut ids) = self.restructure_due()?;
-        if ids.iter().any(|id| id == employee_id) {
-            ids.retain(|id| id != employee_id);
-            self.set_meta(RESTRUCTURE_DUE, &(since, ids))?;
-        }
-        Ok(())
+    /// `employee_id` did the upgrade versions that were due when their tidy started at `through`, so later tidies are
+    /// ordinary ones.
+    pub fn upgraded(&self, employee_id: &str, through: Ts) -> Result<()> {
+        self.tx(|| {
+            let mut u = self.upgrades()?;
+            if u.done(employee_id, through) {
+                self.set_meta(UPGRADE, &u)?;
+            }
+            Ok(())
+        })
     }
 
     /// Once: a run's one `card` becomes its list of `cards`, and a chore card gets the key every card now
