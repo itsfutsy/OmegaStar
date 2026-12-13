@@ -561,6 +561,32 @@ Work worst first. What you do not finish goes in your notes for the next tidy.\n
         }
     }
 
+    if reason != TidyReason::Approved && !brief.references.is_empty() {
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap_or(&s.employee_dir));
+        b += "## What changed in the shared references you use since your last tidy\n\n";
+        b += "Where your skills copy a line taken out of a reference, or say something a line put in changes, correct your copy or make it a pointer to the reference. A line taken out in one place and put in at another has moved.\n\n";
+        for r in &brief.references {
+            let path = format!("`{}/{}`", refs.display(), r.name);
+            match &r.changes {
+                _ if r.deleted => b += &format!("{path} was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"),
+                None => b += &format!("OmegaStar has no copy of {path} from your last tidy, so check your skills against the whole of it this time.\n\n"),
+                Some(hunks) => {
+                    b += &format!("{path} changed in these places, each under the headings above it now:\n\n");
+                    for h in hunks {
+                        let under = h.headings.iter().map(|x| format!("\"{}\"", clip(x, 120))).collect::<Vec<_>>();
+                        b += &if under.is_empty() { "Above its first heading:\n".to_string() } else { format!("Under {}:\n", under.join(" > ")) };
+                        for (said, lines) in [("taken out", &h.gone), ("put in", &h.new)] {
+                            for l in lines {
+                                b += &format!("- {said}: {}\n", clip(crate::cards::page_bullet(l).unwrap_or(l), 500));
+                            }
+                        }
+                        b += "\n";
+                    }
+                }
+            }
+        }
+    }
+
     let page = match &brief.page {
         Some(findings) if reason != TidyReason::Approved => {
             let found = if findings.is_empty() { String::new() } else { format!("OmegaStar measured on the page:\n\n{}\n", finding_lines(findings)) };
@@ -658,8 +684,9 @@ when no newer word of {ceo}'s replaces it;\n\
    - changing what a schedule does.\n\
    Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
-Finish with one or two plain sentences on what you changed, then one line for each skill you leave getting long saying why, \
-nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
+leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
+that line as your reason and flags the file again only once it grows by more than half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
@@ -880,7 +907,7 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
         assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each skill you leave getting long saying why"), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason and flags the file again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
@@ -924,6 +951,39 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(frame(&s, &tidy(TidyReason::Auto)).contains("since your last tidy\n\nNothing changed.\n\n"));
         s.tidy = Some(TidyBrief::default());
         assert!(frame(&s, &tidy(TidyReason::Auto)).contains("no copy of the page from your last tidy, so check against the whole page this time."), "with no copy kept, the first tidy checks the whole page");
+    }
+
+    #[test]
+    fn a_tidy_is_told_what_changed_in_the_references_it_uses() {
+        let mut s = snap();
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        let refs = crate::own_skills::references_dir(s.employee_dir.parent().unwrap()).display().to_string();
+        let hunk = |headings: &[&str], gone: &[&str], new: &[&str]| {
+            let own = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect();
+            ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
+        };
+        let changes = vec![
+            hunk(&[], &[], &["# Public copy"]),
+            hunk(&["# Public copy", "## Café menus"], &["- Say café, never cafe (Pat, 3 Nov 2026)"], &["- Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)", "- Never say beta."]),
+            hunk(&["# Public copy", "## Words to avoid"], &["- Never say beta."], &[]),
+        ];
+        let references = vec![ReferenceChanges { name: "public-copy.md".into(), changes: Some(changes), deleted: false }, ReferenceChanges { name: "orders.md".into(), changes: None, deleted: false }, ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }];
+        s.tidy = Some(TidyBrief { references, ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        let want = format!(
+            "## What changed in the shared references you use since your last tidy\n\n\
+Where your skills copy a line taken out of a reference, or say something a line put in changes, correct your copy or make it a pointer to the reference. A line taken out in one place and put in at another has moved.\n\n\
+`{refs}/public-copy.md` changed in these places, each under the headings above it now:\n\n\
+Above its first heading:\n- put in: # Public copy\n\n\
+Under \"# Public copy\" > \"## Café menus\":\n- taken out: Say café, never cafe (Pat, 3 Nov 2026)\n- put in: Say crème brûlée, never creme brulee (Pat, 9 Dec 2026)\n- put in: Never say beta.\n\n\
+Under \"# Public copy\" > \"## Words to avoid\":\n- taken out: Never say beta.\n\n\
+OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your skills against the whole of it this time.\n\n\
+`{refs}/menu.md` was renamed or deleted since your last tidy: point your skills to the reference that holds its lines now, or remove the pointer if none does.\n\n"
+        );
+        assert!(f.contains(&want), "{f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("shared references you use"), "an approved tidy makes only the approved changes");
+        s.tidy = Some(TidyBrief::default());
+        assert!(!frame(&s, &tidy(TidyReason::Auto)).contains("shared references you use"), "nothing changed, so nothing is said");
     }
 
     #[test]

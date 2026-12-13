@@ -362,9 +362,23 @@ pub struct TidyBrief {
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy
     /// checks the whole page.
     pub page_changes: Option<PageChanges>,
+    /// The shared references their skills point to that changed since the last tidy that kept a copy of them, those
+    /// it kept no copy of, and those renamed or deleted since. Empty when none did change.
+    pub references: Vec<ReferenceChanges>,
     /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
     /// review lists them. Empty for an approved tidy.
     pub unattended: Vec<String>,
+}
+
+/// How one shared reference an employee's skills point to changed since their last tidy.
+#[derive(Debug, PartialEq)]
+pub struct ReferenceChanges {
+    /// Its file name in the references folder, such as `public-copy.md`.
+    pub name: String,
+    /// What changed in it, in the order it stands; `None` when no tidy kept a copy, so this tidy checks the whole of it.
+    pub changes: Option<Vec<ReferenceHunk>>,
+    /// Whether it was renamed or deleted since the last tidy kept a copy, so the skills point to a file no longer there.
+    pub deleted: bool,
 }
 
 /// One thing the person said, as a tidy is handed it: when, their words, and for words longer than the brief shows
@@ -379,6 +393,15 @@ pub struct Told {
 /// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
 #[derive(Debug, Default, PartialEq)]
 pub struct PageChanges {
+    pub gone: Vec<String>,
+    pub new: Vec<String>,
+}
+
+/// One run of changed lines in a shared reference: the heading lines above it in the reference as it is now, as
+/// written, outermost first, then the lines taken out and the lines put in there, trimmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceHunk {
+    pub headings: Vec<String>,
     pub gone: Vec<String>,
     pub new: Vec<String>,
 }

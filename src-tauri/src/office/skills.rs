@@ -12,8 +12,24 @@ impl Office {
         Ok(own_skills::own_skills(&self.skills_dir(&e.id), &e.slug))
     }
 
-    /// What can be noticed about the employee's skills and notes without a model (see `health`).
+    /// What can be noticed about the employee's skills and notes without a model (see `health`). A skill file a tidy
+    /// left getting long, saying why, is measured each time but flagged again only once it grows by more than half
+    /// past the size it was left at.
     pub fn skill_health(&self, employee_id: &str) -> Result<SkillHealth> {
+        let mut h = self.measured_health(employee_id)?;
+        let decided = self.db().size_decisions(employee_id)?;
+        let dir = self.employee_dir(employee_id);
+        let settled = |f: &HealthFinding| {
+            let (Some(skill), Some(file)) = (f.skill.as_deref(), f.file.as_deref()) else { return false };
+            let size = tidy::file_size(&dir, skill, file);
+            decided.iter().any(|d| d.skill == skill && d.file == file && size.is_some_and(|n| !tidy::grew_by_half(d.size, n)))
+        };
+        h.findings.retain(|f| f.kind != HealthKind::TooLong || !settled(f));
+        Ok(h)
+    }
+
+    /// Everything the health check finds on the employee's skills and notes, long files a tidy decided about included.
+    pub(super) fn measured_health(&self, employee_id: &str) -> Result<SkillHealth> {
         let e = self.employee(employee_id)?;
         let at = now();
         let (edits, checks, (used, counted_since)) = {

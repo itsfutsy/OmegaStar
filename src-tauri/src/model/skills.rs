@@ -202,6 +202,52 @@ pub enum HealthKind {
     NameMismatch,
 }
 
+/// What a tidy did about a skill file it left getting long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeOutcome {
+    /// It proposed splitting the skill.
+    Split,
+    /// It cut the file down, though not below the size the health check flags.
+    Reduced,
+    /// It kept the file as it is.
+    Kept,
+}
+
+impl SizeOutcome {
+    /// How the outcome is stored.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SizeOutcome::Split => "split",
+            SizeOutcome::Reduced => "reduced",
+            SizeOutcome::Kept => "kept",
+        }
+    }
+
+    /// The outcome stored as `s`; an unknown one reads as kept.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "split" => SizeOutcome::Split,
+            "reduced" => SizeOutcome::Reduced,
+            _ => SizeOutcome::Kept,
+        }
+    }
+}
+
+/// The record a tidy left of a skill file it left getting long: the health check does not flag that file again
+/// until it grows by more than half past `size`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizeDecision {
+    pub skill: String,
+    pub file: String,
+    /// Its length in characters when the tidy ended.
+    pub size: usize,
+    pub outcome: SizeOutcome,
+    /// The tidy's own words on why: the line of its report, or of its proposal, that names the skill.
+    pub reason: String,
+    pub run_id: String,
+    pub at: Ts,
+}
+
 impl HealthKind {
     /// How the finding is named to the employee in a tidy.
     pub fn label(self) -> &'static str {

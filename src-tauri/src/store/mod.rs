@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS condition_results(
   saved INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS reference_keepers(name TEXT PRIMARY KEY, slug TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS size_decisions(
+  employee_id TEXT NOT NULL, skill TEXT NOT NULL, file TEXT NOT NULL, size INTEGER NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL,
+  run_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill, file)
+);
 "#;
 
 /// The file the office database lives in, inside the data folder.
