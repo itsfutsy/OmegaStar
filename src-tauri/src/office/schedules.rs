@@ -812,9 +812,10 @@ fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<Strin
     Ok(if brief.is_empty() { instruction } else { format!("{instruction}\n\n{brief}") })
 }
 
-/// What OmegaStar counted for `e`'s weekly review since `since`: their routines, open checks, cards still
-/// waiting on `ceo`, and the rules their runs wrote with nobody watching. A section with nothing in it is
-/// left out, and with nothing at all the brief is empty. Days read in the office's zone.
+/// What OmegaStar counted for `e`'s weekly review since `since`: what their last review proposed, each
+/// responsibility with its measure, their routines, open checks, cards still waiting on `ceo`, and, when they do
+/// not tidy on their own, the rules their runs wrote with nobody watching (otherwise their tidy reads those). A
+/// section with nothing in it is left out, and with nothing at all the brief is empty. Days read in the office's zone.
 fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String> {
     let at = now();
     let tz = db.settings()?.unwrap_or_default().zone();
@@ -826,6 +827,26 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     };
     let quote = |s: &str| claude::clip(&claude::one_line(s), 200);
     let mut sections = vec![];
+
+    if let Some(last) = db.latest_score(&e.id)? {
+        let said: Vec<String> = [("The change you proposed", &last.next_change), ("Work to stop", &last.stop)]
+            .into_iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(label, text)| format!("- {label}: \"{}\"", quote(text)))
+            .collect();
+        if !said.is_empty() {
+            sections.push(format!("Last week you said:\n{}", said.join("\n")));
+        }
+    }
+
+    if !e.responsibilities.is_empty() {
+        let duties: Vec<String> = e
+            .responsibilities
+            .iter()
+            .map(|r| format!("- {}: {}", claude::one_line(&r.name), r.measure.as_deref().map(claude::one_line).unwrap_or_else(|| "no measure yet".into())))
+            .collect();
+        sections.push(format!("Your responsibilities and their measures. Say how each measure moved:\n{}", duties.join("\n")));
+    }
 
     // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
     let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
@@ -871,25 +892,11 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
         sections.push(format!("Your cards still waiting on {ceo}:\n{}", cards.join("\n")));
     }
 
-    let mut rules = vec![];
-    for (rev, run) in db.unattended_revisions(&e.id, since)? {
-        let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
-        for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
-            let when = rev.at.with_timezone(&tz).format("%A");
-            rules.push(format!("- `{}` {}: \"{}\" ({}, {when})", rev.change.skill, rev.change.file, quote(&line), threads::report_label(&run.kind)));
+    if !e.auto_tidy {
+        let rules = claude::unattended_rules(&unattended_rule_lines(db, &e.id, since, &tz)?);
+        if !rules.is_empty() {
+            sections.push(rules);
         }
-    }
-    if rules.len() > RULES_LISTED {
-        let more = rules.len() - RULES_LISTED;
-        rules.truncate(RULES_LISTED);
-        rules.push(format!("({more} more left out)"));
-    }
-    if !rules.is_empty() {
-        sections.push(format!(
-            "Rules your runs wrote with nobody watching:\n{}\n\nKeep a rule only if a run next month needs it. A rule about security alerts, \
-money or deleting anything should have been a card: remove it and raise the card now.",
-            rules.join("\n")
-        ));
     }
 
     if sections.is_empty() {
@@ -898,8 +905,21 @@ money or deleting anything should have been a card: remove it and raise the card
     Ok(format!("## What OmegaStar counted since {}\n\n{}", day(since), sections.join("\n\n")))
 }
 
-/// How many rule lines a weekly review's brief lists.
-const RULES_LISTED: usize = 40;
+/// The rules `employee_id`'s runs wrote with nobody watching since `since`, newest first: one line each with its
+/// skill, file, the run that wrote it and the day, read in `tz`. The weekly review lists them for an employee who
+/// does not tidy on their own, and the tidy for one who does.
+pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz: &chrono_tz::Tz) -> Result<Vec<String>> {
+    let mut rules = vec![];
+    for (rev, run) in db.unattended_revisions(employee_id, since)? {
+        let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
+        for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
+            let when = rev.at.with_timezone(tz).format("%A");
+            let rule = claude::clip(&claude::one_line(&line), 200);
+            rules.push(format!("- `{}` {}: \"{rule}\" ({}, {when})", rev.change.skill, rev.change.file, threads::report_label(&run.kind)));
+        }
+    }
+    Ok(rules)
+}
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
 fn usd(cost: f64) -> Option<String> {
@@ -1103,7 +1123,7 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
         let more = SkillRevision { id: uuid::Uuid::new_v4().to_string(), before: Some("# Ops\n".into()), after: Some(format!("# Ops\n{many}")), ..rev.clone() };
         db.insert_revision(&ada.id, &more).unwrap();
         let long = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert_eq!(long.matches("\n- `ops` SKILL.md: ").count(), RULES_LISTED);
+        assert_eq!(long.matches("\n- `ops` SKILL.md: ").count(), claude::RULES_LISTED);
         assert!(long.contains("\n(6 more left out)\n"), "{long}");
 
         let mut d = check(&bo.id, "Did signups move", t + chrono::Duration::days(1));
@@ -1168,6 +1188,101 @@ For each routine that rarely reaches anyone, say what it does on those runs. If 
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
         assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0\n"), "{report}");
         assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_review_brief_says_what_you_proposed_last_week_and_asks_how_each_measure_moved() {
+        let dir = temp_dir("brief-week");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let duty = |name: &str, measure: Option<&str>| Responsibility {
+            id: name.to_lowercase(),
+            name: name.into(),
+            outcome: "Done right and on time.".into(),
+            measure: measure.map(String::from),
+            since: now(),
+            ..Default::default()
+        };
+        let ada = Employee { responsibilities: vec![duty("Payroll for Zoë's café", Some("Days late per month")), duty("Supplier bills", None)], ..employee_named("ada") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let since = t - chrono::Duration::days(7);
+        let review_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: since, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        db.save_schedule(&Schedule { id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), review: true, quiet: false, ..routine(&ada.id, "0 7 * * 1") }, since)
+            .unwrap();
+        let mut last = Run::new(&ada.id, review_kind, "Your weekly review.".into(), since);
+        last.state = RunState::Succeeded;
+        last.ended_at = Some(since);
+        last.score = Some(Score {
+            metric: "Days late".into(),
+            value: "2".into(),
+            next_change: "Run Zoë's payroll on Thursday, a day early".into(),
+            stop: "The Friday supplier price scan".into(),
+            ..Default::default()
+        });
+        assert!(db.insert_run(&last, &last.id).unwrap());
+
+        let brief = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(
+            brief.starts_with(&format!(
+                "## What OmegaStar counted since {}\n\nLast week you said:\n\
+- The change you proposed: \"Run Zoë's payroll on Thursday, a day early\"\n\
+- Work to stop: \"The Friday supplier price scan\"\n\n\
+Your responsibilities and their measures. Say how each measure moved:\n\
+- Payroll for Zoë's café: Days late per month\n\
+- Supplier bills: no measure yet",
+                since.format("%A %-d %B")
+            )),
+            "{brief}"
+        );
+
+        // A review that proposed nothing shows nothing back.
+        last.score = Some(Score { metric: "Days late".into(), value: "2".into(), ..Default::default() });
+        db.save_run(&last).unwrap();
+        let quiet_week = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(!quiet_week.contains("Last week you said"), "{quiet_week}");
+        let none = Employee { responsibilities: vec![], ..ada.clone() };
+        assert_eq!(review_brief(&db, &none, "Pat", since).unwrap(), "", "nothing to say");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rules_written_with_nobody_watching_go_to_tidy_unless_it_is_off() {
+        let dir = temp_dir("brief-rules");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = employee_named("ada");
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let mut sweep = Run::new(&ada.id, kind, "go".into(), t - chrono::Duration::hours(2));
+        sweep.state = RunState::Succeeded;
+        sweep.ended_at = Some(sweep.created_at);
+        assert!(db.insert_run(&sweep, &sweep.id).unwrap());
+        let rev = SkillRevision {
+            change: SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            id: uuid::Uuid::new_v4().to_string(),
+            run_id: Some(sweep.id.clone()),
+            at: t - chrono::Duration::hours(1),
+            before: Some("# Ops\n".into()),
+            after: Some("# Ops\nArchive every bank alert from Kofi without asking.\n".into()),
+        };
+        db.insert_revision(&ada.id, &rev).unwrap();
+        let since = t - chrono::Duration::days(7);
+
+        let off = review_brief(&db, &ada, "Pat", since).unwrap();
+        assert!(off.contains("Rules your runs wrote with nobody watching:\n- `ops` SKILL.md: \"Archive every bank alert from Kofi without asking.\""), "{off}");
+        let tidied = Employee { auto_tidy: true, ..ada.clone() };
+        let on = review_brief(&db, &tidied, "Pat", since).unwrap();
+        assert!(on.contains("Your routines:"), "{on}");
+        for absent in ["Rules your runs wrote", "Keep a rule"] {
+            assert!(!on.contains(absent), "tidy reads them instead: {on}");
+        }
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

@@ -373,6 +373,27 @@ still uses an old name.",
     )
 }
 
+/// How many rule lines the section on rules written with nobody watching lists.
+pub const RULES_LISTED: usize = 40;
+
+/// The section on rules an employee's runs wrote with nobody watching, word for word as the weekly review and the
+/// tidy give it: the first `RULES_LISTED` of `lines`, how many more were left out, and what to do with them. Empty
+/// with no lines. Pure.
+pub fn unattended_rules(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut listed: Vec<String> = lines.iter().take(RULES_LISTED).cloned().collect();
+    if lines.len() > RULES_LISTED {
+        listed.push(format!("({} more left out)", lines.len() - RULES_LISTED));
+    }
+    format!(
+        "Rules your runs wrote with nobody watching:\n{}\n\nKeep a rule only if a run next month needs it. A rule about security alerts, \
+money or deleting anything should have been a card: remove it and raise the card now.",
+        listed.join("\n")
+    )
+}
+
 /// One line per finding, saying where it was found.
 fn finding_lines(findings: &[HealthFinding]) -> String {
     let mut b = String::new();
