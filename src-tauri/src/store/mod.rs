@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS news(
 );
 CREATE INDEX IF NOT EXISTS news_by_employee ON news(employee_id, read_at, created_at);
 CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY(employee_id, skill));
+CREATE TABLE IF NOT EXISTS condition_results(
+  schedule_id TEXT PRIMARY KEY, condition TEXT NOT NULL, last_at INTEGER NOT NULL, last_outcome TEXT NOT NULL, last_failure TEXT,
+  saved INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 /// The file the office database lives in, inside the data folder.

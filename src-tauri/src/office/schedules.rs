@@ -13,14 +13,20 @@ const PR_WATCH_DAYS: i64 = 30;
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
 impl Office {
-    fn with_next_fire(mut s: Schedule, settings: &AppSettings) -> Schedule {
+    /// `s` as it is shown: with its next slot, and what its condition came to since it was set.
+    fn shown(db: &Store, mut s: Schedule, settings: &AppSettings) -> Result<Schedule> {
         s.next_fire = if s.enabled { next_slot(&s, &settings.watch.hours, now(), &settings.zone()) } else { None };
-        s
+        s.condition_log = match &s.condition {
+            Some(c) => db.condition_log(&s.id, c)?,
+            None => None,
+        };
+        Ok(s)
     }
 
     pub fn schedules(&self, employee_id: &str) -> Result<Vec<Schedule>> {
         let settings = self.settings()?;
-        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &settings)).collect())
+        let db = self.db();
+        db.schedules(employee_id)?.into_iter().map(|s| Self::shown(&db, s, &settings)).collect()
     }
 
     pub fn save_schedule(&self, d: ScheduleDraft) -> Result<Schedule> {
@@ -54,15 +60,23 @@ impl Office {
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
             // slots that passed before the edit.
+            // A new, changed or removed condition counts from nothing.
+            let recount = existing.as_ref().is_some_and(|(old, _)| old.condition != s.condition);
             let last = match existing {
                 Some((old, last)) if old.cron == s.cron && (old.enabled || !s.enabled) => last,
                 _ => now(),
             };
-            db.save_schedule(&s, last)?;
+            db.tx(|| {
+                if recount {
+                    db.forget_condition(&s.id)?;
+                }
+                db.save_schedule(&s, last)
+            })?;
             s
         };
         self.sink().org_changed();
-        Ok(Self::with_next_fire(s, &self.settings()?))
+        let settings = self.settings()?;
+        Self::shown(&self.db(), s, &settings)
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
@@ -592,6 +606,37 @@ impl Office {
         db.save_check(&c)?;
         Ok(true)
     }
+}
+
+/// A routine as its employee reads it in the `schedules` and `schedule` tools: what its condition came to is one line,
+/// `conditionResults`, and a routine without a condition has neither.
+pub(super) fn for_agent(s: &Schedule, tz: &chrono_tz::Tz) -> Result<Value> {
+    let mut v = serde_json::to_value(s)?;
+    if let Some(o) = v.as_object_mut() {
+        o.remove("conditionLog");
+        if s.condition.is_some() {
+            o.insert("conditionResults".into(), condition_line(s.condition_log.as_ref(), tz).into());
+        }
+    }
+    Ok(v)
+}
+
+/// What a routine's condition came to, in one line for its employee.
+fn condition_line(log: Option<&ConditionLog>, tz: &chrono_tz::Tz) -> String {
+    let Some(l) = log else { return "Its condition has not run yet.".into() };
+    let what = match l.last_outcome {
+        ConditionOutcome::Nothing => "printed nothing, so no run started",
+        ConditionOutcome::Started => "printed something, so the run started",
+        ConditionOutcome::Failed => "failed, so the run started",
+    };
+    let count = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let last = l.last_failure.as_ref().map(|f| format!(" Last failure: {f}.")).unwrap_or_default();
+    format!(
+        "Its condition last ran {} and {what}. Since it was set: {}, {}.{last}",
+        l.last_at.with_timezone(tz).format("%Y-%m-%d %-I:%M %P"),
+        count(l.saved, "run saved", "runs saved"),
+        count(l.failures, "failure", "failures")
+    )
 }
 
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
@@ -1717,6 +1762,163 @@ mod tests {
         assert_eq!(runs.len(), 1, "it runs as it would without one");
         assert_eq!(runs[0].prompt, "Sweep the inbox.");
         assert!(!office.employee_dir(&ada.id).join("polls.txt").exists(), "OmegaStar never runs a command their runs could not");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What `office` shows for routine s1's condition (`Schedule::condition_log`).
+    fn log_of(office: &Office, ada: &Employee) -> Option<ConditionLog> {
+        office.schedules(&ada.id).unwrap().into_iter().find(|s| s.id == "s1").unwrap().condition_log
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_nothing_counts_each_run_it_saved() {
+        let (office, dir, ada) = watch("printf ' \\n'").await;
+        assert_eq!(log_of(&office, &ada), None, "it has not run yet");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let first = log_of(&office, &ada).expect("the condition's result is kept");
+        assert_eq!((first.last_outcome, first.saved, first.failures, first.last_failure.as_deref()), (ConditionOutcome::Nothing, 1, 0, None));
+        office.tick(nine() + chrono::Duration::minutes(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "a slot is counted once however often the scheduler passes");
+        let next = nine() + chrono::Duration::days(1);
+        office.tick(next).unwrap();
+        office.polled().await;
+        let second = log_of(&office, &ada).unwrap();
+        assert_eq!((second.last_outcome, second.saved, second.failures), (ConditionOutcome::Nothing, 2, 0));
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "no run was queued");
+
+        drop(office);
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), Some(second.clone()), "the record survives a restart");
+        drop(office);
+        rusqlite::Connection::open(dir.join("office.db")).unwrap().execute_batch("DROP TABLE condition_results").unwrap();
+        let office = open_office(&dir).await;
+        assert_eq!(log_of(&office, &ada), None, "an office from an older build opens with no record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failing_condition_counts_its_failures_and_says_why_without_what_it_printed() {
+        let (office, dir, ada) = watch("echo 'no such file: ünïcode.txt'; echo 'token=Zoë' >&2; exit 3").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Failed, 0, 1));
+        assert_eq!(log.last_failure.as_deref(), Some("it stopped with exit code 3"));
+        let stored = serde_json::to_string(&log).unwrap();
+        assert!(!stored.contains("ünïcode") && !stored.contains("Zoë") && !stored.contains("Do the routine anyway"), "{stored}");
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 1, "the run is still queued");
+        assert!(runs[0].prompt.contains("exit code 3. Do the routine anyway") && runs[0].prompt.contains("token=Zoë"), "{}", runs[0].prompt);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_prints_starts_its_run_and_saves_nothing() {
+        let (office, dir, ada) = watch("if [ -f seen ]; then echo 'Nouvelle commande: crème'; else touch seen; fi").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        let log = log_of(&office, &ada).unwrap();
+        assert_eq!((log.last_outcome, log.saved, log.failures), (ConditionOutcome::Started, 1, 0), "the earlier saved run still counts");
+        assert_eq!(office.db().recent_runs(Some(&ada.id), 10).unwrap().len(), 1);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn changing_or_removing_a_condition_starts_its_count_again() {
+        let (office, dir, ada) = watch("true").await;
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+        office.save_schedule(ScheduleDraft { label: "Inbox sweep, café".into(), condition: Some("  true\n".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1, "the same condition, written with spaces, keeps its count");
+        let saved = office.save_schedule(ScheduleDraft { condition: Some("test -f nothing".into()), ..draft.clone() }).unwrap();
+        assert_eq!(saved.condition_log, None, "a changed condition starts again");
+        assert_eq!(log_of(&office, &ada), None);
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "changing it back does not bring the old count back");
+
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.save_schedule(ScheduleDraft { condition: None, ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "no condition, nothing to show");
+        office.save_schedule(ScheduleDraft { condition: Some("true".into()), ..draft.clone() }).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "setting it again starts from nothing");
+
+        office.tick(nine() + chrono::Duration::days(2)).unwrap();
+        office.polled().await;
+        assert_eq!(log_of(&office, &ada).unwrap().saved, 1);
+        office.delete_schedule("s1").unwrap();
+        office.db().save_schedule(&Schedule { condition: Some("true".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+        assert_eq!(log_of(&office, &ada), None, "deleting the routine deleted its record");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A condition that waits on a pipe in Ada's folder until `release` opens it; the routine changes meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_condition_that_settles_after_its_routine_changed_records_nothing() {
+        for change in ["condition", "disabled", "deleted"] {
+            let (office, dir, ada) = watch("cat gate >/dev/null").await;
+            let gate = office.employee_dir(&ada.id).join("gate");
+            assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+            office.tick(nine()).unwrap();
+            let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
+            match change {
+                "condition" => drop(office.save_schedule(ScheduleDraft { condition: Some("cat gate".into()), ..draft }).unwrap()),
+                "disabled" => drop(office.save_schedule(ScheduleDraft { enabled: false, ..draft }).unwrap()),
+                _ => office.delete_schedule("s1").unwrap(),
+            }
+            let release = std::thread::spawn(move || fs::write(gate, b"").unwrap());
+            office.polled().await;
+            release.join().unwrap();
+            let kept = office.db().schedule("s1").unwrap().is_some();
+            let left = if kept { log_of(&office, &ada) } else { None };
+            assert_eq!(left, None, "{change}: what the old condition came to is not counted");
+            if change == "deleted" {
+                office.db().save_schedule(&Schedule { condition: Some("cat gate >/dev/null".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+                assert_eq!(log_of(&office, &ada), None, "nothing was kept for the deleted routine");
+            }
+
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_schedules_tool_shows_one_line_for_a_routine_with_a_condition() {
+        let (office, dir, ada) = watch("exit 2").await;
+        office.db().save_schedule(&Schedule { id: "s2".into(), label: "Résumé".into(), ..routine(&ada.id, "0 10 * * *") }, nine()).unwrap();
+        let listed = |office: &Office| office.my_schedules(&ada).unwrap()["schedules"].as_array().unwrap().clone();
+        let of = |list: &[Value], id: &str| list.iter().find(|s| s["id"] == id).unwrap().clone();
+        let before = listed(&office);
+        assert_eq!(of(&before, "s1")["conditionResults"], "Its condition has not run yet.");
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        let after = listed(&office);
+        let at = log_of(&office, &ada).unwrap().last_at.format("%Y-%m-%d %-I:%M %P");
+        assert_eq!(
+            of(&after, "s1")["conditionResults"],
+            format!("Its condition last ran {at} and failed, so the run started. Since it was set: 0 runs saved, 1 failure. Last failure: it stopped with exit code 2.")
+        );
+        assert!(of(&after, "s1").get("conditionLog").is_none(), "the line stands in for the record");
+        let plain = of(&after, "s2");
+        assert!(plain.get("conditionResults").is_none() && plain.get("conditionLog").is_none(), "nothing extra without a condition: {plain}");
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);

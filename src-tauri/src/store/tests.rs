@@ -230,6 +230,7 @@ CREATE TABLE runs(
 CREATE UNIQUE INDEX runs_one_running_per_lane ON runs(employee_id, lane) WHERE state = 'running';
 INSERT INTO meta(key, value) VALUES ('settings', '{"maxConcurrentRuns":2,"claudePath":null,"dataDir":"/office","paused":false}');
 INSERT INTO employees(id, slug, data) VALUES ('e1', 'ada', '{"id":"e1","slug":"ada","name":"Ada","title":"Analyst","description":"","objective":"Keep the numbers right.","managerId":null,"skills":{"builtins":true,"keys":[]},"clearance":"supervised","allowRules":[],"model":null,"effort":null,"workspaces":["/office/employees/e1/workspace"],"hue":200,"chatSession":"chat-e1","hiredAt":"2026-09-20T09:00:00Z"}');
+INSERT INTO schedules(id, employee_id, last_slot, data) VALUES ('s1', 'e1', 1759050000000, '{"id":"s1","employeeId":"e1","label":"Inbox sweep","cron":"*/10 * * * *","instruction":"Sweep the inbox.","enabled":true,"misfire":"catchUp","condition":"./new-orders.sh"}');
 INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data) VALUES ('r1', 'e1', 'work', 'succeeded', 'r1', 1, 1759050000000, '{"id":"r1","employeeId":"e1","kind":{"type":"manual"},"prompt":"Check the numbers.","state":"succeeded","createdAt":"2026-09-28T09:00:00Z","startedAt":"2026-09-28T09:00:01Z","endedAt":"2026-09-28T09:05:00Z","turns":4,"durationMs":299000,"costUsd":0.12,"summary":"All good.","error":null,"needsYou":[]}');
 "#,
     )
@@ -240,12 +241,18 @@ INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data
     let mut st = db.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
     let tables: BTreeSet<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     drop(st);
-    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use"] {
+    for t in ["checks", "proposals", "skill_revisions", "requests", "news", "skill_use", "condition_results"] {
         assert!(tables.contains(t), "{t} created");
     }
     let lane_index: Option<String> =
         db.conn.query_row("SELECT name FROM sqlite_master WHERE name = 'runs_one_running_per_lane'", [], |r| r.get(0)).optional().unwrap();
     assert_eq!(lane_index, None);
+
+    let (s, _) = db.schedule("s1").unwrap().unwrap();
+    assert_eq!((s.condition.as_deref(), s.condition_log), (Some("./new-orders.sh"), None), "a routine's condition with no record yet");
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None);
+    assert!(db.record_condition("s1", "./new-orders.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap());
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap().map(|l| l.saved), Some(1), "and it counts from its first slot");
 
     let r = db.run("r1").unwrap().unwrap().run;
     assert!(r.allow_once.is_empty() && r.denials.is_empty() && r.skill_changes.is_empty() && r.attachments.is_empty());
@@ -1375,6 +1382,59 @@ fn everyone_already_hired_is_due_a_restructure_once() {
     drop(db);
     let db = Store::open(&path).unwrap();
     assert_eq!(db.restructure_due().unwrap().1, vec![kofi.id.clone()], "a new hire is never added, and it is set only once");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn condition_results_racing_on_separate_connections_all_count() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    let s = Schedule {
+        id: "s1".into(),
+        employee_id: ada.id.clone(),
+        label: "Café watch".into(),
+        cron: "*/10 * * * *".into(),
+        instruction: "Answer each new order.".into(),
+        enabled: true,
+        created_at: None,
+        misfire: Misfire::CatchUp,
+        quiet: true,
+        model: None,
+        effort: None,
+        review: false,
+        active_hours: false,
+        condition: Some("./new-orders.sh".into()),
+        next_fire: None,
+        condition_log: None,
+    };
+    db.save_schedule(&s, Utc::now()).unwrap();
+    let n = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+    let racers: Vec<_> = (0..n)
+        .map(|i| {
+            let (conn, barrier) = (Store::open(&path).unwrap(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let (outcome, why) = if i % 2 == 0 { (ConditionOutcome::Nothing, None) } else { (ConditionOutcome::Failed, Some("it stopped with exit code 1")) };
+                conn.record_condition("s1", "./new-orders.sh", Utc::now(), outcome, why).unwrap()
+            })
+        })
+        .collect();
+    for r in racers {
+        assert!(r.join().unwrap(), "each settle is recorded");
+    }
+    let log = db.condition_log("s1", "./new-orders.sh").unwrap().unwrap();
+    assert_eq!((log.saved, log.failures), (4, 4), "no settle lost another's count");
+    assert_eq!(db.condition_log("s1", "./other.sh").unwrap(), None, "a count belongs to the condition it was made for");
+    assert!(!db.record_condition("s1", "./other.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap(), "not the routine's condition now");
+    db.delete_schedule("s1").unwrap();
+    assert!(!db.record_condition("s1", "./new-orders.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap(), "a deleted routine records nothing");
+    db.save_schedule(&s, Utc::now()).unwrap();
+    assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None, "its record went with it");
+
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

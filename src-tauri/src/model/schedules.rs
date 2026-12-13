@@ -90,6 +90,22 @@ pub enum ConditionOutcome {
     Failed,
 }
 
+impl ConditionOutcome {
+    /// Its name as stored and sent: "nothing", "started" or "failed".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConditionOutcome::Nothing => "nothing",
+            ConditionOutcome::Started => "started",
+            ConditionOutcome::Failed => "failed",
+        }
+    }
+
+    /// The outcome named `s` (`as_str`), or `None` for a name this build does not know.
+    pub fn parse(s: &str) -> Option<Self> {
+        [ConditionOutcome::Nothing, ConditionOutcome::Started, ConditionOutcome::Failed].into_iter().find(|o| o.as_str() == s)
+    }
+}
+
 /// What a routine's condition came to since it was last set or changed. Never holds what the condition printed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

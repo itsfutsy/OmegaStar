@@ -243,8 +243,9 @@ impl Office {
 
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
         let tz = self.settings()?.zone();
+        let schedules = self.schedules(&caller.id)?.iter().map(|s| super::schedules::for_agent(s, &tz)).collect::<Result<Vec<_>>>()?;
         Ok(json!({
-            "schedules": self.schedules(&caller.id)?,
+            "schedules": schedules,
             "officeTime": now().with_timezone(&tz).format("%Y-%m-%d %-I:%M %P").to_string(),
             "timeZone": tz.name(),
         }))
@@ -313,7 +314,7 @@ impl Office {
             CronPreview::Ok { description, .. } => description,
             CronPreview::Err { error } => error,
         };
-        let mut out = json!({ "schedule": s, "when": when });
+        let mut out = json!({ "schedule": super::schedules::for_agent(&s, &tz)?, "when": when });
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
         }

@@ -95,11 +95,13 @@ impl Store {
         Ok(self.schedules_where("WHERE id = ?", &[&id])?.into_iter().next())
     }
 
+    /// Saves `s` without what its condition came to, which lives in its own table (`record_condition`).
     pub fn save_schedule(&self, s: &Schedule, last_slot: Ts) -> Result<()> {
+        let row = Schedule { condition_log: None, ..s.clone() };
         self.conn.execute(
             "INSERT INTO schedules(id, employee_id, last_slot, data) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET last_slot = ?3, data = ?4",
-            params![s.id, s.employee_id, ms(last_slot), to_json(s)?],
+            params![s.id, s.employee_id, ms(last_slot), to_json(&row)?],
         )?;
         Ok(())
     }
@@ -109,13 +111,79 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes routine `id` and what its condition came to.
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM schedules WHERE id = ?", [id])?;
-        Ok(())
+        self.tx(|| {
+            self.forget_condition(id)?;
+            self.conn.execute("DELETE FROM schedules WHERE id = ?", [id])?;
+            Ok(())
+        })
     }
 
+    /// Deletes every routine of `employee_id` and what their conditions came to.
     pub fn delete_schedules_of(&self, employee_id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM schedules WHERE employee_id = ?", [employee_id])?;
+        self.tx(|| {
+            self.conn.execute(
+                "DELETE FROM condition_results WHERE schedule_id IN (SELECT id FROM schedules WHERE employee_id = ?)",
+                [employee_id],
+            )?;
+            self.conn.execute("DELETE FROM schedules WHERE employee_id = ?", [employee_id])?;
+            Ok(())
+        })
+    }
+
+    /// Adds what `condition` came to at `at` to its routine's record in one statement, so settles racing on any
+    /// connection all count, unless the routine was deleted, turned off or given another condition meanwhile. A record
+    /// kept for another condition starts again. Returns whether it was recorded.
+    pub fn record_condition(&self, schedule_id: &str, condition: &str, at: Ts, outcome: ConditionOutcome, failure: Option<&str>) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO condition_results(schedule_id, condition, last_at, last_outcome, last_failure, saved, failures)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
+               SELECT 1 FROM schedules WHERE id = ?1 AND json_valid(data)
+                 AND json_extract(data, '$.enabled') = 1 AND json_extract(data, '$.condition') = ?2)
+             ON CONFLICT(schedule_id) DO UPDATE SET
+               saved = CASE WHEN condition = excluded.condition THEN saved + excluded.saved ELSE excluded.saved END,
+               failures = CASE WHEN condition = excluded.condition THEN failures + excluded.failures ELSE excluded.failures END,
+               last_failure = CASE WHEN condition = excluded.condition AND excluded.last_failure IS NULL THEN last_failure
+                                   ELSE excluded.last_failure END,
+               condition = excluded.condition, last_at = excluded.last_at, last_outcome = excluded.last_outcome",
+            params![
+                schedule_id,
+                condition,
+                ms(at),
+                outcome.as_str(),
+                failure,
+                i64::from(outcome == ConditionOutcome::Nothing),
+                i64::from(outcome == ConditionOutcome::Failed)
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// What `condition` came to since it was set on routine `schedule_id`; `None` before it first ran.
+    pub fn condition_log(&self, schedule_id: &str, condition: &str) -> Result<Option<ConditionLog>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT last_at, last_outcome, last_failure, saved, failures FROM condition_results WHERE schedule_id = ?1 AND condition = ?2",
+                params![schedule_id, condition],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(at, outcome, last_failure, saved, failures)| {
+            Some(ConditionLog {
+                last_at: Ts::from_timestamp_millis(at)?,
+                last_outcome: ConditionOutcome::parse(&outcome)?,
+                last_failure,
+                saved: u32::try_from(saved).unwrap_or(u32::MAX),
+                failures: u32::try_from(failures).unwrap_or(u32::MAX),
+            })
+        }))
+    }
+
+    /// Forgets what routine `schedule_id`'s condition came to, so its count starts again.
+    pub fn forget_condition(&self, schedule_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM condition_results WHERE schedule_id = ?", [schedule_id])?;
         Ok(())
     }
 
