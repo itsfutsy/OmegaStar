@@ -1489,3 +1489,28 @@ fn everyone_already_hired_is_due_a_restructure_once() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let t = Utc::now();
+    let insert = |kind: RunKind, h: i64| {
+        let mut r = run(&ada, kind, RunState::Succeeded);
+        r.created_at = t - chrono::Duration::hours(h);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+    };
+    db.save_schedule(&Schedule::former("live".into(), ada.id.clone(), "Sweep".into()), t).unwrap();
+    let slot = |h: i64| t - chrono::Duration::hours(h);
+    insert(sweep("live", "Sweep", true, false, slot(1)), 1);
+    insert(sweep("gone", "Cafe orders", true, false, slot(3)), 3);
+    insert(sweep("gone", "Café orders", true, false, slot(2)), 2);
+    insert(sweep("old-review", "Weekly review", false, true, slot(2)), 2);
+    insert(sweep(&format!("{CHECK_PREFIX}c1"), "Check", true, false, slot(2)), 2);
+    let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
+    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, a review and a check are not");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

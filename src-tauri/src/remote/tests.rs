@@ -360,6 +360,10 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
 #[tokio::test]
 async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_inbox() {
     let f = Fixture::new("remote-stop-line").await;
+    let db = Store::open(&f.dir.join("office.db")).unwrap();
+    let ada = db.employee(&f.ada).unwrap().unwrap();
+    let last_night = RunKind::Scheduled { schedule_id: "stock-count-ada".into(), slot: chrono::Utc::now() - chrono::Duration::hours(8), label: "Nightly stock count".into(), quiet: true, model: None, effort: None, review: false };
+    saved_run(&db, &ada, last_night, "Count the stock.", RunState::Succeeded, 480, None);
     let inbox = f.office.inbox().unwrap();
     let runs = || inbox.threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));
     assert!(runs().any(|r| r.id == f.review), "Ada's review is in the phone's Inbox");
@@ -373,7 +377,13 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     assert!(sent.get("routines").is_none(), "once the card is answered there is nothing to name");
     let archive = serde_json::to_value(f.office.archive().unwrap()).unwrap();
     assert!(archive["threads"].as_array().unwrap().iter().any(|t| t["root"]["id"] == f.review.as_str() || t["related"].as_array().unwrap().iter().any(|r| r["root"]["id"] == f.review.as_str())), "the week is filed");
-    assert_eq!(archive["routines"], json!([{ "runId": f.review, "card": 0, "label": "Nightly stock count", "ownerId": f.ada }]), "the filed week names the routine you said yes to stopping");
+    let named = json!([{ "runId": f.review, "card": 0, "label": "Nightly stock count", "ownerId": f.ada }]);
+    assert_eq!(archive["routines"], named, "the filed week names the routine you said yes to stopping");
+
+    f.office.unschedule_tool(&ada, "stock-count-ada").unwrap();
+    assert!(db.schedule("stock-count-ada").unwrap().is_none(), "Ada stopped it as you agreed");
+    let archive = serde_json::to_value(f.office.archive().unwrap()).unwrap();
+    assert_eq!(archive["routines"], named, "the filed week still names it, by its name and owner as its last run had them");
 }
 
 #[tokio::test]
