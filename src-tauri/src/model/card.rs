@@ -186,6 +186,14 @@ pub enum Proposal {
     Resume { helpers: Vec<String> },
     /// Changes the employee's own title, description or objective (`update_profile`).
     Profile(ProfileChange),
+    /// Puts one of the employee's responsibilities from `before` (None: a new one) to exactly `after` (None: dropped),
+    /// as the card shows them (`responsibility`, `drop_responsibility`).
+    Responsibility {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Box<Responsibility>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Box<Responsibility>>,
+    },
 }
 
 /// What an employee changes on their own profile: each field given replaces theirs, and one left out stays as it is.
@@ -427,6 +435,14 @@ mod tests {
         let profile = Proposal::Profile(ProfileChange { title: Some("Member of technical staff".into()), ..Default::default() });
         assert_eq!(serde_json::to_value(&profile).unwrap(), json!({ "type": "profile", "title": "Member of technical staff" }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "profile", "title": "Member of technical staff" })).unwrap(), profile);
+        let since: Ts = "2026-11-02T09:00:00Z".parse().unwrap();
+        let duty = Responsibility { id: "r1".into(), name: "Payroll".into(), outcome: "Paid on time.".into(), asks_first: Some("A new payee.".into()), since, ..Default::default() };
+        let change = Proposal::Responsibility { before: None, after: Some(Box::new(duty.clone())) };
+        assert_eq!(
+            serde_json::to_value(&change).unwrap(),
+            json!({ "type": "responsibility", "after": { "id": "r1", "name": "Payroll", "outcome": "Paid on time.", "skills": [], "routines": [], "asksFirst": "A new payee.", "since": "2026-11-02T09:00:00Z" } })
+        );
+        assert_eq!(serde_json::from_value::<Proposal>(serde_json::to_value(&change).unwrap()).unwrap(), change);
         let reply = |v: Value| serde_json::from_value::<CardReply>(v).unwrap();
         let until: Ts = "2026-11-02T09:00:00Z".parse().unwrap();
         assert_eq!(reply(json!({ "type": "later", "until": "2026-11-02T09:00:00Z" })), CardReply::Later { until });

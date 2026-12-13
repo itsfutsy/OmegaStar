@@ -871,6 +871,48 @@ fn the_weekly_review_counts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A working conversation counts as you watching; the turn a card tap starts and a due check's turn do not.
+#[test]
+fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let insert = |r: Run| assert!(db.insert_run(&r, &r.id).unwrap());
+    let reply = |card: bool| RunKind::Reply { to_run_id: "r0".into(), label: "Manual run".into(), task: false, card };
+    insert(run(&ada, reply(true), RunState::Running));
+    let mut due = run(&ada, reply(false), RunState::Running);
+    due.check = Some("c1".into());
+    insert(due);
+    assert!(db.ceo_conversation_running(Some(&ada.id)).unwrap(), "both are conversation turns");
+    assert!(!db.ceo_watching_running(Some(&ada.id)).unwrap(), "nobody is watching either turn");
+    insert(run(&ada, reply(false), RunState::Running));
+    assert!(db.ceo_watching_running(Some(&ada.id)).unwrap());
+    assert!(db.ceo_watching_running(None).unwrap());
+}
+
+/// The keepers are seeded once, kept across a reopen, and change only through `set_reference_keeper`.
+#[test]
+fn reference_keepers_are_seeded_once_and_change_only_when_set() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let seed = |pairs: &[(&str, &str)]| db.seed_reference_keepers(&pairs.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()).unwrap();
+    assert!(seed(&[("forums.md", "Ada")]));
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("ada"), "slugs are lower case");
+    assert!(!seed(&[("forums.md", "bo"), ("cafe.md", "bo")]), "a second seed changes nothing");
+    assert_eq!((db.reference_keeper("forums.md").unwrap().as_deref(), db.reference_keeper("cafe.md").unwrap()), (Some("ada"), None));
+    db.set_reference_keeper("forums.md", Some("bo")).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap().as_deref(), Some("bo"));
+    db.set_reference_keeper("forums.md", None).unwrap();
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    assert!(!db.seed_reference_keepers(&BTreeMap::from([("forums.md".to_string(), "ada".to_string())])).unwrap(), "nor after the office opens again");
+    assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_conversation_with_you_is_found_while_it_runs() {
     let dir = temp_dir();
@@ -1211,7 +1253,8 @@ fn reply_to(to: &str) -> RunKind {
 }
 
 #[test]
-fn the_star_ask_comes_due_at_your_thirtieth_own_message_and_never_returns_once_answered() {
+fn the_sidebar_asks_come_due_at_your_thirtieth_own_message_and_never_return_once_answered() {
+    use SidebarAsk::{Phone, Star};
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
@@ -1232,58 +1275,81 @@ fn the_star_ask_comes_due_at_your_thirtieth_own_message_and_never_returns_once_a
         message(&db, &ada, fixtures::scheduled(&format!("s{i}"), false), false);
         message(&db, &ada, RunKind::Delegated { parent_run_id: "r0".into() }, false);
     }
-    assert!(!db.star_ask_due().unwrap(), "29 of your own messages, and runs OmegaStar wrote or that are not conversations, do not count");
+    assert_eq!(db.due_asks().unwrap(), vec![], "29 of your own messages, and runs OmegaStar wrote or that are not conversations, do not count");
 
     message(&db, &ada, reply_to("r0"), false);
-    assert!(db.star_ask_due().unwrap(), "the 30th message of your own");
+    assert_eq!(db.due_asks().unwrap(), vec![Phone, Star], "the 30th message of your own, the phone app first");
 
-    db.answer_star_ask().unwrap();
-    assert!(!db.star_ask_due().unwrap(), "answered");
-    db.answer_star_ask().unwrap();
+    db.answer_ask(Phone).unwrap();
+    assert_eq!(db.due_asks().unwrap(), vec![Star], "the star waits for the phone app's answer");
+    db.answer_ask(Star).unwrap();
+    db.answer_ask(Star).unwrap();
     for _ in 0..40 {
         message(&db, &ada, reply_to("r0"), false);
     }
-    assert!(!db.star_ask_due().unwrap(), "answering twice and 40 more messages leave it answered");
+    assert_eq!(db.due_asks().unwrap(), vec![], "answering twice and 40 more messages leave both answered");
 
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert!(!db.star_ask_due().unwrap(), "still answered after the office reopens");
+    assert_eq!(db.due_asks().unwrap(), vec![], "still answered after the office reopens");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Writes 30 messages of yours as an older build did, which counts nothing when it writes a run.
+fn old_messages(db: &Store, ada: &Employee) {
+    for i in 0..30 {
+        let mut v = serde_json::to_value(run(ada, fixtures::task("Book the venue"), RunState::Succeeded)).unwrap();
+        v.as_object_mut().unwrap().remove("omegaWrote");
+        raw(db, ada, &format!("old-{i}"), "succeeded", &format!("old-{i}"), &v.to_string());
+    }
+}
+
 #[test]
-fn messages_sent_before_the_star_ask_existed_count_when_the_office_opens() {
+fn messages_sent_before_the_asks_existed_count_when_the_office_opens() {
     let dir = temp_dir();
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
-    for i in 0..30 {
-        let mut v = serde_json::to_value(run(&ada, fixtures::task("Book the venue"), RunState::Succeeded)).unwrap();
-        v.as_object_mut().unwrap().remove("omegaWrote");
-        raw(&db, &ada, &format!("old-{i}"), "succeeded", &format!("old-{i}"), &v.to_string());
-    }
-    assert!(!db.star_ask_due().unwrap(), "rows an older build wrote are only counted when the office opens");
+    old_messages(&db, &ada);
+    assert_eq!(db.due_asks().unwrap(), vec![], "rows an older build wrote are only counted when the office opens");
 
     drop(db);
     let db = Store::open(&path).unwrap();
-    assert!(db.star_ask_due().unwrap(), "30 messages from an older build make it due straight after updating");
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone, SidebarAsk::Star], "30 messages from an older build make both due straight after updating");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn answering_the_star_ask_before_it_is_due_keeps_it_away() {
+fn an_office_that_answered_the_star_gets_the_phone_app_ask_straight_after_updating() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    old_messages(&db, &ada);
+    db.answer_ask(SidebarAsk::Star).unwrap();
+
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn answering_an_ask_before_it_is_due_keeps_it_away() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
-    db.answer_star_ask().unwrap();
+    db.answer_ask(SidebarAsk::Star).unwrap();
     for _ in 0..30 {
         message(&db, &ada, fixtures::task("Book the venue"), false);
     }
-    assert!(!db.star_ask_due().unwrap());
+    assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

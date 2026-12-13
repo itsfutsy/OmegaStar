@@ -60,8 +60,8 @@ pub async fn org(office: O<'_>) -> Result<OrgSnapshot> {
 }
 
 #[tauri::command]
-pub async fn answer_star_ask(office: O<'_>) -> Result<()> {
-    office.answer_star_ask()
+pub async fn answer_ask(office: O<'_>, ask: SidebarAsk) -> Result<()> {
+    office.answer_ask(ask)
 }
 
 #[tauri::command]

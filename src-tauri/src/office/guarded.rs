@@ -2,9 +2,9 @@
 //! to either.
 
 use super::*;
-use super::skills::record;
+use super::skills::{record, SkillEdit};
 use crate::cards;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Office {
     /// The page every employee reads at the start of every run; empty until it exists.
@@ -94,10 +94,292 @@ impl Office {
         Ok(())
     }
 
+    /// Tells the change `keeper` made with `edit_reference` to the shared reference `name`, from `was` to `now_text`,
+    /// unless no line other than a blank line or a heading changed: as news to each colleague whose skills point to it by
+    /// its path in the references folder, and to you as a news card. Each gets one row per reference per day, holding
+    /// the sum of the keeper's recorded changes to it that day, and unseen again when it changes. Gives back the names
+    /// of the colleagues told.
+    pub(super) fn tell_reference_change(&self, run: &Run, keeper: &Employee, name: &str, was: &str, now_text: &str) -> Result<Vec<String>> {
+        let (added, removed) = changed_lines(own_skills::front_matter(was).1, own_skills::front_matter(now_text).1);
+        if added.is_empty() && removed.is_empty() {
+            return Ok(vec![]);
+        }
+        let at = now();
+        let tz = self.settings()?.zone();
+        let day = at.with_timezone(&tz).format("%Y-%m-%d").to_string();
+        let file = format!("{}/{name}", own_skills::REFERENCES);
+        let today = self.db().file_revisions(&keeper.id, own_skills::COMPANY, &file, super::handoffs::day_start(at, &tz))?;
+        let (added, removed) = summed_lines(today.iter().filter(|r| self.kept_change(r)).map(|r| (r.before.as_deref().unwrap_or_default(), r.after.as_deref().unwrap_or_default())));
+        let employees = self.db().employees()?;
+        let folder = own_skills::references_dir(&self.0.data_dir.join("employees")).to_string_lossy().replace('\\', "/");
+        let points = |t: &String| named_references(&t.replace('\\', "/"), &folder).iter().any(|n| n == name);
+        let told: Vec<Employee> = employees.into_iter().filter(|e| e.id != keeper.id && own_skills::snapshot(&self.skills_dir(&e.id)).values().any(points)).collect();
+        let quote = |ls: &[String]| claude::clip(&ls.join("; "), 500);
+        let text = [
+            Some(format!("{} changed the shared reference {name} today, which your skills point to.", keeper.name)),
+            (!added.is_empty()).then(|| format!("Added: \"{}\"", quote(&added))),
+            (!removed.is_empty()).then(|| format!("Removed: \"{}\"", quote(&removed))),
+        ];
+        let text = text.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        {
+            let db = self.db();
+            db.tx(|| {
+                for e in &told {
+                    let id = format!("reference:{name}:{day}:{}", e.id);
+                    let news = News { id, employee_id: e.id.clone(), from: keeper.id.clone(), text: text.clone(), created_at: at, read_at: None, read_in: None, sent_in: Some(run.id.clone()), task: None };
+                    db.save_news(&news)?;
+                }
+                Ok(())
+            })?;
+        }
+        let list = |ls: &[String]| claude::clip(&ls.iter().map(|l| format!("- {}", bare(l))).collect::<Vec<_>>().join("\n"), 1500);
+        let names: Vec<String> = told.iter().map(|e| e.name.clone()).collect();
+        let told_row = match names.split_last() {
+            None => "Nobody else: no colleague's skills point to it.".to_string(),
+            Some((last, [])) => format!("{last}, whose skills point to it."),
+            Some((last, rest)) => format!("{} and {last}, whose skills point to it.", rest.join(", ")),
+        };
+        let rows = [
+            ("Added", (!added.is_empty()).then(|| list(&added))),
+            ("Removed", (!removed.is_empty()).then(|| list(&removed))),
+            ("Told", Some(told_row)),
+            ("Undo", Some(format!("Open {}'s skills: it is under Changes, where you can undo it.", keeper.name))),
+        ];
+        let message = claude::clip(&format!("{} changed the shared reference {name}", keeper.name), 80);
+        let why = format!("{0} keeps it, so the change stands. These are {0}'s changes to it today.", keeper.name);
+        let mut card = Card::new(&message, Some(claude::clip(&why, cards::WHY_CHARS)), Some(format!("reference:{name}:{day}")), CardAsk::News);
+        card.brief = rows.into_iter().filter_map(|(label, text)| Some(BriefRow { label: label.into(), text: text?, shows: None })).collect();
+        self.tell_once(&run.id, keeper, card)?;
+        Ok(names)
+    }
+
+    /// Whether the shared reference `file` was revised since `since` other than with `edit_reference`, as by a
+    /// conversation with you, a tap on a tidy's card or an undo.
+    pub(super) fn reference_revised(&self, file: &str, since: Ts) -> Result<bool> {
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        Ok(revisions.iter().any(|r| !self.kept_change(r)))
+    }
+
+    /// Whether revision `r` was recorded by `edit_reference`, the only revision of a shared file a run nobody was
+    /// watching records.
+    fn kept_change(&self, r: &SkillRevision) -> bool {
+        r.run_id.as_ref().is_some_and(|id| self.run(id).is_ok_and(|run| !super::ceo_watching(&run)))
+    }
+
+    /// Notes the shared references as `snapshot` holds them when run `run_id`, which nobody is watching, starts, for its
+    /// `edit_reference` (`accepted_reference`).
+    pub(super) fn found_references(&self, run_id: &str, snapshot: &own_skills::Snapshot) {
+        let refs = snapshot.iter().filter(|((skill, file), _)| skill == own_skills::COMPANY && file.starts_with("references/"));
+        let refs: BTreeMap<String, String> = refs.map(|((_, file), text)| (file.clone(), text.clone())).collect();
+        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
+            a.references = Some(refs);
+        }
+    }
+
+    /// The shared reference `file` as the guard of a run that found it as `was` at `since` compares it: with each change
+    /// a keeper made with `edit_reference` since then applied in turn (`applied`), so that change is never taken for the
+    /// run's own. `None` when there should be no file.
+    pub(super) fn with_kept_changes(&self, file: &str, since: Ts, was: Option<&String>) -> Result<Option<String>> {
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        Ok(applied(was, revisions.into_iter().filter(|r| self.kept_change(r)).map(|r| (r.before, r.after))))
+    }
+
+    /// The shared reference `file` as run `run_id`, started at `since`, accepts it: as the run found it when it started
+    /// (`found_references`), with each change recorded since then applied in turn. As it is on disk when the run noted
+    /// none. `None` when it does not exist.
+    pub(super) fn accepted_reference(&self, run_id: &str, since: Ts, file: &str) -> Result<Option<String>> {
+        let found = lock(&self.0.active).get(run_id).and_then(|a| a.references.as_ref().map(|refs| refs.get(file).cloned()));
+        let Some(found) = found else { return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok()) };
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        Ok(applied(found.as_ref(), revisions.into_iter().map(|r| (r.before, r.after))))
+    }
+
+    /// `edit_reference`. With `keeper` (`hand_reference_on`), names who keeps the shared reference `name`. Otherwise,
+    /// for the caller's run nobody is watching, changes a reference the caller keeps by the office's record
+    /// (`Store::reference_keeper`), the only place a keeper is read from: no text on disk or in a revision makes anyone
+    /// its keeper. The change starts from the text the run accepts (`accepted_reference`), and its front matter stays
+    /// as it is there. OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in
+    /// place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it as
+    /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
+    /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
+    /// the reference is not on disk now, as when another run deleted or moved it. `name` is first resolved to the one
+    /// file on disk it means, whatever its case (`reference_on_disk`), and that exact name is the one every keeper
+    /// record, write and answer uses, so `Forums.md` never makes a second record beside `forums.md`.
+    pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
+        let run = self.run(caller_run)?;
+        let ceo = ceo_of(&self.db())?;
+        let name = args.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+        if !own_skills::reference_name(name) {
+            return Err(AppError::invalid(format!("\"{name}\" is not a reference name: send its file name, such as forums.md.")));
+        }
+        let on_disk = self.reference_on_disk(name)?;
+        let name = on_disk.as_deref().unwrap_or(name);
+        let file = format!("{}/{name}", own_skills::REFERENCES);
+        let path = own_skills::recorded_path(&self.employee_dir(&caller.id), own_skills::COMPANY, &file)?;
+        if args.get("keeper").is_some() {
+            if on_disk.is_none() {
+                return Err(AppError::invalid(absent(name)));
+            }
+            return self.hand_reference_on(&run, caller, name, &path, args);
+        }
+        if super::ceo_watching(&run) {
+            return Err(AppError::invalid(format!(
+                "{ceo} is in this conversation, so change the reference directly. A `keeper:` line you write changes nothing: to hand it on, send `keeper` on its own with `edit_reference`."
+            )));
+        }
+        let edit = SkillEdit::from_args(args)?;
+        let since = run.started_at.unwrap_or(run.created_at);
+        let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
+        if on_disk.is_none() {
+            return Err(AppError::invalid(absent(name)));
+        }
+        let keeper = self.db().reference_keeper(name)?;
+        if keeper != Some(caller.slug.to_lowercase()) {
+            return Err(AppError::invalid(match self.keeper_name(keeper.as_deref()) {
+                Some(who) => format!("{who} keeps {name}, so ask them to change it."),
+                None => format!("Nobody keeps {name}, so only a conversation with {ceo} changes it."),
+            }));
+        }
+        let Ok(disk) = fs::read_to_string(&path) else { return Err(AppError::invalid(absent(name))) };
+        let crlf = accepted.contains("\r\n");
+        let lf = |t: &str| t.replace("\r\n", "\n");
+        let base = lf(&accepted);
+        let wanted = match edit {
+            SkillEdit::Whole { text, .. } => lf(text),
+            SkillEdit::Replace { old, new } => SkillEdit::Replace { old: &lf(old), new: &lf(new) }.apply(name, Some(&base))?,
+        };
+        if own_skills::front_matter(&wanted).0.trim_end() != own_skills::front_matter(&base).0.trim_end() {
+            return Err(AppError::invalid(format!("Leave the front matter of {name} as it is: only a conversation with {ceo} changes who keeps it.")));
+        }
+        let date = now().with_timezone(&self.settings()?.zone()).format("%-d %b %Y").to_string();
+        let signed = signed(&wanted, &base, &caller.name, &date);
+        if signed == base {
+            return Ok(json!({ "changed": false, "reference": name }));
+        }
+        let kept = with_keeper(&signed, keeper.as_deref());
+        let write = if lf(&disk) == base { kept.clone() } else { merged(&base, &kept, &lf(&disk)) };
+        let crlf_of = |t: String| if crlf { t.replace('\n', "\r\n") } else { t };
+        let kept = crlf_of(kept);
+        own_skills::write_recorded(&path, own_skills::COMPANY, Some(&crlf_of(write)))?;
+        if let Some(change) = own_skills::file_change(own_skills::COMPANY, &file, Some(accepted.clone()), Some(kept.clone())) {
+            self.db().insert_revision(&caller.id, &own_skills::revision(change, Some(caller_run.to_string()), now()))?;
+        }
+        let told = self.tell_reference_change(&run, caller, name, &accepted, &kept).unwrap_or_else(|err| {
+            log!("run {caller_run}: telling the change to {file} failed: {err}");
+            vec![]
+        });
+        Ok(json!({ "changed": true, "reference": name, "told": told }))
+    }
+
+    /// `edit_reference` with `keeper` in `args`: makes the colleague with that slug keeper of the shared reference
+    /// `name` at `path`, or nobody when it is empty. Only in a conversation you are watching while it works
+    /// (`ceo_watching` and `Store::ceo_watching_running`): not a run nobody watches, the turn a tap on a card starts,
+    /// or a due check. It records the keeper, which takes effect at once, and writes the reference's top line from it
+    /// (`with_keeper`), recorded as the run's change. Refused when the reference is not on disk now.
+    fn hand_reference_on(&self, run: &Run, caller: &Employee, name: &str, path: &Path, args: &Value) -> Result<Value> {
+        let ceo = ceo_of(&self.db())?;
+        let watched = super::ceo_watching(run) && self.db().ceo_watching_running(Some(&caller.id))?;
+        if !watched {
+            let keeper = self.db().reference_keeper(name)?;
+            let who = self.keeper_name(keeper.as_deref()).unwrap_or_else(|| "Nobody".into());
+            return Err(AppError::invalid(format!("{who} keeps {name}: only a conversation with {ceo} changes who keeps it.")));
+        }
+        if ["old", "new", "text"].iter().any(|k| args.get(k).is_some()) {
+            return Err(AppError::invalid("Send keeper on its own, with no old, new or text."));
+        }
+        let Some(slug) = args.get("keeper").and_then(Value::as_str).map(|k| k.trim().to_lowercase()) else { return Err(AppError::invalid("keeper is a colleague's slug, or empty for nobody.")) };
+        let slug = Some(slug).filter(|s| !s.is_empty());
+        if let Some(s) = &slug {
+            let colleagues = self.db().employees()?;
+            if !colleagues.iter().any(|e| e.slug.to_lowercase() == *s) {
+                return Err(AppError::invalid(format!("\"{s}\" is no colleague's slug. Use one from colleagues, or an empty keeper for nobody.")));
+            }
+        }
+        let Ok(disk) = fs::read_to_string(path) else { return Err(AppError::invalid(absent(name))) };
+        let crlf = disk.contains("\r\n");
+        let topped = with_keeper(&disk.replace("\r\n", "\n"), slug.as_deref());
+        let topped = if crlf { topped.replace('\n', "\r\n") } else { topped };
+        let file = format!("{}/{name}", own_skills::REFERENCES);
+        if let Some(change) = own_skills::file_change(own_skills::COMPANY, &file, Some(disk), Some(topped.clone())) {
+            own_skills::write_recorded(path, own_skills::COMPANY, Some(&topped))?;
+            self.db().insert_revision(&caller.id, &own_skills::revision(change, Some(run.id.clone()), now()))?;
+        }
+        self.db().set_reference_keeper(name, slug.as_deref())?;
+        Ok(json!({ "changed": true, "reference": name, "keeper": slug }))
+    }
+
+    /// The shared reference on disk that the reference name `name` means, by its exact name there
+    /// (`own_skills::resolve_reference`), or `None` when no file matches. Refused when more than one does, as
+    /// `Forums.md` and `forums.md` on a disk that tells case apart, so no keeper is read or written for either.
+    fn reference_on_disk(&self, name: &str) -> Result<Option<String>> {
+        match own_skills::resolve_reference(&self.0.data_dir.join("employees"), name) {
+            own_skills::ReferenceMatch::One(exact) => Ok(Some(exact)),
+            own_skills::ReferenceMatch::None => Ok(None),
+            own_skills::ReferenceMatch::Many(names) => {
+                let ceo = ceo_of(&self.db())?;
+                Err(AppError::invalid(format!(
+                    "More than one shared reference matches {name} ({}), so OmegaStar cannot tell which one is meant: only a conversation with {ceo} sorts them out.",
+                    names.join(" and ")
+                )))
+            }
+        }
+    }
+
+    /// The name of the colleague whose slug is `keeper`, a reference's keeper by the record. `None` for nobody.
+    fn keeper_name(&self, keeper: Option<&str>) -> Option<String> {
+        let k = keeper?;
+        self.db().employees().ok()?.into_iter().find(|e| e.slug.to_lowercase() == k).map(|e| e.name)
+    }
+
+    /// Shows you the news `card` once per topic: in place of the news card about the same topic on whichever run has
+    /// it, unseen again and with no new notification, or else on run `run_id` with one. It is OmegaStar's news, not the
+    /// run's own ask, so the run's limit on cards does not hold it back.
+    fn tell_once(&self, run_id: &str, who: &Employee, card: Card) -> Result<()> {
+        let topic = card.topic();
+        let swap = |cards: &mut Vec<Card>, needs_you: &mut Vec<String>| -> bool {
+            let Some(old) = cards.iter_mut().find(|c| matches!(c.ask, CardAsk::News) && c.topic() == topic) else { return false };
+            needs_you.retain(|m| *m != old.message);
+            needs_you.push(card.message.clone());
+            *old = card.clone();
+            true
+        };
+        if lock(&self.0.active).values_mut().any(|a| swap(&mut a.cards, &mut a.needs_you)) {
+            return Ok(());
+        }
+        let runs = match &topic {
+            Some(t) => self.db().topic_runs(t)?,
+            None => vec![],
+        };
+        for mut r in runs.into_iter().rev() {
+            if swap(&mut r.cards, &mut r.needs_you) {
+                r.archived_at = None;
+                self.db().save_run(&r)?;
+                self.sink().run_updated(&r);
+                return Ok(());
+            }
+        }
+        let message = card.message.clone();
+        let pushed = match lock(&self.0.active).get_mut(run_id) {
+            Some(a) => {
+                a.needs_you.push(message.clone());
+                a.cards.push(card.clone());
+                true
+            }
+            None => false,
+        };
+        if !pushed {
+            return self.ask_card(run_id, who, card, false).map(|_| ());
+        }
+        self.sink().notify(&format!("{} needs you", who.name), &message);
+        Ok(())
+    }
+
     /// Puts a tidy's version of the whole company page to you on a card, with Use it to write it in (`carry_out`). `args`
     /// may add the shared references it adds or changes, as they should read, and `lines`: where each line of the page
     /// or of a changed reference went when it is not kept word for word (`line_fates`). A proposal that would lose a line
-    /// is refused, naming every such line (`proposal_losses`). Only a tidy proposes one, and it never writes the page or a
+    /// is refused, naming every such line (`proposal_losses`), and so is one whose `keeper:` line in a reference does not
+    /// name its keeper by the office's record (`Store::reference_keeper`, nobody for a new one), each read by the name on
+    /// disk the proposed name means (`reference_on_disk`). Only a tidy proposes one, and it never writes the page or a
     /// reference itself, so nothing races a conversation you are in.
     pub fn propose_company_page_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let run = self.run(caller_run)?;
@@ -111,11 +393,25 @@ impl Office {
         let lines = line_fates(args.get("lines"))?;
         let employees = self.0.data_dir.join("employees");
         let refs_now = own_skills::references(&employees);
-        let mut refs = proposed_references(args.get("references"))?;
+        let mut refs = BTreeMap::new();
+        for (name, t) in proposed_references(args.get("references"))? {
+            let name = self.reference_on_disk(&name)?.unwrap_or(name);
+            refs.insert(name, t);
+        }
         refs.retain(|name, t| refs_now.get(name).is_none_or(|now| now.trim() != t.trim()));
         let page = self.company_page()?.text;
         if text == page.trim() && refs.is_empty() {
             return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
+        }
+        for (n, t) in &refs {
+            let recorded = if refs_now.contains_key(n) { self.db().reference_keeper(n)? } else { None };
+            if own_skills::reference_keeper(t) != recorded {
+                let ceo = ceo_of(&self.db())?;
+                return Err(AppError::invalid(match recorded.as_deref() {
+                    Some(slug) => format!("Leave the top line of {n} as `keeper: {slug}`: that is who keeps it by the office's record, and who keeps a reference changes only in a conversation with {ceo}."),
+                    None => format!("Leave out a keeper line in {n}: nobody keeps it by the office's record, and who keeps a reference changes only in a conversation with {ceo}."),
+                }));
+            }
         }
         let folder = own_skills::references_dir(&employees);
         let lost = proposal_losses(&page, &refs_now, text, &refs, &lines, &folder.to_string_lossy());
@@ -192,8 +488,43 @@ impl Office {
         Ok(e)
     }
 
-    /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, or writes the
-    /// employee's saved version (the card's file) into what they own or the company page. You decided, so it stands like
+    /// Puts one of an employee's responsibilities from `before` (None: a new one) to `after` (None: dropped). The caller
+    /// tells the app (`org_changed`) once it lets go of `db`.
+    pub(super) fn put_responsibility(db: &Store, employee_id: &str, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<()> {
+        Self::edit_org(db, |org| {
+            let e = org.employees.iter_mut().find(|x| x.id == employee_id).ok_or_else(|| AppError::not_found("employee not found"))?;
+            // Only over what the change was made from: never bring back one dropped meanwhile, or undo a change made since.
+            let at = before.and_then(|b| e.responsibilities.iter().position(|r| r == b));
+            let other = |r: &Responsibility| before.is_none_or(|b| b.id != r.id);
+            let taken = after.is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
+            if at.is_none() != before.is_none() || taken {
+                return Err(AppError::conflict("That responsibility changed meanwhile, so nothing was changed. Read What you own in your handbook and try again."));
+            }
+            if before.is_none() && after.is_some() && e.responsibilities.len() >= cards::DUTIES_MAX {
+                return Err(AppError::invalid(cards::too_many_duties()));
+            }
+            match (at, after) {
+                (Some(i), Some(a)) => e.responsibilities[i] = a.clone(),
+                (Some(i), None) => {
+                    e.responsibilities.remove(i);
+                }
+                (None, Some(a)) => e.responsibilities.push(a.clone()),
+                (None, None) => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// The text a card about `e`'s responsibility shows (`cards::duty_text`), each routine by its label.
+    pub(super) fn duty_text(db: &Store, e: &Employee, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<String> {
+        let schedules = db.schedules(&e.id)?;
+        let label = |id: &str| schedules.iter().find(|s| s.id == id).map_or_else(|| id.to_string(), |s| claude::one_line(&s.label));
+        Ok(cards::duty_text(before, after, label))
+    }
+
+    /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, writes the
+    /// employee's saved version (the card's file) into what they own or the company page, or changes their profile or
+    /// one of their responsibilities exactly as the card shows. You decided, so it stands like
     /// your own edit: a run that changed the same file meanwhile has its change shown to you, not put back over it.
     pub(super) fn carry_out(&self, db: &Store, run: &Run, card: &Card) -> Result<()> {
         let page = own_skills::company_page_path(&self.0.data_dir.join("employees"));
@@ -227,6 +558,21 @@ impl Office {
                     return Err(AppError::conflict(format!("{}'s profile or this update changed since the card went up, so nothing was changed. Answer No and ask them to propose it again.", e.name)));
                 }
                 self.change_profile(db, &run.employee_id, change)?;
+            }
+            Some(Proposal::Responsibility { before, after }) => {
+                // Exactly the words on the card: not if the file was edited since, the responsibility changed under it,
+                // or another took its name.
+                let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                let now = before.as_deref().and_then(|b| e.responsibilities.iter().find(|r| r.id == b.id));
+                let other = |r: &Responsibility| before.as_deref().is_none_or(|b| b.id != r.id);
+                let taken = after.as_deref().is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
+                if now != before.as_deref() || taken || saved()? != Self::duty_text(db, &e, before.as_deref(), after.as_deref())? {
+                    return Err(AppError::conflict(format!(
+                        "{}'s responsibility or this card changed since it went up, so nothing was changed. Answer No and ask them to propose it again.",
+                        e.name
+                    )));
+                }
+                Self::put_responsibility(db, &run.employee_id, before.as_deref(), after.as_deref())?;
             }
             // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
             Some(Proposal::Resume { .. }) | None => {}
@@ -311,9 +657,9 @@ fn heading(line: &str) -> bool {
     line.trim_start().starts_with('#')
 }
 
-/// The lines of a page or reference as proposals compare them, without blank lines and headings.
+/// The lines of a page or reference as proposals compare them, without blank lines, headings and front matter.
 fn bare_lines(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| !heading(l)).map(bare).filter(|l| !l.is_empty()).collect()
+    own_skills::front_matter(text).1.lines().filter(|l| !heading(l)).map(bare).filter(|l| !l.is_empty()).collect()
 }
 
 /// The shared references `page` points to by their path in `folder`. Pure.
@@ -424,6 +770,172 @@ pub(super) enum GuardedAction {
     PutBack,
     /// Shown to you but kept: putting it back could lose your own edit.
     FlagOnly,
+}
+
+/// The lines added and removed over `changes` (each a before and after text) in turn, front matter aside: a line one
+/// change adds and a later one removes is in neither, and the other way round. Pure.
+fn summed_lines<'a>(changes: impl Iterator<Item = (&'a str, &'a str)>) -> (Vec<String>, Vec<String>) {
+    let (mut added, mut removed): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    for (before, after) in changes {
+        let (more, fewer) = changed_lines(own_skills::front_matter(before).1, own_skills::front_matter(after).1);
+        for l in fewer {
+            match added.iter().position(|a| a == l) {
+                Some(i) => drop(added.remove(i)),
+                None => removed.push(l.to_string()),
+            }
+        }
+        for l in more {
+            match removed.iter().position(|r| r == l) {
+                Some(i) => drop(removed.remove(i)),
+                None => added.push(l.to_string()),
+            }
+        }
+    }
+    (added, removed)
+}
+
+/// `line` without the `(name, date)` endings company lines carry, a full stop after one allowed. The date reads as
+/// "9 Mar 2026" or "9 March 2026". Pure.
+fn unsigned(line: &str) -> &str {
+    let mut line = line.trim_end();
+    loop {
+        let bare = line.strip_suffix('.').unwrap_or(line);
+        let Some((said, sign)) = bare.strip_suffix(')').and_then(|l| l.rsplit_once('(')) else { return line };
+        let Some((who, date)) = sign.split_once(',') else { return line };
+        let dated = ["%d %b %Y", "%d %B %Y"].iter().any(|f| chrono::NaiveDate::parse_from_str(date.trim(), f).is_ok());
+        if who.trim().is_empty() || !dated {
+            return line;
+        }
+        line = said.trim_end();
+    }
+}
+
+/// `text` with each line of its body that is not in `base` (compared trimmed) ending with `({name}, {date})` in place of
+/// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings and front
+/// matter stay as they are, and so do line endings. Pure.
+fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
+    let had: HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
+    let (front, body) = own_skills::front_matter(text);
+    let mut out = front.to_string();
+    for line in body.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
+            out += line;
+        } else {
+            out += &format!("{} ({name}, {date}){}", unsigned(content), &line[content.len()..]);
+        }
+    }
+    out
+}
+
+/// `text` (with `\n` line endings) whose front matter names `keeper` as the office records it: the first `keeper:`
+/// line says it and any other goes, a block is added at the top when there is none, and one left empty goes. As it
+/// is when it already names that keeper. Pure.
+fn with_keeper(text: &str, keeper: Option<&str>) -> String {
+    if own_skills::reference_keeper(text).as_deref() == keeper {
+        return text.to_string();
+    }
+    let (front, body) = own_skills::front_matter(text);
+    let is_keeper = |l: &str| l.split_once(':').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("keeper"));
+    let inner: Vec<&str> = front.lines().skip(1).take(front.lines().count().saturating_sub(2)).collect();
+    let mut lines: Vec<String> = vec![];
+    let mut said = false;
+    for l in inner {
+        if !is_keeper(l) {
+            lines.push(l.to_string());
+        } else if !said {
+            said = true;
+            lines.extend(keeper.map(|k| format!("keeper: {k}")));
+        }
+    }
+    if !said {
+        lines.splice(0..0, keeper.map(|k| format!("keeper: {k}")));
+    }
+    if lines.is_empty() {
+        return body.to_string();
+    }
+    format!("---\n{}\n---\n{body}", lines.join("\n"))
+}
+
+/// Why `edit_reference` changed nothing in the shared reference `name` that is not on disk now.
+fn absent(name: &str) -> String {
+    format!("{name} is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.")
+}
+
+/// What goes on disk when a keeper changes `base` to `kept` while the file holds `disk`: `kept`, less the lines of
+/// `base` that `disk` no longer has, with the lines `disk` added to `base` each after the line it follows in `base`.
+/// So another run's direct write is still there for that run's own guard to put back and show you, and one change
+/// can be applied to a text it was not made to. Lines are matched in order (`matched`), so a repeated line, such as a
+/// blank one, counts each time. Texts end lines with `\n`, and the result ends in one when `kept` does. Pure.
+fn merged(base: &str, kept: &str, disk: &str) -> String {
+    let (base, kept_lines, disk): (Vec<&str>, Vec<&str>, Vec<&str>) = (base.lines().collect(), kept.lines().collect(), disk.lines().collect());
+    let stays = matched(&base, &disk);
+    let in_kept: HashMap<usize, usize> = matched(&base, &kept_lines).into_iter().collect();
+    let staying: HashSet<usize> = stays.iter().map(|(b, _)| *b).collect();
+    let gone: HashSet<usize> = (0..base.len()).filter(|i| !staying.contains(i)).filter_map(|i| in_kept.get(&i).copied()).collect();
+    // Each added line goes after the last line of `kept` that matches a line of `base` before it.
+    let mut added: BTreeMap<Option<usize>, Vec<&str>> = BTreeMap::new();
+    let (mut pair, mut after) = (0, None);
+    for (j, line) in disk.iter().enumerate() {
+        if let Some(&(i, _)) = stays.get(pair).filter(|(_, d)| *d == j) {
+            pair += 1;
+            after = (0..=i).rev().find_map(|i| in_kept.get(&i).copied()).or(after);
+        } else {
+            added.entry(after).or_default().push(line);
+        }
+    }
+    let mut out: Vec<&str> = added.remove(&None).unwrap_or_default();
+    for (k, line) in kept_lines.iter().enumerate() {
+        if !gone.contains(&k) {
+            out.push(line);
+        }
+        out.extend(added.remove(&Some(k)).unwrap_or_default());
+    }
+    let mut text = out.join("\n");
+    if kept.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// The pairs of indices of a longest run of lines `a` and `b` share in order, oldest first. Pure.
+fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let mut longest = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            longest[i][j] = if a[i] == b[j] { longest[i + 1][j + 1] + 1 } else { longest[i + 1][j].max(longest[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, vec![]);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            pairs.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if longest[i + 1][j] >= longest[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+/// `text` with each change (`before`, `after`, `None` for no file) applied in turn: a change made to `text` as it is
+/// gives its `after`, and one made to another text has the lines it removed taken out and the lines it added put in
+/// (`merged`). Where `text` or `after` is no file, `after` stands. Line endings follow `text`. Pure.
+fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<String>, Option<String>)>) -> Option<String> {
+    let lf = |t: Option<&String>| t.map_or(String::new(), |t| t.replace("\r\n", "\n"));
+    let mut out = text.cloned();
+    for (before, after) in changes {
+        if out == before || out.is_none() || after.is_none() {
+            out = after;
+            continue;
+        }
+        let crlf = out.as_ref().is_some_and(|t| t.contains("\r\n"));
+        let text = merged(&lf(before.as_ref()), &lf(out.as_ref()), &lf(after.as_ref()));
+        out = Some(if crlf { text.replace('\n', "\r\n") } else { text });
+    }
+    out
 }
 
 /// Decides by what this run did, not by what else is running. Pure.
@@ -688,6 +1200,112 @@ mod tests {
         let flags = &active[&manual.id].needs_you;
         assert!(flags[0].starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back.") && flags[0].ends_with("If you want this, tell Ada in a conversation."), "{flags:?}");
         drop(active);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn office_signs_each_line_a_keeper_adds_or_rewrites_with_their_name_and_today() {
+        let base = "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n";
+        let text = "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n\n## Café\n- Zoë answers (Bo, 9 Dec 2026)\n- Two lines are fine (Ada, 1 Jan 2020).\n";
+        assert_eq!(
+            signed(text, base, "Ada", "13 Dec 2026"),
+            "---\nkeeper: ada\n---\n# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n\n## Café\n- Zoë answers (Ada, 13 Dec 2026)\n- Two lines are fine (Ada, 13 Dec 2026)\n",
+            "a line already there, a heading and a blank line stay; a forged or old ending gives way to the office's"
+        );
+        let crlf = "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n- New";
+        assert_eq!(signed(crlf, "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n", "Ada", "13 Dec 2026"), "# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)\r\n- New (Ada, 13 Dec 2026)", "line endings and a missing last newline stay");
+        let long = format!("- {}é", "ü".repeat(9000));
+        assert_eq!(signed(&format!("{long}\n"), "", "Zoë", "1 Jan 2027"), format!("{long} (Zoë, 1 Jan 2027)\n"));
+        assert_eq!(unsigned("- A rule (Ada, 9 Dec 2026) (Bo, 9 December 2026)."), "- A rule", "every ending goes");
+        for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)"] {
+            assert_eq!(unsigned(line), line, "not an ending: {line}");
+        }
+    }
+
+    #[test]
+    fn a_keepers_change_leaves_another_runs_direct_write_where_it_was() {
+        let base = "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Two\n";
+        let kept = "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Two\n- Ada's (Ada, 13 Dec 2026)\n";
+        let disk = "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Bo's\n";
+        assert_eq!(merged(base, kept, disk), "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Bo's\n- Ada's (Ada, 13 Dec 2026)\n", "Bo's line after the one it followed, the line Bo removed gone");
+        assert_eq!(merged("---\n---\nA", "---\n---\nA\nB", "---\nC\n---\nA"), "---\nC\n---\nA\nB", "the second --- is not taken for the first");
+        assert_eq!(merged(base, base, base), base);
+        assert_eq!(merged("# Café\n\n- One\n", "# Café\n\n- One\n- Ada's\n", "# Café\n\n- Zoë's\n\n- One\n"), "# Café\n\n- Zoë's\n\n- One\n- Ada's\n", "a blank line added again counts");
+    }
+
+    #[test]
+    fn a_keepers_changes_apply_in_turn_to_the_text_a_run_found() {
+        let s = |t: &str| Some(t.to_string());
+        let was = "# Forums\n\n- One\n";
+        let changes = || [(s("# Forums\n\n- One\n- Bo's\n"), s("# Forums\n\n- One\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n")), (s("# Forums\n\n- One\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n"), s("# Forums\n\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n"))];
+        assert_eq!(applied(Some(&was.to_string()), changes()).as_deref(), Some("# Forums\n\n- Zoë's (Ada, 13 Dec 2026)\n"), "the keeper's lines come and go, Bo's line never comes");
+        assert_eq!(applied(changes()[0].0.as_ref(), changes()), changes()[1].1, "a change made to the very text gives its after");
+        assert_eq!(applied(Some(&was.replace('\n', "\r\n")), changes()).as_deref(), Some("# Forums\r\n\r\n- Zoë's (Ada, 13 Dec 2026)\r\n"), "line endings follow the text");
+        assert_eq!(applied(None, changes()), changes()[1].1);
+        assert_eq!(applied(Some(&was.to_string()), []).as_deref(), Some(was));
+    }
+
+    #[test]
+    fn a_days_changes_sum_each_change_in_turn() {
+        let changes = [("A\nB\n", "A\nB\nC\n"), ("A\nB\nC\nZ\n", "A\nC\nZ\nD\n"), ("A\nC\nZ\nD\n", "A\nZ\nD\nB\n")];
+        let (added, removed) = summed_lines(changes.into_iter());
+        assert_eq!((added, removed), (vec!["D".to_string()], vec![] as Vec<String>), "C came and went, B went and came back, and Z was not the keeper's");
+    }
+
+    /// The top line is rewritten to name the recorded keeper, in place, and goes when nobody keeps the reference.
+    #[test]
+    fn the_top_line_names_the_keeper_the_office_records() {
+        let body = "# Forums\n- Replies are one line\n";
+        assert_eq!(with_keeper(&format!("---\nKeeper: Ada\n---\n{body}"), Some("ada")), format!("---\nKeeper: Ada\n---\n{body}"), "already named");
+        assert_eq!(with_keeper(&format!("---\ntitle: x\nkeeper: bo\nkeeper: kofi\n---\n{body}"), Some("ada")), format!("---\ntitle: x\nkeeper: ada\n---\n{body}"));
+        assert_eq!(with_keeper(body, Some("ada")), format!("---\nkeeper: ada\n---\n{body}"));
+        assert_eq!(with_keeper(&format!("---\nkeeper: bo\n---\n{body}"), None), body, "an empty block goes");
+        assert_eq!(with_keeper(&format!("---\ntitle: x\nkeeper: bo\n---\n{body}"), None), format!("---\ntitle: x\n---\n{body}"));
+        assert_eq!(with_keeper(body, None), body);
+    }
+
+    #[test]
+    fn a_references_front_matter_is_not_a_line_a_tidy_must_account_for() {
+        let folder = "/office/employees/references";
+        let page = format!("# Page\n\n- Cards stay plain.\n- Before a post, read {folder}/posts.md.\n");
+        let now = BTreeMap::from([("posts.md".to_string(), "- Posts go out Mondays, café first.\n".to_string())]);
+        let kept = BTreeMap::from([("posts.md".to_string(), "---\nkeeper: zoë\n---\n- Posts go out Mondays, café first.\n".to_string())]);
+        assert_eq!(proposal_losses(&page, &now, &page, &kept, &[], folder), Vec::<String>::new(), "naming a keeper adds no line");
+        assert_eq!(proposal_losses(&page, &kept, &page, &now, &[], folder), Vec::<String>::new(), "nor does dropping one lose a line");
+        assert_eq!(bare_lines("---\nkeeper: zoë\n---\n# Posts\n\n- Posts go out Mondays.\n"), ["Posts go out Mondays."]);
+    }
+
+    /// A company page tidy whose reference's keeper line is not its keeper by the office's record is refused, whatever
+    /// the file says: one that adds, changes or drops it, one that gives a new reference one, and one that keeps a line
+    /// written by hand. A name in another case means the one file on disk it matches. One that names the recorded
+    /// keeper passes.
+    #[tokio::test]
+    async fn a_tidy_leaves_each_references_keeper_line_as_the_record_has_it() {
+        let dir = temp_path("page-keeper");
+        let (office, e, tidy, _) = tidy_office(&dir).await;
+        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("forums.md"), "---\nkeeper: ada\n---\n- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n").unwrap();
+        office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
+        let page = format!("# Company page\n\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
+        office.save_company_page(&page).unwrap();
+        let propose = |name: &str, front: &str| {
+            let text = format!("{front}- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n");
+            office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": page, "references": { name: text } })).map_err(|err| err.message)
+        };
+        let ceo = "who keeps a reference changes only in a conversation with the person you work for.";
+        let kept_by = |name: &str, slug: &str| format!("Leave the top line of {name} as `keeper: {slug}`: that is who keeps it by the office's record, and {ceo}");
+        let nobody = |name: &str| format!("Leave out a keeper line in {name}: nobody keeps it by the office's record, and {ceo}");
+        assert_eq!(propose("forums.md", "---\nkeeper: bo\n---\n").unwrap_err(), kept_by("forums.md", "ada"));
+        assert_eq!(propose("forums.md", "").unwrap_err(), kept_by("forums.md", "ada"), "nor take it away");
+        assert_eq!(propose("cafe.md", "---\nkeeper: ada\n---\n").unwrap_err(), nobody("cafe.md"), "nor give a new reference one");
+        assert_eq!(propose("Forums.md", "---\nkeeper: bo\n---\n").unwrap_err(), kept_by("forums.md", "ada"), "Forums.md means forums.md");
+        office.db().set_reference_keeper("forums.md", Some("bo")).unwrap();
+        assert_eq!(propose("forums.md", "---\nKeeper: ada\n---\n").unwrap_err(), kept_by("forums.md", "bo"), "the line on disk is not the record");
+        office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
+        propose("forums.md", "---\nKeeper: Ada\n---\n").unwrap();
+        assert!(lock(&office.0.active)[&tidy.id].cards[0].brief.is_empty());
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -338,11 +338,7 @@ impl Office {
         let text = |k: &str| args.get(k).and_then(Value::as_str);
         let skill = text("skill").unwrap_or("");
         let file = text("file").filter(|f| !f.is_empty()).unwrap_or("SKILL.md");
-        let edit = match (text("old"), text("new"), text("text")) {
-            (Some(old), Some(new), None) => SkillEdit::Replace { old, new },
-            (None, None, Some(whole)) => SkillEdit::Whole { text: whole, base: text("base") },
-            _ => return Err(AppError::invalid("send `old` and `new` to change part of the file, or `text` for the whole file")),
-        };
+        let edit = SkillEdit::from_args(args)?;
         if own_skills::guarded(skill) || skill == own_skills::NOTES {
             return Err(AppError::invalid(format!("'{skill}' is not one of your skills")));
         }
@@ -352,10 +348,8 @@ impl Office {
         if path.ancestors().take_while(|p| *p != skills).any(own_skills::is_link) {
             return Err(AppError::invalid(format!("{skill}/{file} is a link out of your skills")));
         }
-        if let SkillEdit::Replace { old: "", .. } = edit {
-            return Err(AppError::invalid("`old` is empty: send the whole file as `text`"));
-        }
-        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(skill, file, now).map(Some))?;
+        let what = format!("{skill}/{file}");
+        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(&what, now).map(Some))?;
         Ok(json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) }))
     }
 
@@ -368,6 +362,7 @@ impl Office {
         });
         files
             .into_iter()
+            .filter(|(skill, _)| !own_skills::guarded(skill))
             .filter(|(skill, file)| !changes.iter().any(|c| c.change.skill == *skill && c.change.file == *file))
             .filter_map(|(skill, file)| {
                 let now = fs::read_to_string(own_skills::recorded_path(employee_dir, &skill, &file).ok()?).ok();
@@ -405,38 +400,48 @@ impl Office {
     fn edit_point(&self, _: EditPoint) {}
 }
 
-/// What `edit_skill` writes: `new` in place of the one `old` in the file, or the whole file, made from the file at
-/// version `base` when the file was there.
-enum SkillEdit<'a> {
+/// What `edit_skill` or `edit_reference` writes: `new` in place of the one `old` in the file, or the whole file, made
+/// from the file at version `base` when the file was there.
+pub(super) enum SkillEdit<'a> {
     Replace { old: &'a str, new: &'a str },
     Whole { text: &'a str, base: Option<&'a str> },
 }
 
-impl SkillEdit<'_> {
-    /// What `skill`/`file` holds after this edit, from what it holds `now` (`None`: no file), or why the edit cannot
-    /// go ahead and what to send instead. Pure.
-    fn apply(&self, skill: &str, file: &str, now: Option<&str>) -> Result<String> {
+impl<'a> SkillEdit<'a> {
+    /// The edit a tool call's `args` ask for: `old` and `new`, or the whole file as `text` with the `base` it starts
+    /// from. Refused when `old` is empty.
+    pub(super) fn from_args(args: &'a Value) -> Result<Self> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str);
+        match (text("old"), text("new"), text("text")) {
+            (Some(""), Some(_), None) => Err(AppError::invalid("`old` is empty: send the whole file as `text`")),
+            (Some(old), Some(new), None) => Ok(SkillEdit::Replace { old, new }),
+            (None, None, Some(whole)) => Ok(SkillEdit::Whole { text: whole, base: text("base") }),
+            _ => Err(AppError::invalid("send `old` and `new` to change part of the file, or `text` for the whole file")),
+        }
+    }
+
+    /// What the file `what` names holds after this edit, from what it holds `now` (`None`: no file), or why the edit
+    /// cannot go ahead and what to send instead. Pure.
+    pub(super) fn apply(&self, what: &str, now: Option<&str>) -> Result<String> {
         let again = |v: &str| format!("Its version now is \"{v}\": read the file again, carry your change into what it holds, and send that as `text` with `base` \"{v}\". Or send `old` and `new` to change just your part.");
         match (self, now) {
-            (SkillEdit::Replace { .. }, None) => Err(AppError::not_found(format!("{skill}/{file} not found"))),
+            (SkillEdit::Replace { .. }, None) => Err(AppError::not_found(format!("{what} not found"))),
             (SkillEdit::Replace { old, new }, Some(was)) => match was.matches(old).count() {
                 1 => Ok(was.replacen(old, new, 1)),
                 0 => Err(AppError::invalid(format!(
-                    "`old` is not in {skill}/{file}. It may have changed since you read it: read the file again and copy `old` exactly from it, or send the whole file as `text`."
+                    "`old` is not in {what}. It may have changed since you read it: read the file again and copy `old` exactly from it, or send the whole file as `text`."
                 ))),
-                n => Err(AppError::invalid(format!("`old` is in {skill}/{file} {n} times: add the words around it so it is there once"))),
+                n => Err(AppError::invalid(format!("`old` is in {what} {n} times: add the words around it so it is there once"))),
             },
             (SkillEdit::Whole { text, base: None }, None) => Ok(text.to_string()),
-            (SkillEdit::Whole { base: Some(_), .. }, None) => {
-                Err(AppError::conflict(format!("{skill}/{file} is not there any more. Send `text` without `base` to add it again.")))
-            }
+            (SkillEdit::Whole { base: Some(_), .. }, None) => Err(AppError::conflict(format!("{what} is not there any more. Send `text` without `base` to add it again."))),
             (SkillEdit::Whole { text, base }, Some(was)) => {
                 let v = version(was);
                 match base {
                     _ if was == *text => Ok(text.to_string()),
                     Some(base) if *base == v => Ok(text.to_string()),
-                    Some(_) => Err(AppError::conflict(format!("{skill}/{file} changed since you read it, so your `text` would lose that change. {}", again(&v)))),
-                    None => Err(AppError::invalid(format!("{skill}/{file} is already there, so `text` needs `base`, the version of the file your text starts from. {}", again(&v)))),
+                    Some(_) => Err(AppError::conflict(format!("{what} changed since you read it, so your `text` would lose that change. {}", again(&v)))),
+                    None => Err(AppError::invalid(format!("{what} is already there, so `text` needs `base`, the version of the file your text starts from. {}", again(&v)))),
                 }
             }
         }
