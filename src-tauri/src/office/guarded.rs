@@ -287,7 +287,6 @@ impl Office {
                 None => format!("Nobody keeps {name}, so only a conversation with {ceo} changes it."),
             }));
         }
-        let Ok(disk) = fs::read_to_string(&path) else { return Err(AppError::invalid(absent(name))) };
         let crlf = accepted.contains("\r\n");
         let lf = |t: &str| t.replace("\r\n", "\n");
         let base = lf(&accepted);
@@ -304,10 +303,15 @@ impl Office {
             return Ok(json!({ "changed": false, "reference": name }));
         }
         let kept = with_keeper(&signed, keeper.as_deref());
-        let write = if lf(&disk) == base { kept.clone() } else { merged(&base, &kept, &lf(&disk)) };
         let crlf_of = |t: String| if crlf { t.replace('\n', "\r\n") } else { t };
+        {
+            // Read, merged and written under the lock every other company page writer holds, so none lands between.
+            let _writing = lock(&self.0.company_writing);
+            let Ok(disk) = fs::read_to_string(&path) else { return Err(AppError::invalid(absent(name))) };
+            let write = if lf(&disk) == base { kept.clone() } else { merged(&base, &kept, &lf(&disk)) };
+            own_skills::write_recorded(&path, own_skills::COMPANY, Some(&crlf_of(write)))?;
+        }
         let kept = crlf_of(kept);
-        own_skills::write_recorded(&path, own_skills::COMPANY, Some(&crlf_of(write)))?;
         if let Some(change) = own_skills::file_change(own_skills::COMPANY, &file, Some(accepted.clone()), Some(kept.clone())) {
             self.db().insert_revision(&caller.id, &own_skills::revision(change, Some(caller_run.to_string()), now()))?;
         }
@@ -342,13 +346,20 @@ impl Office {
                 return Err(AppError::invalid(format!("\"{s}\" is no colleague's slug. Use one from colleagues, or an empty keeper for nobody.")));
             }
         }
-        let Ok(disk) = fs::read_to_string(path) else { return Err(AppError::invalid(absent(name))) };
-        let crlf = disk.contains("\r\n");
-        let topped = with_keeper(&disk.replace("\r\n", "\n"), slug.as_deref());
-        let topped = if crlf { topped.replace('\n', "\r\n") } else { topped };
         let file = format!("{}/{name}", own_skills::REFERENCES);
-        if let Some(change) = own_skills::file_change(own_skills::COMPANY, &file, Some(disk), Some(topped.clone())) {
-            own_skills::write_recorded(path, own_skills::COMPANY, Some(&topped))?;
+        let change = {
+            let _writing = lock(&self.0.company_writing);
+            let Ok(disk) = fs::read_to_string(path) else { return Err(AppError::invalid(absent(name))) };
+            let crlf = disk.contains("\r\n");
+            let topped = with_keeper(&disk.replace("\r\n", "\n"), slug.as_deref());
+            let topped = if crlf { topped.replace('\n', "\r\n") } else { topped };
+            let change = own_skills::file_change(own_skills::COMPANY, &file, Some(disk), Some(topped.clone()));
+            if change.is_some() {
+                own_skills::write_recorded(path, own_skills::COMPANY, Some(&topped))?;
+            }
+            change
+        };
+        if let Some(change) = change {
             self.db().insert_revision(&caller.id, &own_skills::revision(change, Some(run.id.clone()), now()))?;
         }
         self.db().set_reference_keeper(name, slug.as_deref())?;

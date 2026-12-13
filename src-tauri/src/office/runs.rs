@@ -2984,6 +2984,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_edit_reference_and_a_save_in_you_at_once_keep_your_save() {
+        let dir = temp_path("keeper-and-save");
+        let (office, [ada, _, _], path, was) = keeper_office(&dir, true).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Running);
+        let _working = working(&office, &run, false);
+        let mine = format!("{was}- Kofi orders on Mondays\n");
+        let rt = tokio::runtime::Handle::current();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let (office, rt, start, ada, run, mine) = (&office, &rt, &start, &ada, &run, &mine);
+            s.spawn(move || {
+                let _rt = rt.enter();
+                start.wait();
+                office.edit_reference_tool(&run.id, ada, &json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n- Zoë answers the café threads\n" })).unwrap();
+            });
+            s.spawn(move || {
+                start.wait();
+                office.save_skill_file(&ada.id, own_skills::COMPANY, "references/forums.md", mine).unwrap();
+            });
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("- Kofi orders on Mondays"), "your line, whichever went first: {text}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn edit_reference_is_only_for_a_reference_its_caller_keeps_with_nobody_watching() {
         let dir = temp_path("keeper-tool-no");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
