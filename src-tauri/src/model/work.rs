@@ -130,18 +130,19 @@ pub struct WorkPiece {
     pub runs: usize,
 }
 
-/// Where a piece of work stands, the first that holds of these, top down.
+/// Where a piece of work stands, the first that holds of these, top down. Each thread its runs are turns of is judged
+/// as the Inbox judges it, until you mark that thread done. Blocked and Asks hold for a closed piece too.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Stands {
-    /// A run in it was stopped by a permission and waits for your approval.
+    /// A thread's newest finished run was stopped by a permission, waits for your approval, and no retry is on its way.
     Blocked,
-    /// A card raised in it waits for your answer.
+    /// A thread asks you something: a card or news you have not seen, or a flag on its newest finished run.
     Asks,
+    /// A thread's newest finished run broke for a reason you can act on, and no later turn of it is on its way.
+    Failed,
     /// A run in it is queued or running.
     Working,
-    /// A run in it failed and nobody has run since.
-    Failed,
     /// It waits for something from outside the office (`wait_for`).
     Waits,
     /// Its next step is a check on a later date.
@@ -164,9 +165,12 @@ pub struct WorkPart {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PartState {
+    /// Queued, or stopped by the usage limit, which OmegaStar waits out and retries itself.
     Queued,
     Working,
     Reported,
     Blocked,
     Failed,
+    /// Stopped before it finished.
+    Cancelled,
 }

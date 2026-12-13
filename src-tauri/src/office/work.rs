@@ -112,58 +112,71 @@ const FINISHED_SHOWN: u32 = 3;
 /// Most characters of what a piece of work waits on, on the Activity page.
 const WAITS_ON_CHARS: usize = 120;
 
-/// Run `r` was stopped by a permission and waits for your approval, as the Activity page's Needs you reads it.
-fn stopped(r: &Run) -> bool {
-    r.state == RunState::Succeeded && !r.denials.is_empty() && !matches!(r.kind, RunKind::Tidy { .. })
+/// What employee `r`'s part is doing, as its newest run in the piece says: a run the usage limit stopped is queued
+/// again, since OmegaStar retries it itself.
+fn part_state(r: &Run) -> PartState {
+    match r.state {
+        RunState::Queued => PartState::Queued,
+        RunState::Running => PartState::Working,
+        RunState::Failed | RunState::Lost if r.limited => PartState::Queued,
+        RunState::Cancelled => PartState::Cancelled,
+        _ if threads::blocked(r) => PartState::Blocked,
+        _ if threads::broke(r) => PartState::Failed,
+        _ => PartState::Reported,
+    }
 }
 
-/// Run `r` broke for a reason you can act on: not the usage limit, which OmegaStar waits out itself.
-fn broke(r: &Run) -> bool {
-    matches!(r.state, RunState::Failed | RunState::Lost) && !r.limited
+/// Since when thread `t` has asked you something: the newest turn that left a card or news still waiting on you, else
+/// its newest finished turn (a flag, or a tidy's changes to approve).
+fn asked_at(t: &Thread) -> Ts {
+    let at = |r: &Run| r.ended_at.unwrap_or(r.created_at);
+    std::iter::once(&t.root)
+        .chain(&t.replies)
+        .filter(|r| r.has_open_card() || r.has_news())
+        .map(at)
+        .max()
+        .unwrap_or_else(|| at(threads::latest_finished(t)))
 }
 
-/// How piece of work `work` stands, from `runs`, its runs oldest first, and `checks`, its open checks and waits soonest
-/// due first.
-fn piece(work: Work, runs: &[&Run], checks: &[&Check]) -> WorkPiece {
+/// How piece of work `work` stands, from `runs`, its runs oldest first, `held`, the threads those runs are turns of
+/// with every turn in them, and `checks`, its open checks and waits soonest due first. A thread counts until you mark it
+/// done, which archives its first run.
+fn piece(work: Work, runs: &[&Run], held: &[&Thread], checks: &[&Check]) -> WorkPiece {
     let mut parts: Vec<WorkPart> = vec![];
     for r in runs.iter().filter(|r| r.employee_id != work.owner) {
-        let state = match r.state {
-            RunState::Queued => PartState::Queued,
-            RunState::Running => PartState::Working,
-            _ if stopped(r) => PartState::Blocked,
-            _ if broke(r) => PartState::Failed,
-            _ => PartState::Reported,
-        };
-        let part = WorkPart { employee_id: r.employee_id.clone(), run_id: r.id.clone(), state };
+        let part = WorkPart { employee_id: r.employee_id.clone(), run_id: r.id.clone(), state: part_state(r) };
         match parts.iter_mut().find(|p| p.employee_id == r.employee_id) {
             Some(p) => *p = part,
             None => parts.push(part),
         }
     }
-    // A run stops or fails the piece until its employee runs in it again.
-    let latest: Vec<&Run> = runs.iter().filter(|r| !runs.iter().any(|x| x.employee_id == r.employee_id && x.created_at > r.created_at)).copied().collect();
-    let ended = |f: fn(&Run) -> bool| latest.iter().filter(|r| r.archived_at.is_none() && f(r)).filter_map(|r| r.ended_at).max();
-    let card = runs.iter().filter(|r| r.archived_at.is_none() && r.cards.iter().any(Card::is_open)).map(|r| r.ended_at.unwrap_or(r.created_at)).max();
+    let open = || held.iter().filter(|t| t.root.archived_at.is_none());
+    let ended = |t: &&Thread| threads::latest_finished(t).ended_at;
+    let blocked = open().filter(|t| threads::waits_on_tool(t)).filter_map(ended).max();
+    let asks = open().filter(|t| threads::asks_you(t)).map(|t| asked_at(t)).max();
+    let failed = open().filter(|t| threads::broken(t) && !threads::on_its_way(t)).filter_map(ended).max();
     let wait = checks.iter().find(|c| c.waiting());
     let check = checks.iter().find(|c| c.wait.is_none());
-    let (stands, since) = match work.state {
-        WorkState::Done => (Stands::Done, work.closed_at),
-        WorkState::Dropped => (Stands::Dropped, work.closed_at),
-        WorkState::Open => {
-            if let Some(t) = ended(stopped) {
-                (Stands::Blocked, Some(t))
-            } else if card.is_some() {
-                (Stands::Asks, card)
-            } else if runs.iter().any(|r| matches!(r.state, RunState::Queued | RunState::Running)) {
-                (Stands::Working, None)
-            } else if let Some(t) = ended(broke) {
-                (Stands::Failed, Some(t))
-            } else if let Some(c) = wait {
-                (Stands::Waits, Some(c.created_at))
-            } else if let Some(c) = check {
-                (Stands::Checks, Some(c.due_at))
-            } else {
-                (Stands::Idle, None)
+    let (stands, since) = if let Some(t) = blocked {
+        (Stands::Blocked, Some(t))
+    } else if asks.is_some() {
+        (Stands::Asks, asks)
+    } else {
+        match work.state {
+            WorkState::Done => (Stands::Done, work.closed_at),
+            WorkState::Dropped => (Stands::Dropped, work.closed_at),
+            WorkState::Open => {
+                if let Some(t) = failed {
+                    (Stands::Failed, Some(t))
+                } else if runs.iter().any(|r| matches!(r.state, RunState::Queued | RunState::Running)) {
+                    (Stands::Working, None)
+                } else if let Some(c) = wait {
+                    (Stands::Waits, Some(c.created_at))
+                } else if let Some(c) = check {
+                    (Stands::Checks, Some(c.due_at))
+                } else {
+                    (Stands::Idle, None)
+                }
             }
         }
     };
@@ -183,17 +196,34 @@ impl Office {
         let ids: Vec<String> = works.iter().map(|w| w.id.clone()).collect();
         let runs = db.runs_in_work(&ids)?;
         let checks = db.open_checks_in_work(&ids)?;
+        // Each run's whole thread, as the Inbox reads it: a first run outside the piece, and turns that came after it
+        // closed, count too.
+        let root_of = |r: &Run| r.reply_to().unwrap_or(&r.id).to_string();
+        let mut roots: Vec<String> = runs.iter().map(root_of).collect();
+        roots.sort();
+        roots.dedup();
+        let missing: Vec<String> = roots.iter().filter(|id| !runs.iter().any(|r| &r.id == *id)).cloned().collect();
+        let outside = db.runs_by_id(&missing)?;
+        let mut turns = threads::group(db.turns_of(&roots)?);
+        let threads: HashMap<String, Thread> = runs
+            .iter()
+            .chain(&outside)
+            .filter(|r| roots.contains(&r.id))
+            .map(|r| (r.id.clone(), Thread::new(r.clone(), turns.remove(&r.id).unwrap_or_default())))
+            .collect();
         let mut pieces: Vec<WorkPiece> = works
             .into_iter()
             .map(|w| {
                 let mine: Vec<&Run> = runs.iter().filter(|r| r.work.as_deref() == Some(w.id.as_str())).collect();
-                let held: Vec<&Check> = checks.iter().filter(|c| c.work.as_deref() == Some(w.id.as_str())).collect();
-                piece(w, &mine, &held)
+                let mut ts: Vec<&Thread> = mine.iter().filter_map(|r| threads.get(&root_of(r))).collect();
+                ts.dedup_by_key(|t| t.root.id.clone());
+                let due: Vec<&Check> = checks.iter().filter(|c| c.work.as_deref() == Some(w.id.as_str())).collect();
+                piece(w, &mine, &ts, &due)
             })
             .collect();
         pieces.sort_by_key(|p| match p.stands {
+            _ if p.work.state != WorkState::Open => 2,
             Stands::Blocked | Stands::Asks | Stands::Failed => 0,
-            Stands::Done | Stands::Dropped => 2,
             _ => 1,
         });
         Ok(pieces)
@@ -717,7 +747,6 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let office = held_office(&o).await;
         let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
 
-        // A piece with a hand-off working, then stopped by a permission, then handed on again.
         let start = saved_run(&o.db, &ada, RunKind::Manual, "Plan the price change.", RunState::Running, 60, None);
         let prices = text(&office.track_work_tool(&start.id, &ada, "", "Price change", "").unwrap(), "work");
         let to_bo = text(&office.delegate(&start.id, &ada, "Bo", "Draft the email.", Handoff::default()).unwrap(), "runId");
@@ -738,13 +767,13 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(picked, vec![to_cy.clone(), to_bo.clone(), start.id.clone()], "a picked piece shows its runs, newest first, whoever ran them");
         assert_eq!(office.work_runs(&prices, 1).unwrap().len(), 1);
 
-        // Bo runs in it again and reports: nothing waits on you any more, and Cy is still at work.
         let mut again = saved_run(&o.db, &bo, RunKind::Manual, "Try the draft again.", RunState::Succeeded, 0, None);
         again.work = Some(prices.clone());
         o.db.save_run(&again).unwrap();
-        assert_eq!(stands("Price change").stands, Stands::Working);
+        let p = stands("Price change");
+        assert_eq!((p.stands, p.since), (Stands::Blocked, stopped.ended_at), "Bo's other run leaves the stopped hand-off waiting on you");
+        assert_eq!(p.parts[0], WorkPart { employee_id: bo.id.clone(), run_id: again.id.clone(), state: PartState::Reported }, "a chip opens Bo's newest run");
 
-        // A piece that waits on something from outside, written in any language, cut by characters.
         let other = saved_run(&o.db, &ada, RunKind::Manual, "Quote the Zürich studio.", RunState::Running, 0, None);
         office.track_work_tool(&other.id, &ada, "", "Jahrespreis für Zoë", "").unwrap();
         let what = format!("Antwort von Zoë über den Jahrespreis {}", "ü".repeat(200));
@@ -755,7 +784,6 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(p.waits_on, Some(format!("{}...", what.chars().take(WAITS_ON_CHARS).collect::<String>())));
         assert!(p.since.is_some());
 
-        // A piece whose only run failed, one done today and one done a fortnight ago.
         let broken = saved_run(&o.db, &cy, RunKind::Manual, "Reconcile.", RunState::Running, 0, None);
         office.track_work_tool(&broken.id, &cy, "", "Reconcile payouts", "").unwrap();
         finish(&o.db, &broken.id, RunState::Failed, "");
@@ -769,7 +797,80 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         }
 
         let list: Vec<(String, Stands)> = office.work_list().unwrap().into_iter().map(|p| (p.work.title, p.stands)).collect();
-        let want = [("Reconcile payouts", Stands::Failed), ("Jahrespreis für Zoë", Stands::Waits), ("Price change", Stands::Working), ("Waitlist launch", Stands::Done)];
+        let want = [("Reconcile payouts", Stands::Failed), ("Price change", Stands::Blocked), ("Jahrespreis für Zoë", Stands::Waits), ("Waitlist launch", Stands::Done)];
         assert_eq!(list, want.map(|(t, s)| (t.to_string(), s)).to_vec(), "what needs you first, then the newest, then closed this week");
+
+        let mut done = saved(&o.db, &to_bo);
+        done.archived_at = Some(now());
+        o.db.save_run(&done).unwrap();
+        assert_eq!(stands("Price change").stands, Stands::Working, "marked done, the stopped hand-off no longer holds it up, and Cy is still at work");
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_work_asks_you_while_a_card_or_a_flag_in_it_waits_on_you() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+        let go = || Card::new("Send the March prices?", None, Some("ask:prices".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Send".into()], recommended: 1, details: vec![] });
+
+        let asking = saved_run(&o.db, &ada, RunKind::Manual, "Draft the price note.", RunState::Running, 60, None);
+        text(&office.track_work_tool(&asking.id, &ada, "", "Preise für Zoë", "").unwrap(), "work");
+        finish(&o.db, &asking.id, RunState::Succeeded, "The note is ready.");
+        let mut carded = saved(&o.db, &asking.id);
+        carded.cards = vec![go()];
+        o.db.save_run(&carded).unwrap();
+        let p = stands("Preise für Zoë");
+        assert_eq!((p.stands, p.since), (Stands::Asks, carded.ended_at));
+        office.answer_card(&asking.id, 0, CardReply::Choice { index: 1 }).unwrap();
+        assert_eq!(stands("Preise für Zoë").stands, Stands::Working, "the answer goes back and the piece moves on");
+
+        let flagged = saved_run(&o.db, &ada, RunKind::Manual, "Tidy the files.", RunState::Running, 0, None);
+        text(&office.track_work_tool(&flagged.id, &ada, "", "Supplier files", "").unwrap(), "work");
+        finish(&o.db, &flagged.id, RunState::Succeeded, "Some files are unsorted.");
+        let mut f = saved(&o.db, &flagged.id);
+        f.needs_you = vec!["3 imported files are not sorted yet.".into()];
+        o.db.save_run(&f).unwrap();
+        let p = stands("Supplier files");
+        assert_eq!((p.stands, p.since), (Stands::Asks, f.ended_at), "a flag with no card asks you too");
+
+        let closing = saved_run(&o.db, &ada, RunKind::Manual, "Wrap up the launch.", RunState::Running, 0, None);
+        let launch = text(&office.track_work_tool(&closing.id, &ada, "", "Spring launch", "").unwrap(), "work");
+        finish(&o.db, &closing.id, RunState::Succeeded, "Launched.");
+        let mut c = saved(&o.db, &closing.id);
+        c.cards = vec![go()];
+        o.db.save_run(&c).unwrap();
+        office.work_done_tool(&ada, &launch, "Live.", false).unwrap();
+        assert_eq!(stands("Spring launch").stands, Stands::Asks, "a closed piece still asks while its card is open");
+
+        let checking = saved_run(&o.db, &ada, RunKind::Manual, "Watch the sign-ups.", RunState::Running, 0, None);
+        text(&office.track_work_tool(&checking.id, &ada, "", "Sign-up watch", "").unwrap(), "work");
+        let check = office.check_later_tool(&checking.id, &ada, &json!({ "what": "Did sign-ups move?", "how": "Count them.", "inDays": 2 })).unwrap();
+        // A hand-off the usage limit stopped is queued again by itself, and fails nothing.
+        let to_bo = text(&office.delegate(&checking.id, &ada, "Bo", "Pull the numbers.", Handoff::default()).unwrap(), "runId");
+        finish(&o.db, &checking.id, RunState::Succeeded, "Set a check.");
+        finish(&o.db, &to_bo, RunState::Failed, "");
+        let mut limited = saved(&o.db, &to_bo);
+        limited.limited = true;
+        o.db.save_run(&limited).unwrap();
+        let p = stands("Sign-up watch");
+        let due = o.db.check(check["check"]["id"].as_str().unwrap()).unwrap().unwrap().due_at;
+        assert_eq!((p.stands, p.since), (Stands::Checks, Some(due)));
+        assert_eq!((p.parts[0].employee_id.as_str(), p.parts[0].state), (bo.id.as_str(), PartState::Queued));
+        let mut cancelled = limited.clone();
+        (cancelled.state, cancelled.limited) = (RunState::Cancelled, false);
+        o.db.save_run(&cancelled).unwrap();
+        assert_eq!(stands("Sign-up watch").parts[0].state, PartState::Cancelled);
+
+        for title in ["Old menu", "Window display", "Staff rota", "Winter menu"] {
+            let r = saved_run(&o.db, &ada, RunKind::Manual, "Start.", RunState::Running, 0, None);
+            let id = text(&office.track_work_tool(&r.id, &ada, "", title, "").unwrap(), "work");
+            finish(&o.db, &r.id, RunState::Succeeded, "Started.");
+            office.work_done_tool(&ada, &id, "Not needed after all.", true).unwrap();
+        }
+        let closed: Vec<(String, Stands)> = office.work_list().unwrap().into_iter().filter(|p| p.work.state != WorkState::Open).map(|p| (p.work.title, p.stands)).collect();
+        let want = [("Winter menu", Stands::Dropped), ("Staff rota", Stands::Dropped), ("Window display", Stands::Dropped)];
+        assert_eq!(closed, want.map(|(t, s)| (t.to_string(), s)).to_vec(), "only the three closed last");
     }
 }

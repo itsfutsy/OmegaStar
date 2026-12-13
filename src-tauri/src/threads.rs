@@ -78,7 +78,7 @@ fn flagged(r: &Run) -> bool {
 }
 
 /// The run was blocked on a tool you could allow (a tidy trying a command it may not run is not).
-fn blocked(r: &Run) -> bool {
+pub fn blocked(r: &Run) -> bool {
     !r.denials.is_empty() && !matches!(r.kind, RunKind::Tidy { .. })
 }
 
@@ -99,7 +99,7 @@ pub fn could_need_you(r: &Run) -> bool {
 }
 
 /// The newest run in a thread that has finished: the root, or the last reply that ended.
-fn latest_finished(t: &Thread) -> &Run {
+pub fn latest_finished(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| r.ended_at.is_some()).unwrap_or(&t.root)
 }
 
@@ -123,12 +123,20 @@ pub fn waits_for_you(t: &Thread) -> bool {
 /// turn (the retry you allowed) is on its way. A proposal is answered only by approving it, so talking it over leaves
 /// it asking. A tidy that did not finish never brought its proposal to you (`Office::review_tidy`).
 pub fn asks_you(t: &Thread) -> bool {
-    let last = latest_finished(t);
-    let retrying = t.replies.last().is_some_and(|r| r.ended_at.is_none());
     std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news())
         || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-        || last.flags().next().is_some()
-        || (blocked(last) && !retrying)
+        || latest_finished(t).flags().next().is_some()
+        || waits_on_tool(t)
+}
+
+/// A later turn of the thread is on its way: its newest reply is queued or running, such as the retry you allowed.
+pub fn on_its_way(t: &Thread) -> bool {
+    t.replies.last().is_some_and(|r| r.ended_at.is_none())
+}
+
+/// The thread's newest finished run was blocked on a tool you could allow, and no later turn is on its way.
+pub fn waits_on_tool(t: &Thread) -> bool {
+    blocked(latest_finished(t)) && !on_its_way(t)
 }
 
 /// The thread's newest finished run broke for a reason you can act on: not the usage limit, which OmegaStar
