@@ -701,6 +701,16 @@ mod tests {
         assert_eq!(body, "Archive it.");
         assert_eq!(reply.prompt, "Archive it.", "the note is never written into the prompt");
 
+        // A turn OmegaStar wrote from a button Pat pressed (Retry) never reads as Pat's message.
+        let pressed = Run { omega_wrote: true, ..reply.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &pressed);
+        let (note, _) = inv.stdin.split_once("</omega-star>\n\n").unwrap();
+        assert!(!note.contains(frame_text) && !note.contains("face to face"), "{note}");
+        assert!(note.contains("OmegaStar wrote the message below in the thread on your report 'Inbox sweep' after Pat pressed a button in the app. Pat typed nothing"), "{note}");
+        let card = Run { kind: RunKind::Reply { to_run_id: "r0".into(), label: "Inbox sweep".into(), task: false, card: true }, ..pressed.clone() };
+        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
+        assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
+
         let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);
         assert!(!inv.stdin.contains("You are talking with Pat"));

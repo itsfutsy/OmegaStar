@@ -411,14 +411,24 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
         card("Hang the sign?", choices(), AnswerHow::Withdrawn, 5, false),
         card("Count the till?", choices(), AnswerHow::Tapped, 2, true),
         card("Sign in?", CardAsk::Chore { subject: "sign-in:example.com".into(), url: None }, AnswerHow::Tapped, 2, false),
+        card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false),
         card("Paint the wall?", choices(), AnswerHow::Tapped, 60 * 24 * 8, false),
     ];
     assert!(db.insert_run(&r, "s1").unwrap());
+    // Another run waiting on the same chore got the same Not now.
+    let mut other = run(&ada, RunKind::Manual, RunState::Succeeded);
+    other.cards = vec![card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false)];
+    assert!(db.insert_run(&other, "s3").unwrap());
     let week = Utc::now() - chrono::Duration::days(7);
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "your taps, words and noes this week, newest first");
+    assert_eq!(
+        found,
+        ["Sign in to the bank?", "Order lunch?", "Which caterer?", "Book the room?"],
+        "your taps, words and noes this week, newest first, and each chore you said Not now to, once"
+    );
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
-    assert!(db.answered_cards(&ada.id, week, "s1").unwrap().is_empty(), "the session they came back to heard them");
+    let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
+    assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 
     drop(db);

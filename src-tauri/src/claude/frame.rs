@@ -202,6 +202,7 @@ what you did. Anything still waiting on {ceo} after this message is a card (`not
 reading on. If nothing changed, say so in one line."
             )
         }
+        RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. This session is the run \
 that report came from, so you remember all of it. {}{}",
@@ -311,6 +312,26 @@ they may close this {place} without reading on."
         t += &format!(" This is {ceo}'s answer to your card. Carry on with the work that was waiting on it.");
     }
     t
+}
+
+/// A turn OmegaStar wrote in a thread after `ceo` pressed a button (Retry, or approving what was blocked): they typed
+/// nothing, so it must not read as a message of theirs that could be lost or answered.
+fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
+    let ceo = &s.company.ceo_name;
+    let (place, whose, session) = if task {
+        ("conversation", format!("your conversation '{label}'"), "This session is that conversation, so you remember all of it.")
+    } else {
+        ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
+    };
+    let session = if s.resume { session } else { "Your earlier report is quoted above it." };
+    format!(
+        "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
+is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
+would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
+reading on."
+    )
 }
 
 /// For a reply in the thread of a tidy whose proposed changes still wait: a reply may correct them before they are
