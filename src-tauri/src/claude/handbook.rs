@@ -82,15 +82,14 @@ teaches you something true for everyone (the tools and accounts we use, a fact, 
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
 When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Lines \
 only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
-colleagues need lives in a shared reference with its keeper's name. Point to the reference, never into a colleague's folder. \
-To change one you do not keep, ask its keeper. Only a conversation with {ceo} edits the page or a reference itself, or \
-a reference's keeper (`keeper: <slug>` at its top) when each new line ends with their name and date, like `({name}, 9 Mar \
-2026)`; an edit in any other run is put back.\n\n\
+colleagues need lives in a shared reference with its keeper's name: point to it by its path there, never into a colleague's \
+folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
+change a reference you keep (`keeper: <slug>` at its top) in a run nobody is watching, use the `omega` tool \
+`edit_reference`; to change one you do not keep, ask its keeper.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
 instead of writing it.\n\n",
         company = c.name,
-        name = e.name,
         page = page.display(),
         refs = refs.display(),
     );
@@ -437,8 +436,8 @@ you chase it or drop it."), "{h}");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
-        assert!(h.contains("A fact colleagues need lives in a shared reference with its keeper's name. Point to the reference, never into a colleague's folder. To change one you do not keep, ask its keeper."), "{h}");
-        assert!(h.contains("or a reference's keeper (`keeper: <slug>` at its top) when each new line ends with their name and date, like `(Ada, 9 Mar 2026)`; an edit in any other run is put back."), "{h}");
+        assert!(h.contains("A fact colleagues need lives in a shared reference with its keeper's name: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
+        assert!(h.contains("To change a reference you keep (`keeper: <slug>` at its top) in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
         assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something or fails."), "{h}");
 
