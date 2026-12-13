@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The meta key, before `:<employee id>`, of the runs whose words the one-time recovery still has to hand a tidy.
+const RECOVERY: &str = "taught_recovery:v1";
+
 impl Store {
     /// The runs that may need you in the Inbox, not archived, newest first: those that reach you and might
     /// need you (`threads::could_need_you`). `roots` are the employees who report to you, `flagged` everyone.
@@ -209,16 +212,120 @@ impl Store {
         Ok(v)
     }
 
-    /// What you told this employee that no finished tidy was handed yet, oldest first: everything after the last
-    /// message one was handed, or after `last_tidy` (their last finished tidy) before any was.
-    pub fn unreviewed(&self, employee_id: &str, last_tidy: Option<Ts>) -> Result<Vec<(Ts, String)>> {
-        let through: Option<Ts> = self.meta(&format!("taught_through:{employee_id}"))?;
-        self.taught_since(employee_id, through.or(last_tidy), None)
+    /// What you told this employee, in the order you said it (time, then run id): everything after `after`, or all
+    /// of it with none. The same messages as `taught_since`, with the run each came in.
+    pub fn said_to(&self, employee_id: &str, after: Option<&TaughtCursor>) -> Result<Vec<Teaching>> {
+        let (at, id) = after.map_or((i64::MIN, None), |c| (ms(c.at), c.id.as_deref()));
+        self.said("AND (created_at > ?2 OR (created_at = ?2 AND ?3 IS NOT NULL AND id > ?3))", params![employee_id, at, id])
     }
 
-    /// A tidy of this employee finished with your words up to `at` in front of it, so the next starts after them.
-    pub fn reviewed(&self, employee_id: &str, at: Ts) -> Result<()> {
-        self.set_meta(&format!("taught_through:{employee_id}"), &at)
+    /// The messages to this employee that came in runs `ids`, in the order you said them. A run since deleted is left out.
+    fn said_in(&self, employee_id: &str, ids: &[String]) -> Result<Vec<Teaching>> {
+        self.said("AND id IN (SELECT value FROM json_each(?2))", params![employee_id, to_json(&ids)?])
+    }
+
+    /// What you told employee `?1` in conversations, Inbox replies and an older build's chat, narrowed by `and`, in the
+    /// order you said it. Blank messages and the note an approval leaves are not teaching, so they are left out.
+    fn said(&self, and: &str, p: impl rusqlite::Params) -> Result<Vec<Teaching>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, created_at, json_extract(data, '$.prompt') FROM runs
+             WHERE employee_id = ?1 {and} AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'reply', 'task')
+               AND COALESCE(json_extract(data, '$.omegaWrote'), 0) = 0
+             ORDER BY created_at, id"
+        ))?;
+        let rows = st.query_map(p, |r| {
+            Ok(Teaching {
+                id: r.get(0)?,
+                at: Ts::from_timestamp_millis(r.get::<_, i64>(1)?).unwrap_or_default(),
+                text: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            })
+        })?;
+        let mut v: Vec<Teaching> = rows.collect::<rusqlite::Result<_>>()?;
+        v.retain(|s| !s.text.trim().is_empty() && !s.text.contains("approved what was blocked"));
+        Ok(v)
+    }
+
+    /// How far this employee's finished tidies got through what you said. An office saved by an older build keeps
+    /// only a time there, read as everything said up to it. Before any tidy recorded one: the start of their last
+    /// finished tidy you did not approve, since an approved tidy makes only the changes you approved and is handed
+    /// none of your words.
+    pub fn teaching_cursor(&self, employee_id: &str) -> Result<Option<TaughtCursor>> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Marker {
+            Cursor(TaughtCursor),
+            Time(Ts),
+        }
+        match self.meta(&format!("taught_through:{employee_id}"))? {
+            Some(Marker::Cursor(c)) => return Ok(Some(c)),
+            Some(Marker::Time(at)) => return Ok(Some(TaughtCursor { at, id: None })),
+            None => {}
+        }
+        let last: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM runs WHERE employee_id = ?1 AND json_valid(data) AND json_extract(data, '$.kind.type') = 'tidy'
+                   AND state = 'succeeded' AND COALESCE(json_extract(data, '$.kind.reason'), '') != 'approved'
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [employee_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(last.and_then(Ts::from_timestamp_millis).map(|at| TaughtCursor { at, id: None }))
+    }
+
+    /// What you told this employee that no finished tidy was handed yet, in the order you said it.
+    pub fn unreviewed(&self, employee_id: &str) -> Result<Vec<Teaching>> {
+        let after = self.teaching_cursor(employee_id)?;
+        self.said_to(employee_id, after.as_ref())
+    }
+
+    /// Older words of yours to this employee that tidies under an older build may have skipped, which ride later tidies
+    /// once each (`tidy::skipped`). Worked out the first time it is asked, from how far tidies had got then, so
+    /// nothing said after that is ever in it; `now` bounds how far back it looks.
+    pub fn recovering(&self, employee_id: &str, now: Ts) -> Result<Vec<Teaching>> {
+        let key = format!("{RECOVERY}:{employee_id}");
+        let ids: Vec<String> = match self.meta(&key)? {
+            Some(ids) => ids,
+            None => {
+                let ids = match self.teaching_cursor(employee_id)? {
+                    Some(upto) => {
+                        let mut tidies = self.tidy_runs(employee_id)?;
+                        tidies.retain(|r| r.state == RunState::Succeeded);
+                        tidies.reverse();
+                        crate::tidy::skipped(&self.said_to(employee_id, None)?, &tidies, &upto, now)
+                    }
+                    None => vec![],
+                };
+                self.set_meta(&key, &ids)?;
+                ids
+            }
+        };
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let found = self.said_in(employee_id, &ids)?;
+        if found.len() < ids.len() {
+            self.set_meta(&key, &found.iter().map(|s| s.id.clone()).collect::<Vec<_>>())?;
+        }
+        Ok(found)
+    }
+
+    /// A tidy of this employee finished with `handed` in front of it: the next starts after the newest of your words
+    /// it was handed, and the older words it was handed again leave the recovery. Both land, or neither.
+    pub fn reviewed(&self, employee_id: &str, handed: &Handed) -> Result<()> {
+        self.tx(|| {
+            if let Some(through) = &handed.through {
+                self.set_meta(&format!("taught_through:{employee_id}"), through)?;
+            }
+            if !handed.recovered.is_empty() {
+                let key = format!("{RECOVERY}:{employee_id}");
+                let mut left: Vec<String> = self.meta(&key)?.unwrap_or_default();
+                left.retain(|id| !handed.recovered.contains(id));
+                self.set_meta(&key, &left)?;
+            }
+            Ok(())
+        })
     }
 
     // ---- threads ----
