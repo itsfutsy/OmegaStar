@@ -364,6 +364,12 @@ pub async fn employee_skills(office: O<'_>, employee_id: String) -> Result<Vec<O
     office.employee_skills(&employee_id)
 }
 
+/// An employee's responsibility changes still waiting on you, for their Profile. Desktop only, so not a remote command.
+#[tauri::command]
+pub async fn waiting_duties(office: O<'_>, employee_id: String) -> Result<Vec<WaitingDuty>> {
+    office.waiting_duties(&employee_id)
+}
+
 #[tauri::command]
 pub async fn skill_health(office: O<'_>, employee_id: String) -> Result<SkillHealth> {
     office.skill_health(&employee_id)

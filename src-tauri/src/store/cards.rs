@@ -52,6 +52,20 @@ impl Store {
         )
     }
 
+    /// `employee_id`'s finished work runs with a responsibility card (`Proposal::Responsibility`) still waiting on you
+    /// (`Card::waiting`), oldest first, archived runs included. Only finished ones, as `open_cards` finds them: a run
+    /// the usage limit sent back to the queue keeps its cards, but the Inbox shows them only once it ends.
+    pub fn open_duty_runs(&self, employee_id: &str) -> Result<Vec<Run>> {
+        self.runs_where(
+            concat!("WHERE employee_id = ? AND json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.proposal.type') = 'responsibility' AND ", card_waiting!(), ")
+               AND state NOT IN ", active!(), " AND lane = 'work'
+             ORDER BY created_at, rowid"),
+            &[&employee_id],
+        )
+    }
+
     /// An employee's cards that a newer card replaced after `since`, with when, oldest first.
     pub fn replaced_cards(&self, employee_id: &str, since: Ts) -> Result<Vec<(Ts, Card)>> {
         // The stored times compare as text: a second's leeway keeps every later one, and the exact test is below.

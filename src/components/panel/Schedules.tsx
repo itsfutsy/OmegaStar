@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { CronPreview, EmployeeView, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
@@ -6,6 +6,7 @@ import { firstName, officeClock, whenInline, whenShort } from "../../lib/format"
 import { refreshOrg, useDebounced, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
+import { scheduleDuties } from "../../lib/responsibilities";
 import { useScrollFade } from "../../lib/scrollFade";
 import { Icon } from "../Icon";
 import { ConfirmButton, ErrorNote, Section, Skeleton, Switch } from "../ui";
@@ -16,12 +17,18 @@ export const blankSchedule = (e: EmployeeView): ScheduleDraft => ({ employeeId: 
 /** The model and effort it runs on, as the schedule's row says them: "haiku, low effort". */
 const runsOn = (s: { model: string | null; effort: string | null }) => [s.model, s.effort && `${s.effort} effort`].filter(Boolean).join(", ");
 
-/** The employee's schedules, at the top of the Work tab: when they run on their own. */
-export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: ScheduleDraft) => void }) {
+/** The employee's schedules, at the top of the Work tab: when they run on their own, and which responsibility each
+ *  serves. `focus` ("sched~<id>", from a routine on the Profile tab) brings that row into view, marked. */
+export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: string | null; onEdit: (d: ScheduleDraft) => void }) {
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
+  const duties = scheduleDuties(e.responsibilities);
+  const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
+  const mark = useRef<HTMLDivElement>(null);
+  const loaded = q.data !== undefined;
+  useEffect(() => { if (loaded) mark.current?.scrollIntoView({ block: "nearest" }); }, [focused, loaded]);
 
   const toggle = async (s: Schedule, enabled: boolean) => {
     q.set((q.data ?? []).map((x) => (x.id === s.id ? { ...x, enabled } : x)));
@@ -54,7 +61,7 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
       {q.data && q.data.length > 0 ? (
         <div className="sched-list">
           {q.data.map((s) => (
-            <div key={s.id} className={`sched ${s.enabled ? "" : "sched-off"}`}>
+            <div key={s.id} ref={s.id === focused ? mark : undefined} className={`sched ${s.enabled ? "" : "sched-off"} ${s.id === focused ? "is-focus" : ""}`}>
               <button className="sched-main" onClick={() => onEdit({ ...s })}>
                 <span className="sched-label">{s.label}</span>
                 <span className="sched-when">
@@ -62,6 +69,7 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
                   {s.activeHours ? <> · business hours only</> : null}
                   {s.quiet ? <> · reports only when needed</> : null}
                   {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
+                  {duties.has(s.id) ? <> · for {duties.get(s.id)}</> : null}
                 </span>
                 <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
               </button>

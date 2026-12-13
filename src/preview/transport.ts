@@ -17,7 +17,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, tool, workOffice, type World,
+  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, tool, workOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "work", "work-twelve", "work-loading",
+  "review-cards", "responsibility-change", "work", "work-twelve", "work-loading",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -68,6 +68,7 @@ function worldFor(state: State): World {
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
+    case "responsibility-change": return responsibilityChangeOffice();
     case "work": case "work-loading": return workOffice();
     case "work-twelve": return workOffice(true);
     default: {
@@ -294,7 +295,7 @@ export function previewTransport(): Transport {
     return {
       ...e, live, lastRun, working: live.filter((r) => r.state === "running").length,
       presence: live.some((r) => r.state === "running") ? "working" : live.length ? "queued" : attention ? "attention" : "idle",
-      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, lastReport: null, next: null },
+      nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, score: null, lastReport: null, next: null },
     };
   }
   function snapshot(): OrgSnapshot {
@@ -774,6 +775,16 @@ export function previewTransport(): Transport {
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
+    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked) on finished work runs, archived
+    // runs included. A run still working or queued holds its cards, and a chat lane run is not work.
+    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId && !isLive(r) && r.kind.type !== "chat" && !(r.kind.type === "answered" && r.kind.chat)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
+      r.cards.flatMap((c, index) => {
+        const p = c.proposal;
+        const wait = c.parked ? "parked" as const : !c.answer ? "open" as const : c.backAt ? "later" as const : null;
+        if (p?.type !== "responsibility" || !wait) return [];
+        const threadId = r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" ? r.kind.thread ?? r.id : r.id;
+        return [{ runId: r.id, threadId, index, before: p.before ?? null, after: p.after ?? null, wait, backAt: c.backAt }];
+      })),
     skill_health: ({ employeeId }) => w.health[employeeId] ?? { findings: [] },
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {

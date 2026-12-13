@@ -866,6 +866,34 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         Ok(out)
     }
 
+    /// `employee_id`'s responsibility cards still waiting on you (`Card::waiting`), newest run first, for their
+    /// Profile: on runs that finished, so a card put off with Later or parked stays, its run archived or not. A run
+    /// still working, or sent back to the queue by the usage limit, holds its cards until it ends, and only then are
+    /// they in the Inbox for Review to open, so they show from then on: its end sends `run:updated`, which the Profile
+    /// listens to.
+    pub fn waiting_duties(&self, employee_id: &str) -> Result<Vec<WaitingDuty>> {
+        let mut runs = self.db().open_duty_runs(employee_id)?;
+        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(runs
+            .iter()
+            .flat_map(|r| {
+                r.cards.iter().enumerate().filter(|(_, c)| c.waiting()).filter_map(move |(index, c)| {
+                    let Some(Proposal::Responsibility { before, after }) = &c.proposal else { return None };
+                    let wait = if c.parked { DutyWait::Parked } else if c.answer.is_some() { DutyWait::Later } else { DutyWait::Open };
+                    Some(WaitingDuty {
+                        run_id: r.id.clone(),
+                        thread_id: r.reply_to().unwrap_or(&r.id).to_string(),
+                        index,
+                        before: before.clone(),
+                        after: after.clone(),
+                        wait,
+                        back_at: c.back_at,
+                    })
+                })
+            })
+            .collect())
+    }
+
     /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
     /// back to the queue) and on those still working.
     fn pending_company_lines(&self) -> Result<Vec<(String, Card)>> {
@@ -1760,6 +1788,72 @@ mod tests {
         let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:invoices").remove(0);
         assert_eq!((v["updated"].clone(), card.why.as_deref()), (json!(false), Some("Changes what they ask first.")));
         assert_eq!(duties(&o, &ada), before);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_profile_shows_each_change_still_waiting_open_put_off_or_parked_but_not_one_you_answered() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let (office, _told) = told_office(&o).await;
+        let raise = |name: &str, ago: i64| {
+            let run = saved_run(&o.db, &ada, standup(name), "Review your week.", RunState::Succeeded, ago, None);
+            let v = office.responsibility_tool(&run.id, &ada, &json!({ "name": name, "outcome": "Done on time." })).unwrap();
+            assert_eq!(v["notified"], true, "{v}");
+            run
+        };
+        let (open, later, parked, answered) = (raise("Payroll", 40), raise("Receipts", 30), raise("Invoices", 20), raise("Refunds", 10));
+        let bos = saved_run(&o.db, &bo, standup("bo"), "Review your week.", RunState::Succeeded, 5, None);
+        office.responsibility_tool(&bos.id, &bo, &json!({ "name": "Hiring", "outcome": "Roles filled." })).unwrap();
+
+        let until = now() + chrono::Duration::days(2);
+        office.answer_card(&later.id, 0, CardReply::Later { until }).unwrap();
+        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
+        // It came back by itself, and you put it off again: it waits in your Later list.
+        let mut r = saved(&o.db, &parked.id);
+        (r.cards[0].answer, r.cards[0].back_at, r.cards[0].times_back) = (None, None, 1);
+        o.db.save_run(&r).unwrap();
+        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
+        office.answer_card(&answered.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        // However the Inbox filed them, archiving their runs hides none of them.
+        for id in [&later.id, &parked.id] {
+            let mut r = saved(&o.db, id);
+            r.archived_at = Some(now());
+            o.db.save_run(&r).unwrap();
+        }
+
+        // A run the usage limit sent back to the queue keeps the card it raised, but the Inbox shows it only once it ends.
+        let requeued = raise("Bonuses", 3);
+        let mut r = saved(&o.db, &requeued.id);
+        r.state = RunState::Queued;
+        o.db.save_run(&r).unwrap();
+
+        // A run still working, a reply to a card in another run's thread, holds its card until it ends.
+        let tapped = RunKind::Reply { to_run_id: open.id.clone(), label: "Stand-up".into(), task: false, card: true };
+        let working = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Running, 2, None);
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        office.responsibility_tool(&working.id, &ada, &json!({ "name": "Payslips", "outcome": "Sent by Friday." })).unwrap();
+        assert!(saved(&o.db, &working.id).cards.is_empty(), "the card is not stored until the run ends");
+
+        let got = || -> Vec<_> {
+            office.waiting_duties(&ada.id).unwrap().into_iter().map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at)).collect()
+        };
+        let want = |r: &Run, thread: &Run, name: &str, wait, back_at| (r.id.clone(), thread.id.clone(), Some(name.to_string()), wait, back_at);
+        let settled = vec![
+            want(&parked, &parked, "Invoices", DutyWait::Parked, None),
+            want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
+            want(&open, &open, "Payroll", DutyWait::Open, None),
+        ];
+        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the queued and working runs' cards wait until they are in the Inbox");
+
+        // The run ends: its card is stored, so it is in the Inbox, and the Profile shows it in the thread it replies in.
+        let cards = lock(&office.0.active).remove(&working.id).unwrap().cards;
+        let mut ended = saved(&o.db, &working.id);
+        (ended.cards, ended.state) = (cards, RunState::Succeeded);
+        o.db.save_run(&ended).unwrap();
+        assert_eq!(got(), [vec![want(&working, &open, "Payslips", DutyWait::Open, None)], settled].concat());
+        assert_eq!(office.waiting_duties(&bo.id).unwrap().len(), 1, "only their own");
         drop(office);
     }
 
