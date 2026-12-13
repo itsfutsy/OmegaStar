@@ -399,10 +399,12 @@ pub fn front_matter(text: &str) -> (&str, &str) {
     ("", text)
 }
 
-/// The slug of the employee who keeps a shared reference, from `keeper: <slug>` in its front matter. Pure.
-pub fn reference_keeper(text: &str) -> Option<&str> {
+/// The slug of the employee who keeps a shared reference, from `keeper: <slug>` in its front matter, in lower case:
+/// slugs are, and the key and slug match whatever their case. Pure.
+pub fn reference_keeper(text: &str) -> Option<String> {
     let (front, _) = front_matter(text);
-    front.lines().find_map(|l| l.trim().strip_prefix("keeper:")).map(|k| k.trim().trim_matches(['"', '\''])).filter(|k| !k.is_empty())
+    let value = |l: &str| l.split_once(':').filter(|(key, _)| key.trim().eq_ignore_ascii_case("keeper")).map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_lowercase());
+    front.lines().find_map(value).filter(|k| !k.is_empty())
 }
 
 pub struct FileChange {
@@ -698,8 +700,11 @@ mod tests {
     fn a_reference_names_its_keeper_only_in_closed_front_matter_at_the_top() {
         let kept = "---\nkeeper: zoë\n---\n- Café orders go out Mondays (Zoë, 2 Nov 2026)\n";
         assert_eq!(front_matter(kept), ("---\nkeeper: zoë\n---\n", "- Café orders go out Mondays (Zoë, 2 Nov 2026)\n"));
-        assert_eq!(reference_keeper(kept), Some("zoë"));
-        assert_eq!(reference_keeper("---\r\nkeeper: \"ada\"\r\n---\r\n- A line.\r\n"), Some("ada"));
+        assert_eq!(reference_keeper(kept).as_deref(), Some("zoë"));
+        assert_eq!(reference_keeper("---\r\nkeeper: \"ada\"\r\n---\r\n- A line.\r\n").as_deref(), Some("ada"));
+        assert_eq!(reference_keeper("---\nKeeper: Zoë\n---\n").as_deref(), Some("zoë"), "the key and the slug in any case");
+        assert_eq!(reference_keeper("---\nkeeper: ADA\n---\n").as_deref(), Some("ada"));
+        assert_eq!(reference_keeper("---\nkeepers: ada\n---\n"), None, "another key");
         let open = "---\nkeeper: ada\n- Never closed.\n";
         assert_eq!(front_matter(open), ("", open), "an unclosed block is content");
         assert_eq!(reference_keeper(open), None);

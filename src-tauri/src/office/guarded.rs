@@ -4,7 +4,7 @@
 use super::*;
 use super::skills::record;
 use crate::cards;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Office {
     /// The page every employee reads at the start of every run; empty until it exists.
@@ -166,39 +166,48 @@ impl Office {
         r.run_id.as_ref().is_some_and(|id| self.run(id).is_ok_and(|run| !super::ceo_watching(&run)))
     }
 
-    /// Notes that run `run_id`, which nobody is watching, starts with the shared references as last accepted: as the
-    /// oldest such run still working found them, so a direct write made meanwhile is never taken as accepted, or else
-    /// as `snapshot` holds them now, since `since`.
-    pub(super) fn found_references(&self, run_id: &str, since: Ts, snapshot: &own_skills::Snapshot) {
-        let mut active = lock(&self.0.active);
-        let oldest = active.values().filter_map(|a| a.found.clone()).min_by_key(|(at, _)| *at);
-        let found = oldest.unwrap_or_else(|| {
-            let refs = snapshot.iter().filter(|((skill, file), _)| skill == own_skills::COMPANY && file.starts_with("references/"));
-            (since, refs.map(|((_, file), text)| (file.clone(), text.clone())).collect())
-        });
-        if let Some(a) = active.get_mut(run_id) {
-            a.found = Some(found);
+    /// Notes the shared references as `snapshot` holds them when run `run_id`, which nobody is watching, starts, for its
+    /// `edit_reference` (`accepted_reference`).
+    pub(super) fn found_references(&self, run_id: &str, snapshot: &own_skills::Snapshot) {
+        let refs = snapshot.iter().filter(|((skill, file), _)| skill == own_skills::COMPANY && file.starts_with("references/"));
+        let refs: BTreeMap<String, String> = refs.map(|((_, file), text)| (file.clone(), text.clone())).collect();
+        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
+            a.references = Some(refs);
         }
     }
 
-    /// The shared reference `file` (`references/<name>`) as last accepted: as the last revision recorded since the
-    /// oldest run nobody is watching started left it, or as that run found it (`found_references`). With no such run
-    /// working, as it is on disk. `None` when it does not exist.
-    pub(super) fn accepted_reference(&self, file: &str) -> Result<Option<String>> {
-        let found = lock(&self.0.active).values().filter_map(|a| a.found.as_ref()).min_by_key(|(at, _)| *at).map(|(at, texts)| (*at, texts.get(file).cloned()));
-        let Some((since, text)) = found else { return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok()) };
-        Ok(match self.db().shared_file_revisions(own_skills::COMPANY, file, since)?.pop() {
-            Some(r) => r.after,
-            None => text,
-        })
+    /// The shared reference `file` as the guard of a run that found it as `was` at `since` compares it: with each change
+    /// a keeper made with `edit_reference` since then applied in turn (`applied`), so that change is never taken for the
+    /// run's own. `None` when there should be no file.
+    pub(super) fn with_kept_changes(&self, file: &str, since: Ts, was: Option<&String>) -> Result<Option<String>> {
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        Ok(applied(was, revisions.into_iter().filter(|r| self.kept_change(r)).map(|r| (r.before, r.after))))
+    }
+
+    /// The shared reference `file` as run `run_id`, started at `since`, accepts it: as the run found it when it started
+    /// (`found_references`), with each change recorded since then applied in turn. As it is on disk when the run noted
+    /// none. `None` when it does not exist.
+    pub(super) fn accepted_reference(&self, run_id: &str, since: Ts, file: &str) -> Result<Option<String>> {
+        let found = lock(&self.0.active).get(run_id).and_then(|a| a.references.as_ref().map(|refs| refs.get(file).cloned()));
+        let Some(found) = found else { return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok()) };
+        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
+        Ok(applied(found.as_ref(), revisions.into_iter().map(|r| (r.before, r.after))))
+    }
+
+    /// The keeper the shared reference `file` names on disk, and in the text each run nobody is watching found when it
+    /// started, for each that found it. So a keeper line written directly by one run gives no other run the tool.
+    fn keepers_found(&self, file: &str) -> Vec<Option<String>> {
+        let disk = fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok();
+        let found: Vec<String> = lock(&self.0.active).values().filter_map(|a| a.references.as_ref()?.get(file).cloned()).collect();
+        disk.into_iter().chain(found).map(|t| own_skills::reference_keeper(&t)).collect()
     }
 
     /// `edit_reference` for the caller's run nobody is watching: changes the shared reference `name` that the caller
-    /// keeps, as its last accepted text says (`accepted_reference`). OmegaStar ends each line the change adds or
-    /// rewrites with the caller's name and today's date in place of any it had (`signed`), writes it, records it as the
-    /// run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Its front matter
-    /// stays as it is, so a keeper never hands it on. Another run's direct write still on disk stays there for that
-    /// run's own guard to put back (`merged`).
+    /// keeps, as its run accepts it (`accepted_reference`), so another run's direct write never makes anyone its keeper.
+    /// OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in place of any it
+    /// had (`signed`), writes it, records it as the run's change from the accepted text to the new one, and tells it
+    /// (`tell_reference_change`). Its front matter stays as it is, so a keeper never hands it on. Another run's direct
+    /// write still on disk stays there for that run's own guard to put back (`merged`).
     pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let run = self.run(caller_run)?;
         let ceo = ceo_of(&self.db())?;
@@ -211,10 +220,15 @@ impl Office {
         }
         let edit = super::skills::SkillEdit::from_args(args)?;
         let file = format!("{}/{name}", own_skills::REFERENCES);
-        let Some(base) = self.accepted_reference(&file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
-        let keeper = own_skills::reference_keeper(&base).map(String::from);
-        if keeper.as_deref() != Some(caller.slug.as_str()) {
-            let who = keeper.and_then(|k| self.db().employees().ok()?.into_iter().find(|e| e.slug == k));
+        let since = run.started_at.unwrap_or(run.created_at);
+        let Some(base) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
+        let keeper = own_skills::reference_keeper(&base);
+        let slug = Some(caller.slug.to_lowercase());
+        if keeper == slug && self.keepers_found(&file).iter().any(|k| *k != slug) {
+            return Err(AppError::invalid(format!("{name} names another keeper on disk or in a run working now, so this run cannot change it.")));
+        }
+        if keeper != slug {
+            let who = keeper.and_then(|k| self.db().employees().ok()?.into_iter().find(|e| e.slug.to_lowercase() == k));
             return Err(AppError::invalid(match who {
                 Some(e) => format!("{} keeps {name}, so ask them to change it.", e.name),
                 None => format!("Nobody keeps {name}, so only a conversation with {ceo} changes it."),
@@ -321,8 +335,8 @@ impl Office {
         if text == page.trim() && refs.is_empty() {
             return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
         }
-        let people: BTreeMap<String, String> = self.db().employees()?.into_iter().map(|e| (e.slug, e.name)).collect();
-        if let Some((n, k)) = refs.iter().filter_map(|(n, t)| Some((n, own_skills::reference_keeper(t)?))).find(|(_, k)| !people.contains_key(*k)) {
+        let people: BTreeMap<String, String> = self.db().employees()?.into_iter().map(|e| (e.slug.to_lowercase(), e.name)).collect();
+        if let Some((n, k)) = refs.iter().filter_map(|(n, t)| Some((n, own_skills::reference_keeper(t)?))).find(|(_, k)| !people.contains_key(k)) {
             return Err(AppError::invalid(format!("{n} names the keeper \"{k}\", which is no colleague's slug. Use one from colleagues, or leave the keeper out.")));
         }
         let folder = own_skills::references_dir(&employees);
@@ -354,7 +368,7 @@ impl Office {
             .iter()
             .filter_map(|(n, t)| {
                 let (was, will) = (refs_now.get(n).and_then(|t| own_skills::reference_keeper(t)), own_skills::reference_keeper(t));
-                (was != will).then(|| will.and_then(|k| people.get(k)).map_or(format!("- {n}: nobody keeps it"), |who| format!("- {n}: {who} keeps it")))
+                (was != will).then(|| will.and_then(|k| people.get(&k)).map_or(format!("- {n}: nobody keeps it"), |who| format!("- {n}: {who} keeps it")))
             })
             .collect();
         if !keepers.is_empty() {
@@ -686,7 +700,7 @@ fn unsigned(line: &str) -> &str {
 /// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings and front
 /// matter stay as they are, and so do line endings. Pure.
 fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
-    let had: std::collections::HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
+    let had: HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
     let (front, body) = own_skills::front_matter(text);
     let mut out = front.to_string();
     for line in body.split_inclusive('\n') {
@@ -701,26 +715,79 @@ fn signed(text: &str, base: &str, name: &str, date: &str) -> String {
 }
 
 /// What goes on disk when a keeper changes `base` to `kept` while the file holds `disk`: `kept`, less the lines of
-/// `base` that `disk` no longer has, with the lines `disk` added to `base` each after the line it follows on disk. So
-/// another run's direct write is still there for that run's own guard to put back and show you. Texts end lines
-/// with `\n`, and the result ends in one when `kept` does. Pure.
+/// `base` that `disk` no longer has, with the lines `disk` added to `base` each after the line it follows in `base`.
+/// So another run's direct write is still there for that run's own guard to put back and show you, and one change
+/// can be applied to a text it was not made to. Lines are matched in order (`matched`), so a repeated line, such as a
+/// blank one, counts each time. Texts end lines with `\n`, and the result ends in one when `kept` does. Pure.
 fn merged(base: &str, kept: &str, disk: &str) -> String {
-    let (base, disk): (Vec<&str>, Vec<&str>) = (base.lines().collect(), disk.lines().collect());
-    let mut out: Vec<&str> = kept.lines().filter(|l| !base.contains(l) || disk.contains(l)).collect();
-    let mut at = 0;
-    for line in disk {
-        if let Some(i) = out[at..].iter().position(|l| *l == line) {
-            at += i + 1;
-        } else if !base.contains(&line) && !out.contains(&line) {
-            out.insert(at, line);
-            at += 1;
+    let (base, kept_lines, disk): (Vec<&str>, Vec<&str>, Vec<&str>) = (base.lines().collect(), kept.lines().collect(), disk.lines().collect());
+    let stays = matched(&base, &disk);
+    let in_kept: HashMap<usize, usize> = matched(&base, &kept_lines).into_iter().collect();
+    let staying: HashSet<usize> = stays.iter().map(|(b, _)| *b).collect();
+    let gone: HashSet<usize> = (0..base.len()).filter(|i| !staying.contains(i)).filter_map(|i| in_kept.get(&i).copied()).collect();
+    // Each added line goes after the last line of `kept` that matches a line of `base` before it.
+    let mut added: BTreeMap<Option<usize>, Vec<&str>> = BTreeMap::new();
+    let (mut pair, mut after) = (0, None);
+    for (j, line) in disk.iter().enumerate() {
+        if let Some(&(i, _)) = stays.get(pair).filter(|(_, d)| *d == j) {
+            pair += 1;
+            after = (0..=i).rev().find_map(|i| in_kept.get(&i).copied()).or(after);
+        } else {
+            added.entry(after).or_default().push(line);
         }
+    }
+    let mut out: Vec<&str> = added.remove(&None).unwrap_or_default();
+    for (k, line) in kept_lines.iter().enumerate() {
+        if !gone.contains(&k) {
+            out.push(line);
+        }
+        out.extend(added.remove(&Some(k)).unwrap_or_default());
     }
     let mut text = out.join("\n");
     if kept.ends_with('\n') {
         text.push('\n');
     }
     text
+}
+
+/// The pairs of indices of a longest run of lines `a` and `b` share in order, oldest first. Pure.
+fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let mut longest = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            longest[i][j] = if a[i] == b[j] { longest[i + 1][j + 1] + 1 } else { longest[i + 1][j].max(longest[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, vec![]);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            pairs.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if longest[i + 1][j] >= longest[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+/// `text` with each change (`before`, `after`, `None` for no file) applied in turn: a change made to `text` as it is
+/// gives its `after`, and one made to another text has the lines it removed taken out and the lines it added put in
+/// (`merged`). Where `text` or `after` is no file, `after` stands. Line endings follow `text`. Pure.
+fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<String>, Option<String>)>) -> Option<String> {
+    let lf = |t: Option<&String>| t.map_or(String::new(), |t| t.replace("\r\n", "\n"));
+    let mut out = text.cloned();
+    for (before, after) in changes {
+        if out == before || out.is_none() || after.is_none() {
+            out = after;
+            continue;
+        }
+        let crlf = out.as_ref().is_some_and(|t| t.contains("\r\n"));
+        let text = merged(&lf(before.as_ref()), &lf(out.as_ref()), &lf(after.as_ref()));
+        out = Some(if crlf { text.replace('\n', "\r\n") } else { text });
+    }
+    out
 }
 
 /// Decides by what this run did, not by what else is running. Pure.
@@ -1016,6 +1083,19 @@ mod tests {
         assert_eq!(merged(base, kept, disk), "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Bo's\n- Ada's (Ada, 13 Dec 2026)\n", "Bo's line after the one it followed, the line Bo removed gone");
         assert_eq!(merged("---\n---\nA", "---\n---\nA\nB", "---\nC\n---\nA"), "---\nC\n---\nA\nB", "the second --- is not taken for the first");
         assert_eq!(merged(base, base, base), base);
+        assert_eq!(merged("# Café\n\n- One\n", "# Café\n\n- One\n- Ada's\n", "# Café\n\n- Zoë's\n\n- One\n"), "# Café\n\n- Zoë's\n\n- One\n- Ada's\n", "a blank line added again counts");
+    }
+
+    #[test]
+    fn a_keepers_changes_apply_in_turn_to_the_text_a_run_found() {
+        let s = |t: &str| Some(t.to_string());
+        let was = "# Forums\n\n- One\n";
+        let changes = || [(s("# Forums\n\n- One\n- Bo's\n"), s("# Forums\n\n- One\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n")), (s("# Forums\n\n- One\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n"), s("# Forums\n\n- Bo's\n- Zoë's (Ada, 13 Dec 2026)\n"))];
+        assert_eq!(applied(Some(&was.to_string()), changes()).as_deref(), Some("# Forums\n\n- Zoë's (Ada, 13 Dec 2026)\n"), "the keeper's lines come and go, Bo's line never comes");
+        assert_eq!(applied(changes()[0].0.as_ref(), changes()), changes()[1].1, "a change made to the very text gives its after");
+        assert_eq!(applied(Some(&was.replace('\n', "\r\n")), changes()).as_deref(), Some("# Forums\r\n\r\n- Zoë's (Ada, 13 Dec 2026)\r\n"), "line endings follow the text");
+        assert_eq!(applied(None, changes()), changes()[1].1);
+        assert_eq!(applied(Some(&was.to_string()), []).as_deref(), Some(was));
     }
 
     #[test]

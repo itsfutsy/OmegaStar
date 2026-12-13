@@ -155,9 +155,9 @@ struct Active {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// The ids of your messages sent in that it has not taken yet: it takes them at its next step.
     waiting: Vec<String>,
-    /// For a run nobody is watching: since when, and as what, the shared references stood accepted when it started
-    /// (`guarded::accepted_reference`), by recorded file.
-    found: Option<(Ts, BTreeMap<String, String>)>,
+    /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
+    /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
+    references: Option<BTreeMap<String, String>>,
 }
 
 /// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
