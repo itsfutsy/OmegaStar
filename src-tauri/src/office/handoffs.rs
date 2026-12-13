@@ -2023,8 +2023,8 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let cy = employee(&o.db, "Cy", None);
         let plan = saved_run(&o.db, &ada, RunKind::Manual, "Plan.", RunState::Running, 5, None);
         let office = held_office(&o).await;
-        let listing = office.track_work_tool(&plan.id, &ada, "", "Android store listing", "").unwrap()["work"].as_str().unwrap().to_string();
-        let sale = office.track_work_tool(&plan.id, &ada, "", "Spring sale", "").unwrap()["work"].as_str().unwrap().to_string();
+        let listing = office.track_work_tool(&plan.id, &ada, "", "Android store listing", "", &[], "").unwrap()["work"].as_str().unwrap().to_string();
+        let sale = office.track_work_tool(&plan.id, &ada, "", "Spring sale", "", &[], "").unwrap()["work"].as_str().unwrap().to_string();
         let into = |work| Handoff { key: "photos", work, ..Handoff::default() };
 
         let first = run_id(&office.ask_colleague(&plan.id, &ada, "Cy", "Take the photos.", "task", into("")).unwrap());
