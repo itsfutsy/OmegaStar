@@ -574,6 +574,19 @@ pub struct Conversations {
     pub routines: Vec<crate::threads::CardRoutine>,
 }
 
+/// The Archive, for its list and its filed weeks, in one read.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Archive {
+    /// Every row that reached you and needs nothing from you now, the rows you archived, and the conversations you
+    /// started and marked done, newest first.
+    pub threads: Vec<Thread>,
+    /// The routine each card you answered on a weekly review in `threads` names (`threads::answered_review_routines`),
+    /// so a filed week says what you said yes to stopping. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::threads::CardRoutine>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RunEvent {

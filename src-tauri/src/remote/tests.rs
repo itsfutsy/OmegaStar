@@ -353,7 +353,7 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
     assert_eq!((answer.how, answer.text.as_str()), (AnswerHow::Tapped, "Chose: Pause it."), "the card is answered as any card is");
     assert!(phone_rows().is_empty(), "with nothing left to answer the week leaves the phone's Inbox");
     assert!(computer().is_empty(), "and the computer's");
-    let filed = f.office.archived().unwrap().into_iter().find(|t| ids(t).contains(&f.review)).expect("the week is in the Archive");
+    let filed = f.office.archive().unwrap().threads.into_iter().find(|t| ids(t).contains(&f.review)).expect("the week is in the Archive");
     assert_eq!(ids(&filed), week, "still one row with both reviews");
 }
 
@@ -371,6 +371,9 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     f.office.answer_card(&f.review, 0, CardReply::Choice { index: 0 }).unwrap();
     let sent = serde_json::to_value(f.office.inbox().unwrap()).unwrap();
     assert!(sent.get("routines").is_none(), "once the card is answered there is nothing to name");
+    let archive = serde_json::to_value(f.office.archive().unwrap()).unwrap();
+    assert!(archive["threads"].as_array().unwrap().iter().any(|t| t["root"]["id"] == f.review.as_str() || t["related"].as_array().unwrap().iter().any(|r| r["root"]["id"] == f.review.as_str())), "the week is filed");
+    assert_eq!(archive["routines"], json!([{ "runId": f.review, "card": 0, "label": "Nightly stock count", "ownerId": f.ada }]), "the filed week names the routine you said yes to stopping");
 }
 
 #[tokio::test]

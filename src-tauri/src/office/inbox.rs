@@ -29,9 +29,14 @@ impl Office {
     }
 
     /// The Archive: every row that reached you and needs nothing from you now, the rows you archived, and the
-    /// conversations you started and marked done, newest first (`threads::archive_at`).
-    pub fn archived(&self) -> Result<Vec<Thread>> {
-        Self::rows(&self.db(), View::Archive)
+    /// conversations you started and marked done, newest first (`threads::archive_at`), with the routine each
+    /// answered card on a weekly review in it names, from every schedule.
+    pub fn archive(&self) -> Result<Archive> {
+        let db = self.db();
+        let threads = Self::rows(&db, View::Archive)?;
+        let schedules: Vec<Schedule> = db.all_schedules()?.into_iter().map(|(s, _)| s).collect();
+        let routines = threads::answered_review_routines(&threads, &schedules);
+        Ok(Archive { threads, routines })
     }
 
     /// The employees who report to you.

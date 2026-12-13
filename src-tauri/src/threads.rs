@@ -345,10 +345,21 @@ pub fn routine_named<'a>(card: &Card, asker_id: &str, routines: &'a [Schedule]) 
 /// For each card waiting on you in a thread led by a weekly review, in these threads and the threads filed with them,
 /// the routine it names, if any. A card on any turn of the review counts, a reply you asked for included.
 pub fn review_routines(threads: &[Thread], routines: &[Schedule]) -> Vec<CardRoutine> {
+    review_routines_of(threads, routines, Card::is_open)
+}
+
+/// For each card you answered in a thread led by a weekly review, in these threads and the threads filed with them, the
+/// routine it names, if any, so the filed week can say what you said yes to stopping. News asks nothing, so it names none.
+pub fn answered_review_routines(threads: &[Thread], routines: &[Schedule]) -> Vec<CardRoutine> {
+    review_routines_of(threads, routines, |c| c.answer.is_some() && c.ask != CardAsk::News)
+}
+
+/// `review_routines` over the cards `keep` takes.
+fn review_routines_of(threads: &[Thread], routines: &[Schedule], keep: fn(&Card) -> bool) -> Vec<CardRoutine> {
     let reviews = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
     reviews
         .flat_map(|t| std::iter::once(&t.root).chain(&t.replies))
-        .flat_map(|r| r.cards.iter().enumerate().filter(|(_, c)| c.is_open()).map(move |(i, c)| (r, i, c)))
+        .flat_map(|r| r.cards.iter().enumerate().filter(|(_, c)| keep(c)).map(move |(i, c)| (r, i, c)))
         .filter_map(|(r, card, c)| {
             let s = routine_named(c, &r.employee_id, routines)?;
             Some(CardRoutine { run_id: r.id.clone(), card, label: s.label.trim().into(), owner_id: s.employee_id.clone() })
@@ -604,10 +615,22 @@ mod tests {
         assert_eq!(review_routines(&[asks], &routines).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Café orders"]);
         let mut answered = review_asking("e1", "Stop café orders while the shop is shut?");
         answered.cards[0].answer = Some(CardAnswer { at: chrono::Utc::now(), how: AnswerHow::Tapped, text: "Chose: Stop it.".into(), held: false });
-        assert!(review_routines(&[Thread::new(answered, vec![])], &routines).is_empty(), "an answered card names nothing for the phone");
+        let answered = Thread::new(answered, vec![]);
+        assert!(review_routines(std::slice::from_ref(&answered), &routines).is_empty(), "an answered card names nothing for the phone");
+        assert_eq!(answered_review_routines(&[answered], &routines).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Café orders"], "the filed week names it");
         let mut not_review = review_asking("e1", "Stop café orders while the shop is shut?");
         not_review.kind = RunKind::Manual;
         assert!(review_routines(&[Thread::new(not_review, vec![])], &routines).is_empty(), "only a weekly review's card");
+    }
+
+    #[test]
+    fn the_filed_week_names_the_routine_only_for_cards_you_answered() {
+        let routines = [routine("e1", "Reconcile payouts")];
+        let open = review_asking("e1", "Stop Reconcile payouts for now?");
+        let mut news = review_asking("e1", "Reconcile payouts is back on.");
+        news.cards[0].ask = CardAsk::News;
+        news.cards[0].answer = Some(CardAnswer { at: chrono::Utc::now(), how: AnswerHow::Tapped, text: "Seen".into(), held: false });
+        assert!(answered_review_routines(&[Thread::new(open, vec![]), Thread::new(news, vec![])], &routines).is_empty(), "an open card or news names nothing in the Archive");
     }
 
     #[test]

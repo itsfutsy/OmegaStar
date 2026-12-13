@@ -67,6 +67,9 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `review-cards` | `full` plus Theo's cards to review in place: a video to approve (`video-1`), two cuts side by side (`cut-1`), three clips to tick, each with its own video (`clips-1`), and three voiceovers to step through (`voice-1`). The clips are tiny test patterns in `clips/` |
 | `team-week` | `full` with the team's week in the Inbox: Ines's Friday review asks to stop her failing Reconcile payouts (`review-ines`), so the six reviews wait as one row (`review-juniper`). Answering it files the row |
 | `team-week-two` | `team-week` with Rafi's review asking too (pause his Nightly regression sweep, `review-rafi`), so the week is two items, each saying where the other ask is |
+| `team-week-shared` | `team-week` with Rafi's review asking the same as Ines under the same key, so the week is one decision and says Rafi asks the same |
+| `team-week-news` | `team-week` with Ines's review bringing news in place of a question, so the week says nothing needs a yes |
+| `team-week-long` | `team-week` with Ines's review holding a to-do and then four long choices that each say what they do, to check the bar at 960 |
 | `team-week-answered` | `team-week` with Ines's question already answered (Stop until it's back), so the row is back in the Archive and says so |
 | `team-week-first` | `full` with Ines's review her first: no number yet, one proposed in her report, nothing to ask |
 

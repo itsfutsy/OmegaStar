@@ -132,7 +132,9 @@ export function InboxScreen() {
   const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
-  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines }), [employees, people, routines]);
+  // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
+  const shownRoutines = view === "archive" ? archive.data?.routines : routines;
+  const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
   const [filter, setFilter] = useState<Word | null>(null);
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
@@ -193,7 +195,7 @@ export function InboxScreen() {
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
-    : snap && archive.data ? archive.data.flatMap((t: Thread): Row[] => {
+    : snap && archive.data ? archive.data.threads.flatMap((t: Thread): Row[] => {
       const item = toItem(t, snap, false, ctx);
       return item ? [{ kind: "archived", id: t.root.id, item, day: dayHeading(archiveAt(item.thread)) }] : [];
     }) : null;
@@ -561,7 +563,7 @@ export function InboxScreen() {
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
-      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.length ?? null }} onPick={pickView}
+      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.threads.length ?? null }} onPick={pickView}
         lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} /> : null} />
     </header>
   );

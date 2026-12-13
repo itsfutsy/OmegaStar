@@ -295,6 +295,9 @@ export type Conversations = {
 /** The routine an open card on a weekly review names: the card (`runId`, `card` index), the routine's name and whose
  *  it is. The computer picks it once for both apps. */
 export type CardRoutine = { runId: string; card: number; label: string; ownerId: string };
+/** The Archive: its threads, newest first, and the routine each card you answered on a weekly review named, so a
+ *  filed week can say which routine you said yes to stop. */
+export type Archive = { threads: Thread[]; routines?: CardRoutine[] };
 export type OwnSkill = {
   name: string; description: string; role: boolean; managed: boolean;
   files: string[]; updatedAt: string;
@@ -507,8 +510,8 @@ export type Commands = {
   team_stats: { args: Record<string, never>; ret: TeamStats };
   run_detail: { args: { runId: string }; ret: RunDetail };
   /** Every row that reached you and needs nothing from you now, what you archived, and the conversations you marked
-   *  done, newest first. */
-  archived: { args: Record<string, never>; ret: Thread[] };
+   *  done, newest first, with the routine each card you answered on a weekly review named. */
+  archived: { args: Record<string, never>; ret: Archive };
   /** Every open thread, and which of them lead an Inbox row. */
   conversations: { args: Record<string, never>; ret: Conversations };
   /** The thread any of its runs belongs to. */

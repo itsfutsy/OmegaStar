@@ -32,7 +32,7 @@ const STATES = [
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
-  "review-cards", "team-week", "team-week-two", "team-week-answered", "team-week-first",
+  "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -70,6 +70,9 @@ function worldFor(state: State): World {
     case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
     case "team-week": return teamWeekOffice("ask");
     case "team-week-two": return teamWeekOffice("two");
+    case "team-week-shared": return teamWeekOffice("shared");
+    case "team-week-news": return teamWeekOffice("news");
+    case "team-week-long": return teamWeekOffice("long");
     case "team-week-answered": return teamWeekOffice("answered");
     case "team-week-first": return teamWeekOffice("first");
     default: {
@@ -700,7 +703,10 @@ export function previewTransport(): Transport {
     },
     archived: () => {
       const roots = new Set([...w.archive, ...w.open.filter((id) => byId(id)?.archivedAt)]);
-      return [...roots].filter(byId).map((id) => threadOf(id)).sort((a, b) => archiveAt(b).localeCompare(archiveAt(a)));
+      const threads = [...roots].filter(byId).map((id) => threadOf(id)).sort((a, b) => archiveAt(b).localeCompare(archiveAt(a)));
+      // Rust's `answered_review_routines`: the routine of each card you answered on a weekly review, news left out.
+      const answered = (r: { runId: string; card: number }) => { const c = byId(r.runId)?.cards[r.card]; return !!c?.answer && c.ask.type !== "news"; };
+      return { threads, routines: (w.cardRoutines ?? []).filter(answered) };
     },
     conversations: () => {
       const threads = w.open.filter((id) => byId(id) && !byId(id)!.archivedAt).map((id) => threadOf(id)).sort((a, b) => activityAt(b).localeCompare(activityAt(a)));

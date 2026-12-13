@@ -976,9 +976,11 @@ export function inboxMoreOffice(): World {
 
 /** The team's week: everyone's Friday review as one row. `ask` puts Ines's question about her failing routine on her
  *  review, so the row waits in the Inbox; `two` adds Rafi asking to pause his own routine, so the week is two items;
- *  `answered` has Ines's answered, so the row is back in the Archive; `first` gives Ines no number yet, her first
- *  review, with nothing to ask. */
-export function teamWeekOffice(how: "ask" | "two" | "answered" | "first"): World {
+ *  `shared` has Rafi asking the same as Ines under the same key, so the week is one decision; `news` gives Ines news
+ *  in place of a question, so nothing needs a yes; `long` gives Ines a to-do before four long choices that each say
+ *  what they do; `answered` has Ines's answered, so the row is back in the Archive; `first` gives Ines no number yet,
+ *  her first review, with nothing to ask. */
+export function teamWeekOffice(how: "ask" | "two" | "shared" | "news" | "long" | "answered" | "first"): World {
   const w = fullOffice();
   const ines = w.runs.find((r) => r.id === "review-ines")!;
   if (how === "first") {
@@ -993,6 +995,33 @@ export function teamWeekOffice(how: "ask" | "two" | "answered" | "first"): World
   if (how === "answered") stop.answer = { at: lastDow(1, 8, 2), how: "tapped", text: "Chose: Stop until it's back.", held: false };
   Object.assign(ines, { cards: [stop], needsYou: how === "answered" ? [] : [stop.message] });
   w.cardRoutines = [{ runId: "review-ines", card: 0, label: "Reconcile payouts", ownerId: "ines" }];
+  if (how === "news") {
+    const back = card("The bank export is back, so Reconcile payouts ran clean on Thursday and Friday.", { type: "news" },
+      { why: "Nothing to change: it matched every payout both days." });
+    Object.assign(ines, { cards: [back], needsYou: [] });
+    w.cardRoutines = [];
+  }
+  if (how === "long") {
+    const send = card("Send me this week's payout exports", { type: "task", steps: "Drop the Monday to Friday exports into the payouts folder.", url: null, after: null });
+    const four = card("What should happen to the daily Reconcile payouts while the bank export is down?", {
+      type: "choices", recommended: 0,
+      choices: ["Stop it until the bank export is back", "Keep it running on the manual exports", "Move it to once a week on Fridays", "Hand it to Otto with the billing checks"],
+      details: [
+        "No more failed runs. I turn it back on the morning the export returns.",
+        "It keeps matching from the files you send, so it needs them by 9 am each day.",
+        "One run a week from Friday's export, so a mismatch can sit for up to six days.",
+        "Otto runs it beside his billing checks, so it moves off my desk and onto his.",
+      ],
+    }, { why: "It has failed its last 3 runs, and each failure is another row here.", key: "ask:stop-reconcile-payouts" });
+    Object.assign(ines, { cards: [send, four], needsYou: [send.message, four.message] });
+    w.cardRoutines = [{ runId: "review-ines", card: 1, label: "Reconcile payouts", ownerId: "ines" }];
+  }
+  if (how === "shared") {
+    // Rafi's QA run trips on the same failing routine, so he asks the same thing under the same key: one decision.
+    const same = card(stop.message, { ...stop.ask }, { why: "Its failures fill the QA board every morning.", key: "ask:stop-reconcile-payouts" });
+    Object.assign(w.runs.find((r) => r.id === "review-rafi")!, { cards: [same], needsYou: [same.message] });
+    w.cardRoutines.push({ runId: "review-rafi", card: 0, label: "Reconcile payouts", ownerId: "ines" });
+  }
   if (how === "two") {
     const pause = card("Pause the Nightly regression sweep until the worst three flaky tests are quarantined?", { type: "choices", choices: ["Pause it", "Keep it running"], recommended: 0, details: [] },
       { why: "Every night it flags the same 7 tests, so nobody reads its report.", key: "ask:pause-regression-sweep" });

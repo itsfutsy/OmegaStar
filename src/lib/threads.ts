@@ -84,6 +84,13 @@ export type OpenCard = { run: Run; index: number; card: Card };
  *  `Card::is_open`. */
 export const isOpen = (c: Card): boolean => !c.answer && c.ask.type !== "news";
 
+/** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
+ *  open card, else its first card. */
+export function leadOf(cards: OpenCard[]): OpenCard {
+  const open = cards.filter((c) => isOpen(c.card));
+  return open.find((c) => c.card.ask.type !== "task") ?? open[0] ?? cards[0];
+}
+
 /** The cards in a thread you have not answered, news you have not seen included, newest run first. */
 export const openCards = (t: Thread): OpenCard[] =>
   [...t.replies].reverse().concat(t.root).flatMap((run) => run.cards.flatMap((card, index) => (card.answer ? [] : [{ run, index, card }])));

@@ -11,8 +11,8 @@ import { lastMoved, useMarkSeen } from "../lib/marks";
 import { navigate, openChat } from "../lib/router";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
-import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
-import { asking, asksByReview, asksWhat, routineOf, saidLines, yesFor } from "../lib/teamWeek";
+import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
+import { asksWhat, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
 import { BlockedCard } from "../components/BlockedCard";
 import { Icon, LogoMark, type IconName } from "../components/Icon";
@@ -126,13 +126,6 @@ const lastGood = (lastAt: string | null) => (lastAt ? `Last good backup ${daysAg
 const OmegaAvatar = ({ size }: { size: number }) => (
   <span className="irow-noav omega-av" aria-hidden><LogoMark size={Math.round(size * 0.78)} /></span>
 );
-
-/** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
- *  open card. */
-function leadOf(cards: OpenCard[]): OpenCard {
-  const open = cards.filter((c) => isOpen(c.card));
-  return open.find((c) => c.card.ask.type !== "task") ?? open[0] ?? cards[0];
-}
 
 /** A card decision in the team's week, which the Inbox shows as the whole week with the card on top; else null. */
 const weekCard = (d: Decision<Item>): CardDecision<Item> | null => (d.type === "card" && isTeamWeek(d.item.thread) ? d : null);
@@ -539,7 +532,7 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
  * The team's week with a card from one of its reviews waiting on you: everyone's names and when, the title, how many
  * things need a yes and where each is, then that review's question under who asks, answered in the bar. Beside its
  * buttons, whose routine the yes is about, by name. Under it, the week as one list, each asking review's row saying
- * what it asks and where.
+ * what it asks and where. A review's news, which asks no yes, sits where the question would.
  */
 function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>; group: Group<Item> | null; ctx: DetailContext; actions: Portal; slot: HTMLElement | null }) {
   const { employees, routines = [] } = ctx;
@@ -548,18 +541,17 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
   const act = ctx.actionsFor(d);
   const week = rowThreads(d.item.thread);
   const lead = leadOf(d.cards);
+  const asks = isOpen(lead.card);
   const routine = routineOf(lead, routines, employees);
-  const n = asking(d.item.thread).length;
-  const others = n - 1;
-  const where = others === 0 ? "One thing needs a yes. Open a row for its review."
-    : `${Count(n)} things need a yes. ${who}'s is here, the ${others === 1 ? "other is in its own Inbox item" : "others are each in their own Inbox item"}.`;
+  const where = weekAsks(d, routines, employees);
+  const heading = asks ? "Needs your yes" : `News from ${who}`;
   return (
     <>
       <From e={null} verb={<b>{names(week.map((t) => t.root.employeeId), employees)}</b>} about={null} at={since(d)} />
       <Title text="Your team's week" />
-      <p className="d-why">{where}</p>
-      <section className="d-sec" aria-label="Needs your yes">
-        <h3 className="d-sec-h">Needs your yes</h3>
+      <p className="d-why">{where.line}</p>
+      <section className="d-sec" aria-label={heading}>
+        <h3 className="d-sec-h">{heading}</h3>
         <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} />
         <p className="wk-yes-t"><b>{who}</b>{lead.card.message}</p>
         {lead.card.why ? <p className="d-q-why">{lead.card.why}</p> : null}
@@ -568,9 +560,9 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
       <Asked runs={askedAbout(d.thread, d.run)} who={who} />
       <section className="d-sec" aria-label="This week's reviews">
         <h3 className="d-sec-h">This week's reviews</h3>
-        <WeekRows week={week} employees={employees} asks={asksByReview(week, lead.run.id, routines, employees)} />
+        <WeekRows week={week} employees={employees} asks={where.rows} />
       </section>
-      {actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>)}
+      {asks ? actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>) : null}
     </>
   );
 }
@@ -953,15 +945,15 @@ function ArchivedBody({ row, ctx, actions }: { row: Extract<Row, { kind: "archiv
         : <From e={e} verb="reported" about={null} at={activityAt(t)} />}
       {/* Named by what it was about; the report under it says what it said, once. */}
       <Title text={team ? "Your team's week" : topic(t, ctx.employees, ctx.people)} />
-      {team ? <FiledWeek week={t} employees={ctx.employees} /> : <ItemThread item={row.item} e={e} onSendDone={null} />}
+      {team ? <FiledWeek week={t} employees={ctx.employees} routines={ctx.routines ?? []} /> : <ItemThread item={row.item} e={e} onSendDone={null} />}
       {wasArchived(t) ? actions(<Main label="Reopen" icon="undo" title="Bring it back to the Inbox (E)" onClick={() => ctx.reopen(t.root.id)} />) : null}
     </>
   );
 }
 
 /** The team's week once nothing in it waits on you: what you said to its cards, then the week as one list. */
-function FiledWeek({ week, employees }: { week: Thread; employees: EmployeeView[] }) {
-  const said = saidLines(week, employees);
+function FiledWeek({ week, employees, routines }: { week: Thread; employees: EmployeeView[]; routines: CardRoutine[] }) {
+  const said = saidLines(week, employees, routines);
   return (
     <>
       <p className="wk-done"><Icon name="check" size={14} />{said.length ? `${said.join(" ")} Nothing else needed you.` : "Nothing needed you this week."}</p>
