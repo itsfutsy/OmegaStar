@@ -510,7 +510,7 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
 }
 
 /// The bullets of `page` that `line` shares most of its words with (`tidy::near_duplicate`) and does not replace: on a
-/// line the page check let through, the ones that name something else. At most a brief's rows of them.
+/// line the page check let through, the ones that name something else. At most `BRIEF_ROWS` of them.
 pub fn close_on_page<'a>(line: &str, replaces: &[String], page: &'a str) -> Vec<&'a str> {
     page.lines()
         .filter_map(page_bullet)
