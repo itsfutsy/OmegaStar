@@ -222,9 +222,9 @@ impl Store {
 
     /// Every routine of `employee_id` (with `None`, of everyone still here) and what its finished runs did since it
     /// began, in the order the routines were set up. Who a run reached mirrors `threads::reaches_you`: an employee
-    /// with no agent above them reports to you, so every run of theirs that is not quiet reaches you; one below an
-    /// agent reaches you only when it flags something, or with a weekly review. `approved_in_a_row` is left at 0
-    /// for `Office::routine_lines` to read from the cards.
+    /// with no manager at all (`Office::top_ids`) reports to you, so every run of theirs that is not quiet reaches
+    /// you; anyone with a manager reaches you only when a run flags something, or with a weekly review.
+    /// `approved_in_a_row` is left `None` for `Office::routine_lines` to read from the cards.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
