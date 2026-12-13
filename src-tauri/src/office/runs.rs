@@ -653,7 +653,7 @@ impl Office {
             let db = self.db();
             db.tx(|| {
                 if let Ok(e) = ended {
-                    record_changes(&db, &run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at), e.changes)?;
+                    record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at), e.changes)?;
                 }
                 db.save_run(&run)?;
                 db.employee(&run.employee_id)
@@ -712,7 +712,7 @@ impl Office {
         let saved = {
             let db = self.db();
             db.tx(|| {
-                record_changes(&db, &run.employee_id, &run.id, since, e.changes)?;
+                record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, since, e.changes)?;
                 db.save_run(&run)?;
                 let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
                 db.session_started(&session)
@@ -1027,10 +1027,12 @@ impl Office {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
             // already put back, so it is a line in the Archive rather than something for you to do.
             if *reason != TidyReason::Approved {
-                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it.
-                let superseded = lock(&self.0.active).get(&run.id).map(|a| a.superseded.clone()).unwrap_or_default();
-                let lost = tidy::dropped(&before, &after, &superseded);
-                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost).unwrap_or_default() };
+                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it. So
+                // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
+                let (superseded, unattended) =
+                    lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
+                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
+                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
                 let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
                 if replaced > 0 {
                     omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
@@ -1303,13 +1305,15 @@ pub(super) fn own_changes(changes: &[Seen]) -> impl Iterator<Item = SkillChange>
 /// the run goes back past its shell edits. Each step is the run's when the change is its own, else has no run; a run
 /// whose own calls wrote the file also takes the credit for a newest revision with no run that already ends there.
 /// Call inside a transaction.
-pub(super) fn record_changes(db: &Store, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
+pub(super) fn record_changes(db: &Store, employee_dir: &Path, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
     for c in changes {
         let SkillChange { skill, file, .. } = &c.change.change;
         let recorded = db.file_revisions(employee_id, skill, file, since)?;
         let mut own_left = recorded.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).count();
         let mut steps = vec![];
-        let (mut text, mut at) = (c.change.after.clone(), now());
+        let on_disk = own_skills::recorded_path(employee_dir, skill, file).ok().and_then(|p| fs::read_to_string(p).ok());
+        let start = if edited_after(&recorded, run_id, &c.change.after, &on_disk) { recorded.last().and_then(|r| r.after.clone()) } else { c.change.after.clone() };
+        let (mut text, mut at) = (start, now());
         let mut found = own_left == 0 && text == c.change.before;
         for r in recorded.iter().rev() {
             if found {
@@ -1340,6 +1344,17 @@ pub(super) fn record_changes(db: &Store, employee_id: &str, run_id: &str, since:
         }
     }
     Ok(())
+}
+
+/// Whether the file changed again, through revisions other runs or you recorded, after this run's last look at it
+/// (`seen`): the newest revision holds what is on disk now, and going back through others' revisions from it reaches
+/// one that started from `seen`. Those changes are newer than the run's, not something it undid. Pure.
+fn edited_after(recorded: &[SkillRevision], run_id: &str, seen: &Option<String>, on_disk: &Option<String>) -> bool {
+    let Some(newest) = recorded.last() else { return false };
+    if newest.after != *on_disk || on_disk == seen {
+        return false;
+    }
+    recorded.iter().rev().take_while(|r| r.run_id.as_deref() != Some(run_id)).any(|r| r.before == *seen)
 }
 
 /// Done at `deadline`, or never.
@@ -1375,11 +1390,13 @@ struct Ended {
     tokens: Vec<ModelTokens>,
 }
 
-/// What you did to a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
-/// its thread (`reply_to_run`). Kept when its end saves that copy over `stored`. Pure.
-fn keep_yours(run: &mut Run, stored: &Run) {
+/// What changed in a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
+/// its thread (`reply_to_run`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that
+/// copy over `stored`. Pure.
+pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
+    run.work = stored.work.clone().or(run.work.take());
 }
 
 /// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
@@ -1671,7 +1688,7 @@ pub(super) fn takes_opening(kind: &RunKind) -> bool {
 /// What a run's opening note is made from, read under the store lock: `waiting_on`, `notes`, and what
 /// `handoffs::catch_up` adds are left for the caller. `None` unless `takes_opening`. A resumed conversation, and a
 /// quiet routine, get only what is new since their last turn.
-fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<claude::Opening>> {
+pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<claude::Opening>> {
     if !takes_opening(&run.kind) {
         return Ok(None);
     }
@@ -1730,6 +1747,15 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
             r.cards.into_iter().filter(Card::is_open).map(move |c| (at, c)).collect::<Vec<_>>()
         })
         .collect();
+    // Work in hand is left out of a note with since, so only the attached piece is read.
+    let mut works = if since.is_none() { super::work::in_hand(db, &e.id)? } else { vec![] };
+    let attached_id = run.work.clone().or(db.run(&run.id)?.and_then(|r| r.run.work));
+    if let Some(w) = attached_id.as_deref().filter(|w| !works.iter().any(|x| x.id == *w)).map(|w| db.work(w)).transpose()?.flatten() {
+        works.push(w);
+    }
+    let (attached, mut in_hand): (Vec<WorkView>, Vec<WorkView>) =
+        super::work::views(db, employees, &e.id, &run.id, works)?.into_iter().partition(|v| Some(&v.work.id) == attached_id.as_ref());
+    in_hand.sort_by_key(|v| std::cmp::Reverse(v.touched));
     Ok(Some(claude::Opening {
         now,
         since,
@@ -1753,6 +1779,8 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
             .filter(|c| c.employee_id != e.id)
             .filter_map(|c| Some((employees.iter().find(|x| x.id == c.employee_id)?.name.clone(), c)))
             .collect(),
+        in_hand,
+        attached: attached.into_iter().next(),
     }))
 }
 
@@ -1937,6 +1965,7 @@ mod tests {
             proposed: None,
             superseded: vec![],
             taught_through: None,
+            unattended: vec![],
             verdict: false,
             title: None,
             asked: false,
@@ -2290,20 +2319,20 @@ mod tests {
         let seen = |change, wrote, own| vec![Seen { change, wrote, own }];
         let runs_of = || db.revisions(&e.id).unwrap().into_iter().map(|r| r.run_id).collect::<Vec<_>>();
         // A check that worked beside a conversation ends first, having seen the conversation's edit.
-        db.tx(|| record_changes(&db, &e.id, "check", since, seen(edit("one", "two"), false, false))).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "check", since, seen(edit("one", "two"), false, false))).unwrap();
         assert_eq!(runs_of(), vec![None]);
         // The conversation that wrote it ends next and takes the credit, without a second revision.
-        db.tx(|| record_changes(&db, &e.id, "talk", since, seen(edit("one", "two"), true, true))).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "talk", since, seen(edit("one", "two"), true, true))).unwrap();
         assert_eq!(runs_of(), vec![Some("talk".to_string())]);
         // A run working alone that saw it, say your save in the app, takes nothing.
-        db.tx(|| record_changes(&db, &e.id, "sweep", since, seen(edit("one", "two"), false, true))).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "sweep", since, seen(edit("one", "two"), false, true))).unwrap();
         assert_eq!(runs_of(), vec![Some("talk".to_string())]);
         // A run alone whose calls do not show the edit, a script it ran, still owns it.
-        db.tx(|| record_changes(&db, &e.id, "sweep", since, seen(edit("two", "three"), false, true))).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "sweep", since, seen(edit("two", "three"), false, true))).unwrap();
         assert_eq!(runs_of(), vec![Some("sweep".to_string()), Some("talk".to_string())]);
         // The same edit made again after both is a new one.
         let later = now() + chrono::Duration::seconds(1);
-        db.tx(|| record_changes(&db, &e.id, "later", later, seen(edit("one", "two"), true, true))).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "later", later, seen(edit("one", "two"), true, true))).unwrap();
         assert_eq!(runs_of().len(), 3);
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -2327,17 +2356,17 @@ mod tests {
             db.insert_revision(&e.id, &own_skills::revision(edit(before, after), Some("talk".into()), now())).unwrap();
         }
         // A check beside it ends, having seen the whole change: nothing new.
-        db.tx(|| record_changes(&db, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: false }])).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: false }])).unwrap();
         // The conversation ends too, working alone by then: still nothing new.
-        db.tx(|| record_changes(&db, &e.id, "talk", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: true }])).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "talk", since, vec![Seen { change: edit("Café → Fridays", "Café → Mondays ✓"), wrote: false, own: true }])).unwrap();
         assert_eq!(history(), vec![row(Some("talk"), "Café → Mondays", "Café → Mondays ✓"), row(Some("talk"), "Café → Fridays", "Café → Mondays")]);
         // You save it in the app, then a run beside another changes it again with Edit: its row starts where yours ended.
         db.insert_revision(&e.id, &own_skills::revision(edit("Café → Mondays ✓", "Café → Tuesdays"), None, now())).unwrap();
-        db.tx(|| record_changes(&db, &e.id, "sweep", since, vec![Seen { change: edit("Café → Fridays", "Café → Tuesdays 🍰"), wrote: true, own: true }])).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "sweep", since, vec![Seen { change: edit("Café → Fridays", "Café → Tuesdays 🍰"), wrote: true, own: true }])).unwrap();
         assert_eq!(history()[0], row(Some("sweep"), "Café → Tuesdays", "Café → Tuesdays 🍰"));
         assert_eq!(history().len(), 4);
         // A change no run's own calls show, seen by a run beside another, is recorded with no run.
-        db.tx(|| record_changes(&db, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Wednesdays"), wrote: false, own: false }])).unwrap();
+        db.tx(|| record_changes(&db, &dir, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Wednesdays"), wrote: false, own: false }])).unwrap();
         assert_eq!(history()[0], row(None, "Café → Tuesdays 🍰", "Café → Wednesdays"));
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -2446,6 +2475,7 @@ mod tests {
                 result: None,
                 pr: None,
                 wait,
+                work: None,
             };
             db.save_check(&c).unwrap();
             c
@@ -2703,6 +2733,7 @@ mod tests {
             result: None,
             pr: None,
             wait: Some(Wait::default()),
+            work: None,
         };
         office.db().save_check(&wait).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });
@@ -2993,7 +3024,7 @@ mod tests {
         let rt = tokio::runtime::Handle::current();
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|s| {
-            let (office, rt, start, ada, run, mine) = (&office, &rt, &start, &ada, &run, &mine);
+            let (office, rt, start, ada, run, mine, was) = (&office, &rt, &start, &ada, &run, &mine, &was);
             s.spawn(move || {
                 let _rt = rt.enter();
                 start.wait();
@@ -3001,11 +3032,12 @@ mod tests {
             });
             s.spawn(move || {
                 start.wait();
-                office.save_skill_file(&ada.id, own_skills::COMPANY, "references/forums.md", mine).unwrap();
+                office.save_skill_file(&ada.id, own_skills::COMPANY, "references/forums.md", Some(was), mine).unwrap();
             });
         });
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("- Kofi orders on Mondays"), "your line, whichever went first: {text}");
+        assert!(text.contains("- Zoë answers the café threads"), "the keeper's line, whichever went first: {text}");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -327,6 +327,7 @@ impl Office {
             None => {
                 let mut again = Run::new(&run.employee_id, run.kind.clone(), run.prompt.clone(), now());
                 again.omega_wrote = run.omega_wrote;
+                again.work = run.work.clone();
                 let session = session.unwrap_or_else(|| again.id.clone());
                 self.enqueue(again, session)?
             }
