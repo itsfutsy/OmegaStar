@@ -15,8 +15,9 @@ const TOLD_LIMIT: usize = 500;
 /// The copy of the company page a tidy keeps in its run's folder, for the next tidy to see what changed.
 const PAGE_COPY: &str = "company-page.md";
 
-/// Why a tidy that rewrites an employee's skills as how things are now was queued.
-const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
+/// Why a tidy that carries out the office upgrade an employee is due (`crate::upgrade`) was queued. It also marks the
+/// tidy as an upgrade tidy, so the auto-tidy tick queues one at a time across the office.
+const UPGRADE: &str = "OmegaStar was updated, so this tidy brings your skills up to date with it once.";
 
 /// How far back a tidy reads the rules runs wrote with nobody watching, at most: two of its weekly paces.
 const UNATTENDED_DAYS: i64 = 14;
@@ -146,7 +147,9 @@ impl Office {
             a.unattended = may_go;
         }
         let unattended = rules.into_iter().map(|r| r.listed).collect();
-        let restructure = !approved && self.restructure_due(&e.id)?;
+        let due = if approved { vec![] } else { self.db().upgrades()?.of(&e.id) };
+        let restructure = due.iter().any(|(v, _)| *v == 1);
+        let upgrade = if due.iter().any(|(v, _)| *v == 2) { Some(self.routines_for_a_condition(e)?) } else { None };
         // The page's findings the last tidy already saw were put to you then, so a change you turned down is not
         // proposed again until the page has something new.
         let seen = match last.map(|r| r.kind) {
@@ -154,11 +157,11 @@ impl Office {
             _ => vec![],
         };
         let page = match self.page_to_tidy(e)? {
-            Some(found) if !approved && (restructure || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
+            Some(found) if !approved && (!due.is_empty() || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
             _ => None,
         };
         let page_changes = if approved { None } else { self.page_changes(run, &e.id)? };
-        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, page, page_changes, unattended }))
+        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, upgrade, page, page_changes, unattended }))
     }
 
     /// `said` as tidy `run` is handed it. A message longer than its brief shows is written whole to a file in the
@@ -197,9 +200,28 @@ impl Office {
         }))
     }
 
-    /// Whether `employee_id` is still due the tidy that rewrites their skills as how things are now.
-    fn restructure_due(&self, employee_id: &str) -> Result<bool> {
-        Ok(self.db().restructure_due()?.1.iter().any(|id| id == employee_id))
+    /// The routines of `e` that could run on a condition (`upgrade::conditional_command`): their own, enabled, with no
+    /// condition yet, and only when they are autonomous, since a condition runs for nobody else. Not one their manager
+    /// set: only that manager changes it, and it never takes a condition.
+    fn routines_for_a_condition(&self, e: &Employee) -> Result<Vec<Schedule>> {
+        if e.clearance != Clearance::Autonomous {
+            return Ok(vec![]);
+        }
+        let mine = self.db().schedules(&e.id)?;
+        Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && !s.set_by_manager && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
+    }
+
+    /// Whether an upgrade tidy is queued or running anywhere in the office: the tick then queues no other, so upgrade
+    /// tidies go one at a time.
+    fn upgrading(&self, employees: &[Employee]) -> Result<bool> {
+        let db = self.db();
+        for e in employees {
+            let upgrade = |r: &Run| matches!(r.kind, RunKind::Tidy { reason, .. } if reason != TidyReason::Approved) && r.prompt.ends_with(UPGRADE);
+            if db.tidy_runs(&e.id)?.iter().any(|r| upgrade(r) && !r.state.is_finished()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `e` looks after the company page: the longest-serving employee who reports to you, or the
@@ -231,14 +253,14 @@ impl Office {
         Ok(findings)
     }
 
-    /// A finished tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
-    /// did is in the Archive, and every change can be reverted. It also rewrote the employee's skills as how things
-    /// are now, unless it was an approved one, which only makes the changes you approved. What you said up to
+    /// A succeeded tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
+    /// did is in the Archive, and every change can be reverted. It also did the office upgrade the employee was due
+    /// when it started, unless it was an approved one, which only makes the changes you approved. What you said up to
     /// `handed` was in front of it, so the next tidy starts after that.
     pub(super) fn review_tidy(&self, run: &mut Run, handed: Handed) {
         if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
-            if let Err(e) = self.db().restructured(&run.employee_id) {
-                log!("recording that {}'s skills were restructured failed: {e}", run.employee_id);
+            if let Err(e) = self.db().upgraded(&run.employee_id, run.started_at.unwrap_or(run.created_at)) {
+                log!("recording that {}'s tidy did their upgrade failed: {e}", run.employee_id);
             }
         }
         if handed != Handed::default() {
@@ -276,7 +298,7 @@ impl Office {
 
     /// You asked for a tidy.
     pub fn tidy(&self, employee_id: &str) -> Result<Run> {
-        let why = if self.restructure_due(employee_id)? { RESTRUCTURE } else { "you asked for one" };
+        let why = if self.db().upgrades()?.of(employee_id).is_empty() { "you asked for one" } else { UPGRADE };
         self.enqueue_tidy(employee_id, TidyReason::Manual, why, None)
     }
 
@@ -329,14 +351,18 @@ impl Office {
     }
 
     /// One pass over the employees who tidy on their own: queue a tidy for each that is due. Real work
-    /// comes first: nobody is tidied while busy, or while the plan's windows are nearly full.
+    /// comes first: nobody is tidied while busy, or while the plan's windows are nearly full. Someone due the office
+    /// upgrade gets it from the next tidy they would have, and skips the wait for it, but only one at a time across the
+    /// office (`upgrading`).
     pub fn tidy_tick(&self, at: Ts) -> Result<usize> {
         if self.db().settings()?.map(|s| s.paused).unwrap_or(false) || !tidy::room_for_a_tidy(&lock(&self.0.usage)) {
             return Ok(0);
         }
         let mut queued = 0;
         let employees = self.db().employees()?;
-        let (restructure_since, restructure) = self.db().restructure_due()?;
+        let upgrades = self.db().upgrades()?;
+        // Ids of people no longer on staff stay in the upgrade but never count.
+        let mut upgrading = employees.iter().any(|e| !upgrades.of(&e.id).is_empty()) && self.upgrading(&employees)?;
         let tz = self.db().settings()?.unwrap_or_default().zone();
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
             let (busy, last, taught, backlog) = {
@@ -350,15 +376,20 @@ impl Office {
                 };
                 (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
             };
-            if busy {
+            let due = upgrades.of(&e.id);
+            // Someone due the upgrade waits their turn rather than tidy without it.
+            if busy || (!due.is_empty() && upgrading) {
                 continue;
             }
-            // Their first tidy since restructures came due skips the wait. One that failed leaves the next to the usual pace.
-            let why = if restructure.contains(&e.id) && last.as_ref().is_none_or(|r| r.created_at < restructure_since) {
-                Some(RESTRUCTURE.to_string())
+            // Their first tidy since the newest version came due skips the wait. One that failed leaves the next to
+            // the usual pace, and to a week after it at the latest, so the upgrade is never left undone.
+            let newest = due.iter().map(|(_, since)| *since).max();
+            let skip = newest.is_some_and(|since| last.as_ref().is_none_or(|r| r.created_at < since || tidy::rested(r.created_at, at)));
+            let why = if skip {
+                Some(UPGRADE.to_string())
             } else {
                 // Read only when the tidy's weekly pace lets one start: what runs wrote with nobody watching since the last one.
-                let paced = last.as_ref().is_none_or(|r| at - r.created_at >= chrono::Duration::days(tidy::COOLDOWN_DAYS));
+                let paced = last.as_ref().is_none_or(|r| tidy::rested(r.created_at, at));
                 let unattended = if paced {
                     let db = self.db();
                     schedules::unattended_rule_lines(&db, &e.id, unattended_since(&db, &e.id, None, at)?, &tz)?.len()
@@ -374,11 +405,14 @@ impl Office {
                 };
                 let situation =
                     tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, backlog, unattended, slug: &e.slug, sizes: &sizes };
-                tidy::due(&situation)
+                tidy::due(&situation).map(|why| if due.is_empty() { why } else { UPGRADE.to_string() })
             };
             if let Some(why) = why {
                 match self.enqueue_tidy(&e.id, TidyReason::Auto, &why, None) {
-                    Ok(_) => queued += 1,
+                    Ok(_) => {
+                        queued += 1;
+                        upgrading |= !due.is_empty();
+                    }
                     Err(err) => log!("queueing a tidy for {} failed: {err}", e.name),
                 }
             }
@@ -551,35 +585,79 @@ mod tests {
         office.surface_thread(&r).unwrap();
     }
 
+    /// An office from the current release, with `employees`: the restructure marked two days ago and `still_due` yet to
+    /// do it, and no office upgrade yet. Its queue is held, so a queued tidy waits until a test works it by hand.
+    async fn old_office(dir: &Path, employees: &[&Employee], still_due: &[&Employee]) -> Office {
+        fs::create_dir_all(dir).unwrap();
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            for e in employees {
+                db.save_employee(e).unwrap();
+            }
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        }
+        let ids: Vec<&str> = still_due.iter().map(|e| e.id.as_str()).collect();
+        let old = json!([now() - chrono::Duration::days(2), ids]).to_string();
+        let conn = rusqlite::Connection::open(dir.join("office.db")).unwrap();
+        conn.execute("DELETE FROM meta WHERE key IN ('restructure_due', 'office_upgrade')", []).unwrap();
+        conn.execute("INSERT INTO meta(key, value) VALUES ('restructure_due', ?1)", [&old]).unwrap();
+        drop(conn);
+        open_office(dir).await
+    }
+
+    /// A routine of `e`'s that runs `instruction` every morning.
+    fn routine(e: &Employee, id: &str, instruction: &str) -> Schedule {
+        Schedule { id: id.into(), employee_id: e.id.clone(), label: format!("Routine {id}"), cron: "0 9 * * *".into(), instruction: instruction.into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None }
+    }
+
     #[tokio::test]
     async fn everyone_hired_before_is_tidied_into_the_current_form_once() {
         let dir = temp_path("tidy-restructure");
-        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let ada = Employee { auto_tidy: true, clearance: Clearance::Autonomous, ..fixtures::employee() };
         let kofi = Employee { auto_tidy: true, manager_id: Some(ada.id.clone()), hired_at: ada.hired_at + chrono::Duration::days(1), ..fixtures::employee_named("Kofi") };
-        fs::create_dir_all(&dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&ada).unwrap();
-            db.save_employee(&kofi).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        // Ada had not yet done the restructure when this build came.
+        let office = old_office(&dir, &[&ada, &kofi], &[&ada]).await;
+        let watch = "Run `./zoë-orders.sh`. If it prints nothing, stop. Otherwise answer each café order.";
+        for s in [
+            routine(&ada, "a1", watch),
+            routine(&ada, "a2", "Sweep the café inbox."),
+            Schedule { condition: Some("./zoë-orders.sh".into()), ..routine(&ada, "a3", watch) },
+            Schedule { enabled: false, ..routine(&ada, "a4", watch) },
+            Schedule { set_by_manager: true, ..routine(&ada, "a5", watch) },
+            routine(&kofi, "k1", watch),
+        ] {
+            office.db().save_schedule(&s, now()).unwrap();
         }
-        // As an office from an older build: its employees, and no restructure marked yet.
-        rusqlite::Connection::open(dir.join("office.db")).unwrap().execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
-        let office = open_office(&dir).await;
         office.save_company_page("## What we sell\n\n- Garden tools.\n", None).unwrap();
-        assert_eq!(office.tidy_tick(now()).unwrap(), 2, "right away, with no tidy behind them");
-        let queued = |e: &Employee| office.db().tidy_runs(&e.id).unwrap().remove(0);
-        let (mut first, second) = (queued(&ada), queued(&kofi));
-        assert_eq!(first.prompt, format!("Tidy your skills and notes: {}", RESTRUCTURE));
+        assert_eq!(office.tidy_tick(now()).unwrap(), 1, "right away, with no tidy behind them, one at a time");
+        let queued = |e: &Employee| office.db().tidy_runs(&e.id).unwrap();
+        let mut first = queued(&ada).remove(0);
+        assert!(queued(&kofi).is_empty());
+        assert_eq!(first.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
         let brief = office.tidy_brief(&first, &ada).unwrap().unwrap();
         assert!(brief.restructure && brief.page == Some(vec![]), "Ada reports to you, so she also tidies the company page");
-        let theirs = office.tidy_brief(&second, &kofi).unwrap().unwrap();
-        assert!(theirs.restructure && theirs.page.is_none());
+        let listed: Vec<String> = brief.upgrade.expect("and the new checks in the same tidy").into_iter().map(|s| s.id).collect();
+        assert_eq!(listed, vec!["a1"], "her own enabled routine of that shape with no condition yet, not a plain one, a conditioned, a disabled, one her manager set or a colleague's");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "Kofi waits while Ada's upgrade tidy is queued");
 
         first.state = RunState::Succeeded;
         office.review_tidy(&mut first, Handed::default());
-        assert!(!office.tidy_brief(&first, &ada).unwrap().unwrap().restructure, "done once it succeeds");
-        assert!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.is_none(), "a page with nothing to tidy waits");
+        office.db().save_run(&first).unwrap();
+        assert_eq!(office.tidy_tick(now()).unwrap(), 1, "then it is Kofi's turn");
+        let second = queued(&kofi).remove(0);
+        let theirs = office.tidy_brief(&second, &kofi).unwrap().unwrap();
+        assert!(!theirs.restructure && theirs.page.is_none(), "Kofi had done the restructure");
+        assert_eq!(theirs.upgrade.map(|r| r.len()), Some(0), "he gets the new checks, and no routine: a condition runs only for an autonomous employee");
+        let brief = office.tidy_brief(&first, &ada).unwrap().unwrap();
+        assert!(!brief.restructure && brief.upgrade.is_none(), "done once it succeeds");
+        assert!(brief.page.is_none(), "a page with nothing to tidy waits");
+        let cy = Employee { auto_tidy: true, hired_at: kofi.hired_at + chrono::Duration::days(1), ..fixtures::employee_named("Cy") };
+        office.db().save_employee(&cy).unwrap();
+        drop(office);
+        let office = open_office(&dir).await;
+        let u = office.db().upgrades().unwrap();
+        assert!(u.of(&ada.id).is_empty() && u.of(&cy.id).is_empty(), "reopening marks nobody twice, and a new hire is never due");
+        assert_eq!(u.of(&kofi.id).len(), 1);
         office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n", None).unwrap();
         assert_eq!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.map(|f| f.len()), Some(1), "until it reads as history");
 
@@ -1361,6 +1439,77 @@ mod tests {
         assert_eq!(office.conversations().unwrap().inbox, vec![back.id.clone()], "its card waits on you");
         office.answer_card(&back.id, 0, CardReply::Reject).unwrap();
         assert!(office.conversations().unwrap().inbox.is_empty(), "answered, it is filed again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_a_succeeded_tidy_that_was_not_approved_does_the_upgrade() {
+        let dir = temp_path("tidy-upgrade-done");
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let office = old_office(&dir, &[&ada], &[]).await;
+        let due = || office.db().upgrades().unwrap().of(&ada.id).len();
+        assert_eq!(due(), 1, "the restructure was done, the new version is due");
+        let first = ticked(&office, &ada, now()).expect("it skips the wait");
+        assert!(brief_and_end(&office, &ada, first, false).upgrade.is_some());
+        assert_eq!(due(), 1, "a failed tidy leaves her due");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "one that failed leaves the next to the usual pace");
+
+        let approved = Run::new(&ada.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }, "Make the changes.".into(), now());
+        assert!(office.db().insert_run(&approved, &approved.id).unwrap());
+        assert!(brief_and_end(&office, &ada, approved, true).upgrade.is_none(), "an approved tidy makes only the approved changes");
+        assert_eq!(due(), 1, "and never does the upgrade");
+
+        let again = ticked(&office, &ada, now() + chrono::Duration::days(8)).expect("a week on, it is tried again whatever it finds");
+        assert_eq!(again.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
+        assert!(brief_and_end(&office, &ada, again, true).upgrade.is_some());
+        assert_eq!(due(), 0, "the next one that succeeds does it");
+        let next = office.tidy(&ada.id).unwrap();
+        assert_eq!(next.prompt, "Tidy your skills and notes: you asked for one.");
+        assert!(brief_and_end(&office, &ada, next, true).upgrade.is_none(), "once");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upgrade_tidies_go_one_at_a_time_and_only_when_a_tidy_could_run() {
+        let dir = temp_path("tidy-upgrade-stagger");
+        let hired = |name: &str, days: i64, auto_tidy: bool| Employee { auto_tidy, hired_at: fixtures::employee().hired_at + chrono::Duration::days(days), ..fixtures::employee_named(name) };
+        let (ada, bo, cy, dee) = (hired("Ada", 0, true), hired("Bo", 1, true), hired("Cy", 2, true), hired("Dee", 3, false));
+        let office = old_office(&dir, &[&ada, &bo, &cy, &dee], &[]).await;
+        office.set_paused(true).unwrap();
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a paused office queues none");
+        office.set_paused(false).unwrap();
+        let usage = lock(&office.0.usage).clone();
+        let full = UsageWindow { percent: 95.0, resets_at: None, resets_text: None };
+        *lock(&office.0.usage) = UsageLimits { subscription: true, five_hour: Some(full), ..usage.clone() };
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nor one with no room for a tidy");
+        *lock(&office.0.usage) = usage;
+
+        let mut first = ticked(&office, &ada, now()).expect("three are due and one tick queues one");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "none while it is queued");
+        first.state = RunState::Running;
+        first.started_at = Some(now());
+        office.db().save_run(&first).unwrap();
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nor while it runs");
+        first.state = RunState::Succeeded;
+        first.proposed = Some("Split the long café skill in two.".into());
+        office.review_tidy(&mut first, Handed::default());
+        office.db().save_run(&first).unwrap();
+
+        let second = ticked(&office, &bo, now()).expect("after it ends, the next is queued, though its proposal still waits for you");
+        assert_eq!(second.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
+        brief_and_end(&office, &bo, second, false);
+        let third = ticked(&office, &cy, now()).expect("a failed one holds nobody up");
+        brief_and_end(&office, &cy, third, true);
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "auto tidy off queues none, and Bo waits for his usual pace");
+        assert!(office.db().tidy_runs(&dee.id).unwrap().is_empty());
+
+        let manual = office.tidy(&dee.id).unwrap();
+        assert_eq!(manual.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
+        assert!(brief_and_end(&office, &dee, manual, true).upgrade.is_some(), "her next tidy by hand carries it");
+        let u = office.db().upgrades().unwrap();
+        assert_eq!([&ada, &bo, &cy, &dee].map(|e| u.of(&e.id).len()), [0, 1, 0, 0]);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

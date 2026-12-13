@@ -354,6 +354,9 @@ pub struct TidyBrief {
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
     /// rewrites the whole family into that form.
     pub restructure: bool,
+    /// The employee is due version 2 of the office upgrade (`crate::upgrade`): this tidy checks their skills against
+    /// shared knowledge, sizes, routines and hand-offs once. Holds the routines that could run on a condition.
+    pub upgrade: Option<Vec<Schedule>>,
     /// What the health check found on the company page, when this tidy also proposes a tidied page.
     pub page: Option<Vec<HealthFinding>>,
     /// How the company page changed since the last tidy that kept a copy of it; `None` when none did, so this tidy

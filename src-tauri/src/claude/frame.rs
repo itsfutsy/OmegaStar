@@ -415,6 +415,40 @@ still uses an old name.",
     )
 }
 
+/// The once-only checks of version 2 of the office upgrade (`crate::upgrade`), for a tidy whose employee is due it:
+/// shared knowledge, long skills, `routines` that could run on a condition, and hand-offs. The company page item is
+/// only for the steward, who `tidies_page`.
+fn upgrade_section(ceo: &str, routines: &[Schedule], tidies_page: bool) -> String {
+    let mut b = String::from(
+        "## Once, after an OmegaStar update\n\n\
+This tidy also checks these, once. Fix what is small now, in steps 3 and 4, and put bigger changes in `propose_changes`.\n\n\
+- **Shared knowledge.** Check your skills against the whole company page and every shared reference they point to. Where a \
+skill says something different from a line there, or copies one, make it a pointer to that line.\n",
+    );
+    if tidies_page {
+        b += "- **Lines for one area.** Company page lines that are detail only one area needs move to a shared reference, with step 5.\n";
+    }
+    b += "- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why.\n";
+    if !routines.is_empty() {
+        b += &format!(
+            "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
+nothing. As a condition, OmegaStar would run that command before each run and start the run only when it \
+prints something. For each one that fits, put it to {ceo} with `propose_changes`: the routine's id and the command exactly as \
+the instruction gives it. Never set a condition or change a routine in this \
+tidy, and never write a command the instruction does not give: the follow-up {ceo} approves sets it. \
+Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing.\n"
+        );
+        for r in routines {
+            let command = crate::upgrade::conditional_command(&r.instruction).unwrap_or_default();
+            b += &format!("  - {} (`{}`) runs `{}`: {}\n", one_line(&r.label), r.id, one_line(command), one_line(&r.instruction));
+        }
+    }
+    b += "- **Hand-offs.** Where a skill passes work or news to a colleague (`delegate`, `ask_colleague`), check it gives a \
+`key` that names the work, so a repeat joins the hand-off still open, and says to pass `quiet` when the report needs no \
+action straight away.\n\n";
+    b
+}
+
 /// How many rule lines the section on rules written with nobody watching lists.
 pub const RULES_LISTED: usize = 40;
 
@@ -502,6 +536,10 @@ as a log. This tidy rewrites your whole family into that form, with steps 3 and 
 with one date. Change an old mark such as `({ceo}, 5 Nov 2026)` into `(taught 2026-11-05)`, keeping its latest date. \
 Work worst first. What you do not finish goes in your notes for the next tidy.\n\n"
         );
+    }
+
+    if let Some(routines) = brief.upgrade.as_ref().filter(|_| reason != TidyReason::Approved) {
+        b += &upgrade_section(ceo, routines, brief.page.is_some());
     }
 
     if reason != TidyReason::Approved {
@@ -903,6 +941,59 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains("- Said twice (`company page`): Two lines on shipping days."), "{f}");
         let approved = frame(&s, &tidy(TidyReason::Approved));
         assert!(!approved.contains("as how things are now") && !approved.contains("Tidy the company page"), "an approved tidy makes only the approved changes: {approved}");
+    }
+
+    #[test]
+    fn a_tidy_due_the_upgrade_checks_once_and_proposes_conditions_without_setting_them() {
+        let mut s = snap();
+        let watch = Schedule {
+            id: "s7".into(),
+            employee_id: "e1".into(),
+            label: "Café orders".into(),
+            cron: "0 9 * * *".into(),
+            instruction: "Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::CatchUp,
+            quiet: true,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager: false,
+            unattended: false,
+            next_fire: None,
+            condition_log: None,
+        };
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
+        assert!(f.contains("- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why."), "{f}");
+        assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
+        assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
+        assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");
+        let weekly = format!("Run `./orders.sh`. If it prints nothing, stop. {}On Fridays send Pat the weekly summary whatever it prints.", "Otherwise answer each order from Zoë in the café's own words, and file it. ".repeat(5));
+        assert!(weekly.chars().count() > 300);
+        let first = "Run `./orders.sh`. If it prints nothing, stop. But first tell Pat it was quiet.";
+        let listed = |i: &str| Schedule { id: "s8".into(), label: "Orders".into(), instruction: i.into(), ..watch.clone() };
+        for instruction in [weekly.as_str(), first] {
+            s.tidy = Some(TidyBrief { upgrade: Some(vec![listed(instruction)]), ..Default::default() });
+            let f = frame(&s, &tidy(TidyReason::Auto));
+            assert!(f.contains(&format!("  - Orders (`s8`) runs `./orders.sh`: {instruction}\n")), "the whole instruction, later sentences included: {f}");
+        }
+        assert!(f.contains("put it to Pat with `propose_changes`") && f.contains("Never set a condition or change a routine in this tidy"), "{f}");
+        assert!(f.contains("check it gives a `key` that names the work") && f.contains("pass `quiet`"), "{f}");
+        assert!(!f.contains("Lines for one area"), "only the steward moves page lines: {f}");
+        assert!(!f.contains("as how things are now"), "the restructure is a version of its own: {f}");
+
+        s.tidy = Some(TidyBrief { upgrade: Some(vec![]), page: Some(vec![]), ..Default::default() });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("- **Lines for one area.**") && !f.contains("could run on a condition"), "with no routine to list, no routine item: {f}");
+        assert!(!frame(&s, &tidy(TidyReason::Approved)).contains("after an OmegaStar update"), "an approved tidy makes only the approved changes");
+        s.tidy = Some(TidyBrief::default());
+        assert!(!frame(&s, &tidy(TidyReason::Auto)).contains("after an OmegaStar update"), "nor a tidy whose employee is not due it");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 /// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
-pub(crate) const COOLDOWN_DAYS: i64 = 7;
+const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
@@ -171,6 +171,11 @@ pub fn due(s: &Situation) -> Option<String> {
         return Some(format!("{} your runs wrote with nobody watching", if s.unattended == 1 { "1 rule".to_string() } else { format!("{} rules", s.unattended) }));
     }
     None
+}
+
+/// Whether the cooldown since a tidy queued at `last` is over by `now`, so another may start whatever it finds.
+pub fn rested(last: Ts, now: Ts) -> bool {
+    now - last >= chrono::Duration::days(COOLDOWN_DAYS)
 }
 
 /// Whether the plan's windows leave room for an automatic tidy. Unknown usage does not hold one.
