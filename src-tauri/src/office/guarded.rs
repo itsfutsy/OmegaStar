@@ -951,15 +951,18 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
     }
 }
 
-/// Whether every line in `changes` gone from a reference pairs with one new in it that rewords it, and every new line
-/// with one gone (`rewords`). A line added or removed outright, replaced by one that may say something else, or moved
-/// under another heading makes it false. Pure.
-pub(super) fn only_rewordings(changes: &claude::PageChanges) -> bool {
-    if changes.gone.len() != changes.new.len() || !changes.moved.is_empty() {
+/// Whether a change to a shared reference can wait for the next tidy: once heading lines are set aside, every line
+/// taken out pairs with one put in that rewords it, and every line put in with one taken out (`rewords`). A line added
+/// or removed outright, replaced by one that may say something else, or taken out in one place and put in at another
+/// (the same words, so a move) makes it false. A change only to heading lines can wait. Pure.
+pub(super) fn only_rewordings(hunks: &[claude::ReferenceHunk]) -> bool {
+    let body = |side: fn(&claude::ReferenceHunk) -> &Vec<String>| hunks.iter().flat_map(side).filter(|l| heading_level(l).is_none()).collect::<Vec<_>>();
+    let (gone, new) = (body(|h| &h.gone), body(|h| &h.new));
+    if gone.len() != new.len() || gone.iter().any(|g| new.iter().any(|n| plain(n) == plain(g))) {
         return false;
     }
-    let mut new: Vec<Option<&String>> = changes.new.iter().map(Some).collect();
-    changes.gone.iter().all(|g| match new.iter_mut().find(|n| n.is_some_and(|n| rewords(g, n))) {
+    let mut new: Vec<Option<&String>> = new.into_iter().map(Some).collect();
+    gone.iter().all(|g| match new.iter_mut().find(|n| n.is_some_and(|n| rewords(g, n))) {
         Some(n) => n.take().is_some(),
         None => false,
     })
@@ -970,54 +973,20 @@ pub(super) fn only_rewordings(changes: &claude::PageChanges) -> bool {
 /// has holds a digit, says no ("not", "never", "don't"), or starts with a capital letter past the line's first word, as
 /// a name does. Pure.
 fn rewords(a: &str, b: &str) -> bool {
-    shares_most_words(a, b) && !tells_apart(a, b)
-}
-
-/// Whether `a` and `b` share at least 3 in 4 of the longer one's words, case folded, punctuation and the
-/// `(Name, 5 Nov 2026)` ending dropped. Pure.
-fn shares_most_words(a: &str, b: &str) -> bool {
-    let fold = |t: &str| tidy::words(unsigned(t)).iter().map(|w| w.to_lowercase()).collect::<HashSet<_>>();
-    let (fa, fb) = (fold(a), fold(b));
-    let longer = fa.len().max(fb.len());
-    longer > 0 && fa.intersection(&fb).count() * 4 >= longer * 3
-}
-
-/// Whether a word only one of `a` and `b` has holds a digit, says no ("not", "never", "don't"), or starts with a
-/// capital letter past the first word, as a name does. Pure.
-fn tells_apart(a: &str, b: &str) -> bool {
     let (wa, wb) = (tidy::words(unsigned(a)), tidy::words(unsigned(b)));
     let fold = |ws: &[&str]| ws.iter().map(|w| w.to_lowercase()).collect::<HashSet<_>>();
+    let (fa, fb) = (fold(&wa), fold(&wb));
+    let longer = fa.len().max(fb.len());
+    if longer == 0 || fa.intersection(&fb).count() * 4 < longer * 3 {
+        return false;
+    }
     let telling = |ws: &[&str], other: &HashSet<String>| {
         ws.iter().enumerate().any(|(i, w)| {
             let folded = w.to_lowercase();
             !other.contains(&folded) && (w.chars().any(char::is_numeric) || tidy::is_negation(&folded) || (i > 0 && w.chars().next().is_some_and(char::is_uppercase)))
         })
     };
-    telling(&wa, &fold(&wb)) || telling(&wb, &fold(&wa))
-}
-
-/// Whether the reference headings `a` and `b`, as `heading_words` gives them, are one heading reworded or with a typo
-/// fixed: no word only one has holds a digit or says no, and they share 3 in 4 words or differ in at most 1 in 5
-/// characters. Pure.
-fn heading_rewords(a: &str, b: &str) -> bool {
-    let longer = a.chars().count().max(b.chars().count());
-    !tells_apart(a, b) && (shares_most_words(a, b) || char_edits(a, b) * 5 <= longer)
-}
-
-/// How many characters must be added, removed or swapped for another to turn `a` into `b`. Pure.
-fn char_edits(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(ca != *cb)).min(row[j] + 1).min(above + 1);
-            diagonal = above;
-        }
-    }
-    row[b.len()]
+    !telling(&wa, &fb) && !telling(&wb, &fa)
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
@@ -1032,78 +1001,71 @@ fn plain(line: &str) -> String {
     unsigned(line).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The heading a Markdown line is, as written without its `#` marks, or None for a line that is not one: one to six
-/// `#` and then a space or nothing. Pure.
-fn heading_text(line: &str) -> Option<&str> {
+/// How deep a Markdown heading `line` is, the number of `#` before a space or the end, or None for a line that is not
+/// a heading. Pure.
+fn heading_level(line: &str) -> Option<usize> {
     let rest = line.trim_start_matches('#');
     let marks = line.len() - rest.len();
-    ((1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with(char::is_whitespace))).then(|| rest.trim().trim_end_matches('#').trim_end())
+    ((1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with(char::is_whitespace))).then_some(marks)
 }
 
-/// A heading's words, case folded and joined by single spaces, so its level, spacing and punctuation do not count.
-/// Pure.
-fn heading_words(heading: &str) -> String {
-    tidy::words(heading).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join(" ")
-}
-
-/// A line of a shared reference's body with the heading it sits under: the heading's words and the heading as written.
-struct Sited<'a> {
-    heading: String,
-    shown: &'a str,
-    line: &'a str,
-}
-
-/// The lines of a shared reference's body, trimmed, without blank lines and headings, each with the heading it sits
-/// under. A `#` line inside a fenced code block (``` or ~~~) is a line, not a heading. Pure.
-fn sited(text: &str) -> Vec<Sited<'_>> {
-    let (mut heading, mut shown, mut fence) = (String::new(), "", None::<&str>);
-    let mut out = vec![];
-    for line in own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let marker = ["```", "~~~"].into_iter().find(|m| line.starts_with(m));
-        match (fence, marker, heading_text(line)) {
-            (None, Some(m), _) => fence = Some(m),
-            (Some(f), Some(m), _) if f == m => fence = None,
-            (None, None, Some(h)) => {
-                (heading, shown) = (heading_words(h), h);
-                continue;
-            }
-            _ => {}
-        }
-        out.push(Sited { heading: heading.clone(), shown, line });
-    }
-    out
-}
-
-/// The lines of a shared reference's body gone from `before` and new in `now`, trimmed, without blank lines and
-/// headings, in page order, and the lines moved under another heading. Each line is compared together with the words
-/// of the heading it sits under, so a heading's level or spacing is not a change, and a heading gone whose words are
-/// reworded in one new heading (`heading_rewords`) is that heading. A line that changed only in its spacing or in the
-/// `(Name, 5 Nov 2026)` ending that says who changed it and when is left out. Its front matter is not compared. Pure.
-pub(super) fn reference_changes(before: &str, now: &str) -> claude::PageChanges {
-    let (was, is) = (sited(before), sited(now));
-    let headings = |s: &[Sited]| s.iter().map(|l| l.heading.clone()).collect::<BTreeSet<_>>();
-    let (old, new) = (headings(&was), headings(&is));
-    let mut renamed: HashMap<&str, &str> = HashMap::new();
-    for h in old.difference(&new) {
-        if let Some(n) = new.difference(&old).find(|n| !renamed.values().any(|t| t == n) && heading_rewords(h, n)) {
-            renamed.insert(h, n);
+/// The heading lines above the line at `at` in `lines`, outermost first: each heading closes those at its own level
+/// or deeper. Pure.
+fn headings_above(lines: &[(&str, String)], at: usize) -> Vec<String> {
+    let mut path: Vec<(usize, &str)> = vec![];
+    for (line, _) in &lines[..at] {
+        if let Some(level) = heading_level(line) {
+            path.retain(|(above, _)| *above < level);
+            path.push((level, line));
         }
     }
-    let was_keys: HashSet<(&str, String)> = was.iter().map(|l| (*renamed.get(l.heading.as_str()).unwrap_or(&l.heading.as_str()), plain(l.line))).collect();
-    let is_keys: HashSet<(&str, String)> = is.iter().map(|l| (l.heading.as_str(), plain(l.line))).collect();
-    let mut gone: Vec<&Sited> = was.iter().filter(|l| !is_keys.contains(&(*renamed.get(l.heading.as_str()).unwrap_or(&l.heading.as_str()), plain(l.line)))).collect();
-    let mut added: Vec<&Sited> = is.iter().filter(|l| !was_keys.contains(&(l.heading.as_str(), plain(l.line)))).collect();
-    let mut moved = vec![];
-    gone.retain(|g| match added.iter().position(|n| plain(n.line) == plain(g.line)) {
-        Some(i) => {
-            let n = added.remove(i);
-            moved.push(claude::MovedLine { line: n.line.to_string(), from: g.shown.to_string(), to: n.shown.to_string() });
-            false
+    path.into_iter().map(|(_, line)| line.to_string()).collect()
+}
+
+/// The lines of a shared reference's body after its front matter, trimmed, without blank lines, each with the form it
+/// is compared in (`plain`). Pure.
+fn body_lines(text: &str) -> Vec<(&str, String)> {
+    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, plain(l))).collect()
+}
+
+/// What changed in a shared reference's body from `before` to `now`, in the order it stands: each run of lines taken
+/// out and put in, under the heading lines above it in `now`. Lines are trimmed, blank lines and front matter skipped,
+/// and compared without their spacing or the `(Name, 5 Nov 2026)` ending that says who changed them and when, so the
+/// change is empty exactly when the two read the same that way. The lines kept in place are those of a longest common
+/// run in which one heading outweighs every other line, so headings stay put and a line moved to another section
+/// shows as taken out under one heading and put in under another. A renamed heading shows as that line taken out and
+/// put in. Pure.
+pub(super) fn reference_diff(before: &str, now: &str) -> Vec<claude::ReferenceHunk> {
+    let (was, is) = (body_lines(before), body_lines(now));
+    let same = was.iter().zip(&is).take_while(|(a, b)| a.1 == b.1).count();
+    let end = was[same..].iter().rev().zip(is[same..].iter().rev()).take_while(|(a, b)| a.1 == b.1).count();
+    let (a, b) = (&was[same..was.len() - end], &is[same..is.len() - end]);
+    let heading = a.len() as u64 + 1;
+    let mut kept = vec![vec![0u64; b.len() + 1]; a.len() + 1];
+    for (i, (line, x)) in a.iter().enumerate().rev() {
+        for (j, (_, y)) in b.iter().enumerate().rev() {
+            let weight = if heading_level(line).is_some() { heading } else { 1 };
+            kept[i][j] = if x == y { kept[i + 1][j + 1] + weight } else { kept[i + 1][j].max(kept[i][j + 1]) };
         }
-        None => true,
-    });
-    let lines = |xs: Vec<&Sited>| xs.into_iter().map(|l| l.line.to_string()).collect();
-    claude::PageChanges { gone: lines(gone), new: lines(added), moved }
+    }
+    let (mut hunks, mut open, mut i, mut j) = (vec![], None::<claude::ReferenceHunk>, 0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i].1 == b[j].1 {
+            hunks.extend(open.take());
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        let hunk = open.get_or_insert_with(|| claude::ReferenceHunk { headings: headings_above(&is, same + j), gone: vec![], new: vec![] });
+        if i < a.len() && (j == b.len() || kept[i + 1][j] >= kept[i][j + 1]) {
+            hunk.gone.push(a[i].0.to_string());
+            i += 1;
+        } else {
+            hunk.new.push(b[j].0.to_string());
+            j += 1;
+        }
+    }
+    hunks.extend(open);
+    hunks
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
@@ -1584,7 +1546,7 @@ mod tests {
 
     #[test]
     fn a_line_reworded_in_a_reference_is_told_apart_from_one_added_removed_or_replaced() {
-        let changes = |gone: &[&str], new: &[&str]| claude::PageChanges { gone: gone.iter().map(|x| x.to_string()).collect(), new: new.iter().map(|x| x.to_string()).collect(), moved: vec![] };
+        let changes = |gone: &[&str], new: &[&str]| vec![claude::ReferenceHunk { headings: vec![], gone: gone.iter().map(|x| x.to_string()).collect(), new: new.iter().map(|x| x.to_string()).collect() }];
         let was = "- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)";
         let reworded = "- On the menu, say Crème Brûlée and never creme brulee (Bo, 12 Dec 2026)";
         assert!(only_rewordings(&changes(&[was], &[reworded])), "the same words in another order, case and signature");
@@ -1607,31 +1569,20 @@ mod tests {
     }
 
     #[test]
-    fn a_line_moved_under_another_heading_of_a_reference_is_moved_and_a_reworded_heading_is_not_a_move() {
-        let before = "---\nkeeper: ada\n---\n# Menu\n\n## Always say\n\n- Crème brûlée.\n\n## Never say\n\n- Creme brulee.\n\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n";
-        let fence = "\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n";
-        let moved = |line: &str, from: &str, to: &str| claude::MovedLine { line: line.into(), from: from.into(), to: to.into() };
-        let c = reference_changes(before, &format!("# Menu\n\n## Never say\n\n- Crème brûlée.\n\n## Always say\n\n- Creme brulee.\n{fence}"));
-        let swapped = vec![moved("- Crème brûlée.", "Always say", "Never say"), moved("- Creme brulee.", "Never say", "Always say")];
-        assert_eq!(c, claude::PageChanges { moved: swapped, ..Default::default() }, "headings swapped");
+    fn a_reference_diff_shows_each_change_in_order_under_the_headings_above_it() {
+        let hunk = |headings: &[&str], gone: &[&str], new: &[&str]| {
+            let own = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            claude::ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
+        };
+        let before = "---\nkeeper: ada\n---\n# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n\n## Never say\n\n- Creme brulee.\n";
+        assert_eq!(reference_diff(before, "# Menu\n## Always say\n-   Crème brûlée (Bo, 9 Dec 2026)\n## Never say\n- Creme brulee.\n"), vec![], "front matter, spacing and the signature");
+        let c = reference_diff(before, "# Menu\n\n## Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n- Creme brulee.\n\n## Never say\n");
+        assert_eq!(c, vec![hunk(&["# Menu", "## Always say"], &[], &["- Creme brulee."]), hunk(&["# Menu", "## Never say"], &["- Creme brulee."], &[])], "a line moved keeps the headings in place");
         assert!(!only_rewordings(&c), "a move is material");
-        let c = reference_changes(before, &format!("# Menu\n\n## Always say\n\n- Crème brûlée.\n- Creme brulee.\n\n## Never say\n{fence}"));
-        assert_eq!(c, claude::PageChanges { moved: vec![moved("- Creme brulee.", "Never say", "Always say")], ..Default::default() }, "a line moved");
-        assert!(!only_rewordings(&c));
-        let c = reference_changes(before, &format!("# Menu\n\n## Always say\n\n- Crème brûlée.\n\n## Words to avoid\n\n- Creme brulee.\n{fence}"));
-        assert_eq!(c, claude::PageChanges { moved: vec![moved("- Creme brulee.", "Never say", "Words to avoid")], ..Default::default() }, "a heading that says something else");
-        for (now, why) in [
-            (format!("# Menu\n\n## always  SAY\n- Crème brûlée.\n## Never say\n- Creme brulee.\n{fence}"), "a heading's case and spacing"),
-            (format!("# Menu\n\n### Always say ###\n- Crème brûlée.\n#### Never say:\n- Creme brulee.\n{fence}"), "a heading's level and punctuation"),
-            (format!("# Menu\n\n## Allways say\n- Crème brûlée.\n## Never say\n- Creme brulee.\n{fence}"), "a typo in a heading"),
-        ] {
-            assert_eq!(reference_changes(before, &now), claude::PageChanges::default(), "{why} is not a change");
-        }
-        assert_eq!(reference_changes("## Words we always say\n- Crème brûlée.\n", "## Words we always use\n- Crème brûlée.\n"), claude::PageChanges::default(), "a heading reworded");
-        let c = reference_changes(before, "# Menu\n\n## Always say\n\n- Crème brûlée.\n\n## Never say\n\n- Creme brulee.\n\n## Build\n\n```sh\n# build the menu now\nmake menu\n```\n");
-        assert_eq!(c, claude::PageChanges { gone: vec!["# build the menu".into()], new: vec!["# build the menu now".into()], ..Default::default() }, "a comment in a code block is a line, not a heading");
-        assert!(only_rewordings(&c));
-        assert_eq!(heading_text("#1 rule: be kind"), None);
-        assert_eq!(heading_text("##"), Some(""));
+        let c = reference_diff(before, "# Menu\n\n### Always say\n\n- Crème brûlée (Ada, 3 Nov 2026)\n\n## Never say\n\n- Creme brulee.\n");
+        assert_eq!(c, vec![hunk(&["# Menu"], &["## Always say"], &["### Always say"])], "a heading changed is shown as that line");
+        assert!(only_rewordings(&c), "a change to headings alone can wait");
+        assert_eq!(heading_level("#1 rule: be kind"), None);
+        assert_eq!(heading_level("##"), Some(2));
     }
 }

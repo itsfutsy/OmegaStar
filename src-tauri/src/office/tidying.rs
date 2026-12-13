@@ -197,7 +197,7 @@ impl Office {
     }
 
     /// How each shared reference `employee_id`'s skills point to differs from its copy in `kept`: only those with a
-    /// line gone or new (`guarded::reference_changes`), with `None` each with no copy there, as every one before any
+    /// line that reads differently (`guarded::reference_diff`), with `None` each with no copy there, as every one before any
     /// tidy kept copies, and marked deleted each with a copy there that is no longer on disk.
     fn changes_from(&self, employee_id: &str, kept: Option<&Path>) -> Result<Vec<claude::ReferenceChanges>> {
         let used = self.references_used(employee_id);
@@ -215,7 +215,7 @@ impl Office {
                     (None, _) => return None,
                     (Some(_), None) => None,
                     (Some(text), Some(before)) => {
-                        let c = super::guarded::reference_changes(&before, text);
+                        let c = super::guarded::reference_diff(&before, text);
                         if c.is_empty() {
                             return None;
                         }
@@ -343,7 +343,7 @@ impl Office {
         let before = tidies.iter().filter(|r| r.id != run.id && r.state == RunState::Succeeded).find_map(|r| fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok());
         Ok(before.map(|before| {
             let (new, gone) = super::guarded::changed_lines(&before, &now);
-            claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect(), moved: vec![] }
+            claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect() }
         }))
     }
 
@@ -796,14 +796,14 @@ mod tests {
 
         page("- The app is out on Android.\n- Prices are in euros, café included.\n");
         let mut second = tidy(TidyReason::Auto);
-        assert_eq!(changes(&second), Some(claude::PageChanges { gone: lines(&["- The app is in beta on Android."]), new: lines(&["- The app is out on Android."]), moved: vec![] }));
+        assert_eq!(changes(&second), Some(claude::PageChanges { gone: lines(&["- The app is in beta on Android."]), new: lines(&["- The app is out on Android."]) }));
         succeed(&mut second);
 
         let mut approved = tidy(TidyReason::Approved);
         assert_eq!(changes(&approved), None, "an approved tidy only carries out its plan");
         succeed(&mut approved);
         page("- The app is out on Android.\n- Prices are in euros, café included.\n- Orders ship from Lyon.\n");
-        assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]), moved: vec![] }), "since the last tidy that checked the page");
+        assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]) }), "since the last tidy that checked the page");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1389,8 +1389,6 @@ mod tests {
             assert!(office.db().insert_run(&r, &r.id).unwrap());
             r
         };
-        let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-
         let first = brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true);
         assert_eq!(first.references, vec![claude::ReferenceChanges { name: "public-copy.md".into(), changes: None, deleted: false }], "no tidy kept a copy, so the first checks the whole reference");
         assert_eq!(brief_and_end(&office, &kofi, tidy(&kofi, TidyReason::Auto), true).references, vec![], "Kofi's skills point to no reference");
@@ -1401,8 +1399,8 @@ mod tests {
         reference(&office, "public-copy.md", &text("- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)\n- Prices are in euros.\n"));
         assert!(brief_and_end(&office, &ada, tidy(&ada, TidyReason::Approved), true).references.is_empty(), "an approved tidy only carries out its plan");
         let changed = brief_and_end(&office, &ada, tidy(&ada, TidyReason::Auto), true).references;
-        let want = claude::PageChanges { gone: lines(&["-   Say café,  never cafe (Zoë, 9 Dec 2026)"]), new: lines(&["- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)"]), moved: vec![] };
-        assert_eq!(changed, vec![claude::ReferenceChanges { name: "public-copy.md".into(), changes: Some(want), deleted: false }], "since the last tidy that checked it");
+        let want = vec![hunk(&["# Public copy"], &["-   Say café,  never cafe (Zoë, 9 Dec 2026)"], &["- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)"])];
+        assert_eq!(changed, changes_of("public-copy.md", want), "since the last tidy that checked it");
         assert_eq!(brief_and_end(&office, &kofi, tidy(&kofi, TidyReason::Auto), true).references, vec![], "nor is Kofi told of it");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -1513,9 +1511,8 @@ mod tests {
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
 
         let brief = brief_and_end(&office, &users[1], queued[1].clone(), true);
-        let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let want = claude::PageChanges { gone: lines(&[MENU_WAS]), new: lines(&[MENU_REWORDED, "- Orders ship from Zürich on Mondays."]), moved: vec![] };
-        assert_eq!(brief.references, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }], "the rewording is still shown at the next tidy");
+        let want = vec![hunk(&["# Menu words"], &[MENU_WAS], &[MENU_REWORDED]), hunk(&["# Menu words"], &[], &["- Orders ship from Zürich on Mondays."])];
+        assert_eq!(brief.references, changes_of("menu-words.md", want), "the rewording is still shown at the next tidy");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1532,7 +1529,7 @@ mod tests {
         let pat = &users[3];
         let mut pats = tidy_from(&office, pat, 0);
         let shown = brief_and_end(&office, pat, pats.clone(), true).references;
-        assert_eq!(shown[0].changes.as_ref().map(|c| c.new.clone()), Some(vec![MENU_REWORDED.to_string()]), "Pat tidied for another reason and was shown it");
+        assert_eq!(shown[0].changes.as_ref().map(|c| c.iter().flat_map(|h| h.new.clone()).collect::<Vec<_>>()), Some(vec![MENU_REWORDED.to_string()]), "Pat tidied for another reason and was shown it");
         pats = office.db().tidy_runs(&pat.id).unwrap().into_iter().find(|r| r.id == pats.id).unwrap();
         pats.started_at = Some(day(10));
         office.db().save_run(&pats).unwrap();
@@ -1638,12 +1635,103 @@ mod tests {
         reference(&office, "say.md", "# Menu words\n\n## Never say\n\n- Crème brûlée.\n\n## Always say\n\n- Creme brulee.\n");
         let queued = ticked(&office, &ada, day(0)).expect("headings swapped over their lines");
         let told = tidied_on(&office, &ada, queued, day(0));
-        let moved = |line: &str, from: &str, to: &str| claude::MovedLine { line: line.into(), from: from.into(), to: to.into() };
-        let swapped = vec![moved("- Crème brûlée.", "Always say", "Never say"), moved("- Creme brulee.", "Never say", "Always say")];
-        assert_eq!(told, vec![claude::ReferenceChanges { name: "say.md".into(), changes: Some(claude::PageChanges { moved: swapped, ..Default::default() }), deleted: false }]);
+        let swapped = vec![hunk(&["# Menu words"], &["## Always say", "- Crème brûlée."], &[]), hunk(&["# Menu words", "## Never say"], &[], &["- Crème brûlée.", "## Always say"])];
+        assert_eq!(told, changes_of("say.md", swapped));
 
         reference(&office, "say.md", &say("- Crème brûlée.\n- Creme brulee.\n", ""));
         assert!(ticked(&office, &ada, day(8)).is_some(), "a line moved to another section");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One run of changed lines in a reference, under `headings`.
+    fn hunk(headings: &[&str], gone: &[&str], new: &[&str]) -> claude::ReferenceHunk {
+        let own = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect();
+        claude::ReferenceHunk { headings: own(headings), gone: own(gone), new: own(new) }
+    }
+
+    /// What a tidy is told when only the reference `name` changed, in `hunks`.
+    fn changes_of(name: &str, hunks: Vec<claude::ReferenceHunk>) -> Vec<claude::ReferenceChanges> {
+        vec![claude::ReferenceChanges { name: name.into(), changes: Some(hunks), deleted: false }]
+    }
+
+    /// Ada, tidying by herself, whose skills point to the shared reference `name` holding `text`, with a tidy eight
+    /// days ago that kept a copy of it.
+    async fn one_user(dir: &Path, name: &str, text: &str) -> (Office, Employee) {
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let office = held(dir, &ada, &[]).await;
+        let path = reference(&office, name, text);
+        role_skill(&office, &ada, &format!("- Before you write the menu, read `{path}`."));
+        tidied_on(&office, &ada, tidy_from(&office, &ada, 8), now() - chrono::Duration::days(8));
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0);
+        (office, ada)
+    }
+
+    #[tokio::test]
+    async fn a_renamed_or_negated_heading_is_shown_at_the_next_tidy_and_reaches_the_rest_by_the_thirty_day_backstop() {
+        let dir = temp_path("tidy-reference-heading-meaning");
+        let day = |n| now() + chrono::Duration::days(n);
+        let (office, users, kofi) = menu_office(&dir).await;
+        let text = |safe: &str, city: &str| menu_words(&format!("## {safe} to say\n\n- Crème brûlée.\n\n## Orders shipped from {city} on weekdays\n\n- Pack each tart in its own box.\n"));
+        reference(&office, "menu-words.md", &text("Safe", "Lyon"));
+        for e in &users {
+            tidied_on(&office, e, tidy_from(&office, e, 8), day(-8));
+        }
+        reference(&office, "menu-words.md", &text("Unsafe", "Paris"));
+        assert_eq!(office.tidy_tick(day(0)).unwrap(), 0, "a change to headings alone starts no tidy at once");
+        let want = vec![
+            hunk(&["# Menu words"], &["## Safe to say"], &["## Unsafe to say"]),
+            hunk(&["# Menu words", "## Unsafe to say"], &["## Orders shipped from Lyon on weekdays"], &["## Orders shipped from Paris on weekdays"]),
+        ];
+        let told = tidied_on(&office, &users[0], tidy_from(&office, &users[0], 0), day(1));
+        assert_eq!(told, changes_of("menu-words.md", want.clone()), "the next tidy, whatever started it, is shown both headings changed");
+        assert_eq!(office.tidy_tick(day(21)).unwrap(), 0);
+        assert_eq!(office.tidy_tick(day(22)).unwrap(), 4, "30 days after their last tidy, the other four");
+        let queued = office.db().tidy_runs(&users[1].id).unwrap().remove(0);
+        assert_eq!(queued.prompt, MENU_PROMPT);
+        assert_eq!(tidied_on(&office, &users[1], queued, day(22)), changes_of("menu-words.md", want));
+        assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi does not use it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_line_swapped_between_two_sections_of_the_same_name_starts_a_tidy_at_once_and_shows_both() {
+        let dir = temp_path("tidy-reference-same-subheadings");
+        let text = |always: &str, never: &str| format!("# Always say\n\n## Examples\n\n{always}\n\n# Never say\n\n## Examples\n\n{never}\n");
+        let (office, ada) = one_user(&dir, "say.md", &text("- Crème brûlée.", "- Creme brulee.")).await;
+        reference(&office, "say.md", &text("- Creme brulee.", "- Crème brûlée."));
+        let queued = ticked(&office, &ada, now()).expect("a line moved is material");
+        let want = vec![hunk(&["# Always say", "## Examples"], &["- Crème brûlée."], &["- Creme brulee."]), hunk(&["# Never say", "## Examples"], &["- Creme brulee."], &["- Crème brûlée."])];
+        assert_eq!(tidied_on(&office, &ada, queued, now()), changes_of("say.md", want));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_line_moved_and_reworded_is_shown_under_both_headings() {
+        let dir = temp_path("tidy-reference-moved-reworded");
+        let (office, ada) = one_user(&dir, "say.md", "## Always say\n\n- Crème brûlée on the dessert menu.\n\n## Never say\n\n- Creme brulee.\n").await;
+        reference(&office, "say.md", "## Always say\n\n## Never say\n\n- Creme brulee.\n- Crème brûlée on the dessert menus.\n");
+        let told = tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now());
+        let want = vec![hunk(&["## Always say"], &["- Crème brûlée on the dessert menu."], &[]), hunk(&["## Never say"], &[], &["- Crème brûlée on the dessert menus."])];
+        assert_eq!(told, changes_of("say.md", want));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_title_heading_added_starts_no_tidy_and_is_shown_at_the_next_but_a_spacing_or_signature_edit_shows_nothing() {
+        let dir = temp_path("tidy-reference-title");
+        let (office, ada) = one_user(&dir, "say.md", "- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n").await;
+        reference(&office, "say.md", "# Menu words\n\n- Say crème brûlée (Ada, 3 Nov 2026)\n- Never say creme brulee.\n");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a title added starts no tidy");
+        let told = tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now());
+        assert_eq!(told, changes_of("say.md", vec![hunk(&[], &[], &["# Menu words"])]), "the next tidy is shown it");
+
+        reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Zoë, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n");
+        assert_eq!(office.tidy_tick(now() + chrono::Duration::days(40)).unwrap(), 0, "spacing and a new signature start none, even after 30 days");
+        assert_eq!(tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now()), vec![], "and nothing is shown");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1676,21 +1764,20 @@ mod tests {
 
         reference(&office, "menu-words.md", &menu_words(&format!("## Always say\n\n{MENU_WAS}\n- Creme brulee.\n\n## Never say\n\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n")));
         assert_eq!(office.tidy_tick(day(0)).unwrap(), 5, "a line moved to another section starts a tidy for each of the five at once");
-        let moved = |line: &str, from: &str, to: &str| claude::MovedLine { line: line.into(), from: from.into(), to: to.into() };
         for e in &users {
             let queued = office.db().tidy_runs(&e.id).unwrap().remove(0);
             assert_eq!(queued.prompt, MENU_PROMPT);
             let told = tidied_on(&office, e, queued, day(0));
-            let want = claude::PageChanges { moved: vec![moved("- Creme brulee.", "Never say", "Always say")], ..Default::default() };
-            assert_eq!(told, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }], "{}", e.name);
+            let want = vec![hunk(&["# Menu words", "## Always say"], &[], &["- Creme brulee."]), hunk(&["# Menu words", "## Never say"], &["- Creme brulee."], &[])];
+            assert_eq!(told, changes_of("menu-words.md", want), "{}", e.name);
         }
 
         reference(&office, "menu-words.md", &menu_words(&format!("## Never say\n\n{MENU_WAS}\n- Creme brulee.\n\n## Always say\n\n## Build\n\n```sh\n# build the menu\nmake menu\n```\n")));
         assert_eq!(office.tidy_tick(day(8)).unwrap(), 5, "headings swapped over their lines");
         let queued = office.db().tidy_runs(&users[0].id).unwrap().remove(0);
         let told = tidied_on(&office, &users[0], queued, day(8));
-        let want = claude::PageChanges { moved: vec![moved(MENU_WAS, "Always say", "Never say"), moved("- Creme brulee.", "Always say", "Never say")], ..Default::default() };
-        assert_eq!(told, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want), deleted: false }]);
+        let want = vec![hunk(&["# Menu words"], &["## Always say", MENU_WAS, "- Creme brulee."], &[]), hunk(&["# Menu words", "## Never say"], &[], &[MENU_WAS, "- Creme brulee.", "## Always say"])];
+        assert_eq!(told, changes_of("menu-words.md", want));
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi does not use it");
         drop(office);
         let _ = fs::remove_dir_all(&dir);

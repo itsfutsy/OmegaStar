@@ -372,35 +372,26 @@ pub struct TidyBrief {
 pub struct ReferenceChanges {
     /// Its file name in the references folder, such as `public-copy.md`.
     pub name: String,
-    /// The lines gone from it and new in it; `None` when no tidy kept a copy, so this tidy checks the whole of it.
-    pub changes: Option<PageChanges>,
+    /// What changed in it, in the order it stands; `None` when no tidy kept a copy, so this tidy checks the whole of it.
+    pub changes: Option<Vec<ReferenceHunk>>,
     /// Whether it was renamed or deleted since the last tidy kept a copy, so the skills point to a file no longer there.
     pub deleted: bool,
 }
 
-/// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings,
-/// and for a shared reference the lines moved under another heading.
+/// The company page lines no longer on the page and the lines new on it, trimmed, without blank lines and headings.
 #[derive(Debug, Default, PartialEq)]
 pub struct PageChanges {
     pub gone: Vec<String>,
     pub new: Vec<String>,
-    pub moved: Vec<MovedLine>,
 }
 
-impl PageChanges {
-    /// Whether nothing changed.
-    pub fn is_empty(&self) -> bool {
-        self.gone.is_empty() && self.new.is_empty() && self.moved.is_empty()
-    }
-}
-
-/// A line of a shared reference now under another heading, with the heading it left and the one it is under now, as
-/// written, empty for the top of the file.
-#[derive(Debug, PartialEq)]
-pub struct MovedLine {
-    pub line: String,
-    pub from: String,
-    pub to: String,
+/// One run of changed lines in a shared reference: the heading lines above it in the reference as it is now, as
+/// written, outermost first, then the lines taken out and the lines put in there, trimmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceHunk {
+    pub headings: Vec<String>,
+    pub gone: Vec<String>,
+    pub new: Vec<String>,
 }
 
 pub struct Invocation {
