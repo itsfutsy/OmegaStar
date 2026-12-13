@@ -36,14 +36,20 @@ impl Store {
     /// The number an employee's latest weekly review recorded, and the review's slot, from the reviews among their
     /// schedules. A number this build cannot read counts as none.
     pub fn latest_score(&self, employee_id: &str) -> Result<Option<(Ts, Score)>> {
+        self.score_before(employee_id, Ts::MAX_UTC)
+    }
+
+    /// The number an employee's latest weekly review before the slot `before` recorded, and that review's slot, as
+    /// `latest_score` reads them.
+    pub fn score_before(&self, employee_id: &str, before: Ts) -> Result<Option<(Ts, Score)>> {
         let score: Option<(i64, String)> = self
             .conn
             .query_row(
                 "SELECT slot, json_extract(data, '$.score') FROM runs
                  WHERE schedule_id IN (SELECT id FROM schedules WHERE employee_id = ?1 AND json_valid(data) AND json_extract(data, '$.review') = 1)
-                   AND json_valid(data) AND json_type(data, '$.score') = 'object'
+                   AND json_valid(data) AND json_type(data, '$.score') = 'object' AND slot < ?2
                  ORDER BY slot DESC LIMIT 1",
-                [employee_id],
+                rusqlite::params![employee_id, before.timestamp_millis()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;

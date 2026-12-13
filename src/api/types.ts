@@ -233,8 +233,13 @@ export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
-/** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
+/** A weekly review's one number, for Activity's week in numbers and the Inbox's team week, with the review's lines:
+ *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
+ *  (lastChange, which OmegaStar found). Each line is absent when the review gave none. */
+export type Score = {
+  metric: string; value: string; change: string; note: string;
+  nextChange?: string; stop?: string; worked?: string; didntWork?: string; lastChange?: string;
+};
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it

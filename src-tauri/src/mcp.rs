@@ -427,7 +427,9 @@ fn tools() -> Value {
                 "change": { "type": "string", "description": "Against last week, at most 30 characters, e.g. '+3%', 'down 1' or 'first count'." },
                 "note": { "type": "string", "description": "Optional. What explains it, at most 100 characters." },
                 "nextChange": { "type": "string", "description": "Optional. The one change you propose for next week, at most 200 characters. Your next review shows it back to you." },
-                "stop": { "type": "string", "description": "Optional. The work you propose to stop, at most 200 characters. Your next review shows it back to you." }
+                "stop": { "type": "string", "description": "Optional. The work you propose to stop, at most 200 characters. Your next review shows it back to you." },
+                "worked": { "type": "string", "description": "Optional. What worked this week, in a line, at most 200 characters." },
+                "didntWork": { "type": "string", "description": "Optional. What didn't work this week, in a line, at most 200 characters." }
             }), &["metric", "value", "change"]),
         },
         {

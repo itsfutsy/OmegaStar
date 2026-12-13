@@ -257,6 +257,16 @@ pub struct Score {
     /// The work the review proposes to stop, or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stop: String,
+    /// What worked this week, in a line, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worked: String,
+    /// What didn't work this week, in a line, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub didnt_work: String,
+    /// The change the employee's review the week before proposed, as OmegaStar found it when this one recorded its
+    /// number, so the Inbox can show it beside this week's; empty when there was none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_change: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
