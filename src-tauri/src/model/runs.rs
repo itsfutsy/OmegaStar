@@ -792,6 +792,10 @@ pub struct RoutineLine {
     /// The manager who set the routine, when they set it and are an agent in the office.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_by: Option<String>,
+    /// What its condition came to since it was last set (`Schedule::condition_log`); absent without one, or before
+    /// it first ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition_log: Option<ConditionLog>,
 }
 
 /// One finished run of a routine, as the weekly review reads a routine's recent history: when it started, whether it

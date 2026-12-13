@@ -386,6 +386,7 @@ export type RoutineLine = {
   createdAt: string | null; checksFirst: boolean;
   runs: number; reachedYou: number; handedOn: number; failed: number; lastFailed: boolean;
   asked: number; approvedInARow?: number; costUsd: number; setBy?: string;
+  conditionLog?: ConditionLog; // what its condition came to since it was last set; absent without one, or before it first ran
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */

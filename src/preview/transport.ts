@@ -669,6 +669,7 @@ export function previewTransport(): Transport {
         ...(rs.length >= 2 && asked === rs.length ? { approvedInARow: 0 } : {}),
         costUsd: Math.round(rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 100) / 100,
         ...(manager ? { setBy: manager.name } : {}),
+        ...(s.condition?.trim() && s.conditionLog ? { conditionLog: s.conditionLog } : {}),
         // A record kept from before says every count it had: what it leaves out never happened.
         ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: undefined, ...w.routineSince[s.id] } : {}),
       }];

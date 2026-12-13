@@ -1031,8 +1031,18 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     assert!((sweep_line.cost_usd - 10.0 * 0.25).abs() < 1e-9, "{}", sweep_line.cost_usd);
     let off = lines.iter().find(|l| l.schedule_id == "off").unwrap();
     assert!(!off.enabled && off.created_at.is_some() && off.cost_usd == 0.0);
-    assert!(lines.iter().find(|l| l.schedule_id == "post").unwrap().checks_first);
+    let post_line = lines.iter().find(|l| l.schedule_id == "post").unwrap();
+    assert!(post_line.checks_first);
+    assert_eq!(post_line.condition_log, None, "a condition that has not run yet has nothing to say");
+    assert!(lines.iter().filter(|l| l.schedule_id != "post").all(|l| !l.checks_first && l.condition_log.is_none()));
     assert_eq!(db.routine_lines(Some(&bo.id)).unwrap().len(), 1);
+    // Once it runs, the line carries what the routine's current condition came to, as the routine itself shows it.
+    assert!(db.record_condition("post", "test -s new.txt", t, ConditionOutcome::Nothing, None).unwrap());
+    assert!(db.record_condition("post", "test -s new.txt", t, ConditionOutcome::Failed, Some("it stopped with exit code 2")).unwrap());
+    let logged = db.routine_lines(Some(&ada.id)).unwrap().into_iter().find(|l| l.schedule_id == "post").unwrap().condition_log;
+    assert_eq!(logged, db.condition_log("post", "test -s new.txt").unwrap());
+    let logged = logged.unwrap();
+    assert_eq!((logged.saved, logged.failures, logged.last_outcome, logged.last_failure.as_deref()), (1, 1, ConditionOutcome::Failed, Some("it stopped with exit code 2")));
 
     // Reached you agrees with the Inbox's own rule, run by run, and with its own idea of who reports to you.
     let top_ids = crate::office::Office::top_ids(&[ada.clone(), bo.clone(), cy.clone()]);

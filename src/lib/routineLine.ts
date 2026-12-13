@@ -1,5 +1,5 @@
 import type { RoutineLine } from "../api/types";
-import { firstName, plural, sameDay, usd } from "./format";
+import { firstName, plural, sameDay, usd, whenInline } from "./format";
 
 /** A piece of a routine's sentence; `bad` ones (a failure) show in the failed colour. */
 export type LinePart = { text: string; bad?: boolean };
@@ -12,11 +12,21 @@ const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times
 
 /**
  * What a routine's check does before each run, as words for the Work tab (a sentence after the counts) and for Numbers
- * (a tag by the name). The one place a routine's condition will be said: it says nothing yet, until a check's results
- * (last check, runs saved, a failed check) are counted.
+ * (a tag by the name): the runs it saved and what its last check found. A failed check is said as a failure, since its
+ * run started anyway. The check's time is read on the office's clock (`zone`).
  */
-function conditionWords(_l: RoutineLine): { sentence: LinePart[] | null; tag: LineTag | null } {
-  return { sentence: null, tag: null };
+function conditionWords(l: RoutineLine, now = Date.now(), zone?: string): { sentence: LinePart[] | null; tag: LineTag | null } {
+  if (!l.checksFirst) return { sentence: null, tag: null };
+  const log = l.conditionLog;
+  const lead = log && log.saved > 0 ? `Checks first and has saved ${plural(log.saved, "run")}.` : "Checks first.";
+  if (!log) return { sentence: [{ text: `${lead} Its check hasn't run yet.` }], tag: { text: "checks first" } };
+  const when = whenInline(log.lastAt, new Date(now), zone);
+  if (log.lastOutcome === "failed") {
+    const why = log.lastFailure ? `: ${log.lastFailure}` : "";
+    return { sentence: [{ text: `${lead} ` }, { text: `Last check ${when} failed, so it ran anyway${why}.`, bad: true }], tag: { text: "check failed", bad: true } };
+  }
+  const found = log.lastOutcome === "nothing" ? "found nothing new" : "found something, so it ran";
+  return { sentence: [{ text: `${lead} Last check ${when} ${found}.` }], tag: { text: "checks first" } };
 }
 
 /**
@@ -60,7 +70,7 @@ export function routineSentence(l: RoutineLine, now = Date.now(), zone?: string)
   parts.push(...joinCounts(counts));
   parts.push({ text: "." });
   if (l.costUsd > 0) parts.push({ text: ` ${usd(l.costUsd)} in all.` });
-  const condition = conditionWords(l).sentence;
+  const condition = conditionWords(l, now, zone).sentence;
   if (condition) parts.push({ text: " " }, ...condition);
   return parts.filter((p) => p.text);
 }

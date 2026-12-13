@@ -224,7 +224,8 @@ impl Store {
     /// began, in the order the routines were set up. Who a run reached mirrors `threads::reaches_you`: an employee
     /// with no manager at all (`Office::top_ids`) reports to you, so every run of theirs that is not quiet reaches
     /// you; anyone with a manager reaches you only when a run flags something, or with a weekly review.
-    /// `approved_in_a_row` is left `None` for `Office::routine_lines` to read from the cards.
+    /// `approved_in_a_row` is left `None` for `Office::routine_lines` to read from the cards. A routine's condition log
+    /// is its current condition's, as `condition_log` reads it.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
@@ -256,7 +257,8 @@ impl Store {
         let rows = st.query_map(params![employee_id], |r| {
             let s: Schedule = from_row(r, 0)?;
             let manager: Option<String> = r.get(1)?;
-            Ok(RoutineLine {
+            let condition = s.condition.filter(|c| !c.trim().is_empty());
+            let line = RoutineLine {
                 set_by: manager.filter(|_| s.set_by_manager),
                 schedule_id: s.id,
                 employee_id: s.employee_id,
@@ -265,7 +267,7 @@ impl Store {
                 enabled: s.enabled,
                 review: s.review,
                 created_at: s.created_at,
-                checks_first: s.condition.is_some_and(|c| !c.trim().is_empty()),
+                checks_first: condition.is_some(),
                 runs: r.get(2)?,
                 reached_you: r.get(3)?,
                 handed_on: r.get(4)?,
@@ -274,9 +276,19 @@ impl Store {
                 asked: r.get(7)?,
                 approved_in_a_row: None,
                 cost_usd: r.get(8)?,
-            })
+                condition_log: None,
+            };
+            Ok((line, condition))
         })?;
-        readable("schedules", rows)
+        readable("schedules", rows)?
+            .into_iter()
+            .map(|(mut line, condition)| {
+                if let Some(c) = condition {
+                    line.condition_log = self.condition_log(&line.schedule_id, &c)?;
+                }
+                Ok(line)
+            })
+            .collect()
     }
 
     /// The newest `limit` finished runs of one schedule, newest first.
