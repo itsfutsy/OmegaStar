@@ -381,6 +381,11 @@ fn a_skill_keeps_its_latest_use() {
     drop(db);
     let db = Store::open(&dir.join("office.db")).unwrap();
     assert_eq!(db.skill_use("e1").unwrap().1, since, "counting began once");
+    db.conn.execute("DELETE FROM meta WHERE key = 'skill_use_counted_since'", []).unwrap();
+    db.set_meta("skill_use_since", &at(90)).unwrap();
+    drop(db);
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    assert!(db.skill_use("e1").unwrap().1 > since, "an office that counted only the Skill tool starts counting again");
 
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);

@@ -377,10 +377,9 @@ pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Pat
     named || edits_file(&calls, path, employee_dir)
 }
 
-/// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call with "write"
-/// in it, or a command that edits, moves or removes files. Errs towards yes. Pure.
-#[cfg_attr(not(test), allow(dead_code))]
-fn shell_writes(command: &str) -> bool {
+/// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call to a write
+/// method (`.write`), or a command that edits, moves or removes files. Errs towards yes. Pure.
+pub(super) fn shell_writes(command: &str) -> bool {
     let redirect = command.match_indices('>').any(|(i, _)| {
         let arrow = command[..i].ends_with(['-', '=']);
         let to = command[i + 1..].trim_start_matches('>').trim_start();
@@ -393,7 +392,7 @@ fn shell_writes(command: &str) -> bool {
         })
     };
     redirect
-        || command.contains("write")
+        || command.contains(".write")
         || words.iter().any(|w| ["tee", "mv", "cp", "rm", "truncate", "patch"].contains(w))
         || (words.contains(&"git") && words.iter().any(|w| ["checkout", "restore", "apply"].contains(w)))
         || in_place("sed")
@@ -811,6 +810,8 @@ mod tests {
         assert!(wrote("./check.sh 2> /office/employees/e1/skills/notes/SKILL.md"));
         assert!(wrote("./check.sh &>/office/employees/e1/skills/notes/SKILL.md"));
         assert!(!wrote("grep -n 'café → menu' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"), "a word in any script reads like any other");
+        assert!(!wrote("grep -n write /office/employees/e1/skills/ada-copywriter/SKILL.md"), "the word write alone, in a name or a search, writes nothing");
+        assert!(wrote("node -e \"require('fs').writeFileSync('/office/employees/e1/skills/notes/SKILL.md', 'x')\""));
         assert!(wrote("echo '- Order the café menu → Fridays.' >> /office/employees/e1/skills/notes/SKILL.md"));
 
         let employee_dir = Path::new("/office/employees/e1");

@@ -185,8 +185,8 @@ impl Store {
         store.drop_unrecorded_revisions()?;
         store.surface_hidden_cards()?;
         store.mark_restructure_due()?;
-        if store.meta::<Ts>("skill_use_since")?.is_none() {
-            store.set_meta("skill_use_since", &chrono::Utc::now())?;
+        if store.meta::<Ts>("skill_use_counted_since")?.is_none() {
+            store.set_meta("skill_use_counted_since", &chrono::Utc::now())?;
         }
         if store.meta::<Ts>("typed_answers_since")?.is_none() {
             store.set_meta("typed_answers_since", &chrono::Utc::now())?;
