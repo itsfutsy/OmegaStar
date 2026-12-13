@@ -182,7 +182,7 @@ fn tools() -> Value {
     });
     let edit_reference = json!({
         "name": "edit_reference",
-        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
+        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
         "inputSchema": obj(json!({
             "name": { "type": "string", "description": "The reference's file name, such as forums.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the reference." },

@@ -263,10 +263,19 @@ fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
 }
 
 /// Once, on the first launch of a build that records who keeps each shared reference: records each keeper its top
-/// line names (`keeper: <slug>`) in the references folder under `employees_dir`. A reference with no such line has no
-/// keeper. After that only `edit_reference` in a conversation with you changes a keeper, and no top line ever does.
+/// line names (`keeper: <slug>`) in the references folder under `employees_dir`. A reference with no such line, one
+/// whose slug is no current colleague's (so a later hire with that slug never inherits it), or one whose name matches
+/// another file's without regard to case (`own_skills::resolve_reference`) has no keeper. After that only
+/// `edit_reference` in a conversation with you changes a keeper, and no top line ever does.
 fn seed_keepers(db: &Store, employees_dir: &Path) {
-    let keepers: BTreeMap<String, String> = own_skills::references(employees_dir).into_iter().filter_map(|(name, text)| Some((name, own_skills::reference_keeper(&text)?))).collect();
+    let slugs: Vec<String> = match db.employees() {
+        Ok(employees) => employees.into_iter().map(|e| e.slug.to_lowercase()).collect(),
+        Err(e) => return log!("reading the colleagues to record the keepers of the shared references failed: {e}"),
+    };
+    let refs = own_skills::references(employees_dir);
+    let one = |name: &str| own_skills::resolve_reference(employees_dir, name) == own_skills::ReferenceMatch::One(name.to_string());
+    let keeper = |text: &str| own_skills::reference_keeper(text).filter(|slug| slugs.contains(slug));
+    let keepers: BTreeMap<String, String> = refs.iter().filter(|(name, _)| one(name)).filter_map(|(name, text)| Some((name.clone(), keeper(text)?))).collect();
     match db.seed_reference_keepers(&keepers) {
         Ok(true) => log!("recorded the keepers of {} shared references from their top lines", keepers.len()),
         Ok(false) => {}

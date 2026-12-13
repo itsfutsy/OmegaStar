@@ -3459,23 +3459,62 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The first time the office opens, it records each shared reference's keeper as its top line names it, and a
-    /// reference with no such line has none. Opening it again records nothing, whatever the top lines say by then.
+    /// A reference name in another case means the one file on disk it matches, on any disk: in a conversation you
+    /// watch, handing on Forums.md records the keeper of forums.md, with no second record, and Kofi's change through
+    /// either name is refused. On a disk that tells case apart, once Forums.md and forums.md are both there every name
+    /// for them is refused, so no keeper is read or written for either. A watched conversation that asks to change a
+    /// reference is told a `keeper:` line it writes changes nothing.
+    #[tokio::test]
+    async fn a_reference_name_in_another_case_means_the_one_file_on_disk() {
+        let dir = temp_path("keeper-case");
+        let (office, [ada, _, kofi], path, was) = keeper_office(&dir, true).await;
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        let kofis = queue(&office, &kofi, RunKind::Manual, None, RunState::Running);
+        let tool = |run: &Run, e: &Employee, args: Value| office.edit_reference_tool(&run.id, e, &args).map_err(|e| e.to_string());
+        let hand = |name: &str, keeper: &str| tool(&chat, &ada, json!({ "name": name, "keeper": keeper }));
+        let add = |name: &str| json!({ "name": name, "old": "# Forums\n", "new": "# Forums\n- Café threads can wait\n" });
+        let records = || ["forums.md", "Forums.md"].map(|n| office.db().reference_keeper(n).unwrap());
+        assert!(tool(&chat, &ada, add("forums.md")).unwrap_err().ends_with("A `keeper:` line you write changes nothing: to hand it on, send `keeper` on its own with `edit_reference`."));
+        assert_eq!(hand("Forums.md", "bo").unwrap()["reference"], "forums.md");
+        assert_eq!(records(), [Some("bo".into()), None], "one record, by the name on disk");
+        for name in ["Forums.md", "forums.md"] {
+            assert_eq!(tool(&kofis, &kofi, add(name)).unwrap_err(), "invalid: Bo keeps forums.md, so ask them to change it.", "{name}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo"));
+        fs::write(path.with_file_name("Forums.md"), "# Forums\n").unwrap();
+        if fs::read_dir(path.parent().unwrap()).unwrap().count() == 2 {
+            let many = "invalid: More than one shared reference matches";
+            for name in ["Forums.md", "forums.md", "FORUMS.md"] {
+                assert!(hand(name, "ada").unwrap_err().starts_with(many), "{name}");
+                assert!(tool(&kofis, &kofi, add(name)).unwrap_err().starts_with(many), "{name}");
+            }
+            assert_eq!(records(), [Some("bo".into()), None]);
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The first time the office opens, it records each shared reference's keeper as its top line names it, when that
+    /// is a current colleague's slug: a reference with no such line, or one naming a slug nobody has (zoe), has none,
+    /// so Zoe, hired later with that slug, never keeps it. Opening it again records nothing, whatever the top lines say.
     #[tokio::test]
     async fn the_keepers_are_recorded_once_from_the_references_top_lines() {
         let dir = temp_path("keeper-seed");
         let folder = own_skills::references_dir(&dir.join("employees"));
         fs::create_dir_all(&folder).unwrap();
+        Store::open(&dir.join(crate::store::DB_FILE)).unwrap().save_employee(&fixtures::employee()).unwrap();
         fs::write(folder.join("forums.md"), "---\nKeeper: Ada\n---\n# Forums\n").unwrap();
         fs::write(folder.join("cafe.md"), "# Café\n").unwrap();
-        let keepers = |office: &Office| ["forums.md", "cafe.md"].map(|n| office.db().reference_keeper(n).unwrap());
+        fs::write(folder.join("suppliers.md"), "---\nkeeper: zoe\n---\n# Suppliers\n").unwrap();
+        let keepers = |office: &Office| ["forums.md", "cafe.md", "suppliers.md"].map(|n| office.db().reference_keeper(n).unwrap());
         let office = open_office(&dir).await;
-        assert_eq!(keepers(&office), [Some("ada".into()), None]);
+        assert_eq!(keepers(&office), [Some("ada".into()), None, None], "zoe is no colleague's slug");
+        office.db().save_employee(&employee_named("Zoe")).unwrap();
         drop(office);
         fs::write(folder.join("forums.md"), "---\nkeeper: bo\n---\n# Forums\n").unwrap();
         fs::write(folder.join("cafe.md"), "---\nkeeper: bo\n---\n# Café\n").unwrap();
         let office = open_office(&dir).await;
-        assert_eq!(keepers(&office), [Some("ada".into()), None], "seeded once");
+        assert_eq!(keepers(&office), [Some("ada".into()), None, None], "seeded once, and Zoe hired later keeps nothing");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

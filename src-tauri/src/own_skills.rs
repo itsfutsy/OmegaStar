@@ -378,6 +378,36 @@ fn reference_names(employees_dir: &Path) -> Vec<String> {
     names.filter(|n| reference_name(n)).collect()
 }
 
+/// Which shared references on disk a reference name means: names compared without regard to case, since a disk
+/// that ignores case opens `Forums.md` as `forums.md`, so the office keeps one keeper record per file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReferenceMatch {
+    /// Exactly one file, by its name on disk.
+    One(String),
+    /// No file.
+    None,
+    /// More than one file, as on a disk that tells case apart, by their names on disk.
+    Many(Vec<String>),
+}
+
+/// Which of `names` (the file names on disk) the reference name `name` means, compared without regard to case. Pure.
+pub fn match_reference(names: &[String], name: &str) -> ReferenceMatch {
+    let mut found: Vec<String> = names.iter().filter(|n| n.eq_ignore_ascii_case(name)).cloned().collect();
+    found.sort();
+    found.dedup();
+    match found.len() {
+        0 => ReferenceMatch::None,
+        1 => ReferenceMatch::One(found.remove(0)),
+        _ => ReferenceMatch::Many(found),
+    }
+}
+
+/// Which shared reference on disk under `employees_dir` the reference name `name` means, read from a listing of the
+/// references folder (`match_reference`). Every read and write of a keeper record goes through it.
+pub fn resolve_reference(employees_dir: &Path, name: &str) -> ReferenceMatch {
+    match_reference(&reference_names(employees_dir), name)
+}
+
 /// The shared references as they are now, by file name.
 pub fn references(employees_dir: &Path) -> BTreeMap<String, String> {
     let dir = references_dir(employees_dir);
@@ -694,6 +724,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-own-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A reference name matches the file names on disk without regard to case: one, none, or more than one.
+    #[test]
+    fn a_reference_name_matches_the_names_on_disk_whatever_their_case() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(match_reference(&names(&["forums.md", "cafe.md"]), "Forums.md"), ReferenceMatch::One("forums.md".into()));
+        assert_eq!(match_reference(&names(&["forums.md"]), "forums.md"), ReferenceMatch::One("forums.md".into()));
+        assert_eq!(match_reference(&names(&["forums.md"]), "posts.md"), ReferenceMatch::None);
+        let two = ReferenceMatch::Many(names(&["Forums.md", "forums.md"]));
+        for name in ["forums.md", "Forums.md", "FORUMS.MD"] {
+            assert_eq!(match_reference(&names(&["forums.md", "Forums.md", "cafe.md"]), name), two, "{name}");
+        }
     }
 
     #[test]

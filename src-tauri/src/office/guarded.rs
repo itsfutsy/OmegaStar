@@ -202,7 +202,9 @@ impl Office {
     /// place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it as
     /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
     /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
-    /// the reference is not on disk now, as when another run deleted or moved it.
+    /// the reference is not on disk now, as when another run deleted or moved it. `name` is first resolved to the one
+    /// file on disk it means, whatever its case (`reference_on_disk`), and that exact name is the one every keeper
+    /// record, write and answer uses, so `Forums.md` never makes a second record beside `forums.md`.
     pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let run = self.run(caller_run)?;
         let ceo = ceo_of(&self.db())?;
@@ -210,17 +212,27 @@ impl Office {
         if !own_skills::reference_name(name) {
             return Err(AppError::invalid(format!("\"{name}\" is not a reference name: send its file name, such as forums.md.")));
         }
+        let on_disk = self.reference_on_disk(name)?;
+        let name = on_disk.as_deref().unwrap_or(name);
         let file = format!("{}/{name}", own_skills::REFERENCES);
         let path = own_skills::recorded_path(&self.employee_dir(&caller.id), own_skills::COMPANY, &file)?;
         if args.get("keeper").is_some() {
+            if on_disk.is_none() {
+                return Err(AppError::invalid(absent(name)));
+            }
             return self.hand_reference_on(&run, caller, name, &path, args);
         }
         if super::ceo_watching(&run) {
-            return Err(AppError::invalid(format!("{ceo} is in this conversation, so change the reference directly.")));
+            return Err(AppError::invalid(format!(
+                "{ceo} is in this conversation, so change the reference directly. A `keeper:` line you write changes nothing: to hand it on, send `keeper` on its own with `edit_reference`."
+            )));
         }
         let edit = super::skills::SkillEdit::from_args(args)?;
         let since = run.started_at.unwrap_or(run.created_at);
         let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
+        if on_disk.is_none() {
+            return Err(AppError::invalid(absent(name)));
+        }
         let keeper = self.db().reference_keeper(name)?;
         if keeper != Some(caller.slug.to_lowercase()) {
             return Err(AppError::invalid(match self.keeper_name(keeper.as_deref()) {
@@ -296,6 +308,23 @@ impl Office {
         Ok(json!({ "changed": true, "reference": name, "keeper": slug }))
     }
 
+    /// The shared reference on disk that the reference name `name` means, by its exact name there
+    /// (`own_skills::resolve_reference`), or `None` when no file matches. Refused when more than one does, as
+    /// `Forums.md` and `forums.md` on a disk that tells case apart, so no keeper is read or written for either.
+    fn reference_on_disk(&self, name: &str) -> Result<Option<String>> {
+        match own_skills::resolve_reference(&self.0.data_dir.join("employees"), name) {
+            own_skills::ReferenceMatch::One(exact) => Ok(Some(exact)),
+            own_skills::ReferenceMatch::None => Ok(None),
+            own_skills::ReferenceMatch::Many(names) => {
+                let ceo = ceo_of(&self.db())?;
+                Err(AppError::invalid(format!(
+                    "More than one shared reference matches {name} ({}), so OmegaStar cannot tell which one is meant: only a conversation with {ceo} sorts them out.",
+                    names.join(" and ")
+                )))
+            }
+        }
+    }
+
     /// The name of the colleague whose slug is `keeper`, a reference's keeper by the record. `None` for nobody.
     fn keeper_name(&self, keeper: Option<&str>) -> Option<String> {
         let k = keeper?;
@@ -348,7 +377,9 @@ impl Office {
     /// Puts a tidy's version of the whole company page to you on a card, with Use it to write it in (`carry_out`). `args`
     /// may add the shared references it adds or changes, as they should read, and `lines`: where each line of the page
     /// or of a changed reference went when it is not kept word for word (`line_fates`). A proposal that would lose a line
-    /// is refused, naming every such line (`proposal_losses`). Only a tidy proposes one, and it never writes the page or a
+    /// is refused, naming every such line (`proposal_losses`), and so is one whose `keeper:` line in a reference does not
+    /// name its keeper by the office's record (`Store::reference_keeper`, nobody for a new one), each read by the name on
+    /// disk the proposed name means (`reference_on_disk`). Only a tidy proposes one, and it never writes the page or a
     /// reference itself, so nothing races a conversation you are in.
     pub fn propose_company_page_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let run = self.run(caller_run)?;
@@ -362,16 +393,25 @@ impl Office {
         let lines = line_fates(args.get("lines"))?;
         let employees = self.0.data_dir.join("employees");
         let refs_now = own_skills::references(&employees);
-        let mut refs = proposed_references(args.get("references"))?;
+        let mut refs = BTreeMap::new();
+        for (name, t) in proposed_references(args.get("references"))? {
+            let name = self.reference_on_disk(&name)?.unwrap_or(name);
+            refs.insert(name, t);
+        }
         refs.retain(|name, t| refs_now.get(name).is_none_or(|now| now.trim() != t.trim()));
         let page = self.company_page()?.text;
         if text == page.trim() && refs.is_empty() {
             return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
         }
-        let keeper = |t: Option<&String>| t.and_then(|t| own_skills::reference_keeper(t));
-        if let Some(n) = refs.iter().find(|(n, t)| keeper(Some(t)) != keeper(refs_now.get(*n))).map(|(n, _)| n) {
-            let ceo = ceo_of(&self.db())?;
-            return Err(AppError::invalid(format!("Leave the keeper line of {n} as it is: who keeps a reference changes only in a conversation with {ceo}.")));
+        for (n, t) in &refs {
+            let recorded = if refs_now.contains_key(n) { self.db().reference_keeper(n)? } else { None };
+            if own_skills::reference_keeper(t) != recorded {
+                let ceo = ceo_of(&self.db())?;
+                return Err(AppError::invalid(match recorded.as_deref() {
+                    Some(slug) => format!("Leave the top line of {n} as `keeper: {slug}`: that is who keeps it by the office's record, and who keeps a reference changes only in a conversation with {ceo}."),
+                    None => format!("Leave out a keeper line in {n}: nobody keeps it by the office's record, and who keeps a reference changes only in a conversation with {ceo}."),
+                }));
+            }
         }
         let folder = own_skills::references_dir(&employees);
         let lost = proposal_losses(&page, &refs_now, text, &refs, &lines, &folder.to_string_lossy());
@@ -1186,24 +1226,34 @@ mod tests {
         assert_eq!(bare_lines("---\nkeeper: zoë\n---\n# Posts\n\n- Posts go out Mondays.\n"), ["Posts go out Mondays."]);
     }
 
-    /// A company page tidy that adds, changes or drops a reference's keeper line is refused; one that keeps it passes.
+    /// A company page tidy whose reference's keeper line is not its keeper by the office's record is refused, whatever
+    /// the file says: one that adds, changes or drops it, one that gives a new reference one, and one that keeps a line
+    /// written by hand. A name in another case means the one file on disk it matches. One that names the recorded
+    /// keeper passes.
     #[tokio::test]
-    async fn a_tidy_leaves_each_references_keeper_line_as_it_is() {
+    async fn a_tidy_leaves_each_references_keeper_line_as_the_record_has_it() {
         let dir = temp_path("page-keeper");
         let (office, e, tidy, _) = tidy_office(&dir).await;
         let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("forums.md"), "---\nkeeper: ada\n---\n- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n").unwrap();
+        office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
         let page = format!("# Company page\n\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
         office.save_company_page(&page).unwrap();
         let propose = |name: &str, front: &str| {
             let text = format!("{front}- Forum replies are one line, café rule (Ada, 2 Nov 2026)\n");
             office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": page, "references": { name: text } })).map_err(|err| err.message)
         };
-        let refused = |name: &str| format!("Leave the keeper line of {name} as it is: who keeps a reference changes only in a conversation with the person you work for.");
-        assert_eq!(propose("forums.md", "---\nkeeper: bo\n---\n").unwrap_err(), refused("forums.md"));
-        assert_eq!(propose("forums.md", "").unwrap_err(), refused("forums.md"), "nor take it away");
-        assert_eq!(propose("cafe.md", "---\nkeeper: ada\n---\n").unwrap_err(), refused("cafe.md"), "nor give a new reference one");
+        let ceo = "who keeps a reference changes only in a conversation with the person you work for.";
+        let kept_by = |name: &str, slug: &str| format!("Leave the top line of {name} as `keeper: {slug}`: that is who keeps it by the office's record, and {ceo}");
+        let nobody = |name: &str| format!("Leave out a keeper line in {name}: nobody keeps it by the office's record, and {ceo}");
+        assert_eq!(propose("forums.md", "---\nkeeper: bo\n---\n").unwrap_err(), kept_by("forums.md", "ada"));
+        assert_eq!(propose("forums.md", "").unwrap_err(), kept_by("forums.md", "ada"), "nor take it away");
+        assert_eq!(propose("cafe.md", "---\nkeeper: ada\n---\n").unwrap_err(), nobody("cafe.md"), "nor give a new reference one");
+        assert_eq!(propose("Forums.md", "---\nkeeper: bo\n---\n").unwrap_err(), kept_by("forums.md", "ada"), "Forums.md means forums.md");
+        office.db().set_reference_keeper("forums.md", Some("bo")).unwrap();
+        assert_eq!(propose("forums.md", "---\nKeeper: ada\n---\n").unwrap_err(), kept_by("forums.md", "bo"), "the line on disk is not the record");
+        office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
         propose("forums.md", "---\nKeeper: Ada\n---\n").unwrap();
         assert!(lock(&office.0.active)[&tidy.id].cards[0].brief.is_empty());
         drop(office);
