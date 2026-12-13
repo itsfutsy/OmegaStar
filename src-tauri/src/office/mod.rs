@@ -164,10 +164,10 @@ struct Active {
     references: Option<BTreeMap<String, String>>,
 }
 
-/// Lock order: the store mutex (`Office::db()`) comes first. Never call `db()` while holding `usage`,
-/// `account` or `active`; a function that needs both takes the store first, or releases the other
-/// lock before taking the store. No subprocess runs while the store mutex is held. The one exception is a skill
-/// file's lock (`skill_files`), which comes before the store: never take one while holding the store.
+/// Lock order: `company_lines` comes before everything, then a skill file's lock (`skill_files`), then the store
+/// mutex (`Office::db()`), then `company_writing`. Never take an earlier one while holding a later one. Never call
+/// `db()` while holding `usage`, `account` or `active`; a function that needs both takes the store first, or releases
+/// the other lock before taking the store. No subprocess runs while the store mutex is held.
 struct Inner {
     data_dir: PathBuf,
     db: Mutex<Store>,
@@ -198,6 +198,9 @@ struct Inner {
     closing: AtomicBool,
     /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
     company_saved: Mutex<Option<Ts>>,
+    /// Held while a proposed company line is checked against those waiting and its card raised, and while a change to
+    /// the page settles them, so two proposals of one decision at once make one card. Never taken holding the store.
+    company_lines: Mutex<()>,
     /// Held while the company page or a shared reference is read and written back, by a save in You or a card you
     /// went ahead with, so neither writes over the other unseen.
     company_writing: Mutex<()>,
@@ -213,6 +216,10 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// Called by `propose_company_line_tool` between checking the lines already waiting and raising its card, so a
+    /// test can line two proposals up at that point.
+    #[cfg(test)]
+    line_checked: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The skill files an OmegaStar writer is changing now, one writer per file.
     skill_files: skills::FileLocks,
     /// Called at each point of a skill file edit (`skills::EditPoint`), so a test can make two edits meet there.
@@ -365,12 +372,15 @@ impl Office {
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             company_saved: Mutex::new(None),
+            company_lines: Mutex::new(()),
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            line_checked: Mutex::new(None),
             skill_files: skills::FileLocks::default(),
             #[cfg(test)]
             edit_hook: Mutex::new(None),

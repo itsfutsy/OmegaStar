@@ -252,9 +252,10 @@ fn mark_at(lower: &str) -> Option<usize> {
     ["(taught", "(confirmed by"].into_iter().filter_map(|m| lower.find(m)).min()
 }
 
-/// A lowercased line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)".
-fn body(lower: &str) -> &str {
-    without_dated_tail(&lower[..mark_at(lower).unwrap_or(lower.len())])
+/// A line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)". The mark
+/// is found in any case, and ASCII lowercasing keeps every byte where it was, so the cut falls on the same place.
+pub(crate) fn body(line: &str) -> &str {
+    without_dated_tail(&line[..mark_at(&line.to_ascii_lowercase()).unwrap_or(line.len())])
 }
 
 /// The words of a line, without its provenance: that is bookkeeping, and a rule folded into another line, or
@@ -331,11 +332,12 @@ const CLAUSE_LINES: usize = 3;
 /// A line this much of whose words sit in one line of the family was reworded, not dropped.
 pub(crate) const NEAR_DUPLICATE_PERCENT: usize = 60;
 
-/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)": it says when,
-/// not what, so two lines taught on the same day do not look alike for it.
+/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)", before or after the
+/// line's last full stop: it says when, not what, so two lines taught on the same day do not look alike for it.
 fn without_dated_tail(line: &str) -> &str {
     let t = line.trim_end();
-    match t.ends_with(')').then(|| t.rfind('(')).flatten() {
+    let closed = t.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ';' | ','));
+    match closed.ends_with(')').then(|| closed.rfind('(')).flatten() {
         Some(open) if !dates(&t[open..]).is_empty() => t[..open].trim_end(),
         _ => t,
     }
@@ -350,7 +352,7 @@ pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
 }
 
 /// The month a word names, in full or cut to three letters or more ("Nov", "Sept", "November").
-fn month(word: &str) -> Option<u32> {
+pub(crate) fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let w = word.to_lowercase();
     MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
