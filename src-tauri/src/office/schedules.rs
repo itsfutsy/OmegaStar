@@ -913,12 +913,22 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     };
     let reader = manager.as_deref().unwrap_or(ceo);
     let reported = format!(", each reported to {reader}");
+    // A routine the manager set is theirs to change, so the line says so and the review sends the change to them.
+    let set_by_manager: HashSet<String> = match &manager {
+        Some(_) => db.schedules(&e.id)?.into_iter().filter(|s| s.set_by_manager).map(|s| s.id).collect(),
+        None => HashSet::new(),
+    };
+    let mut any_set = false;
     let routines: Vec<String> = db
         .routine_counts(Some(&e.id), since)?
         .into_iter()
         .map(|c| {
             let runs = if c.runs == 1 { "1 run".to_string() } else { format!("{} runs", c.runs) };
-            let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
+            let set = set_by_manager.contains(&c.schedule_id);
+            any_set |= set;
+            let tags: Vec<String> = [c.quiet.then(|| "quiet".to_string()), set.then(|| format!("set by {reader}"))].into_iter().flatten().collect();
+            let quiet = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+            let to = if c.quiet { "" } else { reported.as_str() };
             // A run reported to someone reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
@@ -928,9 +938,14 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     if !routines.is_empty() {
         // A routine reported to someone reaches them with every run: only the quiet ones are asked whether they reach anyone.
         let (every, other) = (format!(" Every run of a routine reported to {reader} reaches them."), format!(" not reported to {reader}"));
+        let theirs = if any_set {
+            format!(" Only {reader} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.")
+        } else {
+            String::new()
+        };
         sections.push(format!(
             "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.\n\
-For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.",
+For each routine{other} that rarely reaches anyone, say what it does on those runs. If nothing, give it a condition or stop it.{theirs}",
             routines.join("\n")
         ));
     }
@@ -1283,6 +1298,12 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0\n", ada.name);
         assert!(report.contains(&line), "{report}");
         assert!(!report.contains("reported to Pat"), "{report}");
+        assert!(!report.contains("Only "), "Bo's own routine is Bo's to change: {report}");
+        // A routine the manager set is theirs to change, so the review sends the change to them.
+        db.save_schedule(&Schedule { id: "digest-bo".into(), label: "Daily digest".into(), quiet: false, set_by_manager: true, ..routine(&bo.id, "0 9 * * *") }, t).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
+        assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
         // Managed by a person rather than an agent, the report goes to the CEO.
         let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
         db.save_employee(&theo).unwrap();
