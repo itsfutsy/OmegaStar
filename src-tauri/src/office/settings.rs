@@ -623,7 +623,8 @@ fn merge_usage(old: &UsageLimits, sample: claude::UsageSample, from_probe: bool,
         None if from_probe => None,
         None => old.clone(),
         Some(mut w) => {
-            if w.resets_at.is_none() {
+            // A proxy's first reset can now belong to a different account or window.
+            if w.resets_at.is_none() && sample.accounts.is_empty() {
                 w.resets_at = old.as_ref().and_then(|o| o.resets_at).filter(|t| *t > now);
             }
             Some(w)
@@ -675,6 +676,20 @@ mod tests {
 
     fn window(percent: f64) -> Option<UsageWindow> {
         Some(UsageWindow { percent, resets_at: None, resets_text: None })
+    }
+
+    #[test]
+    fn a_proxy_does_not_inherit_an_unusable_session_reset() {
+        let at = Utc::now();
+        let old = UsageLimits {
+            five_hour: Some(UsageWindow { percent: 30.0, resets_at: Some(at + chrono::Duration::hours(1)), resets_text: None }),
+            ..UsageLimits::default()
+        };
+        let blocked = AccountUsage {
+            name: "seat".into(), five_hour: old.five_hour.clone(), seven_day: window(100.0), blocked_by_week: true, model_weeks: vec![],
+        };
+        let sample = claude::UsageSample { five_hour: window(100.0), seven_day: window(100.0), accounts: vec![blocked] };
+        assert_eq!(merge_usage(&old, sample, true, at).five_hour.unwrap().resets_at, None);
     }
 
     #[test]

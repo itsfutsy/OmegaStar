@@ -868,6 +868,9 @@ impl Office {
             before.extend(own_skills::notes_snapshot(&notes_dir));
         }
         let guarded_before = own_skills::guarded_snapshot(&snap.employee_dir);
+        if !ceo_watching(run) {
+            self.found_references(&run.id, &guarded_before);
+        }
 
         if lock(&self.0.active).get(&run.id).is_some_and(|a| a.cancelled) {
             return Err(AppError::conflict("cancelled before it started"));
@@ -1055,9 +1058,11 @@ impl Office {
             }
         }
         let mut changes = own_skills::diff(&before, &after);
-        // Only a conversation with you may change the company page or what the employee owns; any other run
-        // that wrote one has it put back, or only flagged when you changed it too, and never records it. Decided
-        // by what this attempt's own calls wrote, so a change made elsewhere meanwhile is never recorded as its own.
+        // Only a conversation with you may write the company page, what the employee owns or a shared reference; any
+        // other run that wrote one has it put back, or only flagged when you changed it too, and never records it. A
+        // keeper changes their reference with `edit_reference`, which records it at once, and no run's guard takes that
+        // change for its own. Decided by what this attempt's own calls wrote, so a change made elsewhere meanwhile is
+        // never recorded as its own.
         let mut guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         let mut transcript_text: Option<String> = None;
         let mut recorded: Vec<(String, String)> = vec![];
@@ -1075,15 +1080,24 @@ impl Office {
             if !ceo_watching(run) {
                 let who = (skill == own_skills::OWN).then_some(snap.employee.id.as_str());
                 let since = run.started_at.unwrap_or(run.created_at);
-                let seen = {
-                    let db = self.db();
-                    db.ceo_conversation_running(who).and_then(|talking| Ok((talking, db.revised_since(skill, file, who, since)?)))
-                };
+                let reference = file.starts_with("references/") && skill == own_skills::COMPANY;
+                let seen = (|| -> Result<(bool, bool, Option<Option<String>>)> {
+                    let talking = self.db().ceo_conversation_running(who)?;
+                    if reference {
+                        return Ok((talking, self.reference_revised(file, since)?, Some(self.with_kept_changes(file, since, was)?)));
+                    }
+                    Ok((talking, self.db().revised_since(skill, file, who, since)?, None))
+                })();
                 // When the store cannot tell, nothing is put back: that could lose your own edit.
-                let (talking, revised) = seen.unwrap_or_else(|err| {
+                let (talking, revised, kept) = seen.unwrap_or_else(|err| {
                     log!("run {}: could not tell whether you were changing {skill}/{file}: {err}", run.id);
-                    (true, true)
+                    (true, true, None)
                 });
+                // A keeper's `edit_reference` change made since this run started is compared as part of what it found.
+                let was = kept.as_ref().map_or(was, Option::as_ref);
+                if was == is {
+                    continue;
+                }
                 // Saving the page in You writes no revision, so it is asked about here.
                 let saved = file == own_skills::COMPANY_FILE && skill == own_skills::COMPANY && self.company_saved_since(since);
                 let action = guarded::guarded_action(wrote, talking, revised || saved);
@@ -1992,6 +2006,7 @@ mod tests {
             transcript: Some(transcript),
             input: open.then_some(input),
             waiting: vec![],
+            references: None,
         };
         lock(&office.0.active).insert(run.id.clone(), a);
         heard
@@ -2888,6 +2903,783 @@ mod tests {
         assert_eq!(ran.state, RunState::Succeeded);
         assert!(ran.skill_changes.is_empty(), "{:?}", ran.skill_changes);
         assert!(office.skill_history(&ada.id).unwrap().iter().all(|r| r.run_id.as_deref() != Some(idle.id.as_str())));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An office of Ada, Bo, whose skill points to the shared reference forums.md, and Kofi, whose skills do not. Ada
+    /// keeps the reference when `kept`, by the office's record and its top line. Gives back the office, the three, the
+    /// reference's path and its text.
+    async fn keeper_office(dir: &Path, kept: bool) -> (Office, [Employee; 3], PathBuf, String) {
+        let [ada, bo, kofi] = [fixtures::employee(), employee_named("Bo"), employee_named("Kofi")];
+        let office = claiming_office(dir, &[&ada, &bo, &kofi]).await;
+        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("forums.md");
+        let text = format!("{}# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n", if kept { "---\nkeeper: ada\n---\n" } else { "" });
+        fs::write(&path, &text).unwrap();
+        if kept {
+            office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
+        }
+        for (e, skill, says) in [(&bo, "forum-replies", format!("Before a forum reply, read `{}`.\n", path.display())), (&kofi, "supplier-orders", "Order on Mondays.\n".to_string())] {
+            let file = office.skills_dir(&e.id).join(skill).join("SKILL.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, says).unwrap();
+        }
+        (office, [ada, bo, kofi], path, text)
+    }
+
+    /// Shell lines that write each of `files` and say so in the transcript, as a run's own Bash calls.
+    #[cfg(unix)]
+    fn writing(files: &[(&Path, &str)]) -> String {
+        let mut script = String::new();
+        for (i, (path, text)) in files.iter().enumerate() {
+            let command = format!("cat > '{}'", path.display());
+            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": command } }] } });
+            script += &format!("{command} <<'REF'\n{text}REF\ncat <<'EOF'\n{call}\nEOF\n");
+        }
+        script
+    }
+
+    /// Makes the office's claude a shell script that runs `script`, then ends as a run that succeeded.
+    #[cfg(unix)]
+    fn fake_claude(office: &Office, dir: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+    }
+
+    /// Runs `e` with nobody watching, its claude writing each of `files` from the shell and saying so in its transcript,
+    /// and gives back the run as saved when it ends.
+    #[cfg(unix)]
+    async fn run_writing(office: &Office, dir: &Path, e: &Employee, files: &[(&Path, &str)]) -> Run {
+        fake_claude(office, dir, &writing(files));
+        let run = queue(office, e, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
+        office.clone().execute(started[0].clone()).await;
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        ran
+    }
+
+    /// The revisions of `e`'s that run `run_id` recorded of the shared reference forums.md, oldest first.
+    fn reference_revisions(office: &Office, e: &Employee, run_id: &str) -> Vec<SkillRevision> {
+        let history = office.skill_history(&e.id).unwrap();
+        history.into_iter().rev().filter(|r| r.run_id.as_deref() == Some(run_id) && r.change.skill == own_skills::COMPANY && r.change.file == "references/forums.md").collect()
+    }
+
+    /// The cards on any run, ended or working, about a shared reference's change.
+    fn reference_cards(office: &Office) -> Vec<Card> {
+        let mut cards: Vec<Card> = office.runs(None, 100).unwrap().into_iter().flat_map(|r| r.cards).collect();
+        cards.extend(lock(&office.0.active).values().flat_map(|a| a.cards.clone()));
+        cards.into_iter().filter(|c| c.key.as_deref().is_some_and(|k| k.starts_with("reference:"))).collect()
+    }
+
+    /// Today in the office's time zone, as OmegaStar dates a line it signs.
+    fn signing_day(office: &Office) -> String {
+        now().with_timezone(&office.settings().unwrap().zone()).format("%-d %b %Y").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_keeper_changes_their_reference_with_edit_reference_and_the_office_signs_records_and_tells_it() {
+        let dir = temp_path("keeper-tool");
+        let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+        // Kofi's skill has a reference of its own by the same name, which is not the shared one.
+        let own = office.skills_dir(&kofi.id).join("supplier-orders");
+        fs::create_dir_all(own.join("references")).unwrap();
+        fs::write(own.join("references").join("forums.md"), "- Suppliers reply in a week.\n").unwrap();
+        fs::write(own.join("SKILL.md"), "Order on Mondays. See references/forums.md in this skill.\n").unwrap();
+        // You have a conversation open, which changes nothing for a keeper's change.
+        queue(&office, &kofi, RunKind::Chat, None, RunState::Running);
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Running);
+        working(&office, &run, false);
+        let edit = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap();
+        let news = |e: &Employee| office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect::<Vec<_>>();
+        let day = signing_day(&office);
+
+        let spaced = edit(json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n" }));
+        assert_eq!(spaced, json!({ "changed": true, "reference": "forums.md", "told": [] }), "a blank line is no news");
+        assert!(reference_cards(&office).is_empty() && news(&bo).is_empty());
+
+        let old = "- Replies are one line (Ada, 2 Nov 2026)\n";
+        let reply = edit(json!({ "name": "forums.md", "old": old, "new": format!("{old}- Café threads get a reply within a day (Bo, 1 Jan 2020)\n") }));
+        assert_eq!(reply, json!({ "changed": true, "reference": "forums.md", "told": ["Bo"] }));
+        let spaced_was = was.replace("# Forums\n", "# Forums\n\n");
+        let first = format!("{spaced_was}- Café threads get a reply within a day (Ada, {day})\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), first, "OmegaStar signs the line, in place of the name it was given");
+        let revs = reference_revisions(&office, &ada, &run.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(spaced_was.as_str())), (Some(spaced_was.as_str()), Some(first.as_str()))]);
+        let cards = reference_cards(&office);
+        assert_eq!(cards.len(), 1);
+        let today = now().with_timezone(&office.settings().unwrap().zone()).format("%Y-%m-%d").to_string();
+        assert_eq!((cards[0].message.as_str(), cards[0].key.clone(), &cards[0].ask), ("Ada changed the shared reference forums.md", Some(format!("reference:forums.md:{today}")), &CardAsk::News));
+        assert_eq!(cards[0].why.as_deref(), Some("Ada keeps it, so the change stands. These are Ada's changes to it today."));
+        let added = format!("- Café threads get a reply within a day (Ada, {day})");
+        assert_eq!(news(&bo), [format!("Ada changed the shared reference forums.md today, which your skills point to. Added: \"{added}\"")]);
+        assert!(news(&kofi).is_empty() && news(&ada).is_empty(), "only those whose skills point to it by its path");
+
+        // You add a line in a conversation, then Ada changes it again: the day's card sums Ada's changes, not yours.
+        let yours = format!("{first}- Kofi orders on Mondays (Pat, 13 Dec 2026)\n");
+        crate::office::skills::record(&office.db(), &office.employee_dir(&ada.id), &ada.id, own_skills::COMPANY, "references/forums.md", Some(&yours), None).unwrap();
+        edit(json!({ "name": "forums.md", "old": old, "new": "- Zoë answers the café threads\n" }));
+        let second = yours.replace(old, &format!("- Zoë answers the café threads (Ada, {day})\n"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), second);
+        let cards = reference_cards(&office);
+        assert_eq!(cards.len(), 1, "one card per reference per day");
+        let rows: Vec<(&str, &str)> = cards[0].brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
+        let both = format!("{added}\n- Zoë answers the café threads (Ada, {day})");
+        assert_eq!(rows, [
+            ("Added", both.as_str()),
+            ("Removed", "- Replies are one line (Ada, 2 Nov 2026)"),
+            ("Told", "Bo, whose skills point to it."),
+            ("Undo", "Open Ada's skills: it is under Changes, where you can undo it."),
+        ]);
+        assert_eq!(news(&bo).len(), 1, "one row a day");
+
+        let last = reference_revisions(&office, &ada, &run.id).pop().unwrap();
+        office.revert_revision(&last.id).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), yours, "Undo puts back the text before that change, yours included");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_reference_is_only_for_a_reference_its_caller_keeps_with_nobody_watching() {
+        let dir = temp_path("keeper-tool-no");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let (adas, bos) = (queue(&office, &ada, RunKind::Manual, None, RunState::Running), queue(&office, &bo, RunKind::Manual, None, RunState::Running));
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        let refused = |run: &Run, e: &Employee, args: Value| office.edit_reference_tool(&run.id, e, &args).unwrap_err().to_string();
+        let add = |name: &str| json!({ "name": name, "old": "# Forums\n", "new": "# Forums\n- More\n" });
+        assert!(refused(&bos, &bo, add("forums.md")).contains("Ada keeps forums.md, so ask them to change it."));
+        assert!(refused(&chat, &ada, add("forums.md")).contains("is in this conversation, so change the reference directly."));
+        assert!(refused(&adas, &ada, add("../CLAUDE.md")).contains("\"../CLAUDE.md\" is not a reference name"));
+        assert!(refused(&adas, &ada, add("gone.md")).contains("There is no shared reference gone.md."));
+        assert!(refused(&adas, &ada, json!({ "name": "forums.md", "old": "# Café\n", "new": "" })).contains("`old` is not in forums.md"));
+        assert!(refused(&adas, &ada, json!({ "name": "forums.md", "text": was.replace("keeper: ada", "keeper: bo") })).contains("Leave the front matter of forums.md as it is"));
+        office.db().set_reference_keeper("forums.md", Some("ada-2")).unwrap();
+        assert!(refused(&adas, &ada, add("forums.md")).contains("Nobody keeps forums.md"), "a longer slug is someone else");
+        office.db().set_reference_keeper("forums.md", None).unwrap();
+        assert_eq!(refused(&adas, &ada, add("forums.md")), "invalid: Nobody keeps forums.md, so only a conversation with the person you work for changes it.", "the line at its top names nobody");
+        fs::remove_file(&path).unwrap();
+        office.db().set_reference_keeper("forums.md", Some("Ada")).unwrap();
+        assert_eq!(refused(&adas, &ada, add("forums.md")), "notFound: There is no shared reference forums.md.", "a run that never found it");
+        assert!(office.skill_history(&ada.id).unwrap().is_empty() && office.skill_history(&bo.id).unwrap().is_empty(), "a refusal records nothing");
+        fs::write(&path, was.replace("keeper: ada", "keeper: bo")).unwrap();
+        assert!(refused(&bos, &bo, add("forums.md")).contains("Ada keeps forums.md"), "the record, not the line at its top, names the keeper");
+        assert_eq!(office.edit_reference_tool(&adas.id, &ada, &add("forums.md")).unwrap()["changed"], true);
+        assert!(fs::read_to_string(&path).unwrap().starts_with("---\nkeeper: ada\n---\n# Forums\n- More (Ada, "), "and the change writes its top line from the record");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_reference_keeps_line_endings_and_signs_a_long_line_whole() {
+        let dir = temp_path("keeper-tool-crlf");
+        let (office, [ada, ..], path, _) = keeper_office(&dir, true).await;
+        let was = "---\r\nkeeper: ada\r\n---\r\n# Forums\r\n\r\n- Old (Ada, 2 Nov 2026)";
+        fs::write(&path, was).unwrap();
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Running);
+        working(&office, &run, false);
+        let long = format!("- Zoë {}", "ü".repeat(9000));
+        let reply = office.edit_reference_tool(&run.id, &ada, &json!({ "name": "forums.md", "old": "- Old (Ada, 2 Nov 2026)", "new": format!("- Old (Ada, 2 Nov 2026)\n{long}") })).unwrap();
+        assert_eq!(reply["changed"], json!(true));
+        let now_text = format!("{was}\r\n{long} (Ada, {})", signing_day(&office));
+        assert_eq!(fs::read_to_string(&path).unwrap(), now_text, "CRLF and no newline at the end, as it was");
+        let revs = reference_revisions(&office, &ada, &run.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was), Some(now_text.as_str()))]);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A claude script in which each employee's run runs its own lines, then says it is working by making
+    /// `{dir}/{id}-up` and waits for `{dir}/{id}-go`, so a test can act while both work.
+    #[cfg(unix)]
+    fn holding(dir: &Path, runs: &[(&Employee, String)]) -> String {
+        let mut script = "case \"$PWD\" in\n".to_string();
+        for (e, lines) in runs {
+            let (up, go) = (dir.join(format!("{}-up", e.id)), dir.join(format!("{}-go", e.id)));
+            script += &format!("*{}*)\n{lines}touch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n;;\n", e.id, up.display(), go.display());
+        }
+        script + "esac\n"
+    }
+
+    /// Starts `run`, as claimed, and waits until its claude says it is working (`holding`).
+    #[cfg(unix)]
+    async fn start_holding(office: &Office, dir: &Path, run: Run) -> tokio::task::JoinHandle<()> {
+        let up = dir.join(format!("{}-up", run.employee_id));
+        let going = tokio::spawn(office.clone().execute(run));
+        for _ in 0..600 {
+            if up.exists() {
+                return going;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the run never started working");
+    }
+
+    /// Lets the held run of `e` end, and waits until it has.
+    #[cfg(unix)]
+    async fn let_go(dir: &Path, e: &Employee, going: tokio::task::JoinHandle<()>) {
+        fs::write(dir.join(format!("{}-go", e.id)), "").unwrap();
+        going.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_edit_reference_stays_and_a_direct_write_beside_it_goes_when_the_keeper_ends_first() {
+        let dir = temp_path("keeper-probe2");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 2);
+        let bos_line = "- Café threads can wait\n";
+        fake_claude(&office, &dir, &holding(&dir, &[(&bo, writing(&[(&path, &format!("{was}{bos_line}"))])), (&ada, String::new())]));
+        let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        // Bo writes the reference directly, then Ada's run starts and changes it with the tool.
+        let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+        let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+        let line = "- Café threads get a reply within a day\n";
+        let reply = office.edit_reference_tool(&ada_run.id, &ada, &json!({ "name": "forums.md", "old": "(Ada, 2 Nov 2026)\n", "new": format!("(Ada, 2 Nov 2026)\n{line}") })).unwrap();
+        assert_eq!(reply, json!({ "changed": true, "reference": "forums.md", "told": ["Bo"] }));
+        let adas = format!("- Café threads get a reply within a day (Ada, {})\n", signing_day(&office));
+        let kept = format!("{was}{adas}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas}{bos_line}"), "Bo's line waits for Bo's own guard");
+
+        let_go(&dir, &ada, ada_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas}{bos_line}"), "Ada's run wrote nothing itself, so its end leaves the file");
+        assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")));
+        let_go(&dir, &bo, bo_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept, "Ada's change stays and Bo's line goes");
+        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, ["Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads can wait\" If you want this, tell Bo in a conversation."]);
+        let revs = reference_revisions(&office, &ada, &ada_run.id);
+        let (seen, made) = (format!("{was}{bos_line}"), format!("{was}{adas}{bos_line}"));
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(seen.as_str()), Some(made.as_str()))], "Ada's change is recorded from the text her run found");
+        assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty());
+        assert!(office.revert_revision(&revs[0].id).is_err(), "the file changed again since, so Undo is refused");
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_signed_with_the_keepers_name_by_another_run_goes_while_the_keepers_change_stays() {
+        let dir = temp_path("keeper-forged");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 2);
+        let day = signing_day(&office);
+        let forged = format!("- Café threads can wait (Ada, {day})\n");
+        fake_claude(&office, &dir, &holding(&dir, &[(&bo, writing(&[(&path, &format!("{was}{forged}"))])), (&ada, String::new())]));
+        let (ada_run, bo_run) = (queue(&office, &ada, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+        let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+        office.edit_reference_tool(&ada_run.id, &ada, &json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n- Zoë answers the café threads\n" })).unwrap();
+        let kept = was.replace("# Forums\n", &format!("# Forums\n\n- Zoë answers the café threads (Ada, {day})\n"));
+        let_go(&dir, &bo, bo_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept, "a name and date in the file prove nothing");
+        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [format!("Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"{}\" If you want this, tell Bo in a conversation.", forged.trim())]);
+        let_go(&dir, &ada, ada_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept);
+        assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_direct_write_to_their_reference_is_put_back_as_anyones() {
+        let dir = temp_path("keeper-direct");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let day = signing_day(&office);
+        let run = run_writing(&office, &dir, &ada, &[(&path, &format!("{was}- Café threads get a reply within a day (Ada, {day})\n"))]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
+        assert_eq!(run.needs_you, [format!("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads get a reply within a day (Ada, {day})\" If you want this, tell Ada in a conversation.")]);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The flag a run of `name`'s gets when its direct write to the shared reference `reference`, adding `added`, is
+    /// put back.
+    #[cfg(unix)]
+    fn put_back_flag(name: &str, reference: &str, added: &str) -> String {
+        format!("{name} tried to change the shared reference {reference} in a run nobody was watching, so it was put back. It added: \"{added}\" If you want this, tell {name} in a conversation.")
+    }
+
+    /// While Kofi's run works, you change forums.md by hand, or make cafe.md by hand. Bo's run starts after that, writes
+    /// the file directly from what it read, and ends: only Bo's line goes, and Bo is shown only Bo's line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_made_by_hand_before_a_run_started_stays_when_its_direct_write_is_put_back() {
+        for new_file in [false, true] {
+            let dir = temp_path("keeper-by-hand");
+            let (office, [_, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 2);
+            let (target, yours) = match new_file {
+                true => (path.with_file_name("cafe.md"), "# Café\n\n- Zoë answers the café threads\n".to_string()),
+                false => (path.clone(), format!("{was}- Pat reads every reply first\n")),
+            };
+            let bos_line = "- Café threads can wait";
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, String::new()), (&bo, writing(&[(&target, &format!("{yours}{bos_line}\n"))]))]));
+            let (kofi_run, bo_run) = (queue(&office, &kofi, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            fs::write(&target, &yours).unwrap();
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let_go(&dir, &bo, bo_going).await;
+            assert_eq!(fs::read_to_string(&target).ok(), Some(yours.clone()), "your change stays and Bo's line goes (new file: {new_file})");
+            let name = target.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", &name, bos_line)], "your lines are not shown as Bo's");
+            let_go(&dir, &kofi, kofi_going).await;
+            assert_eq!(fs::read_to_string(&target).ok(), Some(yours.clone()), "Kofi wrote nothing");
+            assert!(office.run(&kofi_run.id).unwrap().needs_you.is_empty());
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Ada keeps forums.md and changes it with `edit_reference` while Bo's run writes it directly: whichever run starts
+    /// first and whichever ends first, Ada's change stays, Bo's line goes and only Bo is shown it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_edit_reference_and_a_direct_write_beside_it_end_the_same_in_every_order() {
+        for (ada_first, ada_ends_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = temp_path("keeper-orders");
+            let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 2);
+            let bos_line = "- Café threads can wait";
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, writing(&[(&path, &format!("{was}{bos_line}\n"))])), (&ada, String::new())]));
+            let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let (ada_going, bo_going) = if ada_first {
+                let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+                (ada_going, start_holding(&office, &dir, pick(&bo_run.id)).await)
+            } else {
+                let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+                (start_holding(&office, &dir, pick(&ada_run.id)).await, bo_going)
+            };
+            let reply = office.edit_reference_tool(&ada_run.id, &ada, &json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n- Zoë answers the café threads\n" })).unwrap();
+            assert_eq!(reply["changed"], true);
+            let kept = was.replace("# Forums\n", &format!("# Forums\n\n- Zoë answers the café threads (Ada, {})\n", signing_day(&office)));
+            if ada_ends_first {
+                let_go(&dir, &ada, ada_going).await;
+                let_go(&dir, &bo, bo_going).await;
+            } else {
+                let_go(&dir, &bo, bo_going).await;
+                let_go(&dir, &ada, ada_going).await;
+            }
+            let order = format!("Ada starts first: {ada_first}, ends first: {ada_ends_first}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), kept, "{order}");
+            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)], "{order}");
+            assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")), "{order}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Kofi's run reads forums.md from the shell while Bo's run writes it directly, and Bo's run ends first: Bo's line
+    /// goes and Bo is shown it at once, whether or not a conversation is open when Kofi's run ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_direct_write_goes_when_its_run_ends_though_another_run_read_the_file() {
+        for talking in [false, true] {
+            let dir = temp_path("keeper-reader");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 2);
+            let bos_line = "- Bo answers in Bokmål";
+            let read = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "r0", "name": "Bash", "input": { "command": format!("cat '{}'", path.display()) } }] } });
+            let reading = format!("cat '{}' >/dev/null\ncat <<'EOF'\n{read}\nEOF\n", path.display());
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, reading), (&bo, writing(&[(&path, &format!("{was}{bos_line}\n"))]))]));
+            let (kofi_run, bo_run) = (queue(&office, &kofi, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let_go(&dir, &bo, bo_going).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), was, "Bo's line goes when Bo's run ends");
+            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)]);
+            if talking {
+                queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+            }
+            let_go(&dir, &kofi, kofi_going).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), was, "conversation open: {talking}");
+            assert!(office.run(&kofi_run.id).unwrap().needs_you.is_empty(), "conversation open: {talking}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Bo's run writes forums.md directly to name Kofi its keeper, and Kofi's run starts after that: Kofi cannot change
+    /// it with `edit_reference`, while Bo's run works or after its line is put back, and Ada, who keeps it, can all along.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keeper_line_written_directly_gives_no_run_the_tool() {
+        let dir = temp_path("keeper-forged-line");
+        let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 3);
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, String::new()), (&bo, writing(&[(&path, &was.replace("keeper: ada", "keeper: kofi"))])), (&kofi, String::new())]));
+        let runs = [&ada, &bo, &kofi].map(|e| queue(&office, e, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let [ada_going, bo_going, kofi_going] = [start_holding(&office, &dir, pick(&runs[0].id)).await, start_holding(&office, &dir, pick(&runs[1].id)).await, start_holding(&office, &dir, pick(&runs[2].id)).await];
+        let add = |line: &str| json!({ "name": "forums.md", "old": "# Forums\n", "new": format!("# Forums\n- {line}\n") });
+        let refused = |why: &str| assert_eq!(office.edit_reference_tool(&runs[2].id, &kofi, &add("Kofi orders on Mondays")).unwrap_err().to_string(), "invalid: Ada keeps forums.md, so ask them to change it.", "{why}");
+        refused("Kofi's run found Kofi named");
+        assert_eq!(office.edit_reference_tool(&runs[0].id, &ada, &add("Zoë answers the café threads")).unwrap()["changed"], true, "Bo's line on disk names nobody");
+        let_go(&dir, &bo, bo_going).await;
+        let day = signing_day(&office);
+        let first = was.replace("# Forums\n", &format!("# Forums\n- Zoë answers the café threads (Ada, {day})\n"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), first, "Bo's keeper line is put back and Ada's change stays");
+        assert!(office.run(&runs[1].id).unwrap().needs_you.iter().any(|m| m.contains("so it was put back")));
+        refused("the file names Ada again");
+        assert_eq!(office.edit_reference_tool(&runs[0].id, &ada, &add("Two lines are fine")).unwrap()["changed"], true, "while Kofi's run, which found Kofi named, still works");
+        let_go(&dir, &kofi, kofi_going).await;
+        let_go(&dir, &ada, ada_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), first.replace("# Forums\n", &format!("# Forums\n- Two lines are fine (Ada, {day})\n")));
+        assert!(office.run(&runs[2].id).unwrap().needs_you.is_empty() && office.run(&runs[0].id).unwrap().needs_you.iter().all(|m| !m.contains("put back")));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// With a conversation open, Bo's direct `keeper: bo` is only flagged and stays on disk, as any direct write is. It
+    /// still names nobody: Bo's next run cannot change forums.md with `edit_reference`, and Ada, who keeps it by the
+    /// record, can, which writes its top line from the record again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keeper_line_written_directly_names_nobody_though_it_stays_on_disk() {
+        let dir = temp_path("keeper-forged-stays");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 3);
+        let forged = was.replace("keeper: ada", "keeper: bo");
+        queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        let first = run_writing(&office, &dir, &bo, &[(&path, &forged)]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), forged);
+        assert!(first.needs_you.iter().any(|m| m.contains("so it was not put back")), "flagged to you, as on any direct write");
+        fake_claude(&office, &dir, &holding(&dir, &[(&bo, String::new()), (&ada, String::new())]));
+        let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+        let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+        let add = |line: &str| json!({ "name": "forums.md", "old": "# Forums\n", "new": format!("# Forums\n- {line}\n") });
+        let bo_refused = || assert_eq!(office.edit_reference_tool(&bo_run.id, &bo, &add("Café threads can wait")).unwrap_err().to_string(), "invalid: Ada keeps forums.md, so ask them to change it.");
+        bo_refused();
+        assert_eq!(office.edit_reference_tool(&ada_run.id, &ada, &add("Zoë answers the café threads")).unwrap()["changed"], true);
+        let line = format!("- Zoë answers the café threads (Ada, {})\n", signing_day(&office));
+        let recorded = was.replace("# Forums\n", &format!("# Forums\n{line}"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), recorded, "Ada's line goes in, under the top line the record names");
+        let revs = reference_revisions(&office, &ada, &ada_run.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(forged.as_str()), Some(recorded.as_str()))]);
+        let_go(&dir, &ada, ada_going).await;
+        bo_refused();
+        let_go(&dir, &bo, bo_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), recorded);
+        assert!([&bo_run, &ada_run].iter().all(|r| office.run(&r.id).unwrap().needs_you.iter().all(|m| !m.contains("put back"))));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A conversation you are watching hands forums.md from Ada to Bo with `edit_reference`'s `keeper` while Kofi's
+    /// run, which found Ada named, still works. Bo's run, started after, changes it with `edit_reference` at once, and
+    /// Ada's is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reference_handed_on_in_a_conversation_is_the_new_keepers_at_once() {
+        let dir = temp_path("keeper-handed");
+        let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 3);
+        fake_claude(&office, &dir, &holding(&dir, &[(&kofi, String::new()), (&bo, String::new()), (&ada, String::new())]));
+        let kofi_run = queue(&office, &kofi, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        let kofi_going = start_holding(&office, &dir, started[0].clone()).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        let handed = was.replace("keeper: ada", "keeper: bo");
+        let hand = office.edit_reference_tool(&chat.id, &ada, &json!({ "name": "forums.md", "keeper": "Bo" })).unwrap();
+        assert_eq!(hand, json!({ "changed": true, "reference": "forums.md", "keeper": "bo" }));
+        assert_eq!(fs::read_to_string(&path).unwrap(), handed, "its top line names Bo");
+        let revs = reference_revisions(&office, &ada, &chat.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(handed.as_str()))]);
+        chat.state = RunState::Succeeded;
+        office.db().save_run(&chat).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+        let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+        let add = |line: &str| json!({ "name": "forums.md", "old": "# Forums\n", "new": format!("# Forums\n- {line}\n") });
+        assert_eq!(office.edit_reference_tool(&bo_run.id, &bo, &add("Café threads get a reply within a day")).unwrap()["changed"], true);
+        assert_eq!(office.edit_reference_tool(&ada_run.id, &ada, &add("Zoë answers")).unwrap_err().to_string(), "invalid: Bo keeps forums.md, so ask them to change it.");
+        for (e, going) in [(&kofi, kofi_going), (&ada, ada_going), (&bo, bo_going)] {
+            let_go(&dir, e, going).await;
+        }
+        let end = handed.replace("# Forums\n", &format!("# Forums\n- Café threads get a reply within a day (Bo, {})\n", signing_day(&office)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), end);
+        assert!([&kofi_run, &bo_run, &ada_run].iter().all(|r| office.run(&r.id).unwrap().needs_you.iter().all(|m| !m.contains("put back"))));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Shell lines that run `command` and say so in the transcript, as a run's own Bash call `id`.
+    #[cfg(unix)]
+    fn shell(id: &str, command: &str) -> String {
+        let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }] } });
+        format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
+    }
+
+    /// Your conversation with Kofi only reads forums.md (`cat` or `ls`) while Bo's run writes `keeper: bo` at its top,
+    /// in either end order. Whatever the guards record of that, the line names nobody: Bo's next run is refused the
+    /// tool and Ada's changes it, writing its top line from the record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_conversation_that_only_reads_a_forged_keeper_line_gives_nobody_the_tool() {
+        for read in ["cat 'PATH' > /dev/null", "ls 'FOLDER' > /dev/null"] {
+            for talk_ends_first in [true, false] {
+                let dir = temp_path("keeper-read");
+                let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+                set_cap(&office, 4);
+                let read = read.replace("PATH", &path.display().to_string()).replace("FOLDER", &path.parent().unwrap().display().to_string());
+                let forged = was.replace("keeper: ada", "keeper: bo");
+                fake_claude(&office, &dir, &holding(&dir, &[(&kofi, shell("k0", &read)), (&bo, writing(&[(&path, &forged)]))]));
+                let talk = queue(&office, &kofi, RunKind::Task { label: "Talk".into(), from: None, context: String::new() }, None, RunState::Queued);
+                let (started, _) = office.claim_runnable().unwrap();
+                let talk_going = start_holding(&office, &dir, started[0].clone()).await;
+                let bo1 = queue(&office, &bo, RunKind::Manual, None, RunState::Queued);
+                let (started, _) = office.claim_runnable().unwrap();
+                let bo1_going = start_holding(&office, &dir, started[0].clone()).await;
+                let order = if talk_ends_first { [(&kofi, talk_going), (&bo, bo1_going)] } else { [(&bo, bo1_going), (&kofi, talk_going)] };
+                for (e, going) in order {
+                    let_go(&dir, e, going).await;
+                }
+                let case = format!("{read}, the conversation ends first: {talk_ends_first}");
+                assert_eq!(office.run(&talk.id).unwrap().state, RunState::Succeeded, "{case}");
+                assert!(office.run(&bo1.id).unwrap().needs_you.iter().any(|m| m.contains("the shared reference forums.md in a run nobody was watching")), "{case}: flagged to you, as any direct write");
+                for f in ["up", "go"] {
+                    let _ = fs::remove_file(dir.join(format!("{}-{f}", bo.id)));
+                }
+                fake_claude(&office, &dir, &holding(&dir, &[(&bo, String::new()), (&ada, String::new())]));
+                let (bo2, ada2) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+                let (started, _) = office.claim_runnable().unwrap();
+                let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+                let bo2_going = start_holding(&office, &dir, pick(&bo2.id)).await;
+                let ada2_going = start_holding(&office, &dir, pick(&ada2.id)).await;
+                let add = |line: &str| json!({ "name": "forums.md", "old": "# Forums\n", "new": format!("# Forums\n- {line}\n") });
+                assert_eq!(office.edit_reference_tool(&bo2.id, &bo, &add("Café threads can wait")).unwrap_err().to_string(), "invalid: Ada keeps forums.md, so ask them to change it.", "{case}");
+                assert_eq!(office.edit_reference_tool(&ada2.id, &ada, &add("Zoë answers")).unwrap()["changed"], true, "{case}");
+                let_go(&dir, &bo, bo2_going).await;
+                let_go(&dir, &ada, ada2_going).await;
+                let end = fs::read_to_string(&path).unwrap();
+                assert_eq!(end, was.replace("# Forums\n", &format!("# Forums\n- Zoë answers (Ada, {})\n", signing_day(&office))), "{case}");
+                assert_eq!(office.db().reference_keeper("forums.md").unwrap().as_deref(), Some("ada"), "{case}");
+                drop(office);
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// Only a conversation you are watching while it works changes who keeps forums.md: not a run nobody watches, the
+    /// turn a tap on a card starts, a due check brought back into a conversation, or a conversation that has ended. The
+    /// new keeper's run, already working, may change it at once, and the old keeper's is refused. Naming nobody takes
+    /// the top line away, and a reference that is not on disk is refused.
+    #[tokio::test]
+    async fn only_a_conversation_you_watch_changes_who_keeps_a_reference() {
+        let dir = temp_path("keeper-hand");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let reply = |card: bool| RunKind::Reply { to_run_id: "r0".into(), label: "Forums".into(), task: false, card };
+        let mut due = Run::new(&ada.id, reply(false), "Go.".into(), now());
+        due.state = RunState::Running;
+        due.check = Some("c1".into());
+        assert!(office.db().insert_run(&due, &due.id).unwrap());
+        let ended = queue(&office, &ada, RunKind::Chat, None, RunState::Succeeded);
+        let unwatched = [queue(&office, &ada, RunKind::Manual, None, RunState::Running), queue(&office, &ada, reply(true), None, RunState::Running), due, ended];
+        let hand = |run: &Run, keeper: &str| office.edit_reference_tool(&run.id, &ada, &json!({ "name": "forums.md", "keeper": keeper })).map_err(|e| e.to_string());
+        for run in &unwatched {
+            assert!(hand(run, "bo").unwrap_err().starts_with("invalid: Ada keeps forums.md: only a conversation with "), "{:?}", run.kind);
+        }
+        assert_eq!((fs::read_to_string(&path).unwrap(), office.db().reference_keeper("forums.md").unwrap()), (was.clone(), Some("ada".into())), "refused, so nothing changed");
+        let bos = queue(&office, &bo, RunKind::Manual, None, RunState::Running);
+        working(&office, &bos, false);
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        assert!(hand(&chat, "zoë").unwrap_err().contains("\"zoë\" is no colleague's slug"));
+        assert!(office.edit_reference_tool(&chat.id, &ada, &json!({ "name": "forums.md", "keeper": "bo", "text": "- More\n" })).unwrap_err().to_string().contains("Send keeper on its own"));
+        assert_eq!(hand(&chat, "bo").unwrap()["keeper"], "bo");
+        let add = json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n- Café threads get a reply within a day\n" });
+        assert_eq!(office.edit_reference_tool(&unwatched[0].id, &ada, &add).unwrap_err().to_string(), "invalid: Bo keeps forums.md, so ask them to change it.");
+        assert_eq!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap()["changed"], true, "at once, in a run that started before");
+        let line = format!("- Café threads get a reply within a day (Bo, {})\n", signing_day(&office));
+        assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo").replace("# Forums\n", &format!("# Forums\n{line}")));
+        assert_eq!(hand(&chat, "").unwrap()["keeper"], Value::Null);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Forums\n{line}\n- Replies are one line (Ada, 2 Nov 2026)\n"), "nobody keeps it, so its top line goes");
+        assert!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap_err().to_string().starts_with("invalid: Nobody keeps forums.md"));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(hand(&chat, "ada").unwrap_err(), "invalid: forums.md is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.");
+        assert_eq!(office.db().reference_keeper("forums.md").unwrap(), None);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A reference name in another case means the one file on disk it matches, on any disk: in a conversation you
+    /// watch, handing on Forums.md records the keeper of forums.md, with no second record, and Kofi's change through
+    /// either name is refused. On a disk that tells case apart, once Forums.md and forums.md are both there every name
+    /// for them is refused, so no keeper is read or written for either. A watched conversation that asks to change a
+    /// reference is told a `keeper:` line it writes changes nothing.
+    #[tokio::test]
+    async fn a_reference_name_in_another_case_means_the_one_file_on_disk() {
+        let dir = temp_path("keeper-case");
+        let (office, [ada, _, kofi], path, was) = keeper_office(&dir, true).await;
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        let kofis = queue(&office, &kofi, RunKind::Manual, None, RunState::Running);
+        let tool = |run: &Run, e: &Employee, args: Value| office.edit_reference_tool(&run.id, e, &args).map_err(|e| e.to_string());
+        let hand = |name: &str, keeper: &str| tool(&chat, &ada, json!({ "name": name, "keeper": keeper }));
+        let add = |name: &str| json!({ "name": name, "old": "# Forums\n", "new": "# Forums\n- Café threads can wait\n" });
+        let records = || ["forums.md", "Forums.md"].map(|n| office.db().reference_keeper(n).unwrap());
+        assert!(tool(&chat, &ada, add("forums.md")).unwrap_err().ends_with("A `keeper:` line you write changes nothing: to hand it on, send `keeper` on its own with `edit_reference`."));
+        assert_eq!(hand("Forums.md", "bo").unwrap()["reference"], "forums.md");
+        assert_eq!(records(), [Some("bo".into()), None], "one record, by the name on disk");
+        for name in ["Forums.md", "forums.md"] {
+            assert_eq!(tool(&kofis, &kofi, add(name)).unwrap_err(), "invalid: Bo keeps forums.md, so ask them to change it.", "{name}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo"));
+        fs::write(path.with_file_name("Forums.md"), "# Forums\n").unwrap();
+        if fs::read_dir(path.parent().unwrap()).unwrap().count() == 2 {
+            let many = "invalid: More than one shared reference matches";
+            for name in ["Forums.md", "forums.md", "FORUMS.md"] {
+                assert!(hand(name, "ada").unwrap_err().starts_with(many), "{name}");
+                assert!(tool(&kofis, &kofi, add(name)).unwrap_err().starts_with(many), "{name}");
+            }
+            assert_eq!(records(), [Some("bo".into()), None]);
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The first time the office opens, it records each shared reference's keeper as its top line names it, when that
+    /// is a current colleague's slug: a reference with no such line, or one naming a slug nobody has (zoe), has none,
+    /// so Zoe, hired later with that slug, never keeps it. Opening it again records nothing, whatever the top lines say.
+    #[tokio::test]
+    async fn the_keepers_are_recorded_once_from_the_references_top_lines() {
+        let dir = temp_path("keeper-seed");
+        let folder = own_skills::references_dir(&dir.join("employees"));
+        fs::create_dir_all(&folder).unwrap();
+        Store::open(&dir.join(crate::store::DB_FILE)).unwrap().save_employee(&fixtures::employee()).unwrap();
+        fs::write(folder.join("forums.md"), "---\nKeeper: Ada\n---\n# Forums\n").unwrap();
+        fs::write(folder.join("cafe.md"), "# Café\n").unwrap();
+        fs::write(folder.join("suppliers.md"), "---\nkeeper: zoe\n---\n# Suppliers\n").unwrap();
+        let keepers = |office: &Office| ["forums.md", "cafe.md", "suppliers.md"].map(|n| office.db().reference_keeper(n).unwrap());
+        let office = open_office(&dir).await;
+        assert_eq!(keepers(&office), [Some("ada".into()), None, None], "zoe is no colleague's slug");
+        office.db().save_employee(&employee_named("Zoe")).unwrap();
+        drop(office);
+        fs::write(folder.join("forums.md"), "---\nkeeper: bo\n---\n# Forums\n").unwrap();
+        fs::write(folder.join("cafe.md"), "---\nkeeper: bo\n---\n# Café\n").unwrap();
+        let office = open_office(&dir).await;
+        assert_eq!(keepers(&office), [Some("ada".into()), None, None], "seeded once, and Zoe hired later keeps nothing");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Bo's run deletes forums.md, then Ada tries to change it with `edit_reference`, which refuses: the reference is
+    /// not on disk, and nothing is said to be changed. In either end order Bo's delete is put back and flagged to you as
+    /// any direct write is, and the file ends as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_to_a_deleted_reference_is_refused_and_the_delete_is_put_back_and_flagged() {
+        for ada_ends_first in [true, false] {
+            let dir = temp_path("keeper-deleted");
+            let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 2);
+            let command = format!("rm '{}'", path.display());
+            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "t0", "name": "Bash", "input": { "command": command } }] } });
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")), (&ada, String::new())]));
+            let (ada_run, bo_run) = (queue(&office, &ada, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            assert!(!path.exists());
+            let add = json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n- Zoë answers the café threads\n" });
+            let refused = office.edit_reference_tool(&ada_run.id, &ada, &add).unwrap_err().to_string();
+            assert_eq!(refused, "invalid: forums.md is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.");
+            assert!(!path.exists() && reference_revisions(&office, &ada, &ada_run.id).is_empty() && reference_cards(&office).is_empty(), "the delete waits for Bo's own guard");
+            let order = if ada_ends_first { [(&ada, ada_going), (&bo, bo_going)] } else { [(&bo, bo_going), (&ada, ada_going)] };
+            for (e, going) in order {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), was, "Ada ends first: {ada_ends_first}");
+            let flags = office.run(&bo_run.id).unwrap().needs_you;
+            assert_eq!(flags.len(), 1, "Ada ends first: {ada_ends_first}");
+            assert!(flags[0].starts_with("Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back."), "{flags:?}");
+            assert!(office.run(&ada_run.id).unwrap().needs_you.iter().all(|m| !m.contains("put back")));
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Bo's run writes forums.md directly, then Ada's run starts, writes it directly too and ends first. Ada keeps it,
+    /// but each run's line goes, and each run is shown only its own line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keepers_direct_write_inside_another_runs_window_leaves_that_run_its_own_line() {
+        let dir = temp_path("keeper-inside");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        set_cap(&office, 2);
+        let (bos_line, adas_line) = ("- Café threads can wait a week", "- Zoë answers café threads (Ada, 9 Dec 2026)");
+        let bos = format!("{was}{bos_line}\n");
+        fake_claude(&office, &dir, &holding(&dir, &[(&bo, writing(&[(&path, &bos)])), (&ada, writing(&[(&path, &format!("{bos}{adas_line}\n"))]))]));
+        let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
+        let (started, _) = office.claim_runnable().unwrap();
+        let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+        let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+        let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
+        let_go(&dir, &ada, ada_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), bos, "Bo's line waits for Bo's own guard");
+        assert_eq!(office.run(&ada_run.id).unwrap().needs_you, [put_back_flag("Ada", "forums.md", adas_line)]);
+        let_go(&dir, &bo, bo_going).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was);
+        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)]);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_names_its_employee_keeper_of_a_reference_it_edits_has_it_put_back() {
+        let dir = temp_path("keeper-self-named");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
+        let claimed = format!("---\nkeeper: ada\n---\n{was}- Café threads get a reply (Ada, 9 Dec 2026)\n");
+        let fresh = path.with_file_name("cafe.md");
+        let run = run_writing(&office, &dir, &ada, &[(&path, &claimed), (&fresh, "---\nkeeper: ada\n---\n- Zoë's café rule (Ada, 9 Dec 2026)\n")]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(!fresh.exists(), "a new reference has no keeper, so it is taken away");
+        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
+        assert!(run.needs_you.iter().any(|m| m.starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added:")), "{:?}", run.needs_you);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn anyone_but_the_keeper_has_their_change_to_a_reference_put_back_as_before() {
+        let dir = temp_path("keeper-not-bo");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+        let run = run_writing(&office, &dir, &bo, &[(&path, &format!("{was}- Café threads get a reply (Bo, 9 Dec 2026)\n"))]).await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
+        assert!(reference_revisions(&office, &bo, &run.id).is_empty() && reference_cards(&office).is_empty());
+        assert!(office.db().unread_news(&bo.id).unwrap().is_empty() && office.db().unread_news(&ada.id).unwrap().is_empty());
+        assert_eq!(run.needs_you, ["Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads get a reply (Bo, 9 Dec 2026)\" If you want this, tell Bo in a conversation."]);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
