@@ -192,21 +192,33 @@ impl Store {
     }
 
     /// What you told this employee since `since`, in conversations, Inbox replies and an older build's chat:
-    /// (when, your words), oldest first, at most `limit` of the newest.
-    pub fn taught_since(&self, employee_id: &str, since: Option<Ts>, limit: usize) -> Result<Vec<(Ts, String)>> {
+    /// (when, your words), oldest first, at most `limit` of the newest, or all of it with no limit.
+    pub fn taught_since(&self, employee_id: &str, since: Option<Ts>, limit: Option<usize>) -> Result<Vec<(Ts, String)>> {
         let mut st = self.conn.prepare(
             "SELECT created_at, json_extract(data, '$.prompt') FROM runs
              WHERE employee_id = ?1 AND created_at > ?2 AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'reply', 'task')
                AND COALESCE(json_extract(data, '$.omegaWrote'), 0) = 0
              ORDER BY created_at DESC, rowid DESC LIMIT ?3",
         )?;
-        let rows = st.query_map(params![employee_id, since.map(ms).unwrap_or(0), limit as i64], |r| {
+        let rows = st.query_map(params![employee_id, since.map(ms).unwrap_or(0), limit.map_or(-1, |n| n as i64)], |r| {
             Ok((Ts::from_timestamp_millis(r.get::<_, i64>(0)?).unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default()))
         })?;
         let mut v: Vec<(Ts, String)> = rows.collect::<rusqlite::Result<_>>()?;
         v.retain(|(_, t)| !t.trim().is_empty() && !t.contains("approved what was blocked"));
         v.reverse();
         Ok(v)
+    }
+
+    /// What you told this employee that no finished tidy was handed yet, oldest first: everything after the last
+    /// message one was handed, or after `last_tidy` (their last finished tidy) before any was.
+    pub fn unreviewed(&self, employee_id: &str, last_tidy: Option<Ts>) -> Result<Vec<(Ts, String)>> {
+        let through: Option<Ts> = self.meta(&format!("taught_through:{employee_id}"))?;
+        self.taught_since(employee_id, through.or(last_tidy), None)
+    }
+
+    /// A tidy of this employee finished with your words up to `at` in front of it, so the next starts after them.
+    pub fn reviewed(&self, employee_id: &str, at: Ts) -> Result<()> {
+        self.set_meta(&format!("taught_through:{employee_id}"), &at)
     }
 
     // ---- threads ----

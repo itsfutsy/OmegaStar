@@ -338,12 +338,14 @@ pub struct Watched {
 }
 
 /// What a Tidy run works from: what the health check found, and what the person taught the employee
-/// since the last tidy.
+/// that no tidy has checked yet.
 #[derive(Default)]
 pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
-    /// (when, what they said) in conversations and in Inbox replies.
+    /// (when, what they said) in conversations and in Inbox replies, the oldest unchecked first.
     pub taught: Vec<(Ts, String)>,
+    /// How many things they said wait to be checked, these included: the rest come in the next tidy.
+    pub told: usize,
     /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
     /// rewrites the whole family into that form.
     pub restructure: bool,
