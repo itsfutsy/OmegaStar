@@ -65,10 +65,28 @@ pub struct TaughtCursor {
     pub id: Option<String>,
 }
 
+impl Teaching {
+    /// Whether it is something to teach: blank messages and the note an approval leaves are not.
+    pub fn counts(&self) -> bool {
+        !self.text.trim().is_empty() && !self.text.contains("approved what was blocked")
+    }
+}
+
 impl TaughtCursor {
     /// The cursor just past `s`: the next tidy starts after it.
     pub fn after(s: &Teaching) -> Self {
         Self { at: s.at, id: Some(s.id.clone()) }
+    }
+
+    /// Whether this point is further on than `other`, so saving it moves progress forward. With no `id`, a cursor
+    /// covers everything said at its time, so it is further on than any with one at the same time.
+    pub fn is_past(&self, other: &TaughtCursor) -> bool {
+        match (&self.id, &other.id) {
+            _ if self.at != other.at => self.at > other.at,
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(mine), Some(theirs)) => mine > theirs,
+        }
     }
 
     /// Whether `s` is at or before this point, so a finished tidy already counts it as handed.

@@ -227,6 +227,13 @@ impl Store {
     /// What you told employee `?1` in conversations, Inbox replies and an older build's chat, narrowed by `and`, in the
     /// order you said it. Blank messages and the note an approval leaves are not teaching, so they are left out.
     fn said(&self, and: &str, p: impl rusqlite::Params) -> Result<Vec<Teaching>> {
+        let mut v = self.said_rows(and, p)?;
+        v.retain(Teaching::counts);
+        Ok(v)
+    }
+
+    /// Every message `said` reads, blank ones and approval notes included, as older builds counted them.
+    fn said_rows(&self, and: &str, p: impl rusqlite::Params) -> Result<Vec<Teaching>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT id, created_at, json_extract(data, '$.prompt') FROM runs
              WHERE employee_id = ?1 {and} AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'reply', 'task')
@@ -240,9 +247,34 @@ impl Store {
                 text: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
             })
         })?;
-        let mut v: Vec<Teaching> = rows.collect::<rusqlite::Result<_>>()?;
-        v.retain(|s| !s.text.trim().is_empty() && !s.text.contains("approved what was blocked"));
-        Ok(v)
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The teaching progress saved for this employee, if any: a cursor, or the time an older build saved, read as
+    /// everything said up to it.
+    fn saved_cursor(&self, employee_id: &str) -> Result<Option<TaughtCursor>> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Marker {
+            Cursor(TaughtCursor),
+            Time(Ts),
+        }
+        Ok(self.meta(&format!("taught_through:{employee_id}"))?.map(|m| match m {
+            Marker::Cursor(c) => c,
+            Marker::Time(at) => TaughtCursor { at, id: None },
+        }))
+    }
+
+    /// Saves where this employee's teaching progress stands now, when none was saved yet, so it no longer hangs on
+    /// which tidy finished last: a tidy settled after a restart without its brief must not move it past words it may
+    /// never have been handed. Called as a tidy is handed its batch.
+    pub fn pin_teaching_cursor(&self, employee_id: &str) -> Result<()> {
+        if self.saved_cursor(employee_id)?.is_none() {
+            // With no tidy yet, from the start: everything said after 1970.
+            let from = self.teaching_cursor(employee_id)?.unwrap_or(TaughtCursor { at: Ts::UNIX_EPOCH, id: None });
+            self.set_meta(&format!("taught_through:{employee_id}"), &from)?;
+        }
+        Ok(())
     }
 
     /// How far this employee's finished tidies got through what you said. An office saved by an older build keeps
@@ -250,16 +282,8 @@ impl Store {
     /// finished tidy you did not approve, since an approved tidy makes only the changes you approved and is handed
     /// none of your words.
     pub fn teaching_cursor(&self, employee_id: &str) -> Result<Option<TaughtCursor>> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Marker {
-            Cursor(TaughtCursor),
-            Time(Ts),
-        }
-        match self.meta(&format!("taught_through:{employee_id}"))? {
-            Some(Marker::Cursor(c)) => return Ok(Some(c)),
-            Some(Marker::Time(at)) => return Ok(Some(TaughtCursor { at, id: None })),
-            None => {}
+        if let Some(saved) = self.saved_cursor(employee_id)? {
+            return Ok(Some(saved));
         }
         let last: Option<i64> = self
             .conn
@@ -293,7 +317,7 @@ impl Store {
                         let mut tidies = self.tidy_runs(employee_id)?;
                         tidies.retain(|r| r.state == RunState::Succeeded);
                         tidies.reverse();
-                        crate::tidy::skipped(&self.said_to(employee_id, None)?, &tidies, &upto, now)
+                        crate::tidy::skipped(&self.said_rows("", params![employee_id])?, &tidies, &upto, now)
                     }
                     None => vec![],
                 };
@@ -312,11 +336,15 @@ impl Store {
     }
 
     /// A tidy of this employee finished with `handed` in front of it: the next starts after the newest of your words
-    /// it was handed, and the older words it was handed again leave the recovery. Both land, or neither.
+    /// it was handed, unless progress is already further on, and the older words it was handed again leave the
+    /// recovery. Both land, or neither.
     pub fn reviewed(&self, employee_id: &str, handed: &Handed) -> Result<()> {
         self.tx(|| {
+            // Two tidies at once may finish in either order: progress only moves forward.
             if let Some(through) = &handed.through {
-                self.set_meta(&format!("taught_through:{employee_id}"), through)?;
+                if self.saved_cursor(employee_id)?.is_none_or(|saved| through.is_past(&saved)) {
+                    self.set_meta(&format!("taught_through:{employee_id}"), through)?;
+                }
             }
             if !handed.recovered.is_empty() {
                 let key = format!("{RECOVERY}:{employee_id}");

@@ -190,26 +190,29 @@ pub fn batch(mut fresh: Vec<Teaching>, mut recovered: Vec<Teaching>) -> (Vec<Tea
 
 /// The runs of your words, up to `upto` and from the last `RECOVER_DAYS` before `now`, that tidies under an older build
 /// may have skipped, so they are handed to a tidy once more. Those builds handed each tidy the newest `TAUGHT_LIMIT`
-/// things said since the last finished tidy of any kind, an approved one included though it is handed none, cut each
-/// at `TAUGHT_CHARS`, and later kept only the time of the last one handed, which loses any said at that same time.
-/// So it is what no tidy in `tidies` (finished, oldest first) was handed under that rule, what was longer than a tidy
-/// saw, and what shares its time with another message or with `upto`. `said` is everything you told them, in order.
-pub fn skipped(said: &[Teaching], tidies: &[Run], upto: &TaughtCursor, now: Ts) -> Vec<String> {
+/// rows said since the last finished tidy of any kind, an approved one included though it is handed none, and only
+/// then dropped blank messages and approval notes from them. They cut each message at `TAUGHT_CHARS`, and later kept
+/// only the time of the last one handed, which loses any said at that same time. So it is what no tidy in `tidies`
+/// (finished, oldest first) was handed under that rule, what was longer than a tidy saw, and what shares its time
+/// with another message or with `upto`. `rows` is every message you sent them, in order, as `Teaching::counts` sees
+/// them before it filters.
+pub fn skipped(rows: &[Teaching], tidies: &[Run], upto: &TaughtCursor, now: Ts) -> Vec<String> {
     let approved = |r: &Run| matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
     let mut handed: HashSet<&str> = HashSet::new();
     for (i, t) in tidies.iter().enumerate().filter(|(_, t)| !approved(t)) {
         let since = tidies[..i].iter().rev().map(|r| r.created_at).find(|at| *at < t.created_at);
         let until = t.started_at.unwrap_or(t.created_at);
-        let range = said.iter().filter(|s| since.is_none_or(|since| s.at > since) && s.at <= until);
+        let range = rows.iter().filter(|s| since.is_none_or(|since| s.at > since) && s.at <= until);
         handed.extend(range.rev().take(TAUGHT_LIMIT).map(|s| s.id.as_str()));
     }
+    let said: Vec<&Teaching> = rows.iter().filter(|s| s.counts()).collect();
     let mut at_once: BTreeMap<Ts, usize> = BTreeMap::new();
-    for s in said {
+    for s in &said {
         *at_once.entry(s.at).or_default() += 1;
     }
     let shared = |s: &Teaching| (upto.id.is_none() && s.at == upto.at) || at_once[&s.at] > 1;
     let from = now - chrono::Duration::days(RECOVER_DAYS);
-    said.iter()
+    said.into_iter()
         .filter(|s| upto.covers(s) && s.at >= from)
         .filter(|s| !handed.contains(s.id.as_str()) || s.text.chars().count() > TAUGHT_CHARS || shared(s))
         .map(|s| s.id.clone())
