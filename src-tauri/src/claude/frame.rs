@@ -85,6 +85,21 @@ fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
     !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
 }
 
+/// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
+/// after it; empty for a routine of the employee's own.
+fn set_by_manager(s: &Snapshot, schedule_id: &str) -> String {
+    let Some((m, _)) = s.manager.as_ref().filter(|_| s.manager_is_agent) else { return String::new() };
+    if !s.schedules.iter().any(|sc| sc.id == schedule_id && sc.set_by_manager) {
+        return String::new();
+    }
+    let ceo = &s.company.ceo_name;
+    format!(
+        "{m} set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs {ceo}. Hand {m} only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when \
+there is nothing, finish. "
+    )
+}
+
 /// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
 /// when `frame_in_note`.
 fn frame(s: &Snapshot, run: &Run) -> String {
@@ -110,12 +125,14 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
         ),
-        RunKind::Scheduled { label, quiet: false, .. } => {
-            format!("Scheduled routine '{label}'. {acted} Report what you changed, not what you watched. {autonomous}")
+        RunKind::Scheduled { label, quiet: false, schedule_id, .. } => {
+            let set_by = set_by_manager(s, schedule_id);
+            format!("Scheduled routine '{label}'. {set_by}{acted} Report what you changed, not what you watched. {autonomous}")
         }
-        RunKind::Scheduled { label, quiet: true, .. } => format!(
+        RunKind::Scheduled { label, quiet: true, schedule_id, .. } => format!(
             "Scheduled routine '{label}', quiet: {ceo} sees this run only if you call the `omega` tool `notify`, once for \
-each new thing that needs them. When nothing does, they never see it: end with one line. {acted} {autonomous}"
+each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
+            set_by_manager(s, schedule_id)
         ),
         RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
@@ -202,6 +219,7 @@ what you did. Anything still waiting on {ceo} after this message is a card (`not
 reading on. If nothing changed, say so in one line."
             )
         }
+        RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. This session is the run \
 that report came from, so you remember all of it. {}{}",
@@ -311,6 +329,30 @@ they may close this {place} without reading on."
         t += &format!(" This is {ceo}'s answer to your card. Carry on with the work that was waiting on it.");
     }
     t
+}
+
+/// A turn OmegaStar wrote in a thread after `ceo` pressed a button (Retry, or approving what was blocked): they typed
+/// nothing, so it must not read as a message of theirs that could be lost or answered.
+fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
+    let ceo = &s.company.ceo_name;
+    let (place, whose, session) = if task {
+        ("conversation", format!("your conversation '{label}'"), "This session is that conversation, so you remember all of it.")
+    } else {
+        ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
+    };
+    let session = match (s.resume, task) {
+        (true, _) => session,
+        (false, true) => "How the conversation began and what came of it are quoted above it.",
+        (false, false) => "Your earlier report is quoted above it.",
+    };
+    format!(
+        "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
+is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
+would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
+reading on."
+    )
 }
 
 /// For a reply in the thread of a tidy whose proposed changes still wait: a reply may correct them before they are
@@ -472,8 +514,15 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             if brief.told > brief.taught.len() {
                 b += &format!("These are the oldest {} of {}. The rest come in later tidies, so leave them for then.\n\n", brief.taught.len(), brief.told);
             }
-            for (at, text) in &brief.taught {
-                b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
+            for t in &brief.taught {
+                let said = one_line(&t.text);
+                let shown = match &t.whole {
+                    Some(whole) if said.chars().count() > crate::tidy::TAUGHT_CHARS => {
+                        format!("{} (cut short here: read the whole message in `{}`)", clip(&said, crate::tidy::TAUGHT_CHARS), whole.display())
+                    }
+                    _ => clip(&said, crate::tidy::TAUGHT_CHARS),
+                };
+                b += &format!("- {}: {shown}\n", t.at.with_timezone(&s.zone).format("%Y-%m-%d"));
             }
             b += "\n";
         }
@@ -690,6 +739,62 @@ mod tests {
     }
 
     #[test]
+    fn a_routine_a_manager_set_says_who_set_it_and_that_it_gives_no_new_permission() {
+        let mut s = snap();
+        s.employee.manager_id = Some("e0".into());
+        s.manager = Some(("Mo".into(), "Head of Marketing".into()));
+        s.manager_is_agent = true;
+        let routine = |id: &str, set_by_manager: bool| Schedule {
+            id: id.into(),
+            employee_id: "e1".into(),
+            label: "Inbox sweep".into(),
+            cron: "0 8 * * *".into(),
+            instruction: "Draft replies.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::default(),
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager,
+            unattended: false,
+            next_fire: None,
+            condition_log: None,
+        };
+        s.schedules = vec![routine("s1", true), routine("s2", false)];
+        let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs Pat. Hand Mo only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when there is \
+nothing, finish.";
+        for quiet in [false, true] {
+            let f = frame(&s, &run(scheduled("s1", quiet)));
+            assert!(f.starts_with("Scheduled routine 'Inbox sweep'"), "{f}");
+            assert!(f.contains(said), "{f}");
+        }
+        assert!(!frame(&s, &run(scheduled("s2", false))).contains("set this routine"), "Bo's own routine");
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *` (set by Mo): Draft replies. (schedule id `s1`)"), "{}", handbook(&s));
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *`: Draft replies. (schedule id `s2`)"));
+        // Below a person, or with nobody above, the routine reads as the employee's own.
+        s.manager_is_agent = false;
+        assert!(!frame(&s, &run(scheduled("s1", false))).contains("set this routine"));
+        assert!(!handbook(&s).contains("set by"));
+    }
+
+    #[test]
+    fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
+        let mut s = snap();
+        assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
+        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
+        let h = handbook(&s);
+        assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
+        assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
+        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
+    }
+
+    #[test]
     fn a_hand_off_offers_a_card_only_where_one_can_go() {
         let mut s = snap();
         s.counterpart = Some(("Mo".into(), String::new()));
@@ -856,7 +961,10 @@ mod tests {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
+            condition_log: None,
         };
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
@@ -891,7 +999,7 @@ mod tests {
     #[test]
     fn a_tidy_handed_part_of_what_you_said_leaves_the_rest_for_the_next() {
         let mut s = snap();
-        let said = |day: &str, text: &str| (format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text.to_string());
+        let said = |day: &str, text: &str| Told { at: format!("2026-03-{day}T09:00:00Z").parse::<Ts>().unwrap(), text: text.to_string(), whole: None };
         s.tidy = Some(TidyBrief { taught: vec![said("02", "Café orders go to Zoë first"), said("03", "Send the 東京 quotes on Fridays")], told: 5, ..Default::default() });
         let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
         let f = frame(&s, &tidy);
@@ -899,6 +1007,19 @@ mod tests {
         assert!(f.contains(": Café orders go to Zoë first\n") && f.contains(": Send the 東京 quotes on Fridays\n"), "{f}");
         s.tidy.as_mut().unwrap().told = 2;
         assert!(!frame(&s, &tidy).contains("These are the oldest"), "all of it handed over says nothing of a next tidy");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_and_names_where_it_is_whole() {
+        let mut s = snap();
+        let text = format!("{}東京 KEY: copy Bo on the Lyon invoices.", "é".repeat(499));
+        let whole = PathBuf::from("/office/ada/attachments/t1/told-r1.md");
+        let at = "2026-03-02T09:00:00Z".parse::<Ts>().unwrap();
+        s.tidy = Some(TidyBrief { taught: vec![Told { at, text, whole: Some(whole) }], told: 1, ..Default::default() });
+        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let line = f.lines().find(|l| l.starts_with("- 2026-03-")).expect("the message is listed");
+        assert!(line.contains(&format!("{}東...", "é".repeat(499))) && !line.contains("KEY"), "cut at character 500, not in a character: {line}");
+        assert!(line.ends_with("(cut short here: read the whole message in `/office/ada/attachments/t1/told-r1.md`)"), "{line}");
     }
 
     #[test]

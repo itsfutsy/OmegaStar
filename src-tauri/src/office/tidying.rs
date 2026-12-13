@@ -119,14 +119,19 @@ impl Office {
         let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
         let db = self.db();
         let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
-        // What you taught that no finished tidy was handed yet, oldest first: what does not fit waits for the next.
-        let mut taught = if approved { vec![] } else { db.unreviewed(&e.id, last.as_ref().map(|r| r.created_at))? };
-        let told = taught.len();
-        taught.truncate(tidy::TAUGHT_LIMIT);
+        // What you taught that no finished tidy was handed yet, oldest first, with older words an older build's tidies
+        // may have skipped: what does not fit waits for the next. An approved tidy is handed none.
+        let (said, told, handed) = if approved {
+            (vec![], 0, Handed::default())
+        } else {
+            db.pin_teaching_cursor(&e.id)?;
+            tidy::batch(db.unreviewed(&e.id)?, db.recovering(&e.id, now())?)
+        };
         // What runs wrote with nobody watching: an approved tidy only makes its plan's changes.
         let since = if approved { None } else { Some(unattended_since(&db, &e.id, Some(&run.id), run.created_at)?) };
         let zone = db.settings()?.unwrap_or_default().zone();
         drop(db);
+        let taught = self.to_hand(run, &e.id, said)?;
         // Read through a connection of its own, so nothing else in the office waits on the skill history.
         let (rules, may_go) = match since {
             None => (vec![], vec![]),
@@ -138,7 +143,7 @@ impl Office {
             }
         };
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
-            a.taught_through = taught.last().map(|(at, _)| *at);
+            a.handed = handed;
             a.unattended = may_go;
         }
         let unattended = rules.into_iter().map(|r| r.listed).collect();
@@ -157,6 +162,26 @@ impl Office {
         };
         let page_changes = if approved { None } else { self.page_changes(run, &e.id)? };
         Ok(Some(claude::TidyBrief { findings, taught, told, restructure, upgrade, page, page_changes, unattended }))
+    }
+
+    /// `said` as tidy `run` is handed it. A message longer than its brief shows is written whole to a file in the
+    /// employee's home, where the tidy reads it without asking, and the brief names the file.
+    fn to_hand(&self, run: &Run, employee_id: &str, said: Vec<Teaching>) -> Result<Vec<claude::Told>> {
+        let dir = claude::attachments_dir(&self.employee_dir(employee_id), &run.id);
+        said.into_iter()
+            .map(|s| {
+                let whole = if claude::one_line(&s.text).chars().count() > tidy::TAUGHT_CHARS {
+                    let name: String = s.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+                    let path = dir.join(format!("told-{name}.md"));
+                    fs::create_dir_all(&dir)?;
+                    fs::write(&path, &s.text)?;
+                    Some(path)
+                } else {
+                    None
+                };
+                Ok(claude::Told { at: s.at, text: s.text, whole })
+            })
+            .collect()
     }
 
     /// Keeps the company page as `run` sees it in the run's folder for the next tidy, and says how it changed since the
@@ -230,15 +255,15 @@ impl Office {
     /// A succeeded tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
     /// did is in the Archive, and every change can be reverted. It also did the office upgrade the employee was due
     /// when it started, unless it was an approved one, which only makes the changes you approved. What you said up to
-    /// `taught_through` was in front of it, so the next tidy starts after that.
-    pub(super) fn review_tidy(&self, run: &mut Run, taught_through: Option<Ts>) {
+    /// `handed` was in front of it, so the next tidy starts after that.
+    pub(super) fn review_tidy(&self, run: &mut Run, handed: Handed) {
         if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
             if let Err(e) = self.db().upgraded(&run.employee_id, run.started_at.unwrap_or(run.created_at)) {
                 log!("recording that {}'s tidy did their upgrade failed: {e}", run.employee_id);
             }
         }
-        if let Some(at) = taught_through {
-            if let Err(e) = self.db().reviewed(&run.employee_id, at) {
+        if handed != Handed::default() {
+            if let Err(e) = self.db().reviewed(&run.employee_id, &handed) {
                 log!("recording what {}'s tidy checked failed: {e}", run.employee_id);
             }
         }
@@ -342,11 +367,10 @@ impl Office {
             let (busy, last, taught, backlog) = {
                 let db = self.db();
                 let runs = db.tidy_runs(&e.id)?;
-                let since = runs.iter().find(|r| r.state == RunState::Succeeded).map(|r| r.created_at);
-                let taught = db.unreviewed(&e.id, since)?;
+                let taught = db.unreviewed(&e.id)?;
                 // What the last tidy you did not approve had no room for, once it finished: one that failed is not retried at once.
                 let backlog = match runs.iter().find(|r| !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })) {
-                    Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|(at, _)| *at < r.started_at.unwrap_or(r.created_at)).count(),
+                    Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|s| s.at < r.started_at.unwrap_or(r.created_at)).count(),
                     _ => 0,
                 };
                 (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
@@ -582,7 +606,7 @@ mod tests {
 
     /// A routine of `e`'s that runs `instruction` every morning.
     fn routine(e: &Employee, id: &str, instruction: &str) -> Schedule {
-        Schedule { id: id.into(), employee_id: e.id.clone(), label: format!("Routine {id}"), cron: "0 9 * * *".into(), instruction: instruction.into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, next_fire: None }
+        Schedule { id: id.into(), employee_id: e.id.clone(), label: format!("Routine {id}"), cron: "0 9 * * *".into(), instruction: instruction.into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None }
     }
 
     #[tokio::test]
@@ -602,7 +626,7 @@ mod tests {
         ] {
             office.db().save_schedule(&s, now()).unwrap();
         }
-        office.save_company_page("## What we sell\n\n- Garden tools.\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools.\n", None).unwrap();
         assert_eq!(office.tidy_tick(now()).unwrap(), 1, "right away, with no tidy behind them, one at a time");
         let queued = |e: &Employee| office.db().tidy_runs(&e.id).unwrap();
         let mut first = queued(&ada).remove(0);
@@ -615,7 +639,7 @@ mod tests {
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "Kofi waits while Ada's upgrade tidy is queued");
 
         first.state = RunState::Succeeded;
-        office.review_tidy(&mut first, None);
+        office.review_tidy(&mut first, Handed::default());
         office.db().save_run(&first).unwrap();
         assert_eq!(office.tidy_tick(now()).unwrap(), 1, "then it is Kofi's turn");
         let second = queued(&kofi).remove(0);
@@ -632,7 +656,7 @@ mod tests {
         let u = office.db().upgrades().unwrap();
         assert!(u.of(&ada.id).is_empty() && u.of(&cy.id).is_empty(), "reopening marks nobody twice, and a new hire is never due");
         assert_eq!(u.of(&kofi.id).len(), 1);
-        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n", None).unwrap();
         assert_eq!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.map(|f| f.len()), Some(1), "until it reads as history");
 
         // That tidy put the page to you and you said No: the next tidy leaves it until the page has something new.
@@ -640,7 +664,7 @@ mod tests {
         office.db().save_run(&first).unwrap();
         let next = Run::new(&ada.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_none(), "a page change you turned down is not proposed again");
-        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n", None).unwrap();
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_some(), "a new line to tidy on the page is");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -652,7 +676,7 @@ mod tests {
         let e = fixtures::employee();
         let tidy = |reason| Run::new(&e.id, RunKind::Tidy { reason, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         let office = held(&dir, &e, &[]).await;
-        let page = |text: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{text}")).unwrap();
+        let page = |text: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{text}"), None).unwrap();
         let succeed = |r: &mut Run| {
             r.state = RunState::Succeeded;
             assert!(office.db().insert_run(r, &r.id).unwrap());
@@ -733,7 +757,7 @@ mod tests {
 
     /// Works `tidy` to its end as a run does, finishing it or failing it. Returns what it was handed of what you said.
     fn tidy_once(office: &Office, e: &Employee, tidy: Run, succeeds: bool) -> Vec<String> {
-        brief_and_end(office, e, tidy, succeeds).taught.into_iter().map(|(_, t)| t).collect()
+        brief_and_end(office, e, tidy, succeeds).taught.into_iter().map(|t| t.text).collect()
     }
 
     /// Works `tidy` to its end as a run does, finishing it or failing it. Returns the brief it worked from.
@@ -747,7 +771,7 @@ mod tests {
         tidy.state = if succeeds { RunState::Succeeded } else { RunState::Failed };
         tidy.ended_at = Some(now());
         if succeeds {
-            office.review_tidy(&mut tidy, a.taught_through);
+            office.review_tidy(&mut tidy, a.handed);
         }
         office.db().save_run(&tidy).unwrap();
         brief
@@ -946,7 +970,7 @@ mod tests {
         assert_eq!(first.prompt, "Tidy your skills and notes: 95 things you were told to confirm were taught into your skills.");
         let brief = brief_and_end(&office, &e, first, true);
         assert_eq!(brief.told, 95, "it is told how many wait in all");
-        let mut handed: Vec<String> = brief.taught.into_iter().map(|(_, t)| t).collect();
+        let mut handed: Vec<String> = brief.taught.into_iter().map(|t| t.text).collect();
         assert_eq!(handed, (0..40).map(rule).collect::<Vec<_>>(), "the oldest first");
         let second = ticked(&office, &e, now()).expect("the rest skip the week's wait");
         assert_eq!(second.prompt, "Tidy your skills and notes: 55 things you were told before your last tidy to confirm were taught into your skills.");
@@ -974,6 +998,299 @@ mod tests {
         assert_eq!(tidy_once(&office, &e, later, true), (40..80).map(rule).collect::<Vec<_>>(), "the failed batch again");
         let last = ticked(&office, &e, now()).unwrap();
         assert_eq!(tidy_once(&office, &e, last, true), (80..95).map(rule).collect::<Vec<_>>());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Something you told `e` at `at`, in a conversation.
+    fn said_at(e: &Employee, text: &str, at: Ts) -> Run {
+        let mut r = Run::new(&e.id, RunKind::Chat, text.into(), at);
+        r.state = RunState::Succeeded;
+        r
+    }
+
+    /// A tidy of `e` for `reason` that started at `at` and succeeded.
+    fn tidied_at(e: &Employee, reason: TidyReason, at: Ts) -> Run {
+        let mut r = Run::new(&e.id, RunKind::Tidy { reason, signature: vec![], plan: None }, "Tidy your skills.".into(), at);
+        r.state = RunState::Succeeded;
+        r.started_at = Some(at);
+        r.ended_at = Some(at);
+        r
+    }
+
+    /// A new tidy of `e`, queued now.
+    fn new_tidy(e: &Employee) -> Run {
+        Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now())
+    }
+
+    #[tokio::test]
+    async fn an_approved_tidy_before_any_marker_skips_nothing() {
+        let dir = temp_path("tidy-approved-gap");
+        let e = fixtures::employee();
+        let day = |d: i64| now() - chrono::Duration::days(d);
+        let runs = [
+            tidied_at(&e, TidyReason::Auto, day(10)),
+            said_at(&e, "Send the café rota to Zoë on Mondays.", day(5)),
+            said_at(&e, "Copy Bo on every Lyon invoice.", day(4)),
+            tidied_at(&e, TidyReason::Approved, day(1)),
+        ];
+        let office = held(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        assert_eq!(
+            tidy_once(&office, &e, new_tidy(&e), true),
+            vec!["Send the café rota to Zoë on Mondays.".to_string(), "Copy Bo on every Lyon invoice.".to_string()],
+            "an approved tidy reviews no teaching, so it never stands in for it"
+        );
+        assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "and once handed, they are not handed again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn messages_that_share_a_time_across_a_batch_boundary_lose_none() {
+        let dir = temp_path("tidy-ties");
+        let e = fixtures::employee();
+        let first = now() - chrono::Duration::days(1);
+        let same = first + chrono::Duration::hours(1);
+        let said: Vec<Run> =
+            (0..45).map(|i| said_at(&e, &rule(i), if i < 37 { first + chrono::Duration::minutes(i as i64) } else { same })).collect();
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        let mut handed = tidy_once(&office, &e, new_tidy(&e), true);
+        assert_eq!(handed.len(), 40);
+        handed.extend(tidy_once(&office, &e, new_tidy(&e), true));
+        handed.sort();
+        let mut all: Vec<String> = (0..45).map(rule).collect();
+        all.sort();
+        assert_eq!(handed, all, "every one once, ties at the boundary included");
+        assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A long message whose key instruction sits past character 900, with a two-byte character at the cut.
+    fn long_message() -> String {
+        let mut text = "Zoë's café notes. ".to_string();
+        while text.chars().count() < 499 {
+            text.push('é');
+        }
+        text.push_str(" Background on the café and its suppliers. ");
+        while text.chars().count() < 920 {
+            text.push_str("Plain filler about the Lyon office. ");
+        }
+        text.push_str("KEY: always copy Bo on the Lyon invoices. ");
+        while text.chars().count() < 1200 {
+            text.push('ü');
+        }
+        text
+    }
+
+    /// Whether `needle` is in `prompt`, or in a file the prompt names in backticks.
+    fn reachable(prompt: &str, needle: &str) -> bool {
+        prompt.contains(needle) || prompt.split('`').skip(1).step_by(2).any(|p| fs::read_to_string(p).is_ok_and(|t| t.contains(needle)))
+    }
+
+    /// The system prompt `tidy` of `e` starts with in `office`.
+    fn tidy_prompt(office: &Office, e: &Employee, tidy: &Run) -> String {
+        let mut s = claude::test_snapshot(fixtures::acme(), e.clone(), None, false);
+        s.employee_dir = office.employee_dir(&e.id);
+        s.run_dir = office.run_dir(&tidy.id);
+        s.tidy = office.tidy_brief(tidy, e).unwrap();
+        claude::system_prompt(&s, tidy)
+    }
+
+    #[tokio::test]
+    async fn a_long_message_is_reachable_in_full() {
+        let dir = temp_path("tidy-long");
+        let e = fixtures::employee();
+        let long = long_message();
+        assert_eq!(long.chars().count(), 1200);
+        let said = said_at(&e, &long, now() - chrono::Duration::hours(1));
+        let office = held(&dir, &e, &[&said]).await;
+        let tidy = new_tidy(&e);
+        office.db().insert_run(&tidy, &tidy.id).unwrap();
+        let prompt = tidy_prompt(&office, &e, &tidy);
+        let line = prompt.lines().find(|l| l.contains("Zoë's café notes.")).expect("the message is in the prompt");
+        let shown: String = line.split('`').step_by(2).collect();
+        assert!(shown.chars().count() < 600, "the prompt stays bounded, a file path aside: {} characters", shown.chars().count());
+        assert!(reachable(&prompt, "KEY: always copy Bo on the Lyon invoices."), "the instruction past character 900 is reachable: {line}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_is_cancelled_or_cut_off_by_a_restart_keeps_its_batch() {
+        let dir = temp_path("tidy-restart");
+        let e = fixtures::employee();
+        let said = told(&e, 45);
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        assert_eq!(tidy_once(&office, &e, new_tidy(&e), false), (0..40).map(rule).collect::<Vec<_>>());
+        let mut cancelled = new_tidy(&e);
+        office.db().insert_run(&cancelled, &cancelled.id).unwrap();
+        start(&office, &cancelled);
+        assert_eq!(office.tidy_brief(&cancelled, &e).unwrap().unwrap().taught.len(), 40);
+        lock(&office.0.active).remove(&cancelled.id);
+        cancelled.state = RunState::Cancelled;
+        office.db().save_run(&cancelled).unwrap();
+        let cut_off = new_tidy(&e);
+        office.db().insert_run(&cut_off, &cut_off.id).unwrap();
+        start(&office, &cut_off);
+        office.tidy_brief(&cut_off, &e).unwrap();
+        drop(office);
+        let office = open_office(&dir).await;
+        assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..40).map(rule).collect::<Vec<_>>(), "after a restart, the same batch");
+        assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (40..45).map(rule).collect::<Vec<_>>());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_office_saved_with_the_old_marker_recovers_what_it_skipped_once() {
+        let dir = temp_path("tidy-recover");
+        let e = fixtures::employee();
+        let day = |d: i64| now() - chrono::Duration::days(d);
+        let long = long_message();
+        let tie = day(15);
+        let runs = [
+            // Behind an approved tidy, but too long ago to recover.
+            tidied_at(&e, TidyReason::Auto, day(120)),
+            said_at(&e, "Too old: file receipts by month.", day(119)),
+            tidied_at(&e, TidyReason::Approved, day(118)),
+            // Handed whole to the first tidy, so done.
+            said_at(&e, "Handed: send Zoë the rota.", day(35)),
+            said_at(&e, &long, day(34)),
+            tidied_at(&e, TidyReason::Auto, day(30)),
+            // Said after a tidy that proposed changes and before the approved one: the old rule skipped them.
+            tidied_at(&e, TidyReason::Auto, day(20)),
+            said_at(&e, "Behind approval: Bo signs off refunds.", day(19)),
+            tidied_at(&e, TidyReason::Approved, day(18)),
+            // Two messages at the marker's own time: one was handed, the other skipped.
+            said_at(&e, "Handed: Cy runs payroll.", day(16)),
+            Run { id: "tie-a".into(), ..said_at(&e, "Tie A: book the Lyon van on Fridays.", tie) },
+            Run { id: "tie-b".into(), ..said_at(&e, "Tie B: café orders go out by noon.", tie) },
+            tidied_at(&e, TidyReason::Auto, day(10)),
+            // New since the marker.
+            said_at(&e, "New: Pat approves spend over 500 euros.", day(1)),
+        ];
+        let office = held(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        let old_marker = serde_json::to_string(&chrono::DateTime::<chrono::Utc>::from_timestamp_millis(tie.timestamp_millis()).unwrap()).unwrap();
+        rusqlite::Connection::open(dir.join("office.db"))
+            .unwrap()
+            .execute("INSERT INTO meta(key, value) VALUES (?1, ?2)", rusqlite::params![format!("taught_through:{}", e.id), old_marker])
+            .unwrap();
+        let first = tidy_once(&office, &e, new_tidy(&e), true);
+        let starts = |xs: &[String]| xs.iter().map(|t| t.chars().take(20).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(
+            starts(&first),
+            starts(&[long.clone(), "Behind approval: Bo signs off refunds.".into(), "Tie A: book the Lyon van on Fridays.".into(), "Tie B: café orders go out by noon.".into(), "New: Pat approves spend over 500 euros.".into()]),
+            "what the old rules may have skipped, oldest first, with what is new"
+        );
+        let more = said_at(&e, "Newer: Ada keeps the keys.", now());
+        office.db().insert_run(&more, &more.id).unwrap();
+        assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), vec!["Newer: Ada keeps the keys.".to_string()], "recovered once and only once");
+        drop(office);
+        let office = open_office(&dir).await;
+        assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "and not again after a restart");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Starts tidy `tidy` of `e` and builds its brief, as a run does. Returns the run and what it was handed.
+    fn briefed(office: &Office, e: &Employee, mut tidy: Run) -> (Run, Vec<String>) {
+        tidy.state = RunState::Running;
+        tidy.started_at = Some(now());
+        office.db().insert_run(&tidy, &tidy.id).unwrap();
+        start(office, &tidy);
+        let handed = office.tidy_brief(&tidy, e).unwrap().unwrap().taught.into_iter().map(|t| t.text).collect();
+        (tidy, handed)
+    }
+
+    /// Finishes `tidy` as a success, as a run does when it ends.
+    fn succeeded(office: &Office, mut tidy: Run) {
+        let a = lock(&office.0.active).remove(&tidy.id).unwrap();
+        tidy.state = RunState::Succeeded;
+        tidy.ended_at = Some(now());
+        office.review_tidy(&mut tidy, a.handed);
+        office.db().save_run(&tidy).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_tidy_finished_from_its_transcript_after_a_restart_hands_its_batch_again() {
+        // With an older tidy before your words, and with none.
+        for skip in [0, 1] {
+            let dir = temp_path("tidy-transcript");
+            let e = fixtures::employee();
+            let said: Vec<Run> = told(&e, 45).into_iter().skip(skip).collect();
+            let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+            let (mut tidy, handed) = briefed(&office, &e, new_tidy(&e));
+            assert_eq!(handed, (0..40).map(rule).collect::<Vec<_>>());
+            drop(office);
+            // Reopened, the run is settled from its transcript: it succeeded, but what it was handed died with the app.
+            let office = open_office(&dir).await;
+            tidy.state = RunState::Succeeded;
+            tidy.ended_at = Some(now());
+            office.review_tidy(&mut tidy, Handed::default());
+            office.db().save_run(&tidy).unwrap();
+            assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..40).map(rule).collect::<Vec<_>>(), "its batch comes again");
+            assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (40..45).map(rule).collect::<Vec<_>>(), "and then the rest");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_counts_approval_notes_among_what_an_old_tidy_was_handed() {
+        let dir = temp_path("tidy-recover-notes");
+        let e = fixtures::employee();
+        let first = now() - chrono::Duration::days(3);
+        let mut runs: Vec<Run> = (0..41).map(|i| said_at(&e, &rule(i), first + chrono::Duration::minutes(i as i64))).collect();
+        runs.push(said_at(&e, "Ada approved what was blocked: send the café invoice.", first + chrono::Duration::minutes(50)));
+        runs.push(said_at(&e, "Ada approved what was blocked: book the Lyon van.", first + chrono::Duration::minutes(51)));
+        runs.push(tidied_at(&e, TidyReason::Auto, first + chrono::Duration::hours(2)));
+        let office = held(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        // That tidy, under an older build, was handed the newest 40 rows: the 2 notes and rules 3 to 40.
+        assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..3).map(rule).collect::<Vec<_>>(), "the 3 it never saw");
+        assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn two_tidies_at_once_never_move_teaching_progress_back() {
+        let dir = temp_path("tidy-overlap");
+        let e = fixtures::employee();
+        let said = told(&e, 30);
+        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
+        let (earlier, handed) = briefed(&office, &e, new_tidy(&e));
+        assert_eq!(handed.len(), 30);
+        for i in 30..40 {
+            let more = said_at(&e, &rule(i), now() + chrono::Duration::milliseconds(i as i64));
+            office.db().insert_run(&more, &more.id).unwrap();
+        }
+        let (later, handed) = briefed(&office, &e, new_tidy(&e));
+        assert_eq!(handed, (0..40).map(rule).collect::<Vec<_>>());
+        succeeded(&office, later);
+        succeeded(&office, earlier);
+        assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "the one that saw less, finishing last, takes nothing back");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_newer_word_past_character_500_can_supersede_a_rule() {
+        let dir = temp_path("tidy-supersede-long");
+        let e = fixtures::employee();
+        let mut tidy = new_tidy(&e);
+        tidy.state = RunState::Running;
+        let mut text = "Some background on suppliers. ".repeat(32);
+        text.push_str("From now on send the weekly supplier summary to Maren on Mondays.");
+        assert!(text.chars().count() > 900);
+        let told = said_at(&e, &text, now() - chrono::Duration::hours(1));
+        let office = held(&dir, &e, &[&told, &tidy]).await;
+        let skill = office.skills_dir(&e.id).join("ada");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Ada\n\n- Send the weekly supplier summary to finance every Friday (taught 2026-10-01)\n").unwrap();
+        start(&office, &tidy);
+        let ok = office.supersede_rule_tool(&tidy.id, "Send the weekly supplier summary to finance every Friday", "send the weekly supplier summary to Maren on Mondays").unwrap();
+        assert_eq!(ok["recorded"], true);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1175,7 +1492,7 @@ mod tests {
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nor while it runs");
         first.state = RunState::Succeeded;
         first.proposed = Some("Split the long café skill in two.".into());
-        office.review_tidy(&mut first, None);
+        office.review_tidy(&mut first, Handed::default());
         office.db().save_run(&first).unwrap();
 
         let second = ticked(&office, &bo, now()).expect("after it ends, the next is queued, though its proposal still waits for you");

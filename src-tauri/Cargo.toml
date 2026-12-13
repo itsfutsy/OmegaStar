@@ -43,6 +43,7 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 chrono-tz = "0.10"
 iana-time-zone = "0.1.65"
+diffy = "0.5.2"
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }

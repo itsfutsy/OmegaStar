@@ -15,6 +15,10 @@ const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
 const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
 /// How many of your words a tidy is handed to check against, oldest first: the rest wait for the next.
 pub const TAUGHT_LIMIT: usize = 40;
+/// How many characters of each of your words a tidy's brief shows: a longer message is kept whole in a file it names.
+pub const TAUGHT_CHARS: usize = 500;
+/// How far back the one-time recovery looks for words of yours an older build's tidies may have skipped (`skipped`).
+const RECOVER_DAYS: i64 = 90;
 
 /// What identifies a finding from one check to the next. A company page finding is the whole page, so it is
 /// told apart by what it found: a page you turned down waits until it has more lines to tidy or grows.
@@ -180,6 +184,52 @@ pub fn room_for_a_tidy(usage: &UsageLimits) -> bool {
     !usage.subscription || (under(&usage.five_hour, HOLD_FIVE_HOUR_PERCENT) && under(&usage.seven_day, HOLD_SEVEN_DAY_PERCENT))
 }
 
+// ---------------------------------------------------------------- what a tidy is handed of what you said
+
+/// A tidy's share of your words: the oldest `TAUGHT_LIMIT` of `fresh` (said since tidies last got through), then as many
+/// of `recovered` (`skipped`) as there is room for, together in the order you said them. Returns them, how many wait
+/// in all, these included, and what to record once the tidy succeeds.
+pub fn batch(mut fresh: Vec<Teaching>, mut recovered: Vec<Teaching>) -> (Vec<Teaching>, usize, Handed) {
+    let told = fresh.len() + recovered.len();
+    fresh.truncate(TAUGHT_LIMIT);
+    recovered.truncate(TAUGHT_LIMIT - fresh.len());
+    let handed = Handed { through: fresh.last().map(TaughtCursor::after), recovered: recovered.iter().map(|s| s.id.clone()).collect() };
+    fresh.append(&mut recovered);
+    fresh.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    (fresh, told, handed)
+}
+
+/// The runs of your words, up to `upto` and from the last `RECOVER_DAYS` before `now`, that tidies under an older build
+/// may have skipped, so they are handed to a tidy once more. Those builds handed each tidy the newest `TAUGHT_LIMIT`
+/// rows said since the last finished tidy of any kind, an approved one included though it is handed none, and only
+/// then dropped blank messages and approval notes from them. They cut each message at `TAUGHT_CHARS`, and later kept
+/// only the time of the last one handed, which loses any said at that same time. So it is what no tidy in `tidies`
+/// (finished, oldest first) was handed under that rule, what was longer than a tidy saw, and what shares its time
+/// with another message or with `upto`. `rows` is every message you sent them, in order, as `Teaching::counts` sees
+/// them before it filters.
+pub fn skipped(rows: &[Teaching], tidies: &[Run], upto: &TaughtCursor, now: Ts) -> Vec<String> {
+    let approved = |r: &Run| matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+    let mut handed: HashSet<&str> = HashSet::new();
+    for (i, t) in tidies.iter().enumerate().filter(|(_, t)| !approved(t)) {
+        let since = tidies[..i].iter().rev().map(|r| r.created_at).find(|at| *at < t.created_at);
+        let until = t.started_at.unwrap_or(t.created_at);
+        let range = rows.iter().filter(|s| since.is_none_or(|since| s.at > since) && s.at <= until);
+        handed.extend(range.rev().take(TAUGHT_LIMIT).map(|s| s.id.as_str()));
+    }
+    let said: Vec<&Teaching> = rows.iter().filter(|s| s.counts()).collect();
+    let mut at_once: BTreeMap<Ts, usize> = BTreeMap::new();
+    for s in &said {
+        *at_once.entry(s.at).or_default() += 1;
+    }
+    let shared = |s: &Teaching| (upto.id.is_none() && s.at == upto.at) || at_once[&s.at] > 1;
+    let from = now - chrono::Duration::days(RECOVER_DAYS);
+    said.into_iter()
+        .filter(|s| upto.covers(s) && s.at >= from)
+        .filter(|s| !handed.contains(s.id.as_str()) || s.text.chars().count() > TAUGHT_CHARS || shared(s))
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 // ---------------------------------------------------------------- what was taught is protected
 
 /// A bullet or line that holds something the person taught, and the heading it sits under.
@@ -207,9 +257,10 @@ fn mark_at(lower: &str) -> Option<usize> {
     ["(taught", "(confirmed by"].into_iter().filter_map(|m| lower.find(m)).min()
 }
 
-/// A lowercased line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)".
-fn body(lower: &str) -> &str {
-    without_dated_tail(&lower[..mark_at(lower).unwrap_or(lower.len())])
+/// A line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)". The mark
+/// is found in any case, and ASCII lowercasing keeps every byte where it was, so the cut falls on the same place.
+pub(crate) fn body(line: &str) -> &str {
+    without_dated_tail(&line[..mark_at(&line.to_ascii_lowercase()).unwrap_or(line.len())])
 }
 
 /// The words of a line, without its provenance: that is bookkeeping, and a rule folded into another line, or
@@ -286,11 +337,12 @@ const CLAUSE_LINES: usize = 3;
 /// A line this much of whose words sit in one line of the family was reworded, not dropped.
 pub(crate) const NEAR_DUPLICATE_PERCENT: usize = 60;
 
-/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)": it says when,
-/// not what, so two lines taught on the same day do not look alike for it.
+/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)", before or after the
+/// line's last full stop: it says when, not what, so two lines taught on the same day do not look alike for it.
 fn without_dated_tail(line: &str) -> &str {
     let t = line.trim_end();
-    match t.ends_with(')').then(|| t.rfind('(')).flatten() {
+    let closed = t.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ';' | ','));
+    match closed.ends_with(')').then(|| closed.rfind('(')).flatten() {
         Some(open) if !dates(&t[open..]).is_empty() => t[..open].trim_end(),
         _ => t,
     }
@@ -305,7 +357,7 @@ pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
 }
 
 /// The month a word names, in full or cut to three letters or more ("Nov", "Sept", "November").
-fn month(word: &str) -> Option<u32> {
+pub(crate) fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let w = word.to_lowercase();
     MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
@@ -497,8 +549,9 @@ pub fn still_there(snap: &Snapshot, line: &str) -> bool {
 }
 
 /// Puts dropped taught lines back where they were: at the end of the same section of the same file,
-/// or when the file is gone, in the role skill's standing preferences. Returns what it restored.
-pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Result<Vec<Taught>> {
+/// or when the file is gone, in the role skill's standing preferences. Each file is read and written while `hold`'s
+/// lock on it lasts, so no other writer of it comes in between. Returns what it restored.
+pub fn restore<L>(skills_dir: &Path, slug: &str, lost: &[Taught], hold: impl Fn(&Path) -> L) -> std::io::Result<Vec<Taught>> {
     let mut by_file: BTreeMap<(String, String), Vec<&Taught>> = BTreeMap::new();
     for t in lost {
         let exists = skills_dir.join(&t.skill).join(&t.file).is_file();
@@ -508,6 +561,7 @@ pub fn restore(skills_dir: &Path, slug: &str, lost: &[Taught]) -> std::io::Resul
     let mut restored = vec![];
     for ((skill, file), items) in by_file {
         let path = skills_dir.join(&skill).join(&file);
+        let _held = hold(&path);
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let mut lines: Vec<String> = text.lines().map(String::from).collect();
         let mut sections: BTreeMap<String, Vec<&Taught>> = BTreeMap::new();
@@ -629,7 +683,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(dir.join("ada")).unwrap();
         fs::write(dir.join("ada/SKILL.md"), &gone).unwrap();
-        assert_eq!(restore(&dir, "ada", &lost).unwrap().len(), 1);
+        assert_eq!(restore(&dir, "ada", &lost, |_| ()).unwrap().len(), 1);
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
         let _ = fs::remove_dir_all(&dir);
@@ -854,5 +908,18 @@ mod tests {
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovered_words_ride_only_the_room_a_batch_has_left() {
+        let at = |m: i64| "2026-12-01T09:00:00Z".parse::<Ts>().unwrap() + chrono::Duration::minutes(m);
+        let said = |i: i64| Teaching { id: format!("r{i:03}"), at: at(i), text: format!("Rule {i}: Zoë signs off the café rota") };
+        let (handed, told, record) = batch((100..138).map(said).collect(), (0..5).map(said).collect());
+        assert_eq!((handed.len(), told), (TAUGHT_LIMIT, 43), "one batch of 40, of 43 waiting");
+        assert_eq!(handed[0].id, "r000", "in the order you said them");
+        assert_eq!(record.through, Some(TaughtCursor { at: at(137), id: Some("r137".into()) }), "newer words first");
+        assert_eq!(record.recovered, vec!["r000", "r001"], "older ones fill what is left");
+        let (handed, _, record) = batch((100..150).map(said).collect(), (0..5).map(said).collect());
+        assert!(handed.iter().all(|s| s.id.as_str() >= "r100") && record.recovered.is_empty(), "no room, none recovered");
     }
 }

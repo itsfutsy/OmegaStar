@@ -36,23 +36,27 @@ export function FileView({ e, skill, file, history, onBack, onOpenRev, onChanged
   const q = useQuery(() => (skill ? call("read_skill_file", { employeeId: e.id, skill: name, file }) : Promise.reject({ code: "gone", message: "This skill no longer exists." })), [e.id, name, file], ["run:updated"]);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
+  /** What the file held when you started editing, so a change a run makes meanwhile is kept beside yours. */
+  const [base, setBase] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const fileHistory = history.filter((r) => r.skill === name && r.file === file);
 
-  const startEdit = () => { setText(q.data ?? ""); setEditing(true); setErr(null); };
+  const startEdit = () => { setText(q.data ?? ""); setBase(q.data ?? null); setEditing(true); setErr(null); };
   const save = async () => {
     setSaving(true);
     setErr(null);
     try {
-      const rev = await call("save_skill_file", { employeeId: e.id, skill: name, file, text });
+      const rev = await call("save_skill_file", { employeeId: e.id, skill: name, file, base, text });
       setEditing(false);
-      q.set(text);
+      if (rev) q.set(rev.after ?? "");
+      else q.reload();
       onChanged();
       refreshOrg();
       toast(rev ? "Saved. You can undo it under Changes." : "No changes to save.", rev ? "ok" : "neutral");
     } catch (x) {
       setErr(errorMessage(x));
+      q.reload();
     } finally {
       setSaving(false);
     }
