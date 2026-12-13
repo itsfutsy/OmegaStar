@@ -208,14 +208,10 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
 
     // In your words, so a session that has not heard them works within them: Claude Code's checks look for
     // your approval in the conversation, not in the handbook.
-    // Once they have a responsibility, what each one decides is the only word on it.
+    // What they decide alone in what they own, then within each responsibility.
     let mut standing = vec![];
-    let duties = &s.employee.responsibilities;
-    let approved: Vec<String> = if duties.is_empty() {
-        decide_alone(&s.owns).into_iter().map(String::from).collect()
-    } else {
-        duties.iter().filter_map(|r| Some(format!("- {}: {}", r.name, one_line(r.decides.as_deref()?)))).collect()
-    };
+    let mut approved: Vec<String> = decide_alone(&s.owns).into_iter().map(String::from).collect();
+    approved.extend(s.employee.responsibilities.iter().filter_map(|r| Some(format!("- {}: {}", r.name, one_line(r.decides.as_deref()?)))));
     if !s.resume && !approved.is_empty() {
         standing.push(format!("{ceo} has approved these for you to do without asking:\n{}", approved.join("\n")));
     }
@@ -432,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn once_they_have_a_responsibility_the_note_quotes_what_each_decides() {
+    fn the_note_quotes_what_you_own_and_what_each_responsibility_decides() {
         let mut s = snap();
         s.owns = "# What Ada owns\n\n## What I decide alone\n\n- Reconcile a bank line with one match.\n".into();
         let duty = |id: &str, name: &str, decides: Option<&str>| crate::model::Responsibility {
@@ -446,8 +442,11 @@ mod tests {
         s.employee.responsibilities = vec![duty("r1", "Payroll", Some("Pay a timesheet\nup to 40 hours for Zoë.")), duty("r2", "Receipts", None)];
         s.opening = Some(Opening { now: chrono::Utc::now(), ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
-        assert!(text.contains("Pat has approved these for you to do without asking:\n- Payroll: Pay a timesheet up to 40 hours for Zoë.\n</omega-star>"), "{text}");
-        assert!(!text.contains("Reconcile a bank line") && !text.contains("- Receipts"), "the responsibilities are the only word: {text}");
+        assert!(
+            text.contains("Pat has approved these for you to do without asking:\n- Reconcile a bank line with one match.\n- Payroll: Pay a timesheet up to 40 hours for Zoë.\n</omega-star>"),
+            "what you own, word for word, and each responsibility beside it: {text}"
+        );
+        assert!(!text.contains("- Receipts"), "a responsibility that decides nothing alone adds nothing: {text}");
     }
 
     #[test]

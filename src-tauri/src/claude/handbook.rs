@@ -30,20 +30,17 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     if !e.objective.trim().is_empty() {
         h += &format!("**Objective.** {}\n\n", e.objective.trim());
     }
+    // With no responsibility, What you own reads as it did before there were any.
     let duties = !e.responsibilities.is_empty();
-    let record = format!(
-        "When {ceo} gives you an ongoing duty or changes one, record it with `responsibility` in that conversation. From any other \
-run it goes to {ceo} on a card first."
-    );
     let owns = if s.owns.trim().is_empty() {
-        let what = if duties { "the number you answer for and your limits" } else { "the number you answer for, your limits, and what you decide alone" };
         format!(
-            "Not set yet. Write it in `what-you-own.md` in this folder: {what}. In a conversation with {ceo} it stands; from any \
-other run, OmegaStar shows {ceo} your version first. {record}"
+            "Not set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you \
+decide alone. In a conversation with {ceo} it stands; from any other run, OmegaStar shows {ceo} your version first."
         )
     } else {
+        let given = if duties { "a limit or a new number" } else { "a responsibility or a limit" };
         format!(
-            "{}\n\nKeep this true. {record} When {ceo} gives you a limit or a new number, or asks you to change this, rewrite \
+            "{}\n\nKeep this true. When {ceo} gives you {given}, or asks you to change this, rewrite \
 `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
 OmegaStar shows {ceo} your version first.",
             s.owns.trim()
@@ -52,8 +49,8 @@ OmegaStar shows {ceo} your version first.",
     h += "## What you own\n\n";
     if duties {
         h += &responsibilities(s);
-        h += "What you may decide alone is written on each responsibility and nowhere else. `what-you-own.md` holds your number and \
-the limits on everything you do.\n\n";
+        h += "What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your \
+limits and anything you decide alone outside one:\n\n";
     }
     h += &format!("{owns}\n\n");
 
@@ -87,8 +84,9 @@ Every backup keeps this folder whole. Never delete, move or overwrite a record u
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
 handbook. When {ceo} gives you a new title, role or responsibility, or asks you to change one, change them in that \
-conversation: `update_profile` for the profile, `responsibility` for an ongoing duty, `what-you-own.md` for your number and \
-limits. From any other run, each goes to {ceo} first.\n\
+conversation: `update_profile` for the profile, `responsibility` for an ongoing duty and what you decide alone and ask \
+first in it (`drop_responsibility` once it is not yours), `what-you-own.md` for the rest of what you own. From any other \
+run, each goes to {ceo} first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
@@ -148,7 +146,7 @@ pauses the next task and sends it by itself an hour later: never send it again y
             h += "\n";
         }
         h += &format!(
-            "\nWho owns what is on each colleague's responsibilities (`colleagues` lists them). The company page does not repeat it. \
+            "\nWho owns what is on each colleague's responsibilities (`colleagues` lists them). \
 Work across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
 colleague and returns its run id:\n\
 - `kind: \"question\"` when something falls in their area and not yours (a security questionnaire for the security \
@@ -306,7 +304,7 @@ their Inbox, may change it, and approve or decline it. Their decision comes back
 Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
-    let decide = if duties { "Your responsibilities say what you decide alone" } else { "What you own says what you decide alone" };
+    let decide = if duties { "What you own and your responsibilities say what you decide alone" } else { "What you own says what you decide alone" };
     h += &format!(
         "## Your report\n\n\
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
@@ -479,18 +477,31 @@ you chase it or drop it."), "{h}");
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
+        // With no responsibility, What you own reads word for word as before there were any.
         assert!(handbook(&s).contains(
-            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you an ongoing duty or changes one, record it with \
-`responsibility` in that conversation. From any other run it goes to Pat on a card first. When Pat gives you a limit"
+            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a responsibility or a limit, or asks you to \
+change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: OmegaStar \
+shows Pat your version first.\n\n## Your skills are you"
         ));
-        assert!(handbook(&s).contains("When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the profile"));
+        assert!(handbook(&s).contains(
+            "When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the \
+profile, `responsibility` for an ongoing duty and what you decide alone and ask first in it (`drop_responsibility` once it is not yours), \
+`what-you-own.md` for the rest of what you own. From any other run, each goes to Pat first."
+        ));
+        let mut none = snap();
+        none.owns = String::new();
+        assert!(handbook(&none).contains(
+            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide \
+alone. In a conversation with Pat it stands; from any other run, OmegaStar shows Pat your version first.\n\n## Your skills are you"
+        ));
+        assert_eq!(handbook(&s).matches("`responsibility`").count(), 1, "one home for how to record one");
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
         assert!(handbook(&s).contains("**Objective.** Close the books.\n\n## What you own\n\n"), "What you own follows the Objective");
     }
 
     #[test]
-    fn what_you_own_lists_each_responsibility_and_says_decides_lives_there() {
+    fn what_you_own_lists_each_responsibility_beside_what_you_own() {
         let mut s = snap();
         s.owns = "Days to close.".into();
         s.schedules = vec![Schedule {
@@ -529,15 +540,17 @@ you chase it or drop it."), "{h}");
         let want = "## What you own\n\nYour responsibilities:\n\n### Payroll for Zoë's café (id `r1`)\n\nEveryone paid on time.\n\n- Measure: Days late per month.\n\
 - Skills: `payroll`\n- Routines: Café payroll (`s1`)\n- Decides alone: Pay a timesheet up to 40 hours.\n- Asks first: A new payee.\n\n\
 ### Receipts (id `r2`)\n\nFiled weekly.\n\n- Decides alone: nothing yet\n- Asks first: nothing beyond your limits\n\n\
-What you may decide alone is written on each responsibility and nowhere else. `what-you-own.md` holds your number and the limits on everything you do.\n\n\
-Days to close.\n\nKeep this true. When Pat gives you an ongoing duty or changes one, record it with `responsibility`";
+What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your limits and anything you \
+decide alone outside one:\n\n\
+Days to close.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to change this, rewrite `what-you-own.md`";
         assert!(h.contains(want), "{h}");
-        assert!(h.contains("Your responsibilities say what you decide alone: those decisions never become cards."), "{h}");
-        assert!(!h.contains("What you own says what you decide alone"), "{h}");
-        assert!(h.contains("Who owns what is on each colleague's responsibilities (`colleagues` lists them). The company page does not repeat it."), "{h}");
+        assert!(h.contains("What you own and your responsibilities say what you decide alone: those decisions never become cards."), "{h}");
+        assert!(!h.contains("nowhere else"), "{h}");
+        assert!(h.contains("Who owns what is on each colleague's responsibilities (`colleagues` lists them). Work across the team"), "{h}");
+        assert!(!h.contains("The company page does not repeat it"), "{h}");
         s.owns = String::new();
         let h = handbook(&s);
-        assert!(h.contains("Write it in `what-you-own.md` in this folder: the number you answer for and your limits."), "{h}");
+        assert!(h.contains("Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide alone."), "{h}");
     }
 
     #[test]
