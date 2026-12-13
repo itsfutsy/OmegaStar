@@ -568,6 +568,10 @@ pub struct Conversations {
     pub threads: Vec<Thread>,
     /// The root ids of the threads in `threads` that lead an Inbox row: reports that reached you.
     pub inbox: Vec<String>,
+    /// The routine each open card on a weekly review in `threads` names (`threads::review_routines`), so the Inbox says
+    /// whose routine a yes is about. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::threads::CardRoutine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

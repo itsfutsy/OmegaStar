@@ -373,6 +373,28 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     assert!(sent.get("routines").is_none(), "once the card is answered there is nothing to name");
 }
 
+#[tokio::test]
+async fn a_card_on_a_reply_to_a_review_names_its_routine_on_the_phone_and_the_computer() {
+    let f = Fixture::new("remote-stop-reply").await;
+    f.office.answer_card(&f.review, 0, CardReply::Text { text: "Not yet, tell me more about the scanner.".into() }).unwrap();
+    let db = Store::open(&f.dir.join("office.db")).unwrap();
+    let to_review = |r: &Run| matches!(&r.kind, RunKind::Reply { to_run_id, .. } if *to_run_id == f.review);
+    let mut reply = db.reply_runs(None).unwrap().into_iter().find(to_review).expect("your words start a reply turn");
+    reply.state = RunState::Succeeded;
+    reply.ended_at = Some(chrono::Utc::now());
+    reply.cards = vec![Card::new("Pause the Nightly stock count until Thursday?", None, None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
+    reply.needs_you = vec![reply.cards[0].message.clone()];
+    db.save_run(&reply).unwrap();
+    // A finished reply that asks you something brings its archived thread back to the Inbox.
+    let mut review = f.office.run(&f.review).unwrap();
+    review.archived_at = None;
+    db.save_run(&review).unwrap();
+
+    let want = json!([{ "runId": reply.id, "card": 0, "label": "Nightly stock count", "ownerId": f.ada }]);
+    assert_eq!(serde_json::to_value(f.office.inbox().unwrap()).unwrap()["routines"], want, "the phone names the routine the reply asks about");
+    assert_eq!(serde_json::to_value(f.office.conversations().unwrap()).unwrap()["routines"], want, "and the computer reads the same pick");
+}
+
 /// What the phone did, newest first, as Settings shows it.
 fn activity(remote: &Remote) -> Vec<String> {
     remote.status().activity.into_iter().map(|a| a.what).collect()

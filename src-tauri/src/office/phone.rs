@@ -131,11 +131,11 @@ impl Office {
     /// a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its
     /// own window (`lib/marks.ts`), so that row is listed all the same.
     pub fn inbox(&self) -> Result<InboxView> {
-        let Conversations { threads, inbox } = self.conversations()?;
+        let Conversations { threads, inbox, mut routines } = self.conversations()?;
         let filed: HashSet<String> = inbox.into_iter().collect();
         let threads: Vec<Thread> = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
-        let schedules: Vec<Schedule> = self.db().all_schedules()?.into_iter().map(|(s, _)| s).collect();
-        let routines = threads::review_routines(&threads, &schedules);
+        let sent: HashSet<&str> = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies)).map(|r| r.id.as_str()).collect();
+        routines.retain(|r| sent.contains(r.run_id.as_str()));
         Ok(InboxView { threads, alerts: self.alerts()?, routines })
     }
 

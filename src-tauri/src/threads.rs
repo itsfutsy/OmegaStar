@@ -307,7 +307,7 @@ pub fn review_week(r: &Run) -> Option<String> {
 
 /// The routine a weekly review's card is about, sent with the phone's Inbox so the yes can say whose routine it stops
 /// even when none of that routine's runs is in the Inbox.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardRoutine {
     /// The review run the card is on.
@@ -331,22 +331,23 @@ fn card_words(c: &Card) -> String {
     [c.message.as_str(), c.why.as_deref().unwrap_or("")].into_iter().chain(asked).chain(brief).collect::<Vec<_>>().join("\n").to_lowercase()
 }
 
-/// The routine a card names: the longest routine name the card says, the asker's own first. A weekly review never
-/// counts, since every card in the week comes from one. The computer's Inbox picks the same way (`routineOf` in
-/// `src/lib/teamWeek.ts`).
+/// The routine a card names: the longest routine name the card says, the asker's own first, then the lowest schedule id,
+/// so a tie always picks the same one. A weekly review never counts, since every card in the week comes from one. The
+/// computer and the phone both show this pick (`review_routines`).
 pub fn routine_named<'a>(card: &Card, asker_id: &str, routines: &'a [Schedule]) -> Option<&'a Schedule> {
     let words = card_words(card);
     routines
         .iter()
         .filter(|s| !s.review && !s.label.trim().is_empty() && words.contains(&s.label.trim().to_lowercase()))
-        .max_by_key(|s| (s.employee_id == asker_id, s.label.trim().chars().count()))
+        .max_by_key(|s| (s.employee_id == asker_id, s.label.trim().chars().count(), std::cmp::Reverse(s.id.as_str())))
 }
 
-/// For each card waiting on you in a weekly review in these threads and the threads filed with them, the routine it
-/// names, if any.
+/// For each card waiting on you in a thread led by a weekly review, in these threads and the threads filed with them,
+/// the routine it names, if any. A card on any turn of the review counts, a reply you asked for included.
 pub fn review_routines(threads: &[Thread], routines: &[Schedule]) -> Vec<CardRoutine> {
-    let runs = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));
-    runs.filter(|r| matches!(r.kind, RunKind::Scheduled { review: true, .. }))
+    let reviews = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
+    reviews
+        .flat_map(|t| std::iter::once(&t.root).chain(&t.replies))
         .flat_map(|r| r.cards.iter().enumerate().filter(|(_, c)| c.is_open()).map(move |(i, c)| (r, i, c)))
         .filter_map(|(r, card, c)| {
             let s = routine_named(c, &r.employee_id, routines)?;
@@ -607,6 +608,30 @@ mod tests {
         let mut not_review = review_asking("e1", "Stop café orders while the shop is shut?");
         not_review.kind = RunKind::Manual;
         assert!(review_routines(&[Thread::new(not_review, vec![])], &routines).is_empty(), "only a weekly review's card");
+    }
+
+    #[test]
+    fn a_tie_between_routines_of_one_length_picks_the_lowest_schedule_id_whatever_their_order() {
+        let a = Schedule { id: "a".into(), ..routine("e2", "Stock count") };
+        let b = Schedule { id: "b".into(), ..routine("e3", "Stock check") };
+        let asks = review_asking("e1", "Stop Stock count and Stock check while we move?");
+        for routines in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+            assert_eq!(routine_named(&asks.cards[0], "e1", &routines).map(|s| s.id.as_str()), Some("a"));
+        }
+        let padded = [Schedule { id: "z".into(), ..routine("e2", "  Stock count  ") }, Schedule { id: "y".into(), ..routine("e3", "Stock counts") }];
+        let asks = review_asking("e1", "Stop Stock counts for now?");
+        assert_eq!(routine_named(&asks.cards[0], "e1", &padded).map(|s| s.id.as_str()), Some("y"), "length is counted on the trimmed name");
+    }
+
+    #[test]
+    fn a_card_on_a_reply_to_a_review_names_its_routine() {
+        let routines = [routine("e1", "Reconcile payouts")];
+        let mut root = review_asking("e1", "Anything else?");
+        root.cards[0].answer = Some(CardAnswer { at: chrono::Utc::now(), how: AnswerHow::Typed, text: "Stop payouts till Thursday".into(), held: false });
+        let mut reply = review_asking("e1", "Stop Reconcile payouts until Thursday?");
+        reply.kind = RunKind::Reply { to_run_id: root.id.clone(), label: "Weekly review".into(), task: false, card: false };
+        let named = review_routines(&[Thread::new(root, vec![reply.clone()])], &routines);
+        assert_eq!(named, vec![CardRoutine { run_id: reply.id, card: 0, label: "Reconcile payouts".into(), owner_id: "e1".into() }]);
     }
 
     #[test]
