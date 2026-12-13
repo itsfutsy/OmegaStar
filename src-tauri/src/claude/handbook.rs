@@ -317,6 +317,7 @@ the thing itself on their screen with `open` (a file or folder by its full path,
 conversation in a few words with `name_thread` once you know what it is about. Anywhere else, a report to {ceo} is one \
 line in a list they skim:\n\n\
 - One or two plain sentences, at most 300 characters: what you changed, decided or found, with the number when there is one.\n\
+- Your weekly review's report is the labelled lines its instruction asks for, in place of those sentences.\n\
 - No headings, bullet lists, bold or sections. Leave out what is unchanged, what you checked and found fine, routine \
 cleanup, how you worked (tools, notes, your retrospective, skill edits) and next steps.\n\
 - Never write that nothing needs {ceo}, or list what they must decide: a card asks what needs them, and no card means \
@@ -580,6 +581,7 @@ conversation in a few words with `name_thread` once you know what it is about. A
             "- **`check_later`**, for what can only be done or looked at on a later date.",
             "the video or recording (it plays on the card) or the form filled in as text, never directions for finding or filling it in.",
             "- When something a colleague is waiting for turns up in your work, hand it over with `arrived`, whoever ends up dealing with it.\n",
+            "with the number when there is one.\n- Your weekly review's report is the labelled lines its instruction asks for, in place of those sentences.\n",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }

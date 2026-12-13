@@ -77,7 +77,8 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let (earlier, new) = ([first_review_instruction(&ceo), review_instruction_before_moves(&ceo)], review_instruction(&ceo));
+            let earlier = [first_review_instruction(&ceo), review_instruction_before_moves(&ceo), review_instruction_before_performance(&ceo)];
+            let new = review_instruction(&ceo);
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
                     let unflagged = lost_review_flag(&s);
@@ -754,8 +755,27 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
     )
 }
 
-/// The instruction of the weekly review OmegaStar seeds for every employee.
+/// The instruction of the weekly review OmegaStar seeds for every employee: a performance conversation that
+/// measures the number, says what worked and what didn't, and ends on the one change to make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
+    format!(
+        "Your weekly review. OmegaStar adds what it counted this week below.
+1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows your objective moving. If OmegaStar lists your responsibilities, say how each measure moved.
+2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
+3. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.
+4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
+5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
+6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
+7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
+8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and, if you have no responsibilities, what you decide alone. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.
+Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before the review asked what worked, what to change and
+/// what to stop, so a review nobody edited since can be brought up to date.
+fn review_instruction_before_performance(ceo: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, compare it with last week, and record it with report_number. If you have no number yet, pick one that shows your objective moving.
@@ -772,7 +792,7 @@ Your report is one sentence on what you changed this week. Your number and your 
 /// The weekly review's instruction as OmegaStar seeded it before a check could be moved by its id, so a review
 /// nobody edited since can be brought up to date.
 fn review_instruction_before_moves(ceo: &str) -> String {
-    review_instruction(ceo).replace(
+    review_instruction_before_performance(ceo).replace(
         "or move it with check_later and its id to the day it can be settled",
         "or close it and set a new check_later for the day it can be settled",
     )
@@ -1025,6 +1045,18 @@ mod tests {
         let text = review_instruction("Pat");
         assert!(text.contains("Put each decision only Pat can make on a card of its own"));
         assert!(!text.contains('\u{2014}') && !check_prompt(&check("ada", "x", now()), "Pat", &chrono_tz::UTC).contains('\u{2014}'));
+    }
+
+    #[test]
+    fn the_review_asks_what_worked_what_to_change_and_what_to_stop() {
+        let text = review_instruction("Pat");
+        assert!(text.contains("\n2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.\n"));
+        assert!(text.contains("If OmegaStar lists your responsibilities, say how each measure moved."));
+        assert!(text.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange and any work to stop as stop.\n"));
+        assert!(text.ends_with("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach Pat: do not repeat them."));
+        assert!(text.contains("If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need."), "the section is only there when tidy is off");
+        assert!(text.contains("the number you answer for, your limits, and, if you have no responsibilities, what you decide alone."), "a responsibility holds its own decide alone");
+        assert!(!text.contains("one sentence") && !text.contains("Your number and your cards"));
     }
 
     #[test]
@@ -1371,18 +1403,23 @@ Your responsibilities and their measures. Say how each measure moved:\n\
         let unmoved = Schedule { id: "s4".into(), instruction: review_instruction_before_moves("Pat"), ..seeded.clone() };
         assert!(unmoved.instruction.contains("\n4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled."));
         let unmoved_edited = Schedule { id: "s5".into(), instruction: format!("{}\nCount the signups too.", unmoved.instruction), ..seeded.clone() };
+        // As builds stored it before the review asked what worked and what to stop.
+        let one_sentence = Schedule { id: "s6".into(), instruction: review_instruction_before_performance("Pat"), ..seeded.clone() };
+        assert!(one_sentence.instruction.contains("\nYour report is one sentence on what you changed this week."));
+        let one_sentence_edited = Schedule { id: "s7".into(), instruction: format!("{}\nCount the signups too.", one_sentence.instruction), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved] {
+        for s in [&first, &latest, &unmoved, &one_sentence] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
-            assert!(stored.instruction.contains("\n4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
+            assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
+            assert!(stored.instruction.contains("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop."));
         }
-        for s in [&edited, &unmoved_edited] {
+        for s in [&edited, &unmoved_edited, &one_sentence_edited] {
             assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
         }
 
