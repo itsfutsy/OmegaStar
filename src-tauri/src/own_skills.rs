@@ -378,10 +378,63 @@ fn reference_names(employees_dir: &Path) -> Vec<String> {
     names.filter(|n| reference_name(n)).collect()
 }
 
+/// Which shared references on disk a reference name means: names compared without regard to case, since a disk
+/// that ignores case opens `Forums.md` as `forums.md`, so the office keeps one keeper record per file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReferenceMatch {
+    /// Exactly one file, by its name on disk.
+    One(String),
+    /// No file.
+    None,
+    /// More than one file, as on a disk that tells case apart, by their names on disk.
+    Many(Vec<String>),
+}
+
+/// Which of `names` (the file names on disk) the reference name `name` means, compared without regard to case. Pure.
+pub fn match_reference(names: &[String], name: &str) -> ReferenceMatch {
+    let mut found: Vec<String> = names.iter().filter(|n| n.eq_ignore_ascii_case(name)).cloned().collect();
+    found.sort();
+    found.dedup();
+    match found.len() {
+        0 => ReferenceMatch::None,
+        1 => ReferenceMatch::One(found.remove(0)),
+        _ => ReferenceMatch::Many(found),
+    }
+}
+
+/// Which shared reference on disk under `employees_dir` the reference name `name` means, read from a listing of the
+/// references folder (`match_reference`). Every read and write of a keeper record goes through it.
+pub fn resolve_reference(employees_dir: &Path, name: &str) -> ReferenceMatch {
+    match_reference(&reference_names(employees_dir), name)
+}
+
 /// The shared references as they are now, by file name.
 pub fn references(employees_dir: &Path) -> BTreeMap<String, String> {
     let dir = references_dir(employees_dir);
     reference_names(employees_dir).into_iter().filter_map(|n| Some((n.clone(), read_guarded(&dir.join(&n))?))).collect()
+}
+
+/// A shared reference split into its front matter (the opening `---` line through the closing one) and the rest.
+/// Without a closed block at the very top, the front matter is empty and the rest is all of `text`. Pure.
+pub fn front_matter(text: &str) -> (&str, &str) {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|l| l.trim_end() == "---") else { return ("", text) };
+    let mut end = first.len();
+    for line in lines {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return text.split_at(end);
+        }
+    }
+    ("", text)
+}
+
+/// The slug of the employee who keeps a shared reference, from `keeper: <slug>` in its front matter, in lower case:
+/// slugs are, and the key and slug match whatever their case. Pure.
+pub fn reference_keeper(text: &str) -> Option<String> {
+    let (front, _) = front_matter(text);
+    let value = |l: &str| l.split_once(':').filter(|(key, _)| key.trim().eq_ignore_ascii_case("keeper")).map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_lowercase());
+    front.lines().find_map(value).filter(|k| !k.is_empty())
 }
 
 pub struct FileChange {
@@ -671,6 +724,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omegastar-own-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A reference name matches the file names on disk without regard to case: one, none, or more than one.
+    #[test]
+    fn a_reference_name_matches_the_names_on_disk_whatever_their_case() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(match_reference(&names(&["forums.md", "cafe.md"]), "Forums.md"), ReferenceMatch::One("forums.md".into()));
+        assert_eq!(match_reference(&names(&["forums.md"]), "forums.md"), ReferenceMatch::One("forums.md".into()));
+        assert_eq!(match_reference(&names(&["forums.md"]), "posts.md"), ReferenceMatch::None);
+        let two = ReferenceMatch::Many(names(&["Forums.md", "forums.md"]));
+        for name in ["forums.md", "Forums.md", "FORUMS.MD"] {
+            assert_eq!(match_reference(&names(&["forums.md", "Forums.md", "cafe.md"]), name), two, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_reference_names_its_keeper_only_in_closed_front_matter_at_the_top() {
+        let kept = "---\nkeeper: zoë\n---\n- Café orders go out Mondays (Zoë, 2 Nov 2026)\n";
+        assert_eq!(front_matter(kept), ("---\nkeeper: zoë\n---\n", "- Café orders go out Mondays (Zoë, 2 Nov 2026)\n"));
+        assert_eq!(reference_keeper(kept).as_deref(), Some("zoë"));
+        assert_eq!(reference_keeper("---\r\nkeeper: \"ada\"\r\n---\r\n- A line.\r\n").as_deref(), Some("ada"));
+        assert_eq!(reference_keeper("---\nKeeper: Zoë\n---\n").as_deref(), Some("zoë"), "the key and the slug in any case");
+        assert_eq!(reference_keeper("---\nkeeper: ADA\n---\n").as_deref(), Some("ada"));
+        assert_eq!(reference_keeper("---\nkeepers: ada\n---\n"), None, "another key");
+        let open = "---\nkeeper: ada\n- Never closed.\n";
+        assert_eq!(front_matter(open), ("", open), "an unclosed block is content");
+        assert_eq!(reference_keeper(open), None);
+        assert_eq!(reference_keeper("- A line.\n---\nkeeper: ada\n---\n"), None, "only at the very top");
+        assert_eq!(reference_keeper("---\nkeeper:\n---\n"), None, "a blank keeper is none");
     }
 
     #[test]

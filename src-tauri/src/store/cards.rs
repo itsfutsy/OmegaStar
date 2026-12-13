@@ -28,6 +28,17 @@ impl Store {
         )
     }
 
+    /// Work runs that are not running with a card about `topic` (`Card::topic`), answered or not, oldest first.
+    pub fn topic_runs(&self, topic: &str) -> Result<Vec<Run>> {
+        self.runs_where(
+            concat!("WHERE json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), " WHERE json_extract(c.value, '$.key') = ?)
+               AND state != 'running' AND lane = 'work'
+             ORDER BY created_at, rowid"),
+            &[&topic],
+        )
+    }
+
     /// Work runs with a company line (`Proposal::CompanyLine`) still waiting on you (`Card::waiting`), oldest first, as
     /// `open_topic_runs` finds them.
     pub fn open_company_line_runs(&self) -> Result<Vec<Run>> {
