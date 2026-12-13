@@ -28,6 +28,19 @@ impl Store {
         )
     }
 
+    /// Work runs with a company line (`Proposal::CompanyLine`) still waiting on you (`Card::waiting`), oldest first, as
+    /// `open_topic_runs` finds them.
+    pub fn open_company_line_runs(&self) -> Result<Vec<Run>> {
+        self.runs_where(
+            concat!("WHERE json_valid(data)
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.proposal.type') = 'companyLine' AND ", card_waiting!(), ")
+               AND state != 'running' AND lane = 'work'
+             ORDER BY created_at, rowid"),
+            &[],
+        )
+    }
+
     /// An employee's cards that a newer card replaced after `since`, with when, oldest first.
     pub fn replaced_cards(&self, employee_id: &str, since: Ts) -> Result<Vec<(Ts, Card)>> {
         // The stored times compare as text: a second's leeway keeps every later one, and the exact test is below.

@@ -461,8 +461,8 @@ pub fn page_bullet(line: &str) -> Option<&str> {
 
 /// The card `propose_company_line` raises: `line` as a bullet under the company page's `section`, in place of the
 /// bullets of `page` it `replaces`, with `why` under the question. Each replaced line must be a bullet on `page` now.
-/// With nothing to replace, a line the page already says nearly word for word is refused, so a change rewrites the
-/// line it changes instead of adding a second one. Keyed by the section and the line, so the same line proposed
+/// A line the page already says nearly word for word in a bullet it does not replace is refused, so a change rewrites
+/// the line it changes instead of adding a second one. Keyed by the section and the line, so the same line proposed
 /// again, by anyone, is the same card.
 pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[String], page: &str) -> Result<Card> {
     let section = one_line(section.trim().trim_start_matches('#'));
@@ -489,13 +489,11 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
             replaced.push(on_page);
         }
     }
-    if replaced.is_empty() {
-        if let Some(said) = bullets.iter().find(|b| crate::tidy::near_duplicate(&line, b)) {
-            return Err(AppError::invalid(format!(
-                "The company page already has a line on this: \"{}\". If yours changes it, pass that line in replaces so yours takes its place. If it says the same, do not propose it.",
-                clip(said, 300)
-            )));
-        }
+    if let Some(said) = bullets.iter().find(|b| !replaced.iter().any(|r| r == *b) && crate::tidy::near_duplicate(&line, b)) {
+        return Err(AppError::invalid(format!(
+            "The company page already has a line on this: \"{}\". If yours changes it, pass that line in replaces so yours takes its place. If it says the same, do not propose it.",
+            clip(said, 300)
+        )));
     }
     let slug = section.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let key = format!("company:{slug}:{}", short_hash(&line));
@@ -503,6 +501,48 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
     let mut card = Card::new(message, Some(why), Some(key), CardAsk::Choices { choices: vec![choice.into()], recommended: 0, details: vec![] });
     card.proposal = Some(Proposal::CompanyLine { section, line, replaces: replaced });
     Ok(card)
+}
+
+/// Each bullet of the company page (`page_bullet`) with the `## ` section it sits under, "" above the first.
+pub fn section_bullets(page: &str) -> Vec<(&str, &str)> {
+    let mut section = "";
+    page.lines()
+        .filter_map(|l| {
+            if l.starts_with("# ") {
+                section = "";
+            } else if let Some(h) = l.strip_prefix("## ") {
+                section = h.trim();
+            }
+            page_bullet(l).map(|b| (section, b))
+        })
+        .collect()
+}
+
+/// Whether two company lines put to you are one decision: they say nearly the same thing (`tidy::near_duplicate`) in
+/// the same section, or they replace a line in common.
+pub fn same_decision(a: &Proposal, b: &Proposal) -> bool {
+    match (a, b) {
+        (Proposal::CompanyLine { section: sa, line: a, replaces: ra }, Proposal::CompanyLine { section: sb, line: b, replaces: rb }) => {
+            (sa.eq_ignore_ascii_case(sb) && crate::tidy::near_duplicate(a, b)) || ra.iter().any(|r| rb.contains(r))
+        }
+        _ => false,
+    }
+}
+
+/// Why `p`, a company line still waiting on you, is settled by a change to the company page that left it reading
+/// `page` and `added` those bullets (`section_bullets`): a line it replaces is gone from the page, or it nearly repeats
+/// a line the change added to its section that it does not replace. What its proposer is told; None while it still
+/// stands.
+pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<String> {
+    let Proposal::CompanyLine { section, line, replaces } = p else { return None };
+    let bullets: Vec<&str> = page.lines().filter_map(page_bullet).collect();
+    if let Some(gone) = replaces.iter().find(|r| !bullets.contains(&r.as_str())) {
+        return Some(format!(
+            "It replaced \"{gone}\", which is no longer on the company page. If your line \"{line}\" still says something the page does not, propose that again against the page as it is now."
+        ));
+    }
+    let (_, said) = added.iter().find(|(s, a)| s.eq_ignore_ascii_case(section) && !replaces.iter().any(|r| r == a) && crate::tidy::near_duplicate(line, a))?;
+    Some(format!("The company page now has a line on this: \"{said}\". If your line \"{line}\" says something it does not, propose only that part."))
 }
 
 /// The card OmegaStar raises on run `run_id` of `name`'s when Claude Code stopped `helpers` of it that were still
@@ -1149,5 +1189,50 @@ mod tests {
         let c = company_line_card("Who to ask", "Refunds go to Maren", "Bo moved teams.", &["Refunds go to Bo. Ask by Friday".into()], spaced).unwrap();
         let kept = Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Refunds go to Maren".into(), replaces: vec!["Refunds go to Bo.  Ask by Friday".into()] });
         assert_eq!(c.proposal, kept, "found despite its spacing, and kept as the page has it");
+
+        let two = "## Who to ask\n\n- Refunds go to Bo.\n- Invoices go to Kofi on Mondays and Thursdays.\n";
+        let repeat = company_line_card("Who to ask", "Invoices go to Kofi on Mondays and Thursdays", "Merged.", &["Refunds go to Bo.".into()], two).unwrap_err().message;
+        assert!(repeat.contains("\"Invoices go to Kofi on Mondays and Thursdays.\""), "replacing one line does not let it repeat another: {repeat}");
+    }
+
+    /// A company line `line` under Who to ask, in place of `replaces`.
+    fn line(line: &str, replaces: &[&str]) -> Proposal {
+        Proposal::CompanyLine { section: "Who to ask".into(), line: line.into(), replaces: replaces.iter().map(|r| r.to_string()).collect() }
+    }
+
+    /// A company line `line` under How things work here, in place of `replaces`.
+    fn here(line: &str, replaces: &[&str]) -> Proposal {
+        Proposal::CompanyLine { section: "How things work here".into(), line: line.into(), replaces: replaces.iter().map(|r| r.to_string()).collect() }
+    }
+
+    #[test]
+    fn two_company_lines_are_one_decision_when_they_say_or_replace_the_same() {
+        let posts = line("Posts go out Monday, Wednesday and Friday on every channel", &["Posts go out daily."]);
+        assert!(same_decision(&posts, &line("Every channel posts on Monday, Wednesday and Friday from now on", &[])), "the same thing in other words");
+        assert!(same_decision(&posts, &line("Video goes up three days a week", &["Posts go out daily."])), "a line in common to replace");
+        assert!(!same_decision(&posts, &line("Refunds over 100 go to Maren for sign off", &[])), "another subject in the same section");
+        let elsewhere = here("Every channel posts on Monday, Wednesday and Friday from now on", &[]);
+        assert!(!same_decision(&posts, &elsewhere), "a rule in another section may say some of the same");
+        assert!(same_decision(&posts, &here("Video goes up three days a week", &["Posts go out daily."])), "but replaces the same line");
+        let accents = line("Les remboursements passent par Zoë le vendredi", &[]);
+        assert!(same_decision(&accents, &line("Les remboursements passent par Zoë chaque vendredi", &[])));
+        assert!(!same_decision(&accents, &line("Les factures passent par Kofi le lundi", &[])));
+        assert!(!same_decision(&posts, &Proposal::Owns), "only company lines are compared");
+    }
+
+    #[test]
+    fn a_page_change_settles_the_lines_it_made_moot() {
+        let page = "## How things work here\n\n- Posts go out Monday, Wednesday and Friday on every channel.\n- The kitchen closes at 6.\n";
+        let added = [("How things work here", "Posts go out Monday, Wednesday and Friday on every channel.")];
+        assert_eq!(section_bullets(page)[0], added[0]);
+        let gone = settled_by(&line("Video goes up three days a week", &["Posts go out daily."]), page, &added).unwrap();
+        assert!(gone.starts_with("It replaced \"Posts go out daily.\", which is no longer on the company page.") && gone.contains("\"Video goes up three days a week\""), "{gone}");
+        let said = settled_by(&here("Every channel posts on Monday, Wednesday and Friday", &[]), page, &added).unwrap();
+        assert!(said.starts_with("The company page now has a line on this: \"Posts go out Monday, Wednesday and Friday on every channel.\""), "{said}");
+        assert_eq!(settled_by(&here("The kitchen closes at 6 on Fridays too", &["The kitchen closes at 6."]), page, &added), None, "what it replaces is still there");
+        assert_eq!(settled_by(&here("The kitchen shuts at 6 every evening", &[]), page, &added), None, "only lines the change added settle a rewording");
+        assert_eq!(settled_by(&line("Every channel posts on Monday, Wednesday and Friday", &[]), page, &added), None, "a line for another section");
+        let rewrite = here("Posts go out Monday, Wednesday and Friday on every channel but TikTok.", &[added[0].1]);
+        assert_eq!(settled_by(&rewrite, page, &added), None, "a change to the added line itself");
     }
 }

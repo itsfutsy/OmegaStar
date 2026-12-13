@@ -398,14 +398,15 @@ impl Office {
     /// away. Returns the reply runs it started.
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
-    /// out first (`carry_out`). An answer in your own words goes the same way as a tap. A question about the card
-    /// answers nothing: it goes now (`ask_about_card`).
+    /// out first (`carry_out`); one that changed the company page then closes the lines it settled
+    /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. An answer in your own
+    /// words goes the same way as a tap. A question about the card answers nothing: it goes now (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
         if let CardReply::Ask { text } = &reply {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets) = {
+        let (card, ceo, targets, page_before) = {
             let db = self.db();
             let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
@@ -415,7 +416,9 @@ impl Office {
             let ceo = ceo_of(&db)?;
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
+            let mut page_before = None;
             if card.proposal.is_some() && matches!(reply, CardReply::Choice { .. }) {
+                page_before = Some(self.company_page()?.text);
                 self.carry_out(&db, &run, &card)?;
             }
             let mut targets = vec![run];
@@ -423,7 +426,7 @@ impl Office {
                 targets.extend(db.open_topic_runs(&topic)?.into_iter().filter(|r| r.id != run_id));
             }
             let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at))?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>())
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before)
         };
         if matches!(card.proposal, Some(Proposal::Profile(_))) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
@@ -459,6 +462,11 @@ impl Office {
             match late {
                 Ok(late) => replies.extend(self.send_card_answers(&late)),
                 Err(e) => log!("answering the runs that finished waiting on {topic} failed: {e}"),
+            }
+        }
+        if let Some(before) = page_before {
+            if let Err(e) = self.settle_company_lines(&before) {
+                log!("closing the company lines the page change settled failed: {e}");
             }
         }
         Ok(replies)
