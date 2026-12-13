@@ -123,17 +123,18 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
         .collect();
     sections.extend(section("Routines that hand a task to the same colleague in most runs:", handing));
 
-    let pairs = db.handoff_counts(since)?;
-    let paused: u32 = pairs.iter().map(|p| p.paused).sum();
+    // Only pairs where both are still here, so the paused count in the title matches the pairs listed.
+    let pairs: Vec<(String, String, HandoffCount)> = db.handoff_counts(since)?.into_iter().filter_map(|p| Some((name(&p.from)?, name(&p.to)?, p))).collect();
+    let paused: u32 = pairs.iter().map(|(.., p)| p.paused).sum();
     let handoffs = pairs
         .iter()
-        .filter_map(|p| {
+        .map(|(from, to, p)| {
             let said: Vec<String> = [(p.tasks, "task", "tasks"), (p.questions, "question", "questions"), (p.paused, "paused", "paused")]
                 .into_iter()
                 .filter(|(n, ..)| *n > 0)
                 .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
                 .collect();
-            Some(format!("- {} to {}: {}", name(&p.from)?, name(&p.to)?, said.join(", ")))
+            format!("- {from} to {to}: {}", said.join(", "))
         })
         .collect();
     let chains = match paused {
@@ -389,6 +390,23 @@ mod tests {
             section_of(&brief(&dir, &db), "Hand-offs between colleagues"),
             "Hand-offs between colleagues, busiest first. OmegaStar paused 1 hand-off whose chain ran long or went back and forth.\n\
 - Ada to Bo: 2 tasks, 1 question\n- Bo to Cy: 1 task, 1 paused"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_paused_count_leaves_out_hand_offs_with_someone_who_has_left() {
+        let (dir, db, [ada, bo, cy, zoe]) = counted_office("office-brief-paused-left");
+        let passing = finished(&db, &bo, task("Orders"), 3, |_| {});
+        handoff(&db, &passing, &cy, true, true);
+        let leaving = finished(&db, &zoe, task("Handover"), 3, |_| {});
+        handoff(&db, &leaving, &ada, true, true);
+        db.depart_employee(&zoe.id, now()).unwrap();
+        assert_eq!(
+            section_of(&brief(&dir, &db), "Hand-offs between colleagues"),
+            "Hand-offs between colleagues, busiest first. OmegaStar paused 1 hand-off whose chain ran long or went back and forth.\n\
+- Bo to Cy: 1 task, 1 paused",
+            "Zoë has left, so her paused hand-off is in neither the list nor the count"
         );
         let _ = fs::remove_dir_all(&dir);
     }
