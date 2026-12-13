@@ -147,9 +147,22 @@ export type Schedule = {
   review?: boolean;          // the weekly review OmegaStar seeds for every employee
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
+  setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
+  unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
   nextFire: string | null;
+  conditionLog?: ConditionLog; // what the condition came to since it was last set; absent without one, or before it first ran
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review"> & { id?: string };
+/** What a routine's condition came to at its last slot: printed nothing (no run), printed something (the run started), or failed (the run started and was told why). */
+export type ConditionOutcome = "nothing" | "started" | "failed";
+/** What a routine's condition came to since it was last set or changed. Never holds what it printed. */
+export type ConditionLog = {
+  lastAt: string;             // when it last finished
+  lastOutcome: ConditionOutcome;
+  lastFailure: string | null; // why it failed the last time it failed, e.g. "it stopped with exit code 3"
+  saved: number;              // slots it printed nothing at, so no run started
+  failures: number;           // slots it failed at
+};
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
@@ -210,7 +223,7 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
  *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
-  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[] }
+  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
@@ -317,6 +330,8 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
+/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
 };
@@ -555,17 +570,17 @@ export type Commands = {
   approve_tidy: { args: { runId: string }; ret: Run };
   tidy_runs: { args: { employeeId: string }; ret: Run[] };
   read_skill_file: { args: { employeeId: string; skill: string; file: string }; ret: string };
-  save_skill_file: { args: { employeeId: string; skill: string; file: string; text: string }; ret: SkillRevision | null };
+  save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };
   /** Your own edit: saved as is, with no revision. */
-  save_company_page: { args: { text: string }; ret: CompanyPage };
+  save_company_page: { args: { text: string; before?: string }; ret: CompanyPage };
   skill_history: { args: { employeeId: string }; ret: SkillRevision[] };
   revert_revision: { args: { revisionId: string }; ret: SkillRevision };
   promote_skill: { args: { employeeId: string; skill: string }; ret: SkillInfo };
   import_skills: { args: { employeeId: string; skillIds: string[] }; ret: Run };
   staged_imports: { args: { employeeId: string }; ret: StagedImport[] };
   organize: { args: { employeeId: string }; ret: Run };
-  revert_run: { args: { runId: string }; ret: number };
+  revert_run: { args: { runId: string }; ret: RunUndone };
   import_originals: { args: { runId: string }; ret: OriginalSkill[] };
   remove_originals: { args: { runId: string; names: string[] }; ret: string[] };
   settle_originals: { args: { runId: string }; ret: Run };

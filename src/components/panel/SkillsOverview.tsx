@@ -185,9 +185,15 @@ function TimelineGroup({ revs, run, name }: { revs: SkillRevision[]; run: Run | 
   const revert = async () => {
     if (!revs[0].runId) return;
     try {
-      const n = await call("revert_run", { runId: revs[0].runId });
+      const { undone: n, kept } = await call("revert_run", { runId: revs[0].runId });
       refreshOrg();
-      toast(`Undone. ${name}'s skills are back to how they were before that run${run?.kind.type === "organize" ? ", and the imports are waiting again" : ""} (${n} ${n === 1 ? "file" : "files"}).`, "ok");
+      const imports = run?.kind.type === "organize" ? ", and the imports are waiting again" : "";
+      if (kept.length) {
+        const files = kept.map((k) => (k.skill === "@company" || k.skill === "@own" ? recordedName(k.skill) : `${recordedName(k.skill)}/${k.file}`)).join(", ");
+        toast(`Undone, apart from ${kept.length} ${kept.length === 1 ? "file" : "files"} changed again since: ${files}${imports}.`, "neutral");
+      } else {
+        toast(`Undone. ${name}'s skills are back to how they were before that run${imports} (${n} ${n === 1 ? "file" : "files"}).`, "ok");
+      }
     } catch (x) {
       toast(errorMessage(x), "err");
     }
