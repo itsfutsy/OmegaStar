@@ -35,50 +35,76 @@ fn unattended_since(db: &Store, employee_id: &str, except: Option<&str>, at: Ts)
 /// (`tidy::provenance`) whose words no skill file of `employee_id` held at any time before the run that wrote it, as
 /// far back as OmegaStar keeps revisions, and as the safety net matches a taught line: word for word, moved, split,
 /// folded into another line, or reworded keeping most of its words (`tidy::said_before`). Every other listed line
-/// keeps the safety net. The whole history is read only when a listed line has no provenance.
+/// keeps the safety net. The history is read once, and only when a listed line has no provenance: give it a `db`
+/// of its own (`Store::reader`), since the read is long.
 fn removable(db: &Store, employee_id: &str, skills_dir: &Path, rules: &[schedules::UnattendedRule]) -> Result<Vec<tidy::Written>> {
     let fresh: Vec<&schedules::UnattendedRule> = rules.iter().filter(|r| !tidy::provenance(&r.written.line)).collect();
     if fresh.is_empty() {
         return Ok(vec![]);
     }
-    let revisions = db.revisions_since(employee_id, Ts::default())?;
-    let now = own_skills::snapshot(skills_dir);
-    let mut earlier_by_run: HashMap<&str, own_skills::Snapshot> = HashMap::new();
-    let mut out = vec![];
-    for rule in fresh {
-        let earlier = earlier_by_run.entry(rule.run_id.as_str()).or_insert_with(|| before_run(&revisions, &now, &rule.run_id));
-        if !tidy::said_before(&rule.written.line, earlier) {
-            out.push(rule.written.clone());
-        }
-    }
-    Ok(out)
+    let mut past = Past::default();
+    db.each_revision(employee_id, |r| past.add(r))?;
+    past.add_now(&own_skills::snapshot(skills_dir));
+    // Each line's words once, however many texts held it, leaving out lines too short for the safety net.
+    let lines: Vec<(Since, std::collections::BTreeSet<String>)> = past.lines.iter().map(|(line, since)| (*since, tidy::tokens(line))).filter(|(_, w)| w.len() >= 3).collect();
+    let out = fresh.into_iter().filter(|rule| {
+        // A run with no revision kept is looked up in everything.
+        let start = past.started.get(&rule.run_id).map_or((Ts::MAX_UTC, false), |at| (*at, false));
+        !tidy::said_before(&rule.written.line, lines.iter().filter(|(since, _)| *since <= start).map(|(_, w)| w).collect())
+    });
+    Ok(out.map(|r| r.written.clone()).collect())
 }
 
-/// What the skill files held before the run `run_id` first wrote to them, and at any moment from the start of
-/// `revisions` (oldest first) up to then, as one family to look a line up in. A file no revision since then touched
-/// holds now what it held then. Pure.
-fn before_run(revisions: &[SkillRevision], now: &own_skills::Snapshot, run_id: &str) -> own_skills::Snapshot {
-    let Some(start) = revisions.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).map(|r| r.at).min() else { return now.clone() };
-    let mut earlier = own_skills::Snapshot::new();
-    let keys: std::collections::BTreeSet<(String, String)> = now.keys().cloned().chain(revisions.iter().map(|r| (r.change.skill.clone(), r.change.file.clone()))).collect();
-    for (skill, file) in keys {
-        let first_after = revisions.iter().find(|r| r.at >= start && r.change.skill == skill && r.change.file == file);
-        let then = match first_after {
-            Some(r) => r.before.clone(),
-            None => now.get(&(skill.clone(), file.clone())).cloned(),
-        };
-        if let Some(text) = then {
-            earlier.insert((skill, file), text);
+/// When a line was first in a skill file, as far as the kept history shows: at `.0`, or just after it when `.1`.
+/// `(Ts::MIN_UTC, false)` is from before the history begins. A line was there before a run that first wrote at
+/// `start` when its `Since` is at most `(start, false)`.
+type Since = (Ts, bool);
+
+/// Every line any skill file of an employee held, as far back as OmegaStar keeps revisions and as the files are now,
+/// each once with when it was there first: the one index `removable` looks each listed rule up in.
+#[derive(Default)]
+struct Past {
+    lines: HashMap<String, Since>,
+    /// When each (skill, file) was last revised, among the revisions added so far.
+    revised: HashMap<(String, String), Ts>,
+    /// When each run first revised a skill file.
+    started: HashMap<String, Ts>,
+}
+
+impl Past {
+    /// Adds `r`, the oldest revision not added yet. Its text before was there since the file's previous revision, or
+    /// from before the history when it has none; its text after from `r.at` on.
+    fn add(&mut self, r: SkillRevision) {
+        let key = (r.change.skill, r.change.file);
+        let since = self.revised.get(&key).map_or((Ts::MIN_UTC, false), |at| (*at, true));
+        self.note(r.before.as_deref(), since);
+        self.note(r.after.as_deref(), (r.at, true));
+        self.revised.insert(key, r.at);
+        if let Some(run) = r.run_id {
+            self.started.entry(run).or_insert(r.at);
         }
     }
-    // Every text a file held before the run: a rule taken out by an earlier run still counts.
-    for (i, r) in revisions.iter().filter(|r| r.at <= start).enumerate() {
-        let texts = [r.before.as_ref(), r.after.as_ref().filter(|_| r.run_id.as_deref() != Some(run_id))];
-        for (j, text) in texts.into_iter().flatten().enumerate() {
-            earlier.insert((format!("{}#{i}.{j}", r.change.skill), r.change.file.clone()), text.clone());
+
+    /// Adds the files as they are now, once every revision is in: each is as it was since its last revision, or from
+    /// before the history when none was kept.
+    fn add_now(&mut self, now: &own_skills::Snapshot) {
+        for (key, text) in now {
+            let since = self.revised.get(key).map_or((Ts::MIN_UTC, false), |at| (*at, true));
+            self.note(Some(text), since);
         }
     }
-    earlier
+
+    /// Notes that every line of `text` was there at `since`, keeping each line's earliest.
+    fn note(&mut self, text: Option<&str>, since: Since) {
+        for line in text.unwrap_or_default().lines() {
+            match self.lines.get_mut(line) {
+                Some(first) => *first = (*first).min(since),
+                None => {
+                    self.lines.insert(line.to_string(), since);
+                }
+            }
+        }
+    }
 }
 
 impl Office {
@@ -97,15 +123,19 @@ impl Office {
         let told = taught.len();
         taught.truncate(tidy::TAUGHT_LIMIT);
         // What runs wrote with nobody watching: an approved tidy only makes its plan's changes.
-        let (rules, may_go) = if approved {
-            (vec![], vec![])
-        } else {
-            let since = unattended_since(&db, &e.id, Some(&run.id), run.created_at)?;
-            let rules = schedules::unattended_rule_lines(&db, &e.id, since, &db.settings()?.unwrap_or_default().zone())?;
-            let may_go = removable(&db, &e.id, &self.skills_dir(&e.id), &rules)?;
-            (rules, may_go)
-        };
+        let since = if approved { None } else { Some(unattended_since(&db, &e.id, Some(&run.id), run.created_at)?) };
+        let zone = db.settings()?.unwrap_or_default().zone();
         drop(db);
+        // Read through a connection of its own, so nothing else in the office waits on the skill history.
+        let (rules, may_go) = match since {
+            None => (vec![], vec![]),
+            Some(since) => {
+                let reader = Store::reader(&self.0.data_dir.join(crate::store::DB_FILE))?;
+                let rules = schedules::unattended_rule_lines(&reader, &e.id, since, &zone)?;
+                let may_go = removable(&reader, &e.id, &self.skills_dir(&e.id), &rules)?;
+                (rules, may_go)
+            }
+        };
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.taught_through = taught.last().map(|(at, _)| *at);
             a.unattended = may_go;

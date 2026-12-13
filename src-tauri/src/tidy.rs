@@ -3,6 +3,7 @@
 
 use crate::model::*;
 use crate::own_skills::{self, Snapshot};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
@@ -239,11 +240,12 @@ fn day_and_month(s: &str) -> bool {
     words.windows(2).any(|p| (day(p[0]) && month(p[1]).is_some()) || (month(p[0]).is_some() && day(p[1])))
 }
 
-/// Whether `line`'s words were already in the family `earlier`: there word for word, moved, split, folded into
-/// another line or reworded, as the safety net finds a taught line. Pure.
-pub fn said_before(line: &str, earlier: &Snapshot) -> bool {
-    let family = Family::new(earlier);
-    family.keeps(line) || family.near(line)
+/// Whether `line`'s words were already in `earlier`, the words (`tokens`) of each line a family held: there word for
+/// word, moved, split, folded into another line or reworded, as the safety net finds a taught line. Leave lines of
+/// fewer than three words out of `earlier`, as the safety net leaves them out. Pure.
+pub fn said_before(line: &str, earlier: Vec<&BTreeSet<String>>) -> bool {
+    let family = Family { lines: earlier };
+    family.near(line) || family.keeps(line)
 }
 
 /// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
@@ -329,9 +331,10 @@ pub(crate) fn dates(s: &str) -> Vec<chrono::NaiveDate> {
     out
 }
 
-/// The words of every line of the family after a run, for asking whether a line from before is still there.
-struct Family {
-    lines: Vec<BTreeSet<String>>,
+/// The words of every line of the family after a run, for asking whether a line from before is still there. Each
+/// line's words are owned, or borrowed from an index built once (`said_before`).
+struct Family<L = BTreeSet<String>> {
+    lines: Vec<L>,
 }
 
 impl Family {
@@ -340,6 +343,13 @@ impl Family {
         let lines = after.iter().filter(|((skill, _), _)| skill != own_skills::NOTES);
         Family { lines: lines.flat_map(|(_, t)| t.lines().map(tokens)).filter(|t| t.len() >= 3).collect() }
     }
+}
+
+impl<L: Borrow<BTreeSet<String>>> Family<L> {
+    /// The words of each line.
+    fn words(&self) -> impl Iterator<Item = &BTreeSet<String>> {
+        self.lines.iter().map(Borrow::borrow)
+    }
 
     /// Whether `line` is still in the family. A line is a few clauses (a rule, then the details behind it)
     /// and each must be found on its own, so a bullet split into a rule and a facts file, moved, folded
@@ -347,17 +357,17 @@ impl Family {
     /// cut, or rewritten past recognition, is not.
     fn keeps(&self, line: &str) -> bool {
         let whole = tokens(line);
-        let pieces: Vec<&BTreeSet<String>> = self.lines.iter().filter(|have| have.intersection(&whole).count() * 100 >= have.len() * CLAUSE_MATCH_PERCENT).collect();
+        let pieces: Vec<&BTreeSet<String>> = self.words().filter(|have| have.intersection(&whole).count() * 100 >= have.len() * CLAUSE_MATCH_PERCENT).collect();
         let wanted = clauses(line);
         let wanted = if wanted.is_empty() { vec![whole] } else { wanted };
-        wanted.iter().all(|want| want.len() < 3 || self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT) || covers(want, &pieces))
+        wanted.iter().all(|want| want.len() < 3 || self.words().any(|have| want.intersection(have).count() * 100 >= want.len() * CLAUSE_MATCH_PERCENT) || covers(want, &pieces))
     }
 
     /// Whether one line of the family is a near-duplicate of `line`: reworded in place, so putting
     /// the old wording back would say the same thing twice.
     fn near(&self, line: &str) -> bool {
         let want = tokens(line);
-        want.len() >= 3 && self.lines.iter().any(|have| want.intersection(have).count() * 100 >= want.len() * NEAR_DUPLICATE_PERCENT)
+        want.len() >= 3 && self.words().any(|have| want.intersection(have).count() * 100 >= want.len() * NEAR_DUPLICATE_PERCENT)
     }
 }
 
