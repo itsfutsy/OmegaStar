@@ -123,10 +123,15 @@ pub fn waits_for_you(t: &Thread) -> bool {
 /// turn (the retry you allowed) is on its way. A proposal is answered only by approving it, so talking it over leaves
 /// it asking. A tidy that did not finish never brought its proposal to you (`Office::review_tidy`).
 pub fn asks_you(t: &Thread) -> bool {
-    std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news())
+    holds_card(t)
         || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
         || latest_finished(t).flags().next().is_some()
         || waits_on_tool(t)
+}
+
+/// Some turn of the thread left a card you have not answered or news you have not seen.
+pub fn holds_card(t: &Thread) -> bool {
+    std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news())
 }
 
 /// A later turn of the thread is on its way: its newest reply is queued or running, such as the retry you allowed.

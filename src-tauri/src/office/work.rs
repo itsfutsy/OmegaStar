@@ -128,16 +128,18 @@ fn part_state(r: &Run, done: bool) -> PartState {
 }
 
 /// The turns of thread `t` that belong to piece of work `work`, as a thread of their own, oldest first: those in it,
-/// those in no piece that follow one in it, and those in no piece before any turn in a piece. With it, whether a later
-/// turn of `t` belongs to another piece, which answers a block, flag or failure the last turn in `work` left. None when
-/// no turn of `t` belongs to `work`.
+/// those in no piece that follow one in it, and, when `work` is the first piece the thread reaches, those in no piece
+/// before it. With it, whether a later turn of `t` belongs to another piece, which answers a block, flag or failure the
+/// last turn in `work` left. None when no turn of `t` belongs to `work`.
 fn turns_in(t: &Thread, work: &str) -> Option<(Thread, bool)> {
+    let turns = || std::iter::once(&t.root).chain(&t.replies);
+    let first = turns().find_map(|r| r.work.as_deref());
     let mut piece: Option<&str> = None;
     let mut kept = vec![];
     let mut moved_on = false;
-    for r in std::iter::once(&t.root).chain(&t.replies) {
+    for r in turns() {
         piece = r.work.as_deref().or(piece);
-        if piece.is_none_or(|w| w == work) {
+        if piece.or(first).is_none_or(|w| w == work) {
             kept.push(r.clone());
             moved_on = false;
         } else {
@@ -178,8 +180,7 @@ fn piece(work: Work, runs: &[&Run], held: &[&Thread], checks: &[&Check]) -> Work
     let current = || open.iter().filter(|(_, moved_on)| !moved_on).map(|(t, _)| t);
     let ended = |t: &Thread| threads::latest_finished(t).ended_at;
     let blocked = current().filter(|t| threads::waits_on_tool(t)).filter_map(ended).max();
-    let carded = |t: &Thread| std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news());
-    let asks = open.iter().filter(|(t, moved_on)| if *moved_on { carded(t) } else { threads::asks_you(t) }).map(|(t, _)| asked_at(t)).max();
+    let asks = open.iter().filter(|(t, moved_on)| if *moved_on { threads::holds_card(t) } else { threads::asks_you(t) }).map(|(t, _)| asked_at(t)).max();
     let failed = current().filter(|t| threads::broken(t) && !threads::on_its_way(t)).filter_map(ended).max();
     let wait = checks.iter().find(|c| c.waiting());
     let check = checks.iter().find(|c| c.wait.is_none());
@@ -865,6 +866,67 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!((p.stands, p.since, p.runs), (Stands::Asks, carded.ended_at, 1));
         let asking: Vec<String> = office.work_list().unwrap().into_iter().filter(|p| p.stands == Stands::Asks).map(|p| p.work.id).collect();
         assert_eq!(asking, vec![summer], "one card asks once");
+    }
+
+    #[tokio::test]
+    async fn a_card_from_before_any_piece_asks_only_in_the_first_piece_its_conversation_reaches() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+        let reply = |to: &Run, prompt: &str| {
+            let kind = RunKind::Reply { to_run_id: to.id.clone(), label: "Manual run".into(), task: false, card: false };
+            saved_run(&o.db, &ada, kind, prompt, RunState::Running, 0, None)
+        };
+
+        let mut asked = saved_run(&o.db, &ada, RunKind::Manual, "Which café sign?", RunState::Succeeded, 60, None);
+        asked.cards = vec![Card::new("Pick the café sign?", None, Some("ask:sign".into()), CardAsk::Question)];
+        o.db.save_run(&asked).unwrap();
+        let first = reply(&asked, "Order the sign.");
+        let sign = text(&office.track_work_tool(&first.id, &ada, "", "Café sign", "").unwrap(), "work");
+        finish(&o.db, &first.id, RunState::Succeeded, "Ordered it.");
+        office.work_done_tool(&ada, &sign, "Ordered.", false).unwrap();
+        let then = reply(&asked, "Now the awning.");
+        text(&office.track_work_tool(&then.id, &ada, "", "Markise für den Garten", "").unwrap(), "work");
+        finish(&o.db, &then.id, RunState::Succeeded, "Measured it.");
+        let mut asked = saved(&o.db, &asked.id);
+        asked.work = None;
+        o.db.save_run(&asked).unwrap();
+
+        assert_eq!(stands("Café sign").stands, Stands::Asks);
+        assert_eq!(stands("Markise für den Garten").stands, Stands::Idle, "the card came before the awning");
+        let asking: Vec<String> = office.work_list().unwrap().into_iter().filter(|p| p.stands == Stands::Asks).map(|p| p.work.id).collect();
+        assert_eq!(asking, vec![sign], "one card asks once");
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_work_judges_its_own_turn_after_another_piece_s_turn() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        let stands = |title: &str| office.work_list().unwrap().into_iter().find(|p| p.work.title == title).unwrap();
+        let start = saved_run(&o.db, &ada, RunKind::Manual, "Paint the terrace.", RunState::Running, 60, None);
+        let terrace = text(&office.track_work_tool(&start.id, &ada, "", "Terrace", "").unwrap(), "work");
+        finish(&o.db, &start.id, RunState::Succeeded, "Booked the painter.");
+        let side = saved_run(&o.db, &ada, RunKind::Manual, "Fix the awning.", RunState::Running, 50, None);
+        let awning = text(&office.track_work_tool(&side.id, &ada, "", "Awning", "").unwrap(), "work");
+        finish(&o.db, &side.id, RunState::Succeeded, "Asked for a quote.");
+        let turn = |prompt: &str, work: &str| {
+            let kind = RunKind::Reply { to_run_id: start.id.clone(), label: "Manual run".into(), task: false, card: false };
+            let mut r = saved_run(&o.db, &ada, kind, prompt, RunState::Succeeded, 0, None);
+            r.work = Some(work.to_string());
+            o.db.save_run(&r).unwrap();
+            r
+        };
+
+        turn("And the awning?", &awning);
+        let mut back = turn("Back to the terrace.", &terrace);
+        back.needs_you = vec!["The painter wants a colour.".into()];
+        o.db.save_run(&back).unwrap();
+
+        let p = stands("Terrace");
+        assert_eq!((p.stands, p.since, p.runs), (Stands::Asks, back.ended_at, 2), "its own later turn flags something");
+        assert_eq!(stands("Awning").stands, Stands::Idle, "the terrace's turn after it is not the awning's");
     }
 
     #[tokio::test]
