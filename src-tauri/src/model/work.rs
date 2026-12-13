@@ -41,9 +41,12 @@ pub struct Waiter {
     /// What they wait for, in one line, at most `WAITING_FOR_CHARS` characters.
     #[serde(default)]
     pub note: Option<String>,
-    /// When they were told it closed, set in the write that closes it, so a restart neither loses nor repeats it.
+    /// When it closed for them, set in the write that closes it, so a restart neither loses nor repeats it.
     #[serde(default)]
     pub delivered_at: Option<Ts>,
+    /// Whether news reached them then; false when they had come to own it or had left the office.
+    #[serde(default)]
+    pub told: bool,
 }
 
 /// Most characters in what a colleague waits for on a piece of work.

@@ -304,7 +304,12 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
         .iter()
         .map(|(who, w)| {
             let note = w.note.as_deref().map(|n| format!(": {}", clip(n, 300))).unwrap_or_default();
-            let told = w.delivered_at.map(|t| format!(" (told {})", office_time(t, tz))).unwrap_or_default();
+            let told = match w.delivered_at {
+                None => String::new(),
+                Some(t) if w.told => format!(" (told {})", office_time(t, tz)),
+                Some(_) if w.employee_id == v.work.owner => " (not told: came to own it)".into(),
+                Some(_) => " (not told: left the office)".into(),
+            };
             format!("{who}{note}{told}")
         })
         .collect();

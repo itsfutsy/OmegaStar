@@ -112,7 +112,7 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
 fn waiting_colleagues(db: &Store, me: &Employee, waiting: &[&str]) -> Result<Vec<Employee>> {
     let everyone = db.employees()?;
     let mut found: Vec<Employee> = vec![];
-    for name in waiting.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+    for name in waiting.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
         let e = handoffs::colleague_in(&everyone, name)?;
         if e.id == me.id {
             return Err(AppError::invalid("You cannot wait on it yourself: name the colleagues to tell when it closes."));
@@ -140,6 +140,7 @@ fn add_waiters(db: &Store, work: &Work, by: &Employee, colleagues: &[Employee], 
             added_at: at,
             note: (!note.is_empty()).then(|| note.to_string()),
             delivered_at: None,
+            told: false,
         };
         if db.add_waiter(&w)? { added.push(e.name.clone()) } else { already.push(e.name.clone()) }
     }
@@ -170,12 +171,15 @@ fn tell_waiters(db: &Store, work: &Work, from: &str, at: Ts) -> Result<Vec<Strin
     let employees = db.employees()?;
     let mut told = vec![];
     for mut w in db.waiters(std::slice::from_ref(&work.id))?.into_iter().filter(|w| w.delivered_at.is_none()) {
+        let to = employees.iter().find(|e| e.id == w.employee_id && e.id != work.owner);
         w.delivered_at = Some(at);
+        w.told = to.is_some();
         db.save_waiter(&w)?;
-        let Some(to) = employees.iter().find(|e| e.id == w.employee_id && e.id != work.owner) else { continue };
+        let Some(to) = to else { continue };
         let how = if work.state == WorkState::Dropped { "was dropped" } else { "is done" };
         let waited = match w.note.as_deref() {
-            Some(n) => format!("You were waiting on it for: {}.", n.trim_end_matches('.')),
+            Some(n) if n.ends_with(['.', '?', '!', '…', '。', '？', '！']) => format!("You were waiting on it for: {n}"),
+            Some(n) => format!("You were waiting on it for: {n}."),
             None => "You were waiting on it.".to_string(),
         };
         let text = format!("\"{}\" (work id `{}`) {how}. {waited} What came of it: {}", work.title, work.id, work.result.as_deref().unwrap_or(""));
@@ -310,18 +314,27 @@ impl Office {
         let db = self.db();
         let (work, told) = db.tx(|| {
             let mut work = owned_open(&db, caller, id)?;
-            let at = now();
-            work.state = if dropped { WorkState::Dropped } else { WorkState::Done };
-            work.closed_at = Some(at);
-            work.result = Some(result);
-            db.save_work(&work)?;
-            let told = tell_waiters(&db, &work, &caller.id, at)?;
+            let state = if dropped { WorkState::Dropped } else { WorkState::Done };
+            let told = close(&db, &mut work, state, result, &caller.id, now())?;
             Ok((work, told))
         })?;
         let told = if told.is_empty() { String::new() } else { format!(" OmegaStar tells {} at the top of their next run; nobody was woken.", handoffs::and_list(&told)) };
         Ok(json!({ "closed": work.state.as_str(), "note": format!("Closed.{told} Hand-offs, checks and waits still open in it carry on.") }))
     }
 }
+
+/// Closes open piece `work` as `state` with what came of it (`result`) and tells its waiters as news from `from`
+/// (`tell_waiters`), inside the caller's transaction. The names told.
+pub(super) fn close(db: &Store, work: &mut Work, state: WorkState, result: String, from: &str, at: Ts) -> Result<Vec<String>> {
+    work.state = state;
+    work.closed_at = Some(at);
+    work.result = Some(result);
+    db.save_work(work)?;
+    tell_waiters(db, work, from, at)
+}
+
+/// What a piece of work its owner still had open says came of it once they are let go.
+pub(super) const OWNER_LEFT: &str = "Its owner left the office.";
 
 /// The piece of work `id`, open or closed.
 fn piece(db: &Store, id: &str) -> Result<Work> {
@@ -911,6 +924,90 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert_eq!(told(&o.db, &bo), news, "once");
         assert!(o.db.active_runs_of(&bo.id).unwrap().is_empty());
         assert!(office.track_work_tool(&run.id, &ada, &id, "Shelves", "", &[], "").is_err(), "a closed piece is not renamed");
+    }
+
+    #[tokio::test]
+    async fn letting_go_of_its_owner_drops_the_work_and_tells_its_waiters_once() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let cy = employee(&o.db, "Cy", Some(&ada.id));
+        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&run.id, &ada, "", "Price list", "", &["Bo"], "the new prices").unwrap(), "work");
+        let to_cy = text(&office.delegate(&run.id, &ada, "Cy", "Check the prices.", Handoff::default()).unwrap(), "runId");
+
+        office.let_go(&ada.id).unwrap();
+        let news = vec![format!(
+            "\"Price list\" (work id `{id}`) was dropped. You were waiting on it for: the new prices. What came of it: Its owner left the office."
+        )];
+        assert_eq!(told(&o.db, &bo), news);
+        assert_eq!(o.db.work(&id).unwrap().unwrap().state, WorkState::Dropped);
+        assert!(o.db.open_work_of(&ada.id).unwrap().is_empty());
+        assert_eq!(text(&office.my_work_tool(&to_cy, &cy, "").unwrap(), "work"), "You have no work in hand. Start a piece with track_work(title).");
+        assert!(o.db.active_runs_of(&bo.id).unwrap().is_empty(), "nobody is woken");
+        assert!(told(&o.db, &cy).is_empty());
+        assert!(office.work_done_tool(&ada, &id, "Done after all.", false).is_err(), "closed once");
+        assert_eq!(told(&o.db, &bo), news, "told once");
+    }
+
+    #[tokio::test]
+    async fn the_full_view_says_which_waiters_were_never_told() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let cy = employee(&o.db, "Cy", None);
+        let dee = employee(&o.db, "Dee", None);
+        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &["Bo", "Cy", "Dee"], "the count").unwrap(), "work");
+        office.track_work_tool(&run.id, &ada, &id, "", "Bo", &[], "").unwrap();
+        office.let_go(&cy.id).unwrap();
+        office.work_done_tool(&bo, &id, "Counted.", false).unwrap();
+
+        let bo_run = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let full = text(&office.my_work_tool(&bo_run.id, &bo, &id).unwrap(), "work");
+        assert!(full.contains("Bo: the count (not told: came to own it)"), "{full}");
+        assert!(full.contains("A former colleague: the count (not told: left the office)"), "{full}");
+        assert!(full.contains("Dee: the count (told "), "{full}");
+        assert_eq!(told(&o.db, &dee).len(), 1);
+        assert!(told(&o.db, &bo).is_empty() && told(&o.db, &cy).is_empty());
+    }
+
+    #[tokio::test]
+    async fn waiting_given_as_one_string_with_commas_names_each_colleague() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        employee(&o.db, "Bo", None);
+        employee(&o.db, "Zoë", None);
+        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let office = held_office(&o).await;
+        let started = office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &[" Bo, Zoë ,, "], "").unwrap();
+        assert_eq!(text(&started, "note"), "Started. Hand-offs, checks and waits from this run join it by themselves. OmegaStar tells Bo and Zoë when it closes, at the top of their next run; nobody is woken.");
+        let id = text(&started, "work");
+        let unknown = office.track_work_tool(&run.id, &ada, &id, "", "", &["Bo, Zed"], "").unwrap_err();
+        assert_eq!(unknown.message, "'Zed' is not a colleague. Call colleagues() for the list.");
+        let me = office.track_work_tool(&run.id, &ada, &id, "", "", &["Bo, Ada"], "").unwrap_err();
+        assert_eq!(me.message, "You cannot wait on it yourself: name the colleagues to tell when it closes.");
+    }
+
+    #[tokio::test]
+    async fn a_note_ending_in_a_question_or_an_exclamation_gets_no_extra_dot() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let cy = employee(&o.db, "Cy", None);
+        let dee = employee(&o.db, "Dee", None);
+        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let office = held_office(&o).await;
+        let id = text(&office.track_work_tool(&run.id, &ada, "", "Launch", "", &["Bo"], "is it live?").unwrap(), "work");
+        office.track_work_tool(&run.id, &ada, &id, "", "", &["Cy"], "¡ya está listo!").unwrap();
+        office.track_work_tool(&run.id, &ada, &id, "", "", &["Dee"], "the launch.").unwrap();
+        office.work_done_tool(&ada, &id, "Live.", false).unwrap();
+        let said = |e: &Employee| told(&o.db, e).remove(0);
+        assert!(said(&bo).contains("You were waiting on it for: is it live? What came of it"), "{}", said(&bo));
+        assert!(said(&cy).contains("You were waiting on it for: ¡ya está listo! What came of it"), "{}", said(&cy));
+        assert!(said(&dee).contains("You were waiting on it for: the launch. What came of it"), "{}", said(&dee));
     }
 
     #[tokio::test]
