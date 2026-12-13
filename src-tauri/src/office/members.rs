@@ -387,6 +387,14 @@ impl Office {
         self.run_now(&steward.id, Some(ask_hire_instruction(&want, &ceo))).map(Some)
     }
 
+    /// Where the Hire sheet's question, asked as run `run_id`, stands now.
+    pub fn hire_ask(&self, run_id: &str) -> Result<HireAsk> {
+        let db = self.db();
+        let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+        let proposals = db.proposals(Some(&run.employee_id), None)?;
+        Ok(hire_ask_outcome(&run, proposals))
+    }
+
     /// Who looks after the company as a whole: the longest-serving employee who reports to you, or the longest-serving
     /// one when nobody does. None when nobody is on the team.
     pub(super) fn steward(&self) -> Result<Option<Employee>> {
@@ -478,13 +486,30 @@ something changes. Adjust your plan for the gap, and say in a line or two how yo
 /// The longest ask the Hire sheet takes: a few sentences.
 pub const ASK_HIRE_CHARS: usize = 600;
 
+/// Where a Hire sheet question stands, from its run and the proposals of whoever ran it. The proposal the run made
+/// wins, even before the run ends. Pure.
+fn hire_ask_outcome(run: &Run, proposals: Vec<HireProposal>) -> HireAsk {
+    if let Some(proposal) = proposals.into_iter().find(|p| p.run_id.as_deref() == Some(run.id.as_str())) {
+        return HireAsk::Proposed { proposal: Box::new(proposal) };
+    }
+    match run.state {
+        RunState::Queued | RunState::Running => HireAsk::Working,
+        RunState::Succeeded => HireAsk::Answered {
+            line: run.summary.as_deref().and_then(|t| t.lines().rev().map(str::trim).find(|l| !l.is_empty())).map(str::to_string),
+        },
+        RunState::Failed | RunState::Cancelled | RunState::Lost => HireAsk::Failed,
+    }
+}
+
 /// What the steward is told when you ask from the Hire sheet. Pure.
 fn ask_hire_instruction(want: &str, ceo: &str) -> String {
     format!(
         "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
-Work out who should do this. `colleagues` lists who owns what, and `team` who has room. Then call `propose_hire` once, now, \
-with the hire you would make. When someone already does something close, add `extend` with that person and what they would take on, \
-and set its pick to the way you recommend. {ceo} sees your answer in the Hire sheet and picks one way there. \
+Work out who should do this. `colleagues` lists who owns what, and `team` who has room. \
+When someone already covers it as their role reads now, propose nothing and finish with one line that says who covers it. \
+Otherwise call `propose_hire` once, now, with the hire you would make. When someone already does something close, \
+add `extend` with that person and what they would take on, and set its pick to the way you recommend. \
+{ceo} sees your answer in the Hire sheet and picks one way there. \
 Raise no cards and ask no colleague. Finish with one line on the way you picked and why."
     )
 }
@@ -648,8 +673,45 @@ mod tests {
         assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat"));
         assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
         assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
+        assert!(run.prompt.contains("propose nothing and finish with one line that says who covers it"));
+        assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Working, "held, so still waiting");
+        assert_eq!(office.hire_ask("nope").unwrap_err().message, "run not found");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hire_sheet_question_is_answered_by_its_proposal_or_its_last_line_and_fails_only_when_the_run_did() {
+        let juniper = employee_named("Juniper");
+        let run = |state: RunState, summary: Option<&str>| Run { state, summary: summary.map(String::from), ..Run::new(&juniper.id, RunKind::Manual, "Who?".into(), now()) };
+        let proposal = |from: &Run, state: ProposalState| HireProposal {
+            id: "p1".into(), employee_id: juniper.id.clone(), run_id: Some(from.id.clone()), reason: "Gap.".into(), draft: employee_named("Cy").draft(),
+            missing_skills: vec![], state, note: None, hired_id: None, created_at: now(), resolved_at: None, extend: None,
+        };
+
+        // No proposal: a run that ended well answers with its last line, one that errored or was stopped fails.
+        let covered = run(RunState::Succeeded, Some("Checked the team.\n\nMae already answers billing questions, so nobody new is needed.\n\n"));
+        assert_eq!(hire_ask_outcome(&covered, vec![]), HireAsk::Answered { line: Some("Mae already answers billing questions, so nobody new is needed.".into()) });
+        assert_eq!(hire_ask_outcome(&run(RunState::Succeeded, None), vec![]), HireAsk::Answered { line: None });
+        for state in [RunState::Failed, RunState::Cancelled, RunState::Lost] {
+            assert_eq!(hire_ask_outcome(&run(state, None), vec![]), HireAsk::Failed, "{state:?}");
+        }
+        for state in [RunState::Queued, RunState::Running] {
+            assert_eq!(hire_ask_outcome(&run(state, None), vec![]), HireAsk::Working, "{state:?}");
+        }
+
+        // The run's proposal wins, while it still runs and after it fails, and once it is answered in the Inbox.
+        let running = run(RunState::Running, None);
+        let other = run(RunState::Running, None);
+        let mine = proposal(&running, ProposalState::Open);
+        assert_eq!(hire_ask_outcome(&running, vec![proposal(&other, ProposalState::Open), mine.clone()]), HireAsk::Proposed { proposal: Box::new(mine) });
+        let failed = run(RunState::Failed, None);
+        let left = proposal(&failed, ProposalState::Open);
+        assert_eq!(hire_ask_outcome(&failed, vec![left.clone()]), HireAsk::Proposed { proposal: Box::new(left) });
+        let answered = proposal(&covered, ProposalState::Approved);
+        assert_eq!(hire_ask_outcome(&covered, vec![answered.clone()]), HireAsk::Proposed { proposal: Box::new(answered) });
+        let shown = serde_json::to_value(HireAsk::Answered { line: Some("Mae covers it.".into()) }).unwrap();
+        assert_eq!(shown, serde_json::json!({ "at": "answered", "line": "Mae covers it." }));
     }
 
     #[tokio::test]

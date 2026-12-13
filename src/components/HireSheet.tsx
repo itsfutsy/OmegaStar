@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage, subscribe } from "../api/client";
-import type { EmployeeDraft, HireProposal, HireWay, SkillInfo } from "../api/types";
+import type { EmployeeDraft, HireAsk, HireProposal, HireWay, SkillInfo } from "../api/types";
 import { refreshOrg, useCatalog, useOrg, useProposals } from "../lib/hooks";
 import { toast } from "../lib/toasts";
 import { setDraft } from "../lib/drafts";
@@ -69,13 +69,15 @@ function initialDraft(template: string | null, proposal: HireProposal | null, ca
   return t ? withTemplate(emptyDraft(), t, catalog) : emptyDraft();
 }
 
-/** Where the sheet is when it opens on "What do you want done?": asking, waiting for the answer, the answer, or the
- *  ask that failed. `form` is today's hire form on its own. */
+/** Where the sheet is when it opens on "What do you want done?": asking, waiting for the answer, the proposal that
+ *  answers it, an answer with no proposal (someone already covers it), or the ask that failed. `form` is today's hire
+ *  form on its own. */
 type Phase =
   | { at: "ask" }
   | { at: "thinking"; runId: string }
   | { at: "failed" }
   | { at: "answer"; p: HireProposal }
+  | { at: "answered"; line: string | null }
   | { at: "form" };
 
 const ENDED = new Set(["succeeded", "failed", "cancelled", "lost"]);
@@ -104,6 +106,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const [note, setNote] = useState("");
   const [phase, setPhase] = useState<Phase>(proposal || template ? { at: "form" } : { at: "ask" });
   const [want, setWant] = useState("");
+  const askRef = useRef<HTMLTextAreaElement>(null);
   const [way, setWay] = useState<HireWay>("hire");
   const steward = stewardOf(snap);
   const stewardName = steward ? firstName(steward.name) : "OmegaStar";
@@ -115,25 +118,34 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const proposer = target ? snap?.employees.find((e) => e.id === target.employeeId) : undefined;
   const proposerName = proposer ? firstName(proposer.name) : "They";
 
-  // The answer is the open proposal the ask's run made. It fills the form, and the way starts on the proposer's pick.
+  // The answer is the open proposal the ask's run made, seen live or from `hire_ask` when the run ends.
   const all = useProposals();
   const waiting = phase.at === "thinking" ? phase.runId : null;
   const arrived = waiting ? all?.find((p) => p.runId === waiting && p.state === "open") : undefined;
-  if (arrived && phase.at === "thinking") {
-    setPhase({ at: "answer", p: arrived });
-    setWay(pickedWay(arrived));
-    setD(initialDraft(null, arrived, catalog.data));
-  }
-  // The run ended without one: the ask failed.
+  if (arrived && phase.at === "thinking") setPhase({ at: "answer", p: arrived });
+  // When the run ends, the office says how the ask came out: a proposal, the steward's last line, or failed.
   useEffect(() => {
     if (!waiting) return;
+    const still = (cur: Phase) => cur.at === "thinking" && cur.runId === waiting;
+    const settle = (out: HireAsk) => {
+      if (out.at === "proposed") setPhase((cur) => (still(cur) ? { at: "answer", p: out.proposal } : cur));
+      else if (out.at !== "working") setPhase((cur) => (still(cur) ? (out.at === "answered" ? { at: "answered", line: out.line } : { at: "failed" }) : cur));
+    };
     return subscribe("run:updated", (r) => {
       if (r.id !== waiting || !ENDED.has(r.state)) return;
-      call("proposals").then((ps) => {
-        if (!ps.some((p) => p.runId === waiting && p.state === "open")) setPhase((cur) => (cur.at === "thinking" && cur.runId === waiting ? { at: "failed" } : cur));
-      }, () => setPhase({ at: "failed" }));
+      call("hire_ask", { runId: waiting }).then(settle, () => setPhase((cur) => (still(cur) ? { at: "failed" } : cur)));
     });
   }, [waiting]);
+  // The answer fills the form, and the way starts on the proposer's pick.
+  const [filled, setFilled] = useState<string | null>(null);
+  if (answer && filled !== answer.id) {
+    setFilled(answer.id);
+    setWay(pickedWay(answer));
+    setD(initialDraft(null, answer, catalog.data));
+  }
+  // The same proposal waits in the Inbox: answered there (or on the phone), it is settled here too.
+  const live = target ? all?.find((p) => p.id === target.id) : undefined;
+  const settled = !busy && !!live && live.state !== "open";
 
   const applyTemplate = (id: string | null) => {
     setTpl(id);
@@ -224,6 +236,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const main = () => {
     if (at === "ask" || at === "failed") return ask();
     if (at === "thinking") return;
+    if (at === "answered" || settled) return onClose();
     if (answer && way === "extend") return extend(answer);
     return submit();
   };
@@ -243,8 +256,8 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   }, [open]);
 
   const asked = at !== "form";
-  const extending = !!answer?.extend && way === "extend";
-  const showForm = at === "form" || (at === "answer" && !extending);
+  const extending = !settled && !!answer?.extend && way === "extend";
+  const showForm = !settled && (at === "form" || (at === "answer" && !extending));
   const ways = answer ? wayOptions(answer, {
     who: proposerName, extending: answer.extend ? extendeeName(answer.extend, snap) : "", hire: "Hire someone new", hireDetail: firstLine(answer.reason),
   }) : [];
@@ -253,6 +266,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     ? (extending ? "Extending…" : "Hiring…")
     : at === "ask" || at === "thinking" ? `Ask ${stewardName}`
     : at === "failed" ? "Try again"
+    : at === "answered" || settled ? "Close"
     : extending && answer?.extend ? `Extend ${extendeeName(answer.extend, snap)}'s role`
     : draft.name.trim() ? `${proposal ? "Approve & hire" : "Hire"} ${firstName(draft.name.trim())}` : proposal ? "Approve & hire" : "Hire";
 
@@ -268,7 +282,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
       />
       <div className={`sheet-body ${extending ? "sheet-body-one" : ""}`}>
         <form className="sheet-form" onSubmit={(e) => { e.preventDefault(); void main(); }} noValidate>
-          {asked ? <AskField value={want} onChange={setWant} locked={at === "thinking" || at === "answer"} onAsk={() => void ask()} /> : null}
+          {asked ? <AskField inputRef={askRef} value={want} onChange={setWant} locked={at !== "ask" && at !== "failed"} onAsk={() => void ask()} /> : null}
           {at === "thinking" ? <p className="status status-live hire-thinking" role="status">{stewardName} is checking who does what now</p> : null}
           {at === "failed" ? (
             <div className="hire-failed" role="alert">
@@ -276,7 +290,20 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
               <p>Checking who does what didn't finish. Nothing was changed.</p>
             </div>
           ) : null}
-          {answer ? (
+          {phase.at === "answered" ? (
+            <div className="hire-answered" role="status">
+              <span className="field-label">{stewardName}'s answer</span>
+              <p>{phase.line ?? `${stewardName} found nobody new is needed for this.`}</p>
+              <span className="faint">Nothing was changed.</span>
+            </div>
+          ) : null}
+          {settled && live ? (
+            <div className="hire-answered" role="status">
+              <span className="field-label">{proposerName}'s proposal</span>
+              <p>{live.state === "declined" ? "You declined this in the Inbox." : "You already answered this in the Inbox."}</p>
+            </div>
+          ) : null}
+          {answer && !settled ? (
             <div className="field hire-ways-field">
               <span className="field-label">{proposerName} suggests</span>
               <ChoiceRows label={`${proposerName} suggests`} options={ways} pick={pick} onPick={(k) => setWay(ways[k]?.way ?? "hire")} disabled={busy} />
@@ -353,7 +380,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
           </> : null}
           <button type="submit" hidden />
         </form>
-        {at === "ask" || at === "thinking" || at === "failed" ? (
+        {at === "ask" || at === "thinking" || at === "failed" || at === "answered" ? (
           <aside className="sheet-preview sheet-how" aria-label="How this works">
             <span className="msg-label">How this works</span>
             <ol className="preview-steps">
@@ -408,10 +435,13 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
         ) : null}
       </div>
       <footer className="sheet-foot">
-        {error ? <ErrorNote text={error} /> : <span className="faint">You can change all of this later.</span>}
+        {error ? <ErrorNote text={error} /> : at === "answered" || settled ? null : <span className="faint">You can change all of this later.</span>}
         <span className="grow" />
         {at === "failed"
           ? <button className="btn btn-ghost" onClick={() => { setPhase({ at: "form" }); setError(null); }}>Fill in a hire yourself</button>
+          : at === "answered"
+          ? <button className="btn btn-ghost" onClick={() => { setPhase({ at: "ask" }); setError(null); window.setTimeout(() => askRef.current?.focus()); }}>Ask again</button>
+          : settled ? null
           : <button className="btn btn-ghost" onClick={onClose}>Cancel</button>}
         <button
           className="btn btn-primary" disabled={busy || at === "thinking" || ((at === "ask" || at === "failed") && !want.trim())}
@@ -427,15 +457,16 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
 
 /** "What do you want done?": the ask that opens the sheet. Enter asks, Shift+Enter starts a new line. It keeps the
  *  focus and its words while the answer comes, but can't change them then. */
-function AskField({ value, onChange, locked, onAsk }: { value: string; onChange: (v: string) => void; locked: boolean; onAsk: () => void }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
+function AskField({ inputRef: ref, value, onChange, locked, onAsk }: {
+  inputRef: React.RefObject<HTMLTextAreaElement | null>; value: string; onChange: (v: string) => void; locked: boolean; onAsk: () => void;
+}) {
   // As tall as its words, so a long ask shows whole.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
     if (value) el.style.height = `${el.scrollHeight + 2}px`;
-  }, [value]);
+  }, [ref, value]);
   return (
     <label className="field">
       <span className="field-label">What do you want done?</span>

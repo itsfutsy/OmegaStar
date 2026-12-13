@@ -498,6 +498,18 @@ pub struct HireProposal {
     pub extend: Option<HireExtend>,
 }
 
+/// Where a question asked from the Hire sheet stands. `Proposed` is the proposal its run made, whatever its state, so
+/// an answer given in the Inbox shows in the sheet too. `Answered` is a run that ended well without proposing anything:
+/// its last line says why, for example that someone already covers it. `Failed` is a run that errored or was stopped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "at", rename_all = "camelCase")]
+pub enum HireAsk {
+    Working,
+    Proposed { proposal: Box<HireProposal> },
+    Answered { line: Option<String> },
+    Failed,
+}
+
 /// One of the two ways a hire proposal offers.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

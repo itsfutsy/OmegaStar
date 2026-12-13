@@ -2018,8 +2018,14 @@ mod tests {
         assert!(stored.extend.unwrap().applied);
         let told = o.db.active_runs_of(&juniper.id).unwrap().into_iter().find(|r| matches!(r.kind, RunKind::HireDecided { approved: true, .. })).unwrap();
         assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: Mae takes on \"Factures à l'étranger\", and nobody was hired.\n\nPat's note:\nThanks, Mae."), "{}", told.prompt);
+        // The sheet and the Inbox answer the same proposal: once one has, the other's answer is refused and changes nothing.
         let again = office.extend_proposal(&card.id, None).unwrap_err();
         assert_eq!(again.message, "this proposal is already approved");
+        assert_eq!(office.decline_proposal(&card.id, None).unwrap_err().message, "this proposal is already approved");
+        assert_eq!(office.approve_proposal(&card.id, card.draft.clone(), vec![], None).unwrap_err().message, "this proposal is already approved");
+        assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
         drop(office);
     }
 

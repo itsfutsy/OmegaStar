@@ -551,6 +551,7 @@ pub fn run() {
             commands::decline_proposal,
             commands::extend_proposal,
             commands::ask_hire,
+            commands::hire_ask,
             commands::settings,
             commands::save_settings,
             commands::open_data_dir,

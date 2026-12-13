@@ -519,6 +519,12 @@ pub async fn ask_hire(office: O<'_>, want: String) -> Result<Option<Run>> {
     office.ask_hire(&want)
 }
 
+/// Where the Hire sheet's question, asked as run `run_id`, stands now.
+#[tauri::command]
+pub async fn hire_ask(office: O<'_>, run_id: String) -> Result<HireAsk> {
+    office.hire_ask(&run_id)
+}
+
 #[tauri::command]
 pub async fn settings(office: O<'_>) -> Result<AppSettings> {
     office.settings()
