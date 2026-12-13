@@ -321,12 +321,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Each employee's finished runs since `since`: how many, the hours from start to end, and the tokens.
+    /// Each employee's finished runs since `since`: how many, the hours from start to end, and the tokens. A run
+    /// cancelled before it started never ran, so it is left out.
     pub fn employee_time(&self, since: Ts) -> Result<Vec<EmployeeTime>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT employee_id, COUNT(*), TOTAL((julianday(json_extract(data, '$.endedAt')) - julianday(json_extract(data, '$.startedAt'))) * 24),
                TOTAL((SELECT TOTAL(json_extract(t.value, '$.tokens')) FROM json_each(data, '$.tokens') t))
              FROM runs WHERE created_at >= ?1 AND state NOT IN ", active!(), " AND json_valid(data)
+               AND NOT (state = 'cancelled' AND json_extract(data, '$.startedAt') IS NULL)
              GROUP BY employee_id",
         ))?;
         let rows = st.query_map([ms(since)], |r| {

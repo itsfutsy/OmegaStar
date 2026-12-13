@@ -515,6 +515,20 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_run_that_never_started_is_not_a_run_an_employee_did() {
+        let (dir, db, [_, bo, ..]) = counted_office("office-brief-cancelled");
+        finished(&db, &bo, task("Orders"), 4, |_| {});
+        finished(&db, &bo, task("Supplier drafts"), 3, |r| r.state = RunState::Cancelled);
+        finished(&db, &bo, task("Invoices"), 2, |r| (r.state, r.started_at) = (RunState::Cancelled, None));
+        assert_eq!(
+            section_of(&brief(&dir, &db), "Each employee's"),
+            "Each employee's finished runs, the hours they ran and their share of the office's tokens:\n- Bo: 2 runs, 1.0 hours, no tokens recorded",
+            "a run stopped after it started counts, one stopped before it started does not"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_office_review_is_not_a_routine() {
         let (dir, db, [ada, ..]) = counted_office("office-review-not-routine");
         let since = now() - chrono::Duration::days(7);
