@@ -385,7 +385,9 @@ impl Office {
     }
 
     /// Puts a line for the company page to you on a card from any run (`cards::company_line_card`), as `notify` puts a
-    /// card. Going ahead adds it to the page in place of the lines it replaces (`carry_out`).
+    /// card. Going ahead adds it to the page in place of the lines it replaces (`carry_out`). One decision is one card: a
+    /// line that is the same decision as one still waiting on you in other words (`cards::same_decision`) is refused with
+    /// that line, or takes its place quietly when the caller proposed it.
     pub fn propose_company_line_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         let replaces = match args.get("replaces") {
@@ -396,15 +398,34 @@ impl Office {
         let card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &self.company_page()?.text)?;
         let tap = if replaces.is_empty() { "Add it" } else { "Update it" };
         let ceo = ceo_of(&self.db())?;
+        let mut earlier = vec![];
+        for (who, c) in self.pending_company_lines()? {
+            let (Some(theirs @ Proposal::CompanyLine { line, .. }), Some(mine)) = (&c.proposal, &card.proposal) else { continue };
+            if c.key == card.key || !cards::same_decision(theirs, mine) {
+                continue;
+            }
+            if who == caller.id {
+                earlier.push((c.key.clone().unwrap_or_default(), line.clone()));
+                continue;
+            }
+            let who = self.db().employee(&who)?.map_or_else(|| "A colleague".to_string(), |e| e.name);
+            return Err(AppError::invalid(format!(
+                "{who} already proposed this, and it waits for {ceo}: \"{line}\". Do not propose it again. If yours says something more, propose only that part."
+            )));
+        }
         let edit = match card.topic() {
-            Some(t) => !self.own_pending(caller, &t)?.is_empty(),
+            Some(t) => !earlier.is_empty() || !self.own_pending(caller, &t)?.is_empty(),
             None => false,
         };
         let (_, notified) = self.ask_card(caller_run, caller, card, edit)?;
-        let note = format!(
+        let mut note = format!(
             "Recorded. {ceo} sees the line on a card, and OmegaStar puts it on the page when they tap {tap}, so do not write it there \
 yourself. Their answer comes back to you in this conversation. Finish this run now; do not wait for it."
         );
+        for (key, line) in &earlier {
+            self.withdraw(caller, key, AnswerHow::Replaced, "", None)?;
+            note.push_str(&format!(" It takes the place of your earlier line on this: \"{line}\"."));
+        }
         Ok(json!({ "notified": notified, "note": note }))
     }
 
@@ -425,7 +446,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             self.sink().org_changed();
             let mut note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
             if !pending.is_empty() {
-                self.withdraw(caller, &key, &format!("Replaced: {} changed their profile with you.", caller.name), None)?;
+                self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced: {} changed their profile with you.", caller.name), None)?;
                 note.push_str(" Your open profile card is withdrawn, since this replaces it: if a change on it still holds, ask for it here.");
             }
             return Ok(json!({ "updated": true, "note": note }));
@@ -443,7 +464,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let card = self.proposal_card(caller, ("profile.md", &text), key.clone(), &message, Some(format!("Changes their {names}.")), Proposal::Profile(all))?;
         let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
         // This run's card now holds them all, so cards on other runs go.
-        self.withdraw(caller, &key, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
+        self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
         let note = format!("Recorded. {ceo} sees it on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
         Ok(json!({ "updated": false, "notified": notified, "note": note }))
     }
@@ -490,6 +511,34 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let mut out: Vec<Card> = self.db().open_topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
         out.extend(lock(&self.0.active).values().filter(|a| a.employee_id == caller.id).flat_map(|a| a.cards.iter().filter(|c| about(c)).cloned()));
         Ok(out)
+    }
+
+    /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
+    /// back to the queue) and on those still working.
+    fn pending_company_lines(&self) -> Result<Vec<(String, Card)>> {
+        let line = |c: &Card| c.waiting() && matches!(c.proposal, Some(Proposal::CompanyLine { .. }));
+        let mut out: Vec<(String, Card)> = self.db().open_company_line_runs()?.into_iter().flat_map(|r| r.cards.into_iter().filter(line).map(move |c| (r.employee_id.clone(), c))).collect();
+        out.extend(lock(&self.0.active).values().flat_map(|a| a.cards.iter().filter(|c| line(c)).map(|c| (a.employee_id.clone(), c.clone()))));
+        Ok(out)
+    }
+
+    /// Closes the company lines still waiting on you that a change to the page from `before` settled
+    /// (`cards::settled_by`), as replaced: each proposer reads why in their next run's opening note. Nothing when the
+    /// page did not change.
+    pub(super) fn settle_company_lines(&self, before: &str) -> Result<()> {
+        let page = self.company_page()?.text;
+        if page == before {
+            return Ok(());
+        }
+        let had = cards::section_bullets(before);
+        let added: Vec<(&str, &str)> = cards::section_bullets(&page).into_iter().filter(|b| !had.contains(b)).collect();
+        for (who, card) in self.pending_company_lines()? {
+            let (Some(p), Some(topic)) = (&card.proposal, card.topic()) else { continue };
+            let Some(why) = cards::settled_by(p, &page, &added) else { continue };
+            let Some(proposer) = self.db().employee(&who)? else { continue };
+            self.withdraw(&proposer, &topic, AnswerHow::Replaced, &why, None)?;
+        }
+        Ok(())
     }
 
     /// Puts `card` on a run: a live run carries it until it ends, a finished one shows it in the Inbox again. A
@@ -560,7 +609,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// settled without you, so they never come back. Rows left with nothing open leave your Inbox, news you have not
     /// seen aside.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let closed = self.withdraw(caller, &cards::ask_key(key)?, reason, None)?;
+        let closed = self.withdraw(caller, &cards::ask_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
         if closed == 0 {
             let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
             let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
@@ -570,10 +619,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "closed": closed }))
     }
 
-    /// Withdraws the caller's cards about `topic` still waiting on you (`close_ask_tool`), but those on run `keep`.
-    /// Returns how many.
-    fn withdraw(&self, caller: &Employee, topic: &str, reason: &str, keep: Option<&str>) -> Result<usize> {
-        let answer = CardAnswer { at: now(), how: AnswerHow::Withdrawn, text: claude::clip(&claude::one_line(reason), 300), held: false };
+    /// Closes the caller's cards about `topic` still waiting on you (`close_ask_tool`) as `how`, with `reason`, but those
+    /// on run `keep`. Returns how many.
+    fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
+        let answer = CardAnswer { at: now(), how, text: reason.to_string(), held: false };
         let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
         let close = |c: &mut Card| {
             c.answer = Some(answer.clone());
@@ -1256,6 +1305,52 @@ mod tests {
         let not_a_list = json!({ "section": "Who to ask", "line": "Cy signs off refunds.", "why": "Bo moved.", "replaces": "Bo signs off refunds." });
         assert!(office.propose_company_line_tool(&r.id, &ada, &not_a_list).unwrap_err().message.starts_with("replaces is a list"));
         assert_eq!(told.0.lock().unwrap().len(), 1);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn one_decision_in_other_words_is_one_company_line_card() {
+        let o = office();
+        let (ada, bo, cy) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None), employee(&o.db, "Cy", None));
+        let ra = saved_run(&o.db, &ada, standup("s1"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let rb = saved_run(&o.db, &bo, standup("s2"), "Plan the posts.", RunState::Succeeded, 5, None);
+        let rc = saved_run(&o.db, &cy, standup("s3"), "Sweep the inbox.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let daily = "Posts go out every day on every channel.";
+        office.save_company_page(&format!("# Company page\n\n## How things work here\n\n- {daily}\n- Video goes up on Tuesdays.\n")).unwrap();
+        let propose = |run: &Run, who: &Employee, line: &str, replaces: &[&str]| {
+            office.propose_company_line_tool(&run.id, who, &json!({ "section": "How things work here", "line": line, "why": "We post less often now.", "replaces": replaces }))
+        };
+        let three = "Posts go out Monday, Wednesday and Friday on every channel.";
+        propose(&ra, &ada, three, &[daily]).unwrap();
+        let refused = propose(&rb, &bo, "Every channel posts three days a week now: Monday, Wednesday and Friday.", &[daily]).unwrap_err().message;
+        assert!(refused.starts_with(&format!("Ada already proposed this, and it waits for Pat: \"{three}\". Do not propose it again.")), "{refused}");
+        assert!(saved(&o.db, &rb.id).cards.is_empty(), "one decision is one card");
+        let mine = propose(&ra, &ada, "Every channel posts on Monday, Wednesday and Friday.", &[daily]).unwrap();
+        assert!(mine["note"].as_str().unwrap().ends_with(&format!(" It takes the place of your earlier line on this: \"{three}\".")), "{mine}");
+        assert_eq!(mine["notified"], false, "the same card, changed in place");
+        let waiting = |r: &Run| saved(&o.db, &r.id).cards.into_iter().filter(|c| c.waiting()).collect::<Vec<_>>();
+        let revised = "Every channel posts on Monday, Wednesday and Friday.";
+        assert_eq!(waiting(&ra).iter().map(|c| c.proposal.clone()).collect::<Vec<_>>(), vec![Some(Proposal::CompanyLine { section: "How things work here".into(), line: revised.into(), replaces: vec![daily.into()] })]);
+        propose(&rb, &bo, "The kitchen closes at 6 on weekdays.", &[]).unwrap();
+        propose(&rc, &cy, "Zoë approuve les remboursements le vendredi.", &[]).unwrap();
+        let accents = propose(&ra, &ada, "Les remboursements sont approuvés par Zoë le vendredi.", &[]).unwrap_err().message;
+        assert!(accents.starts_with("Cy already proposed this, and it waits for Pat: \"Zoë approuve les remboursements le vendredi.\""), "{accents}");
+
+        let page = office.company_page().unwrap().text;
+        let mut late = saved(&o.db, &rc.id);
+        late.cards.push(cards::company_line_card("How things work here", "Video goes up three days a week too.", "Matches the posts.", &[daily.into(), "Video goes up on Tuesdays.".into()], &page).unwrap());
+        o.db.save_run(&late).unwrap();
+        let start = now();
+        let open = saved(&o.db, &ra.id).cards.iter().position(|c| c.waiting()).unwrap();
+        office.answer_card(&ra.id, open, CardReply::Choice { index: 0 }).unwrap();
+        let page = office.company_page().unwrap().text;
+        assert!(page.contains(&format!("- {revised}\n")) && !page.contains(daily), "{page}");
+        let settled = o.db.replaced_cards(&cy.id, start).unwrap();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        let why = settled[0].1.answer.as_ref().unwrap().text.clone();
+        assert!(why.starts_with(&format!("It replaced \"{daily}\", which is no longer on the company page.")), "{why}");
+        assert_eq!((waiting(&rb).len(), waiting(&rc).len()), (1, 1), "the kitchen and the refunds still wait: other subjects");
         drop(office);
     }
 

@@ -289,7 +289,11 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         .iter()
         .map(|(at, c)| {
             let key = c.key.as_deref().map(|k| format!(" (key `{}`)", crate::cards::key_label(k))).unwrap_or_default();
-            format!("\"{}\"{key} was replaced by a newer card on {}, so it is no longer in {ceo}'s Inbox.", clip(&one_line(&c.message), 300), office_time(*at, tz))
+            let why = c.answer.as_ref().map(|a| a.text.as_str()).filter(|t| !t.is_empty());
+            match why {
+                None => format!("\"{}\"{key} was replaced by a newer card on {}, so it is no longer in {ceo}'s Inbox.", clip(&one_line(&c.message), 300), office_time(*at, tz)),
+                Some(why) => format!("\"{}\"{key} was closed on {}, so it is no longer in {ceo}'s Inbox. {why}", clip(&one_line(&c.message), 300), office_time(*at, tz)),
+            }
         })
         .collect();
     sections.push((format!("Your cards replaced since your last run. Ask again only if one still needs {ceo}:"), replaced));
@@ -426,11 +430,13 @@ mod tests {
         let now = chrono::Utc::now();
         let mut card = Card::new("Book the bigger room?", None, Some("ask:room".into()), CardAsk::Choices { choices: vec!["Book".into()], recommended: 0, details: vec![] });
         card.answer = Some(CardAnswer { at: now, how: AnswerHow::Replaced, text: String::new(), held: false });
+        let mut settled = Card::new("Add to the company page?", None, None, CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
+        settled.answer = Some(CardAnswer { at: now, how: AnswerHow::Replaced, text: "The company page now has a line on this: \"Bo signs off refunds.\"".into(), held: false });
         let o = Opening {
             now,
             news: vec![(now, "Bo".into(), "The new opening hours are up.".into())],
             held: vec![("Cy".into(), "Count the till.".into(), "The till holds 40 coins.\nAll counted.".into())],
-            replaced: vec![(now, card)],
+            replaced: vec![(now, card), (now, settled)],
             ..Opening::default()
         };
         let mut s = snap();
@@ -450,6 +456,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(", so it is no longer in Pat's Inbox."), "{text}");
+        assert!(text.contains("\n- \"Add to the company page?\" was closed on "), "a card closed for a reason says it: {text}");
+        assert!(text.contains(", so it is no longer in Pat's Inbox. The company page now has a line on this: \"Bo signs off refunds.\"\n"), "{text}");
         assert!(text.find("News from colleagues").unwrap() < text.find("Reports from your team").unwrap(), "news comes first: {text}");
         assert!(!text.contains('\u{2014}'), "{text}");
     }

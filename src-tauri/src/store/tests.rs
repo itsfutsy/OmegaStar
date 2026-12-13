@@ -596,6 +596,15 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
     insert(with_card(run(&ada, RunKind::Manual, RunState::Succeeded), choices(), false));
     assert_eq!(ids(&db.open_topic_runs("chore:chrome").unwrap()), ids(&[waiting, held]), "a run held for the usage limit still waits; a chat turn never does");
 
+    let line = |answered: bool| {
+        let mut r = with_card(run(&ada, RunKind::Manual, RunState::Succeeded), choices(), answered);
+        r.cards[0].proposal = Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec![] });
+        insert(r)
+    };
+    let proposed = line(false);
+    line(true);
+    assert_eq!(ids(&db.open_company_line_runs().unwrap()), ids(&[proposed]), "only the line still waiting, not other cards");
+
     let at = |mins: i64| Utc::now() - chrono::Duration::minutes(mins);
     let scheduled = |id: &str, mins: i64, ask: CardAsk, answered: bool| {
         let kind = RunKind::Scheduled { schedule_id: id.into(), slot: at(mins), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
