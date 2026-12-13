@@ -14,6 +14,10 @@ const QUIET_AFTER_CLOSE: chrono::Duration = chrono::Duration::minutes(15);
 const LIVE: chrono::Duration = chrono::Duration::minutes(15);
 /// Why a supervised employee's routine cannot have a condition: OmegaStar would run a command their own runs could not.
 const CONDITION_NEEDS_AUTONOMY: &str = "Only an autonomous employee's routine can have a condition: OmegaStar runs it without asking. Run the command as the routine's first step instead.";
+/// Why a routine a manager sets for a report cannot have a condition: OmegaStar would run the command as the report.
+const FOR_NO_CONDITION: &str = "A routine you set for a report cannot have a condition: OmegaStar would run the command as them. Make the check the routine's first step instead.";
+/// How far ahead the unattended limit on a report's routines looks for a day with too many runs.
+const ROUTINE_HORIZON_DAYS: i64 = 366;
 
 impl Office {
     /// The live run a token belongs to, and its employee.
@@ -234,43 +238,114 @@ impl Office {
         Ok(json!({ "request": self.present(r) }))
     }
 
+    /// The schedule `id` when `caller` may change or remove it: their own routine, unless their manager set it,
+    /// or one they set for a direct report. Anyone else's is refused, saying whose call it is when the caller
+    /// can see it.
     fn own_schedule(&self, caller: &Employee, id: &str) -> Result<Schedule> {
-        match self.db().schedule(id)? {
-            Some((s, _)) if s.employee_id == caller.id => Ok(s),
-            _ => Err(AppError::not_found(format!("'{id}' is not one of your schedules. Call schedules() for the list."))),
+        let db = self.db();
+        let not_yours = || AppError::not_found(format!("'{id}' is not one of your schedules. Call schedules() for the list."));
+        let Some((s, _)) = db.schedule(id)? else { return Err(not_yours()) };
+        match routine_setter(&db, &s)? {
+            Some(m) if m.id == caller.id => Ok(s),
+            Some(m) if s.employee_id == caller.id => {
+                let m = m.name;
+                Err(AppError::invalid(format!("{m} set '{}' for you, so only {m} can change or remove it: ask {m}.", s.label)))
+            }
+            None if s.employee_id == caller.id => Ok(s),
+            None => match db.employee(&s.employee_id)? {
+                Some(owner) if owner.reports_to(&caller.id) => {
+                    let o = owner.name;
+                    Err(AppError::invalid(format!("'{}' is {o}'s own routine, so only {o} can change or remove it: hand {o} a task if it should change.", s.label)))
+                }
+                _ => Err(not_yours()),
+            },
+            Some(_) => Err(not_yours()),
         }
     }
 
+    /// The caller's schedules, each a manager set marked with that manager's name (`setBy`), then every routine
+    /// of each direct report (`yourReports`), marked with whether the caller set it (`setByYou`).
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
         let tz = self.settings()?.zone();
+        let shown = |s: Schedule, setter: Option<Employee>| -> Result<Value> {
+            let mut v = serde_json::to_value(s)?;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("setByManager");
+                if let Some(m) = setter {
+                    o.insert("setBy".into(), m.name.into());
+                }
+            }
+            Ok(v)
+        };
+        let mut mine = vec![];
+        for s in self.schedules(&caller.id)? {
+            let setter = routine_setter(&self.db(), &s)?;
+            mine.push(shown(s, setter)?);
+        }
+        let reports: Vec<Employee> = self.db().employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
+        let mut theirs = vec![];
+        for r in &reports {
+            for s in self.schedules(&r.id)? {
+                let by_you = s.set_by_manager;
+                let mut v = shown(s, None)?;
+                v["for"] = r.name.clone().into();
+                v["setByYou"] = by_you.into();
+                theirs.push(v);
+            }
+        }
         Ok(json!({
-            "schedules": self.schedules(&caller.id)?,
+            "schedules": mine,
+            "yourReports": theirs,
             "officeTime": now().with_timezone(&tz).format("%Y-%m-%d %-I:%M %P").to_string(),
             "timeZone": tz.name(),
         }))
     }
 
-    /// Creates a schedule, or with `id` changes only the fields given.
-    pub fn schedule_tool(&self, caller: &Employee, args: &Value) -> Result<Value> {
-        let id = args.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
-        let mut d = match id {
-            Some(id) => self.own_schedule(caller, id)?.draft(),
-            None => ScheduleDraft {
-                id: None,
-                employee_id: caller.id.clone(),
-                label: String::new(),
-                cron: String::new(),
-                instruction: String::new(),
-                enabled: true,
-                quiet: false,
-                model: None,
-                effort: None,
-                active_hours: false,
-                condition: None,
-            },
-        };
+    /// Creates a schedule, or with `id` changes only the fields given. With `for`, the routine is set on one of the
+    /// caller's direct reports, runs as them and stays the caller's to change. Set or changed with nobody watching,
+    /// such a routine keeps the report's manager-set routines to `TASKS_PER_DAY` runs on any day together, and
+    /// raises a news card on the calling run; a card that cannot be raised puts the routine back as it was.
+    pub fn schedule_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let text = |k: &str| args.get(k).and_then(|v| v.as_str());
         let flag = |k: &str| args.get(k).and_then(|v| v.as_bool());
+        let id = text("id").filter(|s| !s.trim().is_empty());
+        let target = match text("for").map(str::trim).filter(|s| !s.is_empty()) {
+            Some(to) => {
+                let reports: Vec<Employee> = self.db().employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
+                let report = find_employee(&reports, to).ok_or_else(|| AppError::invalid(format!("'{to}' is not one of your direct reports. Call team() for the list.")))?;
+                Some(report.clone())
+            }
+            None => None,
+        };
+        let (mut d, before) = match id {
+            Some(id) => {
+                let s = self.own_schedule(caller, id)?;
+                if target.as_ref().is_some_and(|t| t.id != s.employee_id) {
+                    let owner = self.db().employee(&s.employee_id)?.map(|e| e.name).unwrap_or_default();
+                    return Err(AppError::invalid(format!("'{id}' is {owner}'s routine, and a routine cannot move to someone else: unschedule it and set a new one.")));
+                }
+                let last = self.db().schedule(id)?.map(|(_, last)| last);
+                (s.draft(), Some((s, last)))
+            }
+            None => (
+                ScheduleDraft {
+                    id: None,
+                    employee_id: target.as_ref().map_or(&caller.id, |t| &t.id).clone(),
+                    label: String::new(),
+                    cron: String::new(),
+                    instruction: String::new(),
+                    enabled: true,
+                    quiet: false,
+                    model: None,
+                    effort: None,
+                    active_hours: false,
+                    condition: None,
+                },
+                None,
+            ),
+        };
+        // A routine on someone else is one the caller set for a direct report: `own_schedule` allows no other.
+        let managed = d.employee_id != caller.id;
         if let Some(v) = text("label") {
             d.label = v.to_string();
         }
@@ -296,6 +371,9 @@ impl Office {
             d.effort = effort_arg(v)?;
         }
         if let Some(v) = text("condition") {
+            if !v.trim().is_empty() && managed {
+                return Err(AppError::invalid(FOR_NO_CONDITION));
+            }
             if !v.trim().is_empty() && caller.clearance != Clearance::Autonomous {
                 return Err(AppError::invalid(CONDITION_NEEDS_AUTONOMY));
             }
@@ -307,19 +385,89 @@ impl Office {
         if d.instruction.trim().is_empty() {
             return Err(AppError::invalid("instruction is required: what you do each time it fires"));
         }
-        let s = self.save_schedule(d)?;
+        let unattended = managed && !self.db().run(caller_run)?.is_some_and(|r| ceo_watching(&r.run));
+        // Who the routine is set for, when the person you work for should hear of it.
+        let told = match unattended {
+            true => Some(self.db().employee(&d.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?),
+            false => None,
+        };
+        let fires_more = match &before {
+            None => true,
+            Some((old, _)) => old.cron.trim() != d.cron.trim() || !old.enabled,
+        };
+        if let Some(report) = told.as_ref().filter(|_| d.enabled && fires_more) {
+            self.within_routine_limit(report, before.as_ref().map(|(s, _)| s.id.as_str()), &d.cron)?;
+        }
+        let mut s = self.save_schedule(d)?;
+        if managed && before.is_none() {
+            s.set_by_manager = true;
+            let last = self.db().schedule(&s.id)?.map_or_else(now, |(_, last)| last);
+            self.db().save_schedule(&s, last)?;
+        }
         let tz = self.settings()?.zone();
         let when = match schedule::preview(&s.cron, now(), &tz) {
             CronPreview::Ok { description, .. } => description,
             CronPreview::Err { error } => error,
         };
+        if let Some(report) = told {
+            let message = match before {
+                None => format!("{} set a routine for {}: '{}'", caller.name, report.name, s.label),
+                Some(_) => format!("{} changed {}'s routine '{}'", caller.name, report.name, s.label),
+            };
+            let why = claude::clip(&claude::one_line(&format!("{}. {}", when.trim_end_matches('.'), s.instruction)), 140);
+            let card = Card::new(&claude::clip(&message, 80), Some(why), Some(format!("routine:{}", s.id)), CardAsk::News);
+            if let Err(e) = self.ask_card(caller_run, caller, card, false) {
+                match before {
+                    None => self.delete_schedule(&s.id)?,
+                    Some((old, last)) => {
+                        self.db().save_schedule(&old, last.unwrap_or_else(now))?;
+                        self.sink().org_changed();
+                    }
+                }
+                return Err(e);
+            }
+        }
         let mut out = json!({ "schedule": s, "when": when });
+        if let Some(o) = out["schedule"].as_object_mut() {
+            o.remove("setByManager");
+        }
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
         }
         Ok(out)
     }
 
+    /// Refuses a routine with `cron` on `report` when, together with the other enabled routines their manager set
+    /// for them (all but `id`), it would start more than `TASKS_PER_DAY` runs on any office day in the year ahead.
+    /// Active hours are left out of the count, so it never counts too few.
+    fn within_routine_limit(&self, report: &Employee, id: Option<&str>, cron: &str) -> Result<()> {
+        let Ok(new) = schedule::parse(cron) else { return Ok(()) };
+        let tz = office_zone(&self.db())?;
+        let mut crons = vec![new];
+        for s in self.db().schedules(&report.id)? {
+            if s.enabled && s.set_by_manager && Some(s.id.as_str()) != id {
+                crons.extend(schedule::parse(&s.cron).ok());
+            }
+        }
+        let (start, end) = (now(), now() + chrono::Duration::days(ROUTINE_HORIZON_DAYS));
+        let mut days: HashMap<chrono::NaiveDate, u32> = HashMap::new();
+        for c in &crons {
+            for t in schedule::slots_after(c, start, &tz).take_while(|t| *t < end) {
+                let n = days.entry(t.with_timezone(&tz).date_naive()).or_default();
+                *n += 1;
+                if *n > TASKS_PER_DAY {
+                    let ceo = ceo_of(&self.db())?;
+                    return Err(AppError::invalid(format!(
+                        "Outside a conversation with {ceo}, the routines you set for {} start at most {TASKS_PER_DAY} runs on any day between them, and this would make more. Set it to fire less often, or set it in a conversation with {ceo}.",
+                        report.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes a schedule the caller may remove (`own_schedule`).
     pub fn unschedule_tool(&self, caller: &Employee, id: &str) -> Result<Value> {
         let s = self.own_schedule(caller, id)?;
         self.delete_schedule(&s.id)?;
@@ -986,6 +1134,18 @@ fn effort_arg(v: &str) -> Result<Option<Effort>> {
     }
 }
 
+/// Who set `s` for its employee: their manager at the time, when it was set with `schedule(for)` and that manager is
+/// an agent. None when the routine is the employee's own, which is also how it reads once they have no agent manager.
+fn routine_setter(db: &Store, s: &Schedule) -> Result<Option<Employee>> {
+    if !s.set_by_manager {
+        return Ok(None);
+    }
+    match db.employee(&s.employee_id)?.and_then(|e| e.manager_id) {
+        Some(m) => db.employee(&m),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1427,14 +1587,176 @@ mod tests {
         let office = held_office(&o).await;
         let watch = json!({ "label": "Café orders", "cron": "*/10 * * * *", "instruction": "Answer each new order.", "condition": " ./new-orders.sh " });
 
-        let made = office.schedule_tool(&ada, &watch).unwrap();
+        let made = office.schedule_tool("r0", &ada, &watch).unwrap();
         assert_eq!(made["schedule"]["condition"], "./new-orders.sh");
         let id = made["schedule"]["id"].as_str().unwrap().to_string();
-        let relabelled = office.schedule_tool(&ada, &json!({ "id": id, "label": "Orders" })).unwrap();
+        let relabelled = office.schedule_tool("r0", &ada, &json!({ "id": id, "label": "Orders" })).unwrap();
         assert_eq!(relabelled["schedule"]["condition"], "./new-orders.sh", "a change leaves the condition as it was");
-        let cleared = office.schedule_tool(&ada, &json!({ "id": id, "condition": "" })).unwrap();
+        let cleared = office.schedule_tool("r0", &ada, &json!({ "id": id, "condition": "" })).unwrap();
         assert!(cleared["schedule"].get("condition").is_none(), "{cleared}");
-        assert_eq!(office.schedule_tool(&bo, &watch).unwrap_err().message, CONDITION_NEEDS_AUTONOMY);
+        assert_eq!(office.schedule_tool("r0", &bo, &watch).unwrap_err().message, CONDITION_NEEDS_AUTONOMY);
+        drop(office);
+    }
+
+    /// Ada (autonomous, reports to you) with Bo and Eve reporting to her, Cy reporting to Bo, and Di reporting to you.
+    fn managers_office() -> (Office0, [Employee; 5]) {
+        let o = office();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee(&o.db, "Ada", None) };
+        o.db.save_employee(&ada).unwrap();
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let eve = employee(&o.db, "Eve", Some(&ada.id));
+        let cy = employee(&o.db, "Cy", Some(&bo.id));
+        let di = employee(&o.db, "Di", None);
+        (o, [ada, bo, eve, cy, di])
+    }
+
+    /// `e`'s schedules apart from the weekly review every employee gets.
+    fn routines(office: &Office, e: &Employee) -> Vec<Schedule> {
+        office.schedules(&e.id).unwrap().into_iter().filter(|s| !s.review).collect()
+    }
+
+    /// The schedule labelled `label` in a list `schedules` returned.
+    fn named<'a>(list: &'a Value, label: &str) -> &'a Value {
+        list.as_array().unwrap().iter().find(|s| s["label"] == label).unwrap_or_else(|| panic!("no '{label}' in {list}"))
+    }
+
+    fn drafts(cron: &str) -> Value {
+        json!({ "for": "bo", "label": "Supplier drafts", "cron": cron, "instruction": "Find supplier emails and draft replies with supplier-mail." })
+    }
+
+    #[tokio::test]
+    async fn a_manager_sets_a_routine_on_a_report_and_only_that_manager_changes_it() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Have Bo draft supplier replies every morning.", RunState::Succeeded, 5, None);
+        let office = held_office(&o).await;
+
+        let made = office.schedule_tool(&talk.id, &ada, &drafts("0 8 * * *")).unwrap();
+        let id = made["schedule"]["id"].as_str().unwrap().to_string();
+        assert_eq!(made["schedule"]["employeeId"], json!(bo.id), "it runs as Bo");
+        let stored = o.db.schedule(&id).unwrap().unwrap().0;
+        assert!(stored.set_by_manager);
+        assert!(saved(&o.db, &talk.id).cards.is_empty(), "set with you watching, so no card");
+
+        // Bo sees it as Ada's, and Ada sees it beside her own.
+        let theirs = office.my_schedules(&bo).unwrap();
+        let drafted = named(&theirs["schedules"], "Supplier drafts");
+        assert_eq!(drafted["setBy"], "Ada", "{theirs}");
+        assert!(drafted.get("setByManager").is_none(), "{theirs}");
+        assert!(named(&theirs["schedules"], "Weekly review").get("setBy").is_none(), "{theirs}");
+        let mine = office.my_schedules(&ada).unwrap();
+        assert!(mine["schedules"].as_array().unwrap().iter().all(|s| s["label"] != "Supplier drafts"), "{mine}");
+        let set = named(&mine["yourReports"], "Supplier drafts");
+        assert_eq!((set["for"].as_str(), set["setByYou"].as_bool()), (Some("Bo"), Some(true)), "{mine}");
+
+        // Bo cannot change or remove it.
+        let ask = "Ada set 'Supplier drafts' for you, so only Ada can change or remove it: ask Ada.";
+        assert_eq!(office.schedule_tool("r0", &bo, &json!({ "id": id, "enabled": false })).unwrap_err().message, ask);
+        assert_eq!(office.unschedule_tool(&bo, &id).unwrap_err().message, ask);
+
+        // Ada changes it, and a save from the app keeps it hers.
+        office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "cron": "30 8 * * 1-5" })).unwrap();
+        office.save_schedule(Schedule { label: "Supplier".into(), ..o.db.schedule(&id).unwrap().unwrap().0 }.draft()).unwrap();
+        let stored = o.db.schedule(&id).unwrap().unwrap().0;
+        assert_eq!((stored.cron.as_str(), stored.label.as_str(), stored.set_by_manager), ("30 8 * * 1-5", "Supplier", true));
+        assert_eq!(office.unschedule_tool(&ada, &id).unwrap(), json!({ "deleted": id }));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_routine_is_set_only_on_a_direct_report_and_never_moved_or_taken_over() {
+        let (o, [ada, bo, eve, cy, di]) = managers_office();
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 5, None);
+        let office = held_office(&o).await;
+        let routine = |to: &str| json!({ "for": to, "cron": "0 8 * * *", "instruction": "Draft replies." });
+
+        for (caller, to) in [(&ada, "Cy"), (&ada, "Di"), (&ada, "Ada"), (&bo, "Ada"), (&ada, "nobody")] {
+            let refused = office.schedule_tool(&talk.id, caller, &routine(to)).unwrap_err().message;
+            assert_eq!(refused, format!("'{to}' is not one of your direct reports. Call team() for the list."));
+        }
+        assert!(routines(&office, &cy).is_empty() && routines(&office, &di).is_empty());
+
+        // The command a condition runs would run as the report: never with for.
+        let watch = json!({ "for": "Bo", "cron": "*/10 * * * *", "instruction": "Answer orders.", "condition": "./orders.sh" });
+        assert_eq!(office.schedule_tool(&talk.id, &ada, &watch).unwrap_err().message, FOR_NO_CONDITION);
+
+        let id = office.schedule_tool(&talk.id, &ada, &routine("Bo")).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
+        assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "condition": "./orders.sh" })).unwrap_err().message, FOR_NO_CONDITION);
+        let moved = office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "for": "Eve" })).unwrap_err().message;
+        assert_eq!(moved, format!("'{id}' is Bo's routine, and a routine cannot move to someone else: unschedule it and set a new one."));
+        assert!(routines(&office, &eve).is_empty());
+
+        // Bo's own routine stays Bo's: Ada sees it but cannot change it, and Bo still can.
+        let own = office.schedule_tool("r0", &bo, &json!({ "label": "Café check", "cron": "0 9 * * *", "instruction": "Check the café inbox." })).unwrap();
+        let own_id = own["schedule"]["id"].as_str().unwrap().to_string();
+        let listed = office.my_schedules(&ada).unwrap();
+        let theirs: Vec<(&str, bool)> = listed["yourReports"].as_array().unwrap().iter().filter(|s| s["review"] == false).map(|s| (s["label"].as_str().unwrap(), s["setByYou"].as_bool().unwrap())).collect();
+        assert_eq!(theirs.len(), 2, "{listed}");
+        assert!(theirs.contains(&("Café check", false)), "{listed}");
+        let theirs_only = "'Café check' is Bo's own routine, so only Bo can change or remove it: hand Bo a task if it should change.";
+        assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": own_id, "enabled": false })).unwrap_err().message, theirs_only);
+        assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": own_id, "for": "Bo", "enabled": false })).unwrap_err().message, theirs_only);
+        assert_eq!(office.unschedule_tool(&ada, &own_id).unwrap_err().message, theirs_only);
+        assert_eq!(office.schedule_tool("r0", &bo, &json!({ "id": own_id, "enabled": false })).unwrap()["schedule"]["enabled"], false);
+        assert!(!o.db.schedule(&own_id).unwrap().unwrap().0.set_by_manager);
+        // Di, who is not Ada's report, hears nothing about Ada's routines.
+        assert_eq!(office.unschedule_tool(&di, &id).unwrap_err().message, format!("'{id}' is not one of your schedules. Call schedules() for the list."));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn with_nobody_watching_a_reports_routines_start_at_most_four_runs_a_day_together() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let alone = saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 5, None);
+        let tapped = saved_run(&o.db, &ada, RunKind::Reply { to_run_id: alone.id.clone(), label: "Stand-up".into(), task: false, card: true }, "Yes.", RunState::Succeeded, 4, None);
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 3, None);
+        let office = held_office(&o).await;
+        let cap = "Outside a conversation with Pat, the routines you set for Bo start at most 4 runs on any day between them, and this would make more. Set it to fire less often, or set it in a conversation with Pat.";
+
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &drafts("*/10 * * * *")).unwrap_err().message, cap);
+        assert_eq!(office.schedule_tool(&tapped.id, &ada, &drafts("*/10 * * * *")).unwrap_err().message, cap, "a tap on a card is not a conversation");
+        assert!(routines(&office, &bo).is_empty());
+        // Bo's own routines are not Ada's to count.
+        office.schedule_tool("r0", &bo, &json!({ "label": "Inbox", "cron": "*/5 * * * *", "instruction": "Sweep." })).unwrap();
+
+        let first = office.schedule_tool(&alone.id, &ada, &drafts("0 8,12 * * *")).unwrap();
+        let first_id = first["schedule"]["id"].as_str().unwrap().to_string();
+        let second = office.schedule_tool(&alone.id, &ada, &json!({ "for": "Bo", "label": "Café replies", "cron": "0 9,13 * * *", "instruction": "Answer the café's posts." })).unwrap();
+        // Split into another routine, or grown in place, it still counts as one.
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &json!({ "for": "Bo", "cron": "0 17 * * *", "instruction": "One more." })).unwrap_err().message, cap);
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &json!({ "id": first_id, "cron": "0 8,12,16 * * *" })).unwrap_err().message, cap);
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &json!({ "for": "Bo", "cron": "0 17 1 * *", "instruction": "Monthly." })).unwrap_err().message, cap, "a day it fires on");
+        // Turning one off makes room.
+        office.schedule_tool(&alone.id, &ada, &json!({ "id": first_id, "enabled": false })).unwrap();
+        office.schedule_tool(&alone.id, &ada, &json!({ "for": "Bo", "label": "Evening", "cron": "0 17 * * *", "instruction": "One more." })).unwrap();
+        // With you watching, the limit is yours to judge.
+        office.schedule_tool(&talk.id, &ada, &json!({ "id": first_id, "enabled": true, "cron": "*/10 * * * *" })).unwrap();
+
+        // You heard about each one set or changed alone: one news card per routine, the latest word on each.
+        let cards = saved(&o.db, &alone.id).cards;
+        let said: Vec<(&str, bool)> = cards.iter().map(|c| (c.message.as_str(), c.ask == CardAsk::News)).collect();
+        assert_eq!(said, [("Ada changed Bo's routine 'Supplier drafts'", true), ("Ada set a routine for Bo: 'Café replies'", true), ("Ada set a routine for Bo: 'Evening'", true)], "{cards:?}");
+        assert_eq!(cards[1].key.as_deref(), Some(format!("routine:{}", second["schedule"]["id"].as_str().unwrap()).as_str()));
+        let when = second["when"].as_str().unwrap().trim_end_matches('.');
+        assert_eq!(cards[1].why.as_deref(), Some(format!("{when}. Answer the café's posts.").as_str()), "when it runs, then what it does");
+        assert!(saved(&o.db, &talk.id).cards.is_empty() && saved(&o.db, &tapped.id).cards.is_empty());
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_routine_you_cannot_hear_about_is_not_set() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let mut full = saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 5, None);
+        full.cards = (0..CARDS_PER_RUN).map(|n| Card::new(&format!("Ship {n}?"), None, Some(format!("ship:{n}")), CardAsk::Question)).collect();
+        o.db.save_run(&full).unwrap();
+        let office = held_office(&o).await;
+        let made = office.schedule_tool(&full.id, &ada, &drafts("0 8 * * *")).unwrap_err().message;
+        assert_eq!(made, format!("This run already has {CARDS_PER_RUN} cards waiting. Put the rest in your report."));
+        assert!(routines(&office, &bo).is_empty(), "nothing set that you were not told about");
+
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 3, None);
+        let id = office.schedule_tool(&talk.id, &ada, &drafts("0 8 * * *")).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
+        assert!(office.schedule_tool(&full.id, &ada, &json!({ "id": id, "cron": "0 9 * * *" })).is_err());
+        assert_eq!(o.db.schedule(&id).unwrap().unwrap().0.cron, "0 8 * * *", "the change is put back");
         drop(office);
     }
 

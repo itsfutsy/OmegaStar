@@ -68,6 +68,10 @@ pub struct Schedule {
     /// prints something or fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    /// The employee's manager set it with `schedule(for)`. Whose it is reads from the employee's manager at the time,
+    /// and only when that manager is an agent; it is never in a draft, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_manager: bool,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -265,8 +269,12 @@ mod tests {
         let none: Schedule = serde_json::from_str(&schedule_json(None)).unwrap();
         assert_eq!(none.misfire, Misfire::CatchUp);
         assert_eq!((none.model, none.effort, none.review), (None, None, false));
-        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip }).unwrap();
+        assert!(!none.set_by_manager, "a schedule saved before routines set by a manager is its employee's own");
+        let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip.clone() }).unwrap();
         assert!(saved.contains(r#""misfire":"catchUp""#), "{saved}");
+        assert!(!saved.contains("setByManager"), "an employee's own schedule saves as it did: {saved}");
+        let set = serde_json::to_string(&Schedule { set_by_manager: true, ..skip }).unwrap();
+        assert!(serde_json::from_str::<Schedule>(&set).unwrap().set_by_manager, "{set}");
     }
 
     #[test]

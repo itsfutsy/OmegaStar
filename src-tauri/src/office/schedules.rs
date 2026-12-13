@@ -32,8 +32,9 @@ impl Office {
                 Some(id) => Some(db.schedule(id)?.ok_or_else(|| AppError::not_found("schedule not found"))?),
                 None => None,
             };
-            // Re-timing the weekly review keeps it the review.
+            // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
+            let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -49,6 +50,7 @@ impl Office {
                 review,
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+                set_by_manager,
                 next_fire: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
@@ -122,6 +124,7 @@ impl Office {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
             next_fire: None,
         };
         db.save_schedule(&s, now())
@@ -832,6 +835,11 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     };
     let quote = |s: &str| claude::clip(&claude::one_line(s), 200);
     let mut sections = vec![];
+    // A report's routine reports to its manager's team lines, not to the CEO.
+    let reported_to = match e.manager_id.as_deref().map(|m| db.employee(m)).transpose()?.flatten() {
+        Some(m) => m.name,
+        None => ceo.to_string(),
+    };
 
     let routines: Vec<String> = db
         .routine_counts(Some(&e.id), since)?
@@ -842,7 +850,7 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
             if c.quiet {
                 format!("- {} (quiet): {runs}, {} did something, {} reached someone, {} failed{usage}", c.label, c.useful, c.reached, c.failed)
             } else {
-                format!("- {}: {runs}, each reported to {ceo}, {} did something{usage}", c.label, c.useful)
+                format!("- {}: {runs}, each reported to {reported_to}, {} did something{usage}", c.label, c.useful)
             }
         })
         .collect();
@@ -1129,6 +1137,7 @@ mod tests {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
             next_fire: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
@@ -1137,6 +1146,14 @@ mod tests {
         assert!(with_brief.starts_with(&format!("{}\n\n## What OmegaStar counted since ", review_instruction("Pat"))));
         let routine_schedule = Schedule { review: false, ..review(" ") };
         assert_eq!(slot_prompt(&db, &routine_schedule, &ada, t).unwrap(), DEFAULT_PROMPT);
+
+        // A report's routine reports to their manager.
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..bo };
+        db.save_employee(&bo).unwrap();
+        let drafts = finished(&bo, RunKind::Scheduled { schedule_id: "s3".into(), slot: t, label: "Daily report".into(), quiet: false, model: None, effort: None, review: false }, 2);
+        assert!(db.insert_run(&drafts, &drafts.id).unwrap());
+        let managed = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(managed.contains(&format!("- Daily report: 1 run, each reported to {}, 0 did something\n", ada.name)), "{managed}");
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -1169,6 +1186,7 @@ mod tests {
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
             next_fire: None,
         }
     }

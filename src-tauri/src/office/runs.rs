@@ -675,13 +675,10 @@ impl Office {
                 log!("replacing the cards before run {} failed: {e}", run.id);
             }
         }
-        if let RunKind::Scheduled { schedule_id, label, .. } = &run.kind {
+        if let RunKind::Scheduled { schedule_id, .. } = &run.kind {
             if threads::broke(&run) {
-                // A routine that keeps breaking is exactly what needs you: say so once, as it reaches the
-                // Inbox. A failure from the usage limit is OmegaStar's to wait out, never yours.
-                if !run.limited && self.failures_in_a_row(schedule_id, &run) == threads::STREAK {
-                    let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
-                    self.sink().notify(&format!("{name}: '{label}' keeps failing"), run.error.as_deref().unwrap_or("Open OmegaStar for details."));
+                if let Some((title, body)) = self.keeps_failing_notice(&run) {
+                    self.sink().notify(&title, &body);
                 }
             } else if run.state == RunState::Succeeded {
                 if let Err(e) = self.archive_streak(schedule_id, &run) {
@@ -737,6 +734,21 @@ impl Office {
         }
         let n = self.0.transient_limits.fetch_add(1, Ordering::SeqCst);
         self.hold_until(at + rate_wait(n, stated), Limit::Transient);
+    }
+
+    /// The desktop notice for a routine that keeps breaking, said once as it reaches the Inbox: when `run` is the
+    /// `threads::STREAK`th failure in a row of a top-level employee's routine. A report's failing routine shows
+    /// in its manager's team lines instead, and a failure from the usage limit is OmegaStar's to wait out.
+    fn keeps_failing_notice(&self, run: &Run) -> Option<(String, String)> {
+        let RunKind::Scheduled { schedule_id, label, .. } = &run.kind else { return None };
+        if run.limited || !threads::broke(run) {
+            return None;
+        }
+        let e = self.db().employee(&run.employee_id).ok().flatten()?;
+        if e.manager_id.is_some() || self.failures_in_a_row(schedule_id, run) != threads::STREAK {
+            return None;
+        }
+        Some((format!("{}: '{label}' keeps failing", e.name), run.error.clone().unwrap_or_else(|| "Open OmegaStar for details.".into())))
     }
 
     /// How many of a schedule's runs up to `last` broke for a reason you can act on since it last worked.
@@ -1839,6 +1851,37 @@ mod tests {
     fn note(e: &Employee, o: claude::Opening, run: &Run) -> String {
         let company = acme();
         claude::first_message(&claude::test_snapshot(company, e.clone(), Some(o), false), run)
+    }
+
+    #[tokio::test]
+    async fn only_a_top_level_employees_routine_sends_the_keeps_failing_notice() {
+        let dir = temp_dir("keeps-failing");
+        let ada = employee_named("Ada");
+        let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("Bo") };
+        let failures = |db: &Store, e: &Employee, id: &str| -> Vec<Run> {
+            (0..threads::STREAK as i64)
+                .map(|i| {
+                    let at = now() - chrono::Duration::minutes(30 - i);
+                    let mut r = Run::new(&e.id, RunKind::Scheduled { schedule_id: id.into(), slot: at, label: "Café sweep".into(), quiet: false, model: None, effort: None, review: false }, "Go.".into(), at);
+                    (r.state, r.ended_at, r.error) = (RunState::Failed, Some(r.created_at), Some("Login expired.".into()));
+                    assert!(db.insert_run(&r, &r.id.clone()).unwrap());
+                    r
+                })
+                .collect()
+        };
+        let (top, report) = {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.save_employee(&ada).unwrap();
+            db.save_employee(&bo).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            (failures(&db, &ada, "s-ada"), failures(&db, &bo, "s-bo"))
+        };
+        let office = open_office(&dir).await;
+        assert_eq!(office.keeps_failing_notice(&top[2]), Some(("Ada: 'Café sweep' keeps failing".into(), "Login expired.".into())));
+        assert_eq!(office.keeps_failing_notice(&top[1]), None, "said once, at the streak");
+        assert_eq!(office.keeps_failing_notice(&report[2]), None, "a report's routine shows in its manager's team lines");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

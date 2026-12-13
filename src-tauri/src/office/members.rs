@@ -616,6 +616,7 @@ mod tests {
             review,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
             next_fire: None,
         };
         db.save_schedule(&schedule("r1", "Weekly review", "30 7 * * 1", true), t).unwrap();
