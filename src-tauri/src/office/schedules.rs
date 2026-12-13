@@ -167,8 +167,9 @@ impl Office {
     /// them), then due schedule slots and due checks. Inserting the run row is the claim, so a slot or a check's due
     /// date fires once however often this runs. A slot whose routine has a condition is spent here and its run waits
     /// for the condition, which runs once the store is free (`poll`). So does the office review's, whose brief is read
-    /// then (`office_run`): it never waits for a condition. OmegaStar runs one only for an autonomous
-    /// employee outside a sandbox, and never once Quit has begun: otherwise the run starts as if it had none.
+    /// then (`office_run`): it never waits for a condition, and a slot whose run could not be made is given back.
+    /// OmegaStar runs one only for an autonomous employee outside a sandbox, and never once Quit has begun: otherwise
+    /// the run starts as if it had none.
     pub fn tick(&self, now: Ts) -> Result<()> {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
@@ -201,7 +202,7 @@ impl Office {
                 }
                 // The office review's brief reads the whole office, so its run is made once the store is free.
                 if s.office {
-                    office_due.push((s, slot));
+                    office_due.push((s, slot, last));
                     continue;
                 }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
@@ -256,10 +257,17 @@ impl Office {
             }
             (created, held, office_due)
         };
-        for (s, slot) in office_due {
+        for (s, slot, last) in office_due {
             match self.office_run(&s, slot, now) {
                 Ok(run) => created.extend(run),
-                Err(e) => log!("starting the office review {} failed: {e}", s.id),
+                // Its slot was spent above: give it back, so the next tick tries again. The slot's one run is the
+                // claim (`insert_run`), so a month never gets two.
+                Err(e) => {
+                    log!("starting the office review {} failed, so the next tick tries again: {e}", s.id);
+                    if let Err(e) = self.db().unspend_slot(&s.id, slot, last) {
+                        log!("giving back the office review's slot {slot} failed: {e}");
+                    }
+                }
             }
         }
         self.poll(held);

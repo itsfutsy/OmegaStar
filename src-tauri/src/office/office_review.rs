@@ -628,6 +628,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Unix only: it moves the office's database file aside while the office has it open, so the review's own
+    /// connection cannot open it, which Windows does not allow.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_office_review_that_could_not_start_is_tried_again_on_the_next_tick() {
+        let (dir, db, [ada, ..]) = counted_office("office-review-retry");
+        hold(&db);
+        drop(db);
+        let office = open_office(&dir).await;
+        make_due(&office);
+        let last = office_reviews(&office)[0].1;
+        let (file, aside) = (dir.join(crate::store::DB_FILE), dir.join("aside.db"));
+        let reviews = |office: &Office| office.db().active_runs_of(&ada.id).unwrap().into_iter().filter(|r| matches!(r.kind, RunKind::Scheduled { office: true, .. })).count();
+
+        fs::rename(&file, &aside).unwrap();
+        office.tick(now()).unwrap();
+        fs::rename(&aside, &file).unwrap();
+        assert_eq!(reviews(&office), 0);
+        assert_eq!(office_reviews(&office)[0].1, last, "the month is not marked done when its run could not be made");
+
+        office.tick(now()).unwrap();
+        office.tick(now()).unwrap();
+        assert_eq!(reviews(&office), 1, "the next tick makes it, once");
+        assert!(office_reviews(&office)[0].1 > last);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_instruction_asks_first_and_caps_the_recommendations() {
         let text = office_instruction("Pat");

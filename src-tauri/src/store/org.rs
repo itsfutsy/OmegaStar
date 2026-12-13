@@ -131,6 +131,13 @@ impl Store {
         Ok(())
     }
 
+    /// Puts the last slot of `schedule_id` back to `last` while it is still `slot`, so a slot whose run could not be
+    /// made is due again. An edit or a later slot saved since stands.
+    pub fn unspend_slot(&self, schedule_id: &str, slot: Ts, last: Ts) -> Result<()> {
+        self.conn.execute("UPDATE schedules SET last_slot = ?1 WHERE id = ?2 AND last_slot = ?3", params![ms(last), schedule_id, ms(slot)])?;
+        Ok(())
+    }
+
     /// Deletes routine `id` and what its condition came to.
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
         self.tx(|| {
