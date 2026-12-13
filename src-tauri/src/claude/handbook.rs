@@ -131,7 +131,11 @@ or comes in one run with every report held for you once 30 minutes pass without 
 `await_reports(runIds)` only when it should take a few minutes and you need it before you finish; otherwise finish now. \
 `key` and `quiet` work as they do for `ask_colleague`. What your reports finish on their own reaches you at the start of \
 your next run. Only your direct reports take delegated work from you. When a chain of hand-offs grows long, OmegaStar \
-pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n"
+pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n\
+Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` \
+lists your reports' routines under yours. Outside a conversation with {ceo}, the routines you set for one report start \
+at most 4 runs a day between them, and {ceo} gets a news card for each one you set or change.\n\n"
         );
     }
 
@@ -271,7 +275,9 @@ its date is the day you chase it or drop it. The piece of work it belongs to sho
         h += "Your schedules:\n\n";
         for sc in &s.schedules {
             let effort = sc.effort.map(|x| format!("{} effort", x.as_str()));
+            let set_by = s.manager.as_ref().filter(|_| s.manager_is_agent && sc.set_by_manager).map(|m| format!("set by {}", m.0));
             let flags = [
+                set_by,
                 (!sc.enabled).then(|| "off".to_string()),
                 sc.review.then(|| "weekly review".to_string()),
                 sc.quiet.then(|| "quiet".to_string()),
@@ -527,6 +533,8 @@ alone. In a conversation with Pat it stands; from any other run, OmegaStar shows
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         }];
         s.employee.responsibilities = vec![
@@ -662,6 +670,8 @@ it in your report.\n";
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         let mut review = schedule("Weekly review");

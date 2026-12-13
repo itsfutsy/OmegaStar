@@ -32,8 +32,10 @@ impl Office {
                 Some(id) => Some(db.schedule(id)?.ok_or_else(|| AppError::not_found("schedule not found"))?),
                 None => None,
             };
-            // Re-timing the weekly review keeps it the review.
+            // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
+            let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
+            let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -49,6 +51,8 @@ impl Office {
                 review,
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+                set_by_manager,
+                unattended,
                 next_fire: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
@@ -123,6 +127,8 @@ impl Office {
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         db.save_schedule(&s, now())
@@ -164,6 +170,9 @@ impl Office {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
+                if routine_cap_reached(&db, &s, &e, now, &tz)? {
+                    continue;
+                }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
@@ -845,6 +854,27 @@ End with at most three lines. The first opens with your number."
     )
 }
 
+/// Whether the scheduler skips a slot of `s` at `now`: a routine `e`'s manager, an agent, set or made to fire more
+/// with nobody watching, on an office day (`tz`) when `TASKS_PER_DAY` runs of `e`'s manager-set routines have already
+/// started, unless you are watching a conversation with either of them (`ceo_watching_running`). A removed routine's runs count too: it can no longer
+/// say who set it, so its runs count toward the limit rather than escape it.
+fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chrono_tz::Tz) -> Result<bool> {
+    if !(s.set_by_manager && s.unattended) {
+        return Ok(false);
+    }
+    let Some(manager) = e.manager_id.as_deref().map(|m| db.employee(m)).transpose()?.flatten() else { return Ok(false) };
+    let theirs = db.schedules(&e.id)?;
+    let started = db
+        .routine_runs_since(&e.id, handoffs::day_start(now, tz))?
+        .iter()
+        .filter(|id| theirs.iter().find(|t| &&t.id == id).is_none_or(|t| t.set_by_manager))
+        .count();
+    if started < handoffs::TASKS_PER_DAY as usize {
+        return Ok(false);
+    }
+    Ok(!db.ceo_watching_running(Some(&manager.id))? && !db.ceo_watching_running(Some(&e.id))?)
+}
+
 /// The instruction a schedule's run at `slot` is given. A weekly review keeps its stored instruction, so
 /// an employee's own edit of it stands, and gets what OmegaStar counted over the week before it.
 fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<String> {
@@ -895,10 +925,20 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         sections.push(format!("Your responsibilities and their measures. Say how each measure moved:\n{}", duties.join("\n")));
     }
 
-    // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
-    let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
+    // A routine's report goes to the agent who manages the employee, or else to the CEO (the handbook's Your report).
+    let manager = match &e.manager_id {
+        Some(m) => db.employee(m)?.map(|x| x.name),
+        None => None,
+    };
+    let reader = manager.as_deref().unwrap_or(ceo);
+    let reported = format!(", each reported to {reader}");
     let counts = db.routine_counts(Some(&e.id), since)?;
     let schedules = if counts.is_empty() { vec![] } else { db.schedules(&e.id)? };
+    // A routine the manager set is theirs to change, so the line says so and the review sends the change to them.
+    let set_by_manager: HashSet<&str> = match &manager {
+        Some(_) => schedules.iter().filter(|s| s.set_by_manager).map(|s| s.id.as_str()).collect(),
+        None => HashSet::new(),
+    };
     // The review is where deciding a routine alone is proposed, so its runs hold the answers to those proposals.
     let mut proposals = vec![];
     for review in schedules.iter().filter(|s| s.review) {
@@ -913,11 +953,16 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     }
     // A condition runs only for an autonomous employee: anyone else's routine starts at every slot, whatever it stores.
     let conditions = e.clearance == Clearance::Autonomous;
+    let mut any_set = false;
     let routines: Vec<String> = counts
         .iter()
         .map(|c| {
-            let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
-            // A run reported to the CEO reaches them already, so its count says what it did besides.
+            let set = set_by_manager.contains(c.schedule_id.as_str());
+            any_set |= set;
+            let tags: Vec<String> = [c.quiet.then(|| "quiet".to_string()), set.then(|| format!("set by {reader}"))].into_iter().flatten().collect();
+            let quiet = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+            let to = if c.quiet { "" } else { reported.as_str() };
+            // A run reported to someone reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
             let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions).map(|s| s.condition.is_some());
@@ -926,16 +971,17 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
         })
         .collect();
     if !routines.is_empty() {
-        // A routine reported to the CEO reaches them with every run: only the others are asked whether they reach anyone.
-        let (every, other) = if reported.is_empty() {
-            (String::new(), String::new())
+        // A routine reported to someone reaches them with every run: only the quiet ones are asked whether they reach anyone.
+        let (every, other) = (format!(" Every run of a routine reported to {reader} reaches them."), format!(" not reported to {reader}"));
+        let theirs = if any_set {
+            format!(" Only {reader} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.")
         } else {
-            (format!(" Every run of a routine reported to {ceo} reaches them."), format!(" not reported to {ceo}"))
+            String::new()
         };
         let unconditioned = if conditions { "" } else { " Your clearance does not let a routine run a condition, so yours start at every slot." };
         sections.push(format!(
             "Your routines:\n{}\n\nA run reached someone when it raised a card or handed work to a colleague.{every} Costs are at API list price.{unconditioned}\n\
-For each routine{other} that rarely reaches anyone, say what it does on those runs.",
+For each routine{other} that rarely reaches anyone, say what it does on those runs.{theirs}",
             routines.join("\n")
         ));
     }
@@ -1390,6 +1436,8 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             review: true,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
@@ -1599,7 +1647,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[test]
-    fn only_a_top_level_employees_routine_is_said_to_report_to_the_ceo() {
+    fn a_routine_is_said_to_report_to_whoever_reads_its_runs() {
         let dir = temp_dir("brief-report");
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_company(&acme()).unwrap();
@@ -1620,10 +1668,26 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert!(top.contains("- Daily digest: 1 run, each reported to Pat: raised a card or handed work in 0, changed a skill in 0, failed 0. Since its first run on "), "{top}");
         assert!(!top.contains("reached someone in 0"), "a report Pat reads with every run is not said to reach nobody: {top}");
         assert!(top.contains("For each routine not reported to Pat that rarely reaches anyone"), "{top}");
+        // A report's routine reports to the agent who manages them, who sees it at the start of their next run.
         let report = review_brief(&db, &bo, "Pat", since).unwrap();
-        assert!(report.contains("- Daily digest: 1 run: reached someone in 0, changed a skill in 0, failed 0. Since its first run on "), "{report}");
-        assert!(!report.contains("reported to"), "a report's routine reaches nobody by its report: {report}");
-        assert!(report.contains("For each routine that rarely reaches anyone"), "{report}");
+        let line = format!("- Daily digest: 1 run, each reported to {}: raised a card or handed work in 0, changed a skill in 0, failed 0. Since its first run on ", ada.name);
+        assert!(report.contains(&line), "{report}");
+        assert!(!report.contains("reported to Pat"), "{report}");
+        assert!(!report.contains("Only "), "Bo's own routine is Bo's to change: {report}");
+        // A routine the manager set is theirs to change, so the review sends the change to them.
+        db.save_schedule(&Schedule { id: "digest-bo".into(), label: "Daily digest".into(), quiet: false, set_by_manager: true, ..routine(&bo.id, "0 9 * * *") }, t).unwrap();
+        let report = review_brief(&db, &bo, "Pat", since).unwrap();
+        assert!(report.contains(&format!("- Daily digest (set by {0}): 1 run, each reported to {0}: ", ada.name)), "{report}");
+        assert!(report.contains(&format!("Only {} can change or stop a routine they set for you: put what you would change to them with `ask_colleague`.", ada.name)), "{report}");
+        // Managed by a person rather than an agent, the report goes to the CEO.
+        let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
+        db.save_employee(&theo).unwrap();
+        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+        let mut r = Run::new(&theo.id, kind, "go".into(), t);
+        r.state = RunState::Succeeded;
+        r.ended_at = Some(t);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        assert!(review_brief(&db, &theo, "Pat", since).unwrap().contains("- Daily digest: 1 run, each reported to Pat: "));
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
@@ -1763,6 +1827,8 @@ Your responsibilities and their measures. Say how each measure moved:\n\
             review: false,
             active_hours: false,
             condition: None,
+            set_by_manager: false,
+            unattended: false,
             next_fire: None,
         }
     }

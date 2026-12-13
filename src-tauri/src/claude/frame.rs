@@ -85,6 +85,21 @@ fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
     !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
 }
 
+/// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
+/// after it; empty for a routine of the employee's own.
+fn set_by_manager(s: &Snapshot, schedule_id: &str) -> String {
+    let Some((m, _)) = s.manager.as_ref().filter(|_| s.manager_is_agent) else { return String::new() };
+    if !s.schedules.iter().any(|sc| sc.id == schedule_id && sc.set_by_manager) {
+        return String::new();
+    }
+    let ceo = &s.company.ceo_name;
+    format!(
+        "{m} set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs {ceo}. Hand {m} only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when \
+there is nothing, finish. "
+    )
+}
+
 /// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
 /// when `frame_in_note`.
 fn frame(s: &Snapshot, run: &Run) -> String {
@@ -110,12 +125,14 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
         ),
-        RunKind::Scheduled { label, quiet: false, .. } => {
-            format!("Scheduled routine '{label}'. {acted} Report what you changed, not what you watched. {autonomous}")
+        RunKind::Scheduled { label, quiet: false, schedule_id, .. } => {
+            let set_by = set_by_manager(s, schedule_id);
+            format!("Scheduled routine '{label}'. {set_by}{acted} Report what you changed, not what you watched. {autonomous}")
         }
-        RunKind::Scheduled { label, quiet: true, .. } => format!(
+        RunKind::Scheduled { label, quiet: true, schedule_id, .. } => format!(
             "Scheduled routine '{label}', quiet: {ceo} sees this run only if you call the `omega` tool `notify`, once for \
-each new thing that needs them. When nothing does, they never see it: end with one line. {acted} {autonomous}"
+each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
+            set_by_manager(s, schedule_id)
         ),
         RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
@@ -649,6 +666,61 @@ mod tests {
         let h = handbook(&s);
         assert!(h.contains("Strengths: Fast replies. Responsible for: Payroll (person id `p1`)"), "{h}");
         assert!(h.contains("starts a follow-up run for you when they reply (it resumes this session). If they never reply"), "{h}");
+    }
+
+    #[test]
+    fn a_routine_a_manager_set_says_who_set_it_and_that_it_gives_no_new_permission() {
+        let mut s = snap();
+        s.employee.manager_id = Some("e0".into());
+        s.manager = Some(("Mo".into(), "Head of Marketing".into()));
+        s.manager_is_agent = true;
+        let routine = |id: &str, set_by_manager: bool| Schedule {
+            id: id.into(),
+            employee_id: "e1".into(),
+            label: "Inbox sweep".into(),
+            cron: "0 8 * * *".into(),
+            instruction: "Draft replies.".into(),
+            enabled: true,
+            created_at: None,
+            misfire: Misfire::default(),
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager,
+            unattended: false,
+            next_fire: None,
+        };
+        s.schedules = vec![routine("s1", true), routine("s2", false)];
+        let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
+says what needs Pat. Hand Mo only what needs their judgement, with `ask_colleague(kind: \"task\", quiet: true)`; when there is \
+nothing, finish.";
+        for quiet in [false, true] {
+            let f = frame(&s, &run(scheduled("s1", quiet)));
+            assert!(f.starts_with("Scheduled routine 'Inbox sweep'"), "{f}");
+            assert!(f.contains(said), "{f}");
+        }
+        assert!(!frame(&s, &run(scheduled("s2", false))).contains("set this routine"), "Bo's own routine");
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *` (set by Mo): Draft replies. (schedule id `s1`)"), "{}", handbook(&s));
+        assert!(handbook(&s).contains("- **Inbox sweep** `0 8 * * *`: Draft replies. (schedule id `s2`)"));
+        // Below a person, or with nobody above, the routine reads as the employee's own.
+        s.manager_is_agent = false;
+        assert!(!frame(&s, &run(scheduled("s1", false))).contains("set this routine"));
+        assert!(!handbook(&s).contains("set by"));
+    }
+
+    #[test]
+    fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
+        let mut s = snap();
+        assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
+        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
+        let h = handbook(&s);
+        assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
+        assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
+        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
     }
 
     #[test]

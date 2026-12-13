@@ -542,7 +542,7 @@ mod tests {
         // As an office from an older build: its employees, and no restructure marked yet.
         rusqlite::Connection::open(dir.join("office.db")).unwrap().execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
         let office = open_office(&dir).await;
-        office.save_company_page("## What we sell\n\n- Garden tools.\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools.\n", None).unwrap();
         assert_eq!(office.tidy_tick(now()).unwrap(), 2, "right away, with no tidy behind them");
         let queued = |e: &Employee| office.db().tidy_runs(&e.id).unwrap().remove(0);
         let (mut first, second) = (queued(&ada), queued(&kofi));
@@ -556,7 +556,7 @@ mod tests {
         office.review_tidy(&mut first, None);
         assert!(!office.tidy_brief(&first, &ada).unwrap().unwrap().restructure, "done once it succeeds");
         assert!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.is_none(), "a page with nothing to tidy waits");
-        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n", None).unwrap();
         assert_eq!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.map(|f| f.len()), Some(1), "until it reads as history");
 
         // That tidy put the page to you and you said No: the next tidy leaves it until the page has something new.
@@ -564,7 +564,7 @@ mod tests {
         office.db().save_run(&first).unwrap();
         let next = Run::new(&ada.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_none(), "a page change you turned down is not proposed again");
-        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n").unwrap();
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n", None).unwrap();
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_some(), "a new line to tidy on the page is");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -576,7 +576,7 @@ mod tests {
         let e = fixtures::employee();
         let tidy = |reason| Run::new(&e.id, RunKind::Tidy { reason, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         let office = held(&dir, &e, &[]).await;
-        let page = |text: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{text}")).unwrap();
+        let page = |text: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{text}"), None).unwrap();
         let succeed = |r: &mut Run| {
             r.state = RunState::Succeeded;
             assert!(office.db().insert_run(r, &r.id).unwrap());

@@ -176,6 +176,18 @@ impl Store {
             .is_some())
     }
 
+    /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
+    /// due checks and the runs you stopped are left out.
+    pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT schedule_id FROM runs
+             WHERE employee_id = ?1 AND schedule_id IS NOT NULL AND schedule_id NOT LIKE ", check_run!(), " AND created_at >= ?2
+               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0",
+        ))?;
+        let rows = st.query_map(params![employee_id, ms(since)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
     /// busiest first. Reviews and due checks are not routines. A run reached someone when it notified you or handed
     /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
