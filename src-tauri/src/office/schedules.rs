@@ -892,18 +892,30 @@ fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String
     // Only a top-level employee's report reaches the CEO: a report's routine reports to nobody.
     let reported = if e.manager_id.is_none() { format!(", each reported to {ceo}") } else { String::new() };
     let counts = db.routine_counts(Some(&e.id), since)?;
-    let (histories, schedules) = if counts.is_empty() { Default::default() } else { (routine_histories(db.routine_runs(&e.id)?, ceo), db.schedules(&e.id)?) };
+    let schedules = if counts.is_empty() { vec![] } else { db.schedules(&e.id)? };
+    // The review is where deciding a routine alone is proposed, so its runs hold the answers to those proposals.
+    let mut proposals = vec![];
+    for review in schedules.iter().filter(|s| s.review) {
+        proposals.extend(db.answered_duty_proposals(&e.id, &review.id)?);
+    }
+    let mut histories = HashMap::new();
+    for c in &counts {
+        if let Some(total) = db.routine_total(&e.id, &c.schedule_id)? {
+            let recent = db.recent_routine_runs(&e.id, &c.schedule_id, HISTORY_RUNS)?;
+            histories.insert(c.schedule_id.as_str(), routine_history(&c.schedule_id, total, &recent, &proposals, ceo));
+        }
+    }
     // A condition runs only for an autonomous employee: anyone else's routine starts at every slot, whatever it stores.
     let conditions = e.clearance == Clearance::Autonomous;
     let routines: Vec<String> = counts
-        .into_iter()
+        .iter()
         .map(|c| {
             let (quiet, to) = if c.quiet { (" (quiet)", "") } else { ("", reported.as_str()) };
             // A run reported to the CEO reaches them already, so its count says what it did besides.
             let reached = if to.is_empty() { "reached someone in" } else { "raised a card or handed work in" };
             let cost = usd(c.cost_usd).map(|u| format!(", {u}")).unwrap_or_default();
             let condition = schedules.iter().find(|s| s.id == c.schedule_id).filter(|_| conditions).map(|s| s.condition.is_some());
-            let history = histories.get(&c.schedule_id).map(|h| h.line(reached, ceo, condition, &tz)).unwrap_or_default();
+            let history = histories.get(c.schedule_id.as_str()).map(|h| h.line(reached, ceo, condition, &tz)).unwrap_or_default();
             format!("- {}{quiet}: {}{to}: {reached} {}, changed a skill in {}, failed {}{cost}{history}", c.label, runs_text(c.runs), c.reached, c.skill_changed, c.failed)
         })
         .collect();
@@ -994,62 +1006,109 @@ fn runs_text(n: impl Into<u64>) -> String {
     }
 }
 
+/// Runs of a routine the weekly review reads one by one, newest first, for how often it asked and its decisions in a
+/// row. Older runs are only counted, so a review costs the same however long the routine has run.
+const HISTORY_RUNS: usize = 50;
+
 /// A routine's finished runs since its first, as the weekly review gives them: how many, how many reached someone,
 /// how many of the last few asked on a card, and how many of its decisions in a row were approved as recommended
-/// (None when none has been answered yet).
+/// (None when none has been answered yet, or since the last proposal to decide it alone was answered).
 #[derive(Debug, Default, PartialEq)]
 struct RoutineHistory {
-    runs: usize,
-    reached: usize,
+    runs: u32,
+    reached: u32,
     began: Ts,
     recent: usize,
     asked: usize,
     in_a_row: Option<usize>,
+    /// The decisions in a row go back past the runs read, so there are at least `in_a_row`.
+    at_least: bool,
+    /// When the review that proposed deciding it alone started, when the answer to that proposal was No.
+    declined: Option<Ts>,
 }
 
 impl RoutineHistory {
     /// The history as it follows a routine's line in the brief, counting reached under `reached`, the words the
     /// line uses. `condition` is whether it has one, or None to say nothing of it (one that would not run, or a
-    /// routine since removed). Days read in `tz`. Pure.
+    /// routine since removed). A No to deciding it alone takes the place of its decisions in a row, which would only
+    /// ask again. Days read in `tz`. Pure.
     fn line(&self, reached: &str, ceo: &str, condition: Option<bool>, tz: &chrono_tz::Tz) -> String {
+        let day = |t: Ts| t.with_timezone(tz).format("%-d %B %Y").to_string();
         let of = if self.recent == 1 { "its 1 run".to_string() } else { format!("the last {}", self.recent) };
-        let mut parts = vec![runs_text(self.runs as u64), format!("{reached} {}", self.reached), format!("asked {ceo} on a card in {} of {of}", self.asked)];
-        if let Some(n) = self.in_a_row {
-            parts.push(format!("its cards approved as recommended {n} {} in a row", if n == 1 { "time" } else { "times" }));
+        let mut parts = vec![runs_text(self.runs), format!("{reached} {}", self.reached), format!("asked {ceo} on a card in {} of {of}", self.asked)];
+        if let Some(on) = self.declined {
+            parts.push(format!("its decision proposed as one you make alone on {} and declined", day(on)));
+        } else if let Some(n) = self.in_a_row {
+            let least = if self.at_least { "at least " } else { "" };
+            parts.push(format!("its cards approved as recommended {least}{n} {} in a row", if n == 1 { "time" } else { "times" }));
         }
         if let Some(has) = condition {
             parts.push(if has { "has a condition" } else { "no condition" }.to_string());
         }
-        format!(". Since its first run on {}: {}", self.began.with_timezone(tz).format("%-d %B %Y"), parts.join(", "))
+        format!(". Since its first run on {}: {}", day(self.began), parts.join(", "))
     }
 }
 
-/// Each routine's history, by schedule id, from its finished runs newest first. A run asked `ceo` when it raised a
-/// card that is not news. Its decisions in a row count the answered choices and lists from the newest back, until one
-/// `ceo` answered otherwise than recommended (`cards::as_recommended`). Pure.
-fn routine_histories(runs: Vec<RoutineRun>, ceo: &str) -> HashMap<String, RoutineHistory> {
-    let mut histories: HashMap<String, (RoutineHistory, bool)> = HashMap::new();
-    for run in runs {
-        let (h, broken) = histories.entry(run.schedule_id).or_default();
-        h.runs += 1;
-        h.reached += usize::from(run.reached);
-        h.began = run.at;
-        if h.recent < RECENT_RUNS {
-            h.recent += 1;
-            h.asked += usize::from(run.cards.iter().any(|c| c.ask != CardAsk::News));
+/// Whether `card` proposes adding to what a responsibility that uses routine `schedule_id` decides alone. Pure.
+fn decides_alone(card: &Card, schedule_id: &str) -> bool {
+    match &card.proposal {
+        Some(Proposal::Responsibility { before, after: Some(after) }) => {
+            after.routines.iter().any(|r| r == schedule_id) && after.decides.is_some() && after.decides != before.as_ref().and_then(|b| b.decides.clone())
         }
+        _ => false,
+    }
+}
+
+/// Routine `schedule_id`'s history from `total`, its newest runs `recent` (newest first, at most `HISTORY_RUNS`), and
+/// `proposals`, the answered responsibility proposals of its employee's reviews with when each review started. A run
+/// asked `ceo` when it raised a card that is not news. The newest proposal to decide it alone that `ceo` answered,
+/// there or on the routine's own cards, starts its count again: after a No the history says so and counts nothing,
+/// as a No is never asked again; otherwise only decisions answered after it count. Its decisions in a row count the
+/// answered choices and lists from the newest back, until one `ceo` answered otherwise than recommended
+/// (`cards::as_recommended`), and one tap that answered several cards about the same thing counts once. Pure.
+fn routine_history(schedule_id: &str, total: RoutineTotal, recent: &[RoutineRun], proposals: &[(Ts, Card)], ceo: &str) -> RoutineHistory {
+    let mut h = RoutineHistory {
+        runs: total.runs,
+        reached: total.reached,
+        began: total.began,
+        recent: recent.len().min(RECENT_RUNS),
+        asked: recent.iter().take(RECENT_RUNS).filter(|r| r.cards.iter().any(|c| c.ask != CardAsk::News)).count(),
+        ..Default::default()
+    };
+    let own = recent.iter().flat_map(|r| r.cards.iter().map(move |c| (r.at, c)));
+    let last = proposals
+        .iter()
+        .map(|(at, c)| (*at, c))
+        .chain(own)
+        .filter(|(_, c)| decides_alone(c, schedule_id))
+        .filter_map(|(at, c)| c.answer.as_ref().filter(|a| matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected)).map(|a| (at, a)))
+        .max_by_key(|(_, a)| a.at);
+    if let Some((at, _)) = last.filter(|(_, a)| a.how == AnswerHow::Rejected) {
+        h.declined = Some(at);
+        return h;
+    }
+    let since = last.map(|(_, a)| a.at);
+    // One tap answers every card waiting on the same thing at the same moment.
+    let mut taps = HashSet::new();
+    let mut ended = false;
+    'runs: for run in recent {
         for card in run.cards.iter().rev() {
-            match crate::cards::as_recommended(card, ceo) {
-                Some(true) if !*broken => *h.in_a_row.get_or_insert(0) += 1,
-                Some(_) => {
+            let (Some(verdict), Some(answer)) = (crate::cards::as_recommended(card, ceo), card.answer.as_ref()) else { continue };
+            let before_proposal = since.is_some_and(|t| answer.at <= t);
+            if before_proposal || !verdict {
+                if !before_proposal {
                     h.in_a_row.get_or_insert(0);
-                    *broken = true;
                 }
-                None => {}
+                ended = true;
+                break 'runs;
+            }
+            if card.topic().is_none_or(|topic| taps.insert((topic, answer.at))) {
+                *h.in_a_row.get_or_insert(0) += 1;
             }
         }
     }
-    histories.into_iter().map(|(id, (h, _))| (id, h)).collect()
+    h.at_least = !ended && h.in_a_row.is_some() && total.runs as usize > recent.len();
+    h
 }
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
@@ -1358,7 +1417,8 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
             r.needs_you = cards.iter().map(|c| c.message.clone()).collect();
-            r.cards = cards;
+            // Each run's cards were answered on a tap of their own, when the run ran.
+            r.cards = cards.into_iter().map(|mut c| { if let Some(a) = c.answer.as_mut() { a.at = at; } c }).collect();
             assert!(db.insert_run(&r, &r.id).unwrap());
         };
         let choice = |how: AnswerHow, text: &str| {
@@ -1426,6 +1486,109 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decide_alone_proposal_pat_answered_is_part_of_the_routines_history() {
+        let dir = temp_dir("brief-declined");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.set_company(&acme()).unwrap();
+        let ada = Employee { clearance: Clearance::Autonomous, ..employee_named("ada") };
+        db.save_employee(&ada).unwrap();
+        let t = now();
+        let ago = |hours: i64| t - chrono::Duration::hours(hours);
+        let routine_of = |id: &str, label: &str| {
+            let s = Schedule { id: id.into(), label: label.into(), ..routine(&ada.id, "0 9 * * *") };
+            db.save_schedule(&s, t).unwrap();
+            s
+        };
+        let review = Schedule { id: "review".into(), label: "Weekly review".into(), review: true, ..routine(&ada.id, "40 7 * * 1") };
+        db.save_schedule(&review, t).unwrap();
+        let ran = |s: &Schedule, hours: i64, cards: Vec<Card>| {
+            let at = ago(hours);
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review };
+            let mut r = Run::new(&ada.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            r.needs_you = cards.iter().map(|c| c.message.clone()).collect();
+            r.cards = cards;
+            assert!(db.insert_run(&r, &r.id).unwrap());
+        };
+        // A choice Pat tapped as recommended `answered` hours ago, about `key`.
+        let agreed = |key: &str, answered: i64| {
+            let mut c = Card::new("Reorder oat milk?", None, Some(key.into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at: ago(answered), how: AnswerHow::Tapped, text: "Chose: Order 6.".into(), held: false });
+            c
+        };
+        // The review's proposal to decide `routine`'s reorders alone, as the responsibility tool raises it, answered
+        // `answered` hours ago.
+        let proposal = |routine: &str, how: AnswerHow, text: &str, answered: i64| {
+            let before = Responsibility { id: format!("r-{routine}"), name: format!("Zoë's {routine}"), outcome: "Never run out.".into(), routines: vec![routine.into()], since: ago(900), ..Default::default() };
+            let after = Responsibility { decides: Some("Reorder up to 6 cartons of oat milk.".into()), ..before.clone() };
+            let mut c = Card::new(&format!("Use Ada's responsibility \"Zoë's {routine}\"?"), None, Some(format!("responsibility:ada:zoe-s-{routine}")), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
+            c.proposal = Some(Proposal::Responsibility { before: Some(Box::new(before)), after: Some(Box::new(after)) });
+            c.answer = Some(CardAnswer { at: ago(answered), how, text: text.into(), held: false });
+            c
+        };
+
+        // Five reorders as recommended, then Pat said No to deciding them alone, then two more as recommended.
+        let orders = routine_of("orders", "Zoë's café orders");
+        for hours in [300, 250, 200, 150, 100] {
+            ran(&orders, hours, vec![agreed(&format!("ask:orders-{hours}"), hours - 1)]);
+        }
+        // Five bills as recommended, then Pat went ahead with deciding them alone, then two more as recommended.
+        let bills = routine_of("bills", "Bo's supplier bills");
+        for hours in [310, 260, 210, 160, 110] {
+            ran(&bills, hours, vec![agreed(&format!("ask:bills-{hours}"), hours - 1)]);
+        }
+        ran(&review, 90, vec![proposal("orders", AnswerHow::Rejected, crate::cards::REJECTED, 80), proposal("bills", AnswerHow::Tapped, "Chose: Use it.", 80)]);
+        for hours in [50, 20] {
+            ran(&orders, hours, vec![agreed(&format!("ask:orders-{hours}"), hours - 1)]);
+            ran(&bills, hours, vec![agreed(&format!("ask:bills-{hours}"), hours - 1)]);
+        }
+        // Two runs of the stock count asked the same thing, and Pat answered both with one tap: one decision.
+        let stock = routine_of("stock", "Stock count");
+        ran(&stock, 60, vec![agreed("ask:stock-milk", 59)]);
+        ran(&stock, 40, vec![agreed("ask:stock-cups", 10)]);
+        ran(&stock, 30, vec![agreed("ask:stock-cups", 10)]);
+
+        let brief = review_brief(&db, &ada, "Pat", t - chrono::Duration::days(7)).unwrap();
+        let line = |label: &str| brief.lines().find(|l| l.starts_with(&format!("- {label} (quiet): "))).unwrap_or_else(|| panic!("{label} in {brief}")).to_string();
+        let declined = line("Zoë's café orders");
+        assert!(
+            declined.ends_with(&format!(
+                ": 7 runs, reached someone in 7, asked Pat on a card in 5 of the last 5, its decision proposed as one you make alone on {} and declined, no condition",
+                ago(90).format("%-d %B %Y")
+            )),
+            "a No is not asked again: {declined}"
+        );
+        assert!(!declined.contains("approved as recommended"), "{declined}");
+        let used = line("Bo's supplier bills");
+        assert!(used.ends_with(": 7 runs, reached someone in 7, asked Pat on a card in 5 of the last 5, its cards approved as recommended 2 times in a row, no condition"), "counted from Pat's answer: {used}");
+        let once = line("Stock count");
+        assert!(once.ends_with(": 3 runs, reached someone in 3, asked Pat on a card in 3 of the last 3, its cards approved as recommended 2 times in a row, no condition"), "one tap, one decision: {once}");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_streak_longer_than_the_runs_read_is_said_to_be_at_least_that_long() {
+        let t = now();
+        let run = |n: i64| {
+            let at = t - chrono::Duration::hours(n);
+            let mut c = Card::new("Reorder oat milk?", None, Some("ask:oat-milk".into()), CardAsk::Choices { choices: vec!["Order 6".into(), "Skip".into()], recommended: 0, details: vec![] });
+            c.answer = Some(CardAnswer { at, how: AnswerHow::Tapped, text: "Chose: Order 6.".into(), held: false });
+            RoutineRun { at, reached: true, cards: vec![c] }
+        };
+        let recent: Vec<RoutineRun> = (1..=HISTORY_RUNS as i64).map(run).collect();
+        let began = t - chrono::Duration::hours(80);
+        let long = routine_history("orders", RoutineTotal { runs: 80, reached: 80, began }, &recent, &[], "Pat");
+        assert_eq!((long.in_a_row, long.at_least), (Some(HISTORY_RUNS), true));
+        assert!(long.line("reached someone in", "Pat", None, &chrono_tz::UTC).contains(&format!(": 80 runs, reached someone in 80, asked Pat on a card in 5 of the last 5, its cards approved as recommended at least {HISTORY_RUNS} times in a row")));
+        // Every run read: the count is exact.
+        let all = routine_history("orders", RoutineTotal { runs: HISTORY_RUNS as u32, reached: HISTORY_RUNS as u32, began }, &recent, &[], "Pat");
+        assert_eq!((all.in_a_row, all.at_least), (Some(HISTORY_RUNS), false));
     }
 
     #[test]
