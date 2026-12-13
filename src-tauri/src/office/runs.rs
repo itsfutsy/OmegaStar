@@ -737,15 +737,17 @@ impl Office {
     }
 
     /// The desktop notice for a routine that keeps breaking, said once as it reaches the Inbox: when `run` is the
-    /// `threads::STREAK`th failure in a row of a top-level employee's routine. A report's failing routine shows
-    /// in its manager's team lines instead, and a failure from the usage limit is OmegaStar's to wait out.
+    /// `threads::STREAK`th failure in a row of the routine of an employee with no agent for a manager. An agent's
+    /// report's failing routine shows in that manager's team lines instead, and a failure from the usage limit is
+    /// OmegaStar's to wait out.
     fn keeps_failing_notice(&self, run: &Run) -> Option<(String, String)> {
         let RunKind::Scheduled { schedule_id, label, .. } = &run.kind else { return None };
         if run.limited || !threads::broke(run) {
             return None;
         }
         let e = self.db().employee(&run.employee_id).ok().flatten()?;
-        if e.manager_id.is_some() || self.failures_in_a_row(schedule_id, run) != threads::STREAK {
+        let under_an_agent = e.manager_id.as_deref().is_some_and(|m| self.db().employee(m).ok().flatten().is_some());
+        if under_an_agent || self.failures_in_a_row(schedule_id, run) != threads::STREAK {
             return None;
         }
         Some((format!("{}: '{label}' keeps failing", e.name), run.error.clone().unwrap_or_else(|| "Open OmegaStar for details.".into())))
@@ -1854,10 +1856,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_top_level_employees_routine_sends_the_keeps_failing_notice() {
+    async fn only_a_report_of_an_agent_leaves_the_keeps_failing_notice_to_its_manager() {
         let dir = temp_dir("keeps-failing");
         let ada = employee_named("Ada");
         let bo = Employee { manager_id: Some(ada.id.clone()), ..employee_named("Bo") };
+        let sam = fixtures::person();
+        let cy = Employee { manager_id: Some(sam.id.clone()), ..employee_named("Cy") };
         let failures = |db: &Store, e: &Employee, id: &str| -> Vec<Run> {
             (0..threads::STREAK as i64)
                 .map(|i| {
@@ -1869,17 +1873,20 @@ mod tests {
                 })
                 .collect()
         };
-        let (top, report) = {
+        let (top, report, under_a_person) = {
             let db = Store::open(&dir.join("office.db")).unwrap();
             db.save_employee(&ada).unwrap();
             db.save_employee(&bo).unwrap();
+            db.save_person(&sam).unwrap();
+            db.save_employee(&cy).unwrap();
             db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            (failures(&db, &ada, "s-ada"), failures(&db, &bo, "s-bo"))
+            (failures(&db, &ada, "s-ada"), failures(&db, &bo, "s-bo"), failures(&db, &cy, "s-cy"))
         };
         let office = open_office(&dir).await;
         assert_eq!(office.keeps_failing_notice(&top[2]), Some(("Ada: 'Café sweep' keeps failing".into(), "Login expired.".into())));
         assert_eq!(office.keeps_failing_notice(&top[1]), None, "said once, at the streak");
         assert_eq!(office.keeps_failing_notice(&report[2]), None, "a report's routine shows in its manager's team lines");
+        assert_eq!(office.keeps_failing_notice(&under_a_person[2]), Some(("Cy: 'Café sweep' keeps failing".into(), "Login expired.".into())), "a person has no team lines");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

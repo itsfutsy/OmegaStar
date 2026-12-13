@@ -35,6 +35,7 @@ impl Office {
             // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
             let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
+            let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -51,6 +52,7 @@ impl Office {
                 active_hours: d.active_hours,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 set_by_manager,
+                unattended,
                 next_fire: None,
             };
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
@@ -125,6 +127,7 @@ impl Office {
             active_hours: false,
             condition: None,
             set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         db.save_schedule(&s, now())
@@ -166,6 +169,9 @@ impl Office {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
+                if routine_cap_reached(&db, &s, &e, now, &tz)? {
+                    continue;
+                }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
@@ -809,6 +815,27 @@ End with at most three lines. The first opens with your number."
     )
 }
 
+/// Whether the scheduler skips a slot of `s` at `now`: a routine `e`'s manager, an agent, set or made to fire more
+/// with nobody watching, on an office day (`tz`) when `TASKS_PER_DAY` runs of `e`'s manager-set routines have already
+/// started, while neither of them is in a conversation with you. A removed routine's runs count too: it can no longer
+/// say who set it, so its runs count toward the limit rather than escape it.
+fn routine_cap_reached(db: &Store, s: &Schedule, e: &Employee, now: Ts, tz: &chrono_tz::Tz) -> Result<bool> {
+    if !(s.set_by_manager && s.unattended) {
+        return Ok(false);
+    }
+    let Some(manager) = e.manager_id.as_deref().map(|m| db.employee(m)).transpose()?.flatten() else { return Ok(false) };
+    let theirs = db.schedules(&e.id)?;
+    let started = db
+        .routine_runs_since(&e.id, handoffs::day_start(now, tz))?
+        .iter()
+        .filter(|id| theirs.iter().find(|t| &&t.id == id).is_none_or(|t| t.set_by_manager))
+        .count();
+    if started < handoffs::TASKS_PER_DAY as usize {
+        return Ok(false);
+    }
+    Ok(!db.ceo_conversation_running(Some(&manager.id))? && !db.ceo_conversation_running(Some(&e.id))?)
+}
+
 /// The instruction a schedule's run at `slot` is given. A weekly review keeps its stored instruction, so
 /// an employee's own edit of it stands, and gets what OmegaStar counted over the week before it.
 fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<String> {
@@ -1138,6 +1165,7 @@ mod tests {
             active_hours: false,
             condition: None,
             set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
@@ -1187,6 +1215,7 @@ mod tests {
             active_hours: false,
             condition: None,
             set_by_manager: false,
+            unattended: false,
             next_fire: None,
         }
     }

@@ -85,8 +85,6 @@ fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
     !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
 }
 
-/// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
-/// when `frame_in_note`.
 /// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
 /// after it; empty for a routine of the employee's own.
 fn set_by_manager(s: &Snapshot, schedule_id: &str) -> String {
@@ -102,6 +100,8 @@ there is nothing, finish. "
     )
 }
 
+/// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
+/// when `frame_in_note`.
 fn frame(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
     let autonomous = format!(
@@ -654,6 +654,7 @@ mod tests {
             active_hours: false,
             condition: None,
             set_by_manager,
+            unattended: false,
             next_fire: None,
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
@@ -681,10 +682,9 @@ nothing, finish.";
         s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
-Its instruction must stand on their skills, not yours: move the part they do with `move_skill` first."), "{h}");
-        assert!(h.contains("Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
         assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
-        assert!(h.contains("Pat's answer to a card you raise comes back to you, so the next step is yours to hand on."), "{h}");
+        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
     }
 
     #[test]

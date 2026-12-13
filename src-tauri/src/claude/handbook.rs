@@ -121,10 +121,9 @@ or comes in one run with every report held for you once 30 minutes pass without 
 your next run. Only your direct reports take delegated work from you. When a chain of hand-offs grows long, OmegaStar \
 pauses the next task and sends it by itself an hour later: never send it again yourself.\n\n\
 Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
-Its instruction must stand on their skills, not yours: move the part they do with `move_skill` first. Only you change or \
-remove a routine you set, and `schedules` lists your reports' routines under yours. Outside a conversation with {ceo}, the \
-routines you set for one report start at most 4 runs a day between them, and {ceo} gets a news card for each one you set \
-or change. {ceo}'s answer to a card you raise comes back to you, so the next step is yours to hand on.\n\n"
+Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` \
+lists your reports' routines under yours. Outside a conversation with {ceo}, the routines you set for one report start \
+at most 4 runs a day between them, and {ceo} gets a news card for each one you set or change.\n\n"
         );
     }
 
@@ -554,6 +553,7 @@ it in your report.\n";
             active_hours: false,
             condition: None,
             set_by_manager: false,
+            unattended: false,
             next_fire: None,
         };
         let mut review = schedule("Weekly review");

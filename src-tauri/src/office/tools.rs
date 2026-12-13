@@ -16,7 +16,7 @@ const LIVE: chrono::Duration = chrono::Duration::minutes(15);
 const CONDITION_NEEDS_AUTONOMY: &str = "Only an autonomous employee's routine can have a condition: OmegaStar runs it without asking. Run the command as the routine's first step instead.";
 /// Why a routine a manager sets for a report cannot have a condition: OmegaStar would run the command as the report.
 const FOR_NO_CONDITION: &str = "A routine you set for a report cannot have a condition: OmegaStar would run the command as them. Make the check the routine's first step instead.";
-/// How far ahead the unattended limit on a report's routines looks for a day with too many runs.
+/// How far ahead the unattended limit on a report's routines looks for a day with too many runs, at least.
 const ROUTINE_HORIZON_DAYS: i64 = 366;
 
 impl Office {
@@ -271,6 +271,7 @@ impl Office {
             let mut v = serde_json::to_value(s)?;
             if let Some(o) = v.as_object_mut() {
                 o.remove("setByManager");
+                o.remove("unattended");
                 if let Some(m) = setter {
                     o.insert("setBy".into(), m.name.into());
                 }
@@ -304,7 +305,8 @@ impl Office {
     /// Creates a schedule, or with `id` changes only the fields given. With `for`, the routine is set on one of the
     /// caller's direct reports, runs as them and stays the caller's to change. Set or changed with nobody watching,
     /// such a routine keeps the report's manager-set routines to `TASKS_PER_DAY` runs on any day together, and
-    /// raises a news card on the calling run; a card that cannot be raised puts the routine back as it was.
+    /// raises a news card on the calling run; a card that cannot be raised puts the routine back as it was. A
+    /// manager's routine its employee may change (they have no agent for a manager) becomes theirs once changed.
     pub fn schedule_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let text = |k: &str| args.get(k).and_then(|v| v.as_str());
         let flag = |k: &str| args.get(k).and_then(|v| v.as_bool());
@@ -399,8 +401,12 @@ impl Office {
             self.within_routine_limit(report, before.as_ref().map(|(s, _)| s.id.as_str()), &d.cron)?;
         }
         let mut s = self.save_schedule(d)?;
-        if managed && before.is_none() {
-            s.set_by_manager = true;
+        // A routine set for a report stays its manager's, and one its employee changes is theirs from then on, whoever
+        // manages them later. Set or made to fire more with nobody watching, it keeps to the daily limit when it runs
+        // (`routine_cap_reached`); any change with you watching is yours to judge.
+        let unattended = managed && told.is_some() && (fires_more || s.unattended);
+        if (s.set_by_manager, s.unattended) != (managed, unattended) {
+            (s.set_by_manager, s.unattended) = (managed, unattended);
             let last = self.db().schedule(&s.id)?.map_or_else(now, |(_, last)| last);
             self.db().save_schedule(&s, last)?;
         }
@@ -430,6 +436,7 @@ impl Office {
         let mut out = json!({ "schedule": s, "when": when });
         if let Some(o) = out["schedule"].as_object_mut() {
             o.remove("setByManager");
+            o.remove("unattended");
         }
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
@@ -438,8 +445,10 @@ impl Office {
     }
 
     /// Refuses a routine with `cron` on `report` when, together with the other enabled routines their manager set
-    /// for them (all but `id`), it would start more than `TASKS_PER_DAY` runs on any office day in the year ahead.
-    /// Active hours are left out of the count, so it never counts too few.
+    /// for them (all but `id`), it would start more than `TASKS_PER_DAY` runs on any office day up to `routine_horizon`.
+    /// Each routine counts a clock time once, so a slot the clocks repeat when they go back is not refused here; the
+    /// scheduler still starts no more than the limit (`routine_cap_reached`). Active hours are left out of the count,
+    /// so it never counts too few.
     fn within_routine_limit(&self, report: &Employee, id: Option<&str>, cron: &str) -> Result<()> {
         let Ok(new) = schedule::parse(cron) else { return Ok(()) };
         let tz = office_zone(&self.db())?;
@@ -449,11 +458,16 @@ impl Office {
                 crons.extend(schedule::parse(&s.cron).ok());
             }
         }
-        let (start, end) = (now(), now() + chrono::Duration::days(ROUTINE_HORIZON_DAYS));
+        let (start, end) = (now(), routine_horizon(now(), &tz));
         let mut days: HashMap<chrono::NaiveDate, u32> = HashMap::new();
         for c in &crons {
+            let mut seen = HashSet::new();
             for t in schedule::slots_after(c, start, &tz).take_while(|t| *t < end) {
-                let n = days.entry(t.with_timezone(&tz).date_naive()).or_default();
+                let local = t.with_timezone(&tz).naive_local();
+                if !seen.insert(local) {
+                    continue;
+                }
+                let n = days.entry(local.date()).or_default();
                 *n += 1;
                 if *n > TASKS_PER_DAY {
                     let ceo = ceo_of(&self.db())?;
@@ -1134,6 +1148,17 @@ fn effort_arg(v: &str) -> Result<Option<Effort>> {
     }
 }
 
+/// Where the unattended limit on a report's routines stops looking from `now`: a year ahead, or past the next
+/// 29 February on the office's calendar (`tz`) when that is later, so a routine that fires only on leap days is seen.
+fn routine_horizon(now: Ts, tz: &chrono_tz::Tz) -> Ts {
+    use chrono::Datelike;
+    let today = now.with_timezone(tz).date_naive();
+    // A leap day comes round within eight years.
+    let leap = (today.year()..today.year() + 9).find_map(|y| chrono::NaiveDate::from_ymd_opt(y, 2, 29).filter(|d| *d >= today));
+    let past_leap = leap.map_or(0, |d| (d - today).num_days() + 2);
+    now + chrono::Duration::days(past_leap.max(ROUTINE_HORIZON_DAYS))
+}
+
 /// Who set `s` for its employee: their manager at the time, when it was set with `schedule(for)` and that manager is
 /// an agent. None when the routine is the employee's own, which is also how it reads once they have no agent manager.
 fn routine_setter(db: &Store, s: &Schedule) -> Result<Option<Employee>> {
@@ -1739,6 +1764,99 @@ mod tests {
         let when = second["when"].as_str().unwrap().trim_end_matches('.');
         assert_eq!(cards[1].why.as_deref(), Some(format!("{when}. Answer the café's posts.").as_str()), "when it runs, then what it does");
         assert!(saved(&o.db, &talk.id).cards.is_empty() && saved(&o.db, &tapped.id).cards.is_empty());
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn the_daily_limit_sees_a_leap_day_and_counts_a_repeated_clock_slot_once() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let alone = saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 5, None);
+        let settings = AppSettings { time_zone: Some("Australia/Sydney".into()), ..o.db.settings().unwrap().unwrap_or_default() };
+        o.db.set_settings(&settings).unwrap();
+        let office = held_office(&o).await;
+        let cap = "Outside a conversation with Pat, the routines you set for Bo start at most 4 runs on any day between them, and this would make more. Set it to fire less often, or set it in a conversation with Pat.";
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &drafts("0 0-23 29 2 *")).unwrap_err().message, cap, "a leap day, however far off");
+        assert!(routines(&office, &bo).is_empty());
+
+        // The clocks go back an hour on the first Sunday of April in Sydney, so 2:00 comes round twice that night.
+        use chrono::Datelike;
+        let tz = office_zone(&o.db).unwrap();
+        let today = now().with_timezone(&tz).date_naive();
+        let april = |y: i32| (1..=7).filter_map(|d| chrono::NaiveDate::from_ymd_opt(y, 4, d)).find(|d| d.weekday() == chrono::Weekday::Sun).unwrap();
+        let change = Some(april(today.year())).filter(|d| *d > today).unwrap_or_else(|| april(today.year() + 1));
+        let night = |hours: &str| format!("0 {hours} {} 4 *", change.day());
+        let repeated = schedule::slots_after(&schedule::parse(&night("0-3")).unwrap(), now(), &tz).filter(|t| t.with_timezone(&tz).date_naive() == change).count();
+        assert_eq!(repeated, 5, "four clock times, five runs");
+        assert_eq!(office.schedule_tool(&alone.id, &ada, &drafts(&night("0-4"))).unwrap_err().message, cap);
+        office.schedule_tool(&alone.id, &ada, &drafts(&night("0-3"))).unwrap();
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn the_scheduler_holds_a_reports_routines_to_four_runs_a_day_after_a_retime_or_a_reset() {
+        use chrono::Timelike;
+        let (o, [ada, bo, ..]) = managers_office();
+        let alone = saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 5, None);
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 3, None);
+        let office = held_office(&o).await;
+        let tz = office_zone(&o.db).unwrap();
+        // A slot a minute from now, and a scheduler pass a minute after it.
+        let soon = (now() + chrono::Duration::minutes(1)).with_timezone(&tz);
+        let (cron, at) = (format!("{} {} * * *", soon.minute(), soon.hour()), now() + chrono::Duration::minutes(2));
+        let queued = |id: &str| o.db.schedule_has_queued_run(id).unwrap();
+        let id_of = |v: Value| v["schedule"]["id"].as_str().unwrap().to_string();
+
+        let id = id_of(office.schedule_tool(&alone.id, &ada, &drafts("0 8 * * *")).unwrap());
+        // Four of its runs already started today.
+        for i in 1..=4 {
+            let t = day_start(at, &tz) + chrono::Duration::seconds(i);
+            let kind = RunKind::Scheduled { schedule_id: id.clone(), slot: t, label: "Supplier drafts".into(), quiet: false, model: None, effort: None, review: false };
+            let mut r = Run::new(&bo.id, kind, "Go.".into(), t);
+            (r.state, r.ended_at) = (RunState::Succeeded, Some(t));
+            assert!(o.db.insert_run(&r, &r.id.clone()).unwrap());
+        }
+        office.schedule_tool(&alone.id, &ada, &json!({ "id": id, "cron": cron })).unwrap();
+        office.tick(at).unwrap();
+        assert!(!queued(&id), "retimed to later today, it starts no fifth run");
+
+        office.unschedule_tool(&ada, &id).unwrap();
+        let again = id_of(office.schedule_tool(&alone.id, &ada, &drafts(&cron)).unwrap());
+        office.tick(at).unwrap();
+        assert!(!queued(&again), "removed and set again, the runs it started still count");
+
+        // A routine set with you watching is yours to judge, and a conversation with you lifts the limit.
+        let judged = id_of(office.schedule_tool(&talk.id, &ada, &json!({ "for": "Bo", "label": "Judged", "cron": cron, "instruction": "Sweep." })).unwrap());
+        office.tick(at).unwrap();
+        assert!(queued(&judged));
+        let later = id_of(office.schedule_tool(&alone.id, &ada, &json!({ "for": "Bo", "label": "Later", "cron": cron, "instruction": "Sweep." })).unwrap());
+        saved_run(&o.db, &ada, task("About Bo"), "How is Bo doing?", RunState::Running, 0, None);
+        office.tick(at).unwrap();
+        assert!(queued(&later));
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_routine_its_employee_changed_with_no_agent_manager_stays_theirs() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 5, None);
+        let office = held_office(&o).await;
+        let id = office.schedule_tool(&talk.id, &ada, &drafts("0 8 * * *")).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
+
+        // Bo moves under a person, so the routine reads as his, and he changes it.
+        let sam = crate::fixtures::person();
+        o.db.save_person(&sam).unwrap();
+        let under_sam = Employee { manager_id: Some(sam.id.clone()), ..bo.clone() };
+        o.db.save_employee(&under_sam).unwrap();
+        office.schedule_tool("r0", &under_sam, &json!({ "id": id, "cron": "*/5 * * * *" })).unwrap();
+        let stored = o.db.schedule(&id).unwrap().unwrap().0;
+        assert!(!stored.set_by_manager && !stored.unattended);
+
+        // Back under Ada, it stays his: it never comes back as hers, over the limit and with no card.
+        o.db.save_employee(&bo).unwrap();
+        let mine = office.my_schedules(&ada).unwrap();
+        assert_eq!(named(&mine["yourReports"], "Supplier drafts")["setByYou"], false, "{mine}");
+        let own = "'Supplier drafts' is Bo's own routine, so only Bo can change or remove it: hand Bo a task if it should change.";
+        assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "enabled": false })).unwrap_err().message, own);
         drop(office);
     }
 

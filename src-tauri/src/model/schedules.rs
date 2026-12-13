@@ -72,6 +72,10 @@ pub struct Schedule {
     /// and only when that manager is an agent; it is never in a draft, so a save keeps it as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub set_by_manager: bool,
+    /// The manager set or last changed it with nobody watching: on a day the report's manager-set routines have
+    /// started `TASKS_PER_DAY` runs, its slots are skipped. Never in a draft, like `set_by_manager`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -273,8 +277,10 @@ mod tests {
         let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip.clone() }).unwrap();
         assert!(saved.contains(r#""misfire":"catchUp""#), "{saved}");
         assert!(!saved.contains("setByManager"), "an employee's own schedule saves as it did: {saved}");
-        let set = serde_json::to_string(&Schedule { set_by_manager: true, ..skip }).unwrap();
-        assert!(serde_json::from_str::<Schedule>(&set).unwrap().set_by_manager, "{set}");
+        assert!(!none.unattended && !saved.contains("unattended"), "{saved}");
+        let set = serde_json::to_string(&Schedule { set_by_manager: true, unattended: true, ..skip }).unwrap();
+        let read = serde_json::from_str::<Schedule>(&set).unwrap();
+        assert!(read.set_by_manager && read.unattended, "{set}");
     }
 
     #[test]

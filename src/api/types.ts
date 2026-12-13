@@ -137,9 +137,10 @@ export type Schedule = {
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
+  unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
   nextFire: string | null;
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "setByManager"> & { id?: string };
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "setByManager" | "unattended"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
