@@ -81,14 +81,13 @@ impl Office {
         Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
     }
 
-    /// Whether an upgrade tidy is queued or running anywhere in the office, or one's proposal still waits in your
-    /// Inbox: the tick then queues no other, so upgrade tidies go one at a time.
+    /// Whether an upgrade tidy is queued or running anywhere in the office: the tick then queues no other, so upgrade
+    /// tidies go one at a time.
     fn upgrading(&self, employees: &[Employee]) -> Result<bool> {
         let db = self.db();
         for e in employees {
             let upgrade = |r: &Run| matches!(r.kind, RunKind::Tidy { reason, .. } if reason != TidyReason::Approved) && r.prompt.ends_with(UPGRADE);
-            let open = |r: &Run| !r.state.is_finished() || (r.state == RunState::Succeeded && r.waiting_plan().is_some() && r.archived_at.is_none());
-            if db.tidy_runs(&e.id)?.iter().any(|r| upgrade(r) && open(r)) {
+            if db.tidy_runs(&e.id)?.iter().any(|r| upgrade(r) && !r.state.is_finished()) {
                 return Ok(true);
             }
         }
@@ -232,7 +231,8 @@ impl Office {
         let mut queued = 0;
         let employees = self.db().employees()?;
         let upgrades = self.db().upgrades()?;
-        let mut upgrading = !upgrades.due.is_empty() && self.upgrading(&employees)?;
+        // Ids of people no longer on staff stay in the upgrade but never count.
+        let mut upgrading = employees.iter().any(|e| !upgrades.of(&e.id).is_empty()) && self.upgrading(&employees)?;
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
             let (busy, last, taught, backlog) = {
                 let db = self.db();
@@ -881,11 +881,8 @@ mod tests {
         first.proposed = Some("Split the long café skill in two.".into());
         office.review_tidy(&mut first, None);
         office.db().save_run(&first).unwrap();
-        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nor while its proposal waits for you");
-        first.archived_at = Some(now());
-        office.db().save_run(&first).unwrap();
 
-        let second = ticked(&office, &bo, now()).expect("after it ends, the next is queued");
+        let second = ticked(&office, &bo, now()).expect("after it ends, the next is queued, though its proposal still waits for you");
         assert_eq!(second.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
         brief_and_end(&office, &bo, second, false);
         let third = ticked(&office, &cy, now()).expect("a failed one holds nobody up");

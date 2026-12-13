@@ -390,7 +390,7 @@ skill says something different from a line there, or copies one, make it a point
     if !routines.is_empty() {
         b += &format!(
             "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
-nothing or a fixed line. As a condition, OmegaStar would run that command before each run and start the run only when it \
+nothing or only a fixed line. As a condition, OmegaStar would run that command before each run and start the run only when it \
 prints something. For each one that fits, put it to {ceo} with `propose_changes`: the routine's id, the command exactly as \
 the instruction gives it, and what it prints when the routine would stop. Never set a condition or change a routine in this \
 tidy, and never write a command the instruction does not give: the follow-up {ceo} approves sets it.\n"
