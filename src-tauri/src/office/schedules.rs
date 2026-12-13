@@ -546,7 +546,7 @@ impl Office {
                 result: None,
                 pr: Some(PrWatch { url: pr.url(), ended: None }),
                 wait: None,
-                work: None,
+                work: db.run(run_id)?.and_then(|r| r.run.work),
             };
             db.save_check(&c)?;
             c
@@ -1939,6 +1939,18 @@ mod tests {
 
         office.pr_tick(&merged, now()).await.unwrap();
         assert_eq!(merged.asked(), 1, "gh is not asked about it again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_watch_joins_the_work_of_the_run_that_set_it() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let run = crate::fixtures::saved_run(&office.db(), &ada, RunKind::Manual, "Ship it.", RunState::Running, 0, None);
+        let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "").unwrap()["work"].clone();
+        let set = office.wake_on_pr_tool(&FakeGh::says(Ok(None)), &run.id, &ada, PR).await.unwrap();
+        assert_eq!(set["check"]["work"], id);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

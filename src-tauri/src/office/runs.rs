@@ -1718,13 +1718,14 @@ pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Ru
             r.cards.into_iter().filter(Card::is_open).map(move |c| (at, c)).collect::<Vec<_>>()
         })
         .collect();
-    let mut works = super::work::in_hand(db, &e.id)?;
+    // Work in hand is left out of a note with since, so only the attached piece is read.
+    let mut works = if since.is_none() { super::work::in_hand(db, &e.id)? } else { vec![] };
     let attached_id = run.work.clone().or(db.run(&run.id)?.and_then(|r| r.run.work));
     if let Some(w) = attached_id.as_deref().filter(|w| !works.iter().any(|x| x.id == *w)).map(|w| db.work(w)).transpose()?.flatten() {
         works.push(w);
     }
     let (attached, mut in_hand): (Vec<WorkView>, Vec<WorkView>) =
-        super::work::views(db, employees, &e.id, works)?.into_iter().partition(|v| Some(&v.work.id) == attached_id.as_ref());
+        super::work::views(db, employees, &e.id, &run.id, works)?.into_iter().partition(|v| Some(&v.work.id) == attached_id.as_ref());
     in_hand.sort_by_key(|v| std::cmp::Reverse(v.touched));
     Ok(Some(claude::Opening {
         now,

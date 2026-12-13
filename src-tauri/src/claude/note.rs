@@ -193,10 +193,11 @@ fn waits(o: &Opening, resume: bool, tz: &chrono_tz::Tz) -> (String, Vec<String>)
     (format!("{which}. If one turns up in this run, hand it over with `arrived`, whoever ends up dealing with it:"), lines)
 }
 
-/// Most lines in "Work in hand", and most hand-offs and cards in one piece of work's full state.
+/// Most lines in "Work in hand", and most hand-offs, checks and cards in one piece of work's full state.
 const IN_HAND_LINES: usize = 8;
 const STEP_LINES: usize = 8;
 const WORK_CARD_LINES: usize = 8;
+const CHECK_LINES: usize = 8;
 /// Most reports one piece of work's full state quotes.
 const WORK_REPORTS: usize = 3;
 /// Most things a line in "Work in hand" says it waits on.
@@ -277,6 +278,7 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
             None => format!("{who}'s check due {}: {} (check id `{}`)", office_day(c.due_at, tz), clip(&one_line(&c.what), 300), c.id),
         })
         .collect();
+    let checks = capped(checks, CHECK_LINES);
     let cards = v
         .cards
         .iter()
@@ -457,7 +459,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     sections.push((format!("Your notes changed {}:", if since { "since then" } else { "this week" }), notes));
 
     let now = format!("Now: {} ({}).", o.now.with_timezone(tz).format("%A %-d %B %Y, %-I:%M %P"), tz.name());
-    let attached = o.attached.as_ref().map(|v| work_state(v, "This run is part of the work", tz));
+    let attached = o.attached.as_ref().filter(|v| new(v.touched)).map(|v| work_state(v, "This run is part of the work", tz));
     let sections: Vec<String> = attached.into_iter().chain(render(sections)).collect();
     if sections.is_empty() && since && matches!(run.kind, RunKind::Scheduled { quiet: true, .. }) {
         return (!standing.is_empty()).then(|| standing.join("\n\n"));
