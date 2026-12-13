@@ -1799,7 +1799,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_undo_and_a_save_in_you_at_once_keep_your_save() {
+    async fn an_undo_and_a_save_in_you_at_once_lose_nothing() {
         let dir = temp_path("undo-and-save");
         let (office, e, tidy, _, _) = finished_tidy(&dir, SELL).await;
         let tidied = propose_merge(&office, &e, &tidy);
@@ -1807,19 +1807,27 @@ mod tests {
         let rev = office.skill_history(&e.id).unwrap().remove(0);
         let mine = tidied.replace("## What we sell\n\n", &format!("## What we sell\n\n{YOU_ADD}"));
         let start = std::sync::Barrier::new(2);
-        std::thread::scope(|s| {
+        let (undone, saved) = std::thread::scope(|s| {
             let (office, start, rev, mine, tidied) = (&office, &start, &rev, &mine, &tidied);
-            s.spawn(move || {
+            let undo = s.spawn(move || {
                 start.wait();
-                let _ = office.revert_revision(&rev.id);
+                office.revert_revision(&rev.id).is_ok()
             });
-            s.spawn(move || {
+            let save = s.spawn(move || {
                 start.wait();
-                office.save_company_page(mine, Some(tidied)).unwrap();
+                office.save_company_page(mine, Some(tidied)).map_err(|e| e.to_string())
             });
+            (undo.join().unwrap(), save.join().unwrap())
         });
         let page = office.company_page().unwrap().text;
-        assert!(page.contains(YOU_ADD), "your line, whichever went first: {page}");
+        match saved {
+            Ok(_) => assert!(page.contains(YOU_ADD), "your save is kept, whichever went first: {page}"),
+            // The undo went first and changed the place you edited: you are told to redo it, and the undo stands.
+            Err(e) => {
+                assert!(e.contains("nothing was saved. Copy your edit, press Cancel, and make it again"), "{e}");
+                assert!(undone && page != tidied, "{page}");
+            }
+        }
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
