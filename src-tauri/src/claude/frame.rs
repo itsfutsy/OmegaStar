@@ -560,9 +560,9 @@ when no newer word of {ceo}'s replaces it;\n\
    - changing what a schedule does.\n\
    Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
-Finish with one or two plain sentences on what you changed, then one line for each skill you leave getting long saying why, \
-starting with its name: OmegaStar keeps that line as your reason and flags the skill again only once it grows by more than \
-half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
+leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
+that line as your reason and flags the file again only once it grows by more than half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
@@ -727,7 +727,7 @@ mod tests {
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
         assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each skill you leave getting long saying why, starting with its name: OmegaStar keeps that line as your reason and flags the skill again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason and flags the file again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 

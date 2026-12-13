@@ -19,6 +19,10 @@ const PAGE_COPY: &str = "company-page.md";
 /// tidy to see what changed.
 const REFERENCE_COPIES: &str = "references";
 
+/// The file in a tidy's run folder listing the skill files it was shown getting long, one `<skill>/<file>` a line:
+/// only those can it decide about (`record_size_decisions`).
+const SHOWN_LONG: &str = "shown-long.txt";
+
 /// Why a tidy that rewrites an employee's skills as how things are now was queued.
 const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
 
@@ -29,7 +33,8 @@ impl Office {
             return Ok(None);
         }
         // An overdue check is work of its own, not something for the tidy to do.
-        let findings = self.skill_health(&e.id)?.findings.into_iter().filter(|f| f.kind != HealthKind::OverdueCheck).collect();
+        let findings: Vec<HealthFinding> = self.skill_health(&e.id)?.findings.into_iter().filter(|f| f.kind != HealthKind::OverdueCheck).collect();
+        self.keep_shown_long(&run.id, &findings)?;
         let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
         let db = self.db();
         let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
@@ -110,29 +115,68 @@ impl Office {
         Ok(())
     }
 
-    /// The shared references `employee_id`'s skills point to in which a line changed since their last tidy kept a
-    /// copy. None before a tidy kept one, so an office from before copies starts no tidy for them.
+    /// The shared references `employee_id`'s skills point to in which a line was added, removed or replaced by one that
+    /// says something else since their last tidy kept a copy. A line only reworded (`guarded::only_rewordings`) does not
+    /// count here, so one rewording in a reference everyone uses starts no tidy for everyone; the next tidy is still
+    /// shown it. None before a tidy kept a copy, so an office from before copies starts no tidy for them.
     fn references_changed(&self, employee_id: &str) -> Result<Vec<String>> {
-        Ok(self.reference_changes(employee_id, "")?.into_iter().filter(|r| r.changes.is_some()).map(|r| r.name).collect())
+        Ok(self
+            .reference_changes(employee_id, "")?
+            .into_iter()
+            .filter(|r| r.changes.as_ref().is_some_and(|c| !super::guarded::only_rewordings(c)))
+            .map(|r| r.name)
+            .collect())
     }
 
-    /// Records, at the end of `run`, a tidy that succeeded, what it decided about each skill file it leaves getting
-    /// long (`tidy::size_decision`), so the health check does not flag that file again until it grows by more than half.
-    /// A file it said nothing about keeps the record an earlier tidy left, and a file no longer long keeps none.
+    /// Keeps, in the folder of the tidy `run_id`, which skill files `findings` show it as getting long.
+    fn keep_shown_long(&self, run_id: &str, findings: &[HealthFinding]) -> Result<()> {
+        let shown: String = findings
+            .iter()
+            .filter(|f| f.kind == HealthKind::TooLong)
+            .filter_map(|f| Some(format!("{}/{}\n", f.skill.as_deref()?, f.file.as_deref()?)))
+            .collect();
+        let dir = self.run_dir(run_id);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(SHOWN_LONG), shown)?;
+        Ok(())
+    }
+
+    /// The skill files the tidy `run_id` was shown getting long, as (skill, file); none for a tidy that kept no list.
+    fn shown_long(&self, run_id: &str) -> Vec<(String, String)> {
+        let text = fs::read_to_string(self.run_dir(run_id).join(SHOWN_LONG)).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_once('/')).map(|(s, f)| (s.to_string(), f.to_string())).collect()
+    }
+
+    /// Records, at the end of `run`, a tidy that succeeded, what it decided about each skill file it was shown getting
+    /// long and leaves long (`tidy::size_decision`), so the health check does not flag that file again until it grows
+    /// by more than half. Any other long file, and one it said nothing about, keeps the record it had unchanged; a
+    /// file no longer long keeps none.
     fn record_size_decisions(&self, run: &Run) -> Result<()> {
         let dir = self.employee_dir(&run.employee_id);
-        let long: Vec<HealthFinding> = self.measured_health(&run.employee_id)?.findings.into_iter().filter(|f| f.kind == HealthKind::TooLong && f.skill.is_some()).collect();
+        let long: Vec<(String, String)> = self
+            .measured_health(&run.employee_id)?
+            .findings
+            .into_iter()
+            .filter(|f| f.kind == HealthKind::TooLong)
+            .filter_map(|f| Some((f.skill?, f.file?)))
+            .collect();
+        let shown = self.shown_long(&run.id);
         let before = own_skills::load_snapshot(&self.run_dir(&run.id).join(BEFORE_SNAPSHOT)).unwrap_or_default();
         let earlier = self.db().size_decisions(&run.employee_id)?;
+        let (report, proposed) = (run.summary.as_deref().unwrap_or_default(), run.proposed.as_deref());
         let decided = long
-            .iter()
-            .filter_map(|f| {
-                let (skill, file) = (f.skill.clone()?, f.file.clone()?);
+            .into_iter()
+            .filter_map(|(skill, file)| {
+                let kept = || earlier.iter().find(|d| d.skill == skill && d.file == file).cloned();
+                if !shown.iter().any(|(s, f)| *s == skill && *f == file) {
+                    return kept();
+                }
+                let others: Vec<String> = shown.iter().filter(|(s, f)| *s == skill && *f != file).map(|(_, f)| f.clone()).collect();
                 let size = tidy::file_size(&dir, &skill, &file)?;
                 let was = before.get(&(skill.clone(), file.clone())).map(|t| t.chars().count());
-                match tidy::size_decision(&skill, was, size, run.summary.as_deref().unwrap_or_default(), run.proposed.as_deref()) {
+                match tidy::size_decision(&skill, &file, &others, was, size, report, proposed) {
                     Some((outcome, reason)) => Some(SizeDecision { skill, file, size, outcome, reason, run_id: run.id.clone(), at: now() }),
-                    None => earlier.iter().find(|d| d.skill == skill && d.file == file).cloned(),
+                    None => kept(),
                 }
             })
             .collect::<Vec<_>>();
@@ -941,9 +985,9 @@ mod tests {
         assert!(long());
 
         let mut quiet = tidy_from(&office, &e, 0);
-        quiet.summary = Some("Merged two notes about the café.".into());
+        quiet.summary = Some("Fixed a dead link in `ada-billing` and merged two notes about the café.".into());
         brief_and_end(&office, &e, quiet, true);
-        assert!(long(), "a tidy that gave no reason decided nothing, so it is flagged again");
+        assert!(long(), "naming it in passing gives no reason and decides nothing, so it is flagged again");
 
         let mut kept = tidy_from(&office, &e, 0);
         kept.summary = Some("Merged two notes.\n`ada-billing` stays whole: it is one procedure for the café's invoices, run start to end.".into());
@@ -953,8 +997,13 @@ mod tests {
         let next = tidy_from(&office, &e, 0);
         assert!(brief_and_end(&office, &e, next, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "nor is the next tidy asked about it");
 
+        let record = office.db().size_decisions(&e.id).unwrap();
         billing(&office, &e, 17_000);
         assert!(!long(), "it grew, by less than half");
+        let mut unseen = tidy_from(&office, &e, 0);
+        unseen.summary = Some("`ada-billing` stays whole: it is still one procedure for the café.".into());
+        assert!(brief_and_end(&office, &e, unseen, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "that tidy was not shown it");
+        assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "a tidy not shown the finding leaves the record as it was, so the size it was kept at does not creep up");
         billing(&office, &e, 18_200);
         assert!(long(), "it grew by more than half since that tidy kept it, so it is flagged again");
         drop(office);
@@ -1004,15 +1053,15 @@ mod tests {
         let office = held(&dir, &e, &[]).await;
         role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
         billing(&office, &e, 12_000);
-        let mut split = tidy_from(&office, &e, 0);
-        split.summary = Some("Proposed a split.".into());
-        split.proposed = Some("Split `ada-billing` into invoicing and refunds: they are separate procedures.".into());
-        brief_and_end(&office, &e, split.clone(), true);
-        let decided = office.db().size_decisions(&e.id).unwrap();
-        assert_eq!(decided.len(), 1);
-        assert_eq!((decided[0].skill.as_str(), decided[0].file.as_str(), decided[0].outcome), ("ada-billing", "SKILL.md", SizeOutcome::Split));
-        assert_eq!(decided[0].reason, "Split `ada-billing` into invoicing and refunds: they are separate procedures.");
-        assert_eq!(decided[0].run_id, split.id);
+        let long = |file: &str| office.skill_health(&e.id).unwrap().findings.iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing") && f.file.as_deref() == Some(file));
+        let decided = || office.db().size_decisions(&e.id).unwrap().into_iter().map(|d| (d.file, d.outcome, d.run_id)).collect::<Vec<_>>();
+
+        let mut merge = tidy_from(&office, &e, 0);
+        merge.summary = Some("Fixed a dead link in `ada-billing` and merged two notes.".into());
+        merge.proposed = Some("Merge `ada-refunds` into `ada-billing`, since both bill the same customers.".into());
+        brief_and_end(&office, &e, merge, true);
+        assert_eq!(decided(), vec![], "naming it in passing, or proposing a merge that makes it longer, decides nothing");
+        assert!(long("SKILL.md"));
 
         let mut trimmed = tidy_from(&office, &e, 0);
         trimmed.state = RunState::Running;
@@ -1020,15 +1069,79 @@ mod tests {
         fs::create_dir_all(office.run_dir(&trimmed.id)).unwrap();
         own_skills::save_snapshot(&office.run_dir(&trimmed.id).join(BEFORE_SNAPSHOT), &own_skills::snapshot(&office.skills_dir(&e.id))).unwrap();
         billing(&office, &e, 11_000);
-        trimmed.summary = Some(format!("`ada-billing` is shorter: {} and the rest is one procedure.", "the café ledger steps moved to ledger.md ".repeat(10)));
-        brief_and_end(&office, &e, trimmed, true);
-        let decided = office.db().size_decisions(&e.id).unwrap();
-        assert_eq!(decided[0].outcome, SizeOutcome::Reduced);
-        assert!(decided[0].reason.starts_with("`ada-billing` is shorter: the café ledger") && decided[0].reason.ends_with("...") && decided[0].reason.chars().count() <= 303, "cut by characters: {}", decided[0].reason);
+        trimmed.summary = Some(format!("Moved the ledger steps.\n- `ada-billing` is shorter: {} and the rest is one procedure.", "the café ledger steps moved to ledger.md ".repeat(10)));
+        brief_and_end(&office, &e, trimmed.clone(), true);
+        let record = office.db().size_decisions(&e.id).unwrap();
+        assert_eq!(decided(), vec![("SKILL.md".into(), SizeOutcome::Reduced, trimmed.id.clone())]);
+        assert!(record[0].reason.starts_with("- `ada-billing` is shorter: the café ledger") && record[0].reason.ends_with("...") && record[0].reason.chars().count() <= 303, "cut by characters: {}", record[0].reason);
+
+        // Grown by more than half since, so shown again, beside a long log in the same skill.
+        billing(&office, &e, 17_000);
+        fs::write(office.skills_dir(&e.id).join("ada-billing/log.md"), "- 3 Dec: the café paid its invoice.\n".repeat(700)).unwrap();
+        let mut split = tidy_from(&office, &e, 0);
+        split.summary = Some("`ada-billing` stays whole for now: SKILL.md is one procedure until the split is approved.".into());
+        split.proposed = Some("Split `ada-billing` into invoicing and refunds: they are separate procedures.".into());
+        let brief = brief_and_end(&office, &e, split.clone(), true);
+        assert_eq!(brief.findings.iter().filter(|f| f.kind == HealthKind::TooLong).count(), 2, "it was shown both");
+        assert_eq!(decided(), vec![("SKILL.md".into(), SizeOutcome::Split, split.id.clone())], "a split of the skill and a reason for its SKILL.md say nothing of its log");
+        assert_eq!(office.db().size_decisions(&e.id).unwrap()[0].reason, "Split `ada-billing` into invoicing and refunds: they are separate procedures.");
+        assert!(long("log.md") && !long("SKILL.md"));
+
+        let mut log = tidy_from(&office, &e, 0);
+        log.summary = Some("`ada-billing` / log.md stays: it is the café's dated ledger, read top down.".into());
+        brief_and_end(&office, &e, log.clone(), true);
+        assert_eq!(decided(), vec![("SKILL.md".into(), SizeOutcome::Split, split.id.clone()), ("log.md".into(), SizeOutcome::Kept, log.id.clone())]);
 
         billing(&office, &e, 9_000);
+        fs::remove_file(office.skills_dir(&e.id).join("ada-billing/log.md")).unwrap();
         brief_and_end(&office, &e, tidy_from(&office, &e, 0), true);
-        assert!(office.db().size_decisions(&e.id).unwrap().is_empty(), "no longer long, so nothing is kept about it");
+        assert_eq!(decided(), vec![], "no longer long, so nothing is kept about it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reworded_reference_line_starts_no_tidy_but_an_added_one_does_for_those_who_use_it() {
+        let dir = temp_path("tidy-reference-reworded");
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let office = held(&dir, &ada, &[]).await;
+        let mut users = vec![ada.clone()];
+        for (i, name) in ["Bo", "Cy", "Pat", "Zoë", "Kofi"].into_iter().enumerate() {
+            let e = Employee { auto_tidy: true, manager_id: Some(ada.id.clone()), hired_at: ada.hired_at + chrono::Duration::days(i as i64 + 1), slug: name.replace('ë', "e").to_lowercase(), ..fixtures::employee_named(name) };
+            office.db().save_employee(&e).unwrap();
+            users.push(e);
+        }
+        let kofi = users.pop().unwrap();
+        let text = |lines: &str| format!("---\nkeeper: ada\n---\n# Menu words\n\n{lines}");
+        let path = reference(&office, "menu-words.md", &text("- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)\n- Prices are in euros.\n"));
+        for e in &users {
+            role_skill(&office, e, &format!("- Before you write the menu, read `{path}`."));
+        }
+        role_skill(&office, &kofi, "- Answer the phone by the third ring.");
+        office.save_company_page("# Company page\n\n## What we sell\n\n- Garden tools for small gardens.\n").unwrap();
+        for e in users.iter().chain([&kofi]) {
+            let t = tidy_from(&office, e, 8);
+            brief_and_end(&office, e, t, true);
+        }
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nothing changed since those tidies");
+
+        let reworded = "- On the menu, say crème brûlée and never creme brulee (Bo, 12 Dec 2026)";
+        reference(&office, "menu-words.md", &text(&format!("{reworded}\n- Prices are in euros.\n")));
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a reworded line starts no tidy, though five employees use the reference");
+
+        reference(&office, "menu-words.md", &text(&format!("{reworded}\n- Prices are in euros.\n- Orders ship from Zürich on Mondays.\n")));
+        assert_eq!(office.tidy_tick(now()).unwrap(), 5, "a line added outright starts a tidy for each of the five who use it");
+        let queued: Vec<Run> = users.iter().map(|e| office.db().tidy_runs(&e.id).unwrap().remove(0)).collect();
+        assert!(queued.iter().all(|r| r.state == RunState::Queued && r.prompt == "Tidy your skills and notes: the shared reference menu-words.md you use changed since your last tidy."));
+        assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
+
+        let brief = brief_and_end(&office, &users[1], queued[1].clone(), true);
+        let lines = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let want = claude::PageChanges {
+            gone: lines(&["- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)"]),
+            new: lines(&[reworded, "- Orders ship from Zürich on Mondays."]),
+        };
+        assert_eq!(brief.references, vec![claude::ReferenceChanges { name: "menu-words.md".into(), changes: Some(want) }], "the rewording is still shown at the next tidy");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

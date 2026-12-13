@@ -212,7 +212,8 @@ fn k(n: usize) -> String {
     if n >= 1000 { format!("{:.1}k", n as f64 / 1000.0) } else { n.to_string() }
 }
 
-fn is_name_char(c: char) -> bool {
+/// Whether `c` can be part of a skill name: lowercase letters, digits and `-`.
+pub(crate) fn is_name_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
 }
 

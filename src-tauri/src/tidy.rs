@@ -71,19 +71,53 @@ pub fn grew_by_half(then: usize, now: usize) -> bool {
     now * 2 > then * 3
 }
 
-/// What a tidy decided about the skill file `skill` it leaves getting long, and in whose words: split when its
-/// proposal names the skill (that line of the proposal), and otherwise, with the last line of its report that names
-/// the skill as the reason, reduced when the file is shorter than the `before` the tidy started from, or kept. `None`
-/// when it said nothing about the skill, so the file is flagged again. A reason is cut to 300 characters. Pure.
-pub fn size_decision(skill: &str, before: Option<usize>, now: usize, report: &str, proposed: Option<&str>) -> Option<(SizeOutcome, String)> {
-    let naming = |text: &str| text.lines().map(str::trim).filter(|l| crate::health::mentions(l, skill)).map(String::from).collect::<Vec<_>>();
-    let reason = |line: &str| crate::claude::clip(line, 300);
-    if let Some(line) = proposed.map(naming).and_then(|ls| ls.into_iter().next()) {
-        return Some((SizeOutcome::Split, reason(&line)));
+/// Words in a proposal line that propose splitting a skill.
+const SPLIT_WORDS: [&str; 6] = ["split", "break up", "break it up", "breaking up", "into two", "into separate"];
+
+/// Whether `line` starts with the skill name `skill`, bare, in backticks or in bold, after an optional list marker
+/// ("- ", "* ", "2. "): the form a tidy is asked to give its reason in. A longer name is not it. Pure.
+fn starts_with_name(line: &str, skill: &str) -> bool {
+    let l = line.trim_start();
+    let digits = l.chars().take_while(char::is_ascii_digit).count();
+    let l = match (l.strip_prefix(['-', '+']), l[digits..].strip_prefix(['.', ')'])) {
+        (Some(rest), _) => rest,
+        (None, Some(rest)) if digits > 0 => rest,
+        _ => l.strip_prefix("* ").unwrap_or(l),
+    };
+    let l = l.trim_start().trim_start_matches(['`', '*']);
+    l.strip_prefix(skill).is_some_and(|rest| !rest.chars().next().is_some_and(crate::health::is_name_char))
+}
+
+/// Whether `line`, already about the skill, is about its file `file`: a file other than SKILL.md only when the line
+/// names it, and SKILL.md when the line names it or names none of `others`, the skill's other files the tidy was shown
+/// getting long. Pure.
+fn about_file(line: &str, file: &str, others: &[String]) -> bool {
+    let mentions = crate::health::mentions;
+    if file == "SKILL.md" {
+        mentions(line, file) || !others.iter().any(|o| mentions(line, o))
+    } else {
+        mentions(line, file)
     }
-    let line = naming(report).pop()?;
+}
+
+/// What a tidy decided about the file `file` of the skill `skill`, which it was shown getting long, and in whose words:
+/// split when a line of its proposal names the skill and proposes splitting it (that line), and otherwise, with the
+/// last line of its report that starts with the skill's name as the reason, reduced when the file is shorter than the
+/// `before` the tidy started from, or kept. A file other than SKILL.md must be named in the line too, and a line that
+/// names only `others`, the skill's other long files, is not about SKILL.md. `None` when it said nothing about the
+/// file in those forms, so the file keeps whatever was decided before. A reason is cut to 300 characters. Pure.
+pub fn size_decision(skill: &str, file: &str, others: &[String], before: Option<usize>, now: usize, report: &str, proposed: Option<&str>) -> Option<(SizeOutcome, String)> {
+    let reason = |line: &str| crate::claude::clip(line.trim(), 300);
+    let splits = |line: &str| {
+        let lower = line.to_lowercase();
+        crate::health::mentions(line, skill) && SPLIT_WORDS.iter().any(|w| lower.contains(w))
+    };
+    if let Some(line) = proposed.into_iter().flat_map(str::lines).find(|l| splits(l) && about_file(l, file, others)) {
+        return Some((SizeOutcome::Split, reason(line)));
+    }
+    let line = report.lines().rfind(|l| starts_with_name(l, skill) && about_file(l, file, others))?;
     let outcome = if before.is_some_and(|b| now < b) { SizeOutcome::Reduced } else { SizeOutcome::Kept };
-    Some((outcome, reason(&line)))
+    Some((outcome, reason(line)))
 }
 
 fn role_place(slug: &str) -> String {
@@ -792,13 +826,27 @@ mod tests {
     }
 
     #[test]
-    fn a_long_skill_is_decided_about_only_by_a_line_that_names_it() {
-        let report = "Moved the ledger steps out of `ada-billing`.\n`ada` stays long: every run reads it whole, café rota included.";
-        assert_eq!(size_decision("ada", Some(5_000), 5_000, report, None), Some((SizeOutcome::Kept, "`ada` stays long: every run reads it whole, café rota included.".into())));
-        assert_eq!(size_decision("ada-billing", Some(14_000), 12_000, report, None), Some((SizeOutcome::Reduced, "Moved the ledger steps out of `ada-billing`.".into())));
-        assert_eq!(size_decision("ada-bill", Some(14_000), 12_000, report, None), None, "a longer name is not a mention");
+    fn a_long_skill_is_decided_about_only_by_a_line_that_starts_with_its_name() {
+        let none: &[String] = &[];
+        let report = "Moved the ledger steps out of `ada-billing`.\n`ada` stays long: every run reads it whole, café rota included.\n- **ada-billing** is shorter: the café ledger moved to ledger.md.";
+        assert_eq!(size_decision("ada", "SKILL.md", none, Some(5_000), 5_000, report, None), Some((SizeOutcome::Kept, "`ada` stays long: every run reads it whole, café rota included.".into())));
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, Some(14_000), 12_000, report, None), Some((SizeOutcome::Reduced, "- **ada-billing** is shorter: the café ledger moved to ledger.md.".into())));
+        assert_eq!(size_decision("ada-bill", "SKILL.md", none, Some(14_000), 12_000, report, None), None, "a longer name is not its name");
+        let passing = "Fixed a dead link in `ada-billing` and merged two notes.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, None), None, "naming it in passing is not a reason");
+
         let plan = "1. Split `ada-billing` into invoices and refunds.\n2. Retire `ada-old`.";
-        assert_eq!(size_decision("ada-billing", None, 12_000, report, Some(plan)), Some((SizeOutcome::Split, "1. Split `ada-billing` into invoices and refunds.".into())));
-        assert_eq!(size_decision("ada-payroll", None, 12_000, "Tidied.", Some(plan)), None, "said nothing about it");
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, Some(plan)), Some((SizeOutcome::Split, "1. Split `ada-billing` into invoices and refunds.".into())));
+        assert_eq!(size_decision("ada-payroll", "SKILL.md", none, None, 12_000, "Tidied.", Some(plan)), None, "said nothing about it");
+        let merge = "Merge `ada-refunds` into `ada-billing`, since both bill the same customers.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", none, None, 12_000, passing, Some(merge)), None, "a merge makes it longer, not split");
+
+        let log = vec!["log.md".to_string()];
+        let whole = "`ada-billing` stays whole: SKILL.md is one procedure, run start to end.";
+        assert_eq!(size_decision("ada-billing", "SKILL.md", &log, None, 12_000, whole, None).map(|d| d.0), Some(SizeOutcome::Kept));
+        assert_eq!(size_decision("ada-billing", "log.md", &["SKILL.md".to_string()], None, 25_000, whole, None), None, "a reason for SKILL.md is not one for its log");
+        let both = "`ada-billing` / log.md stays: it is the café's dated ledger, read top down.";
+        assert_eq!(size_decision("ada-billing", "log.md", &["SKILL.md".to_string()], None, 25_000, both, None).map(|d| d.0), Some(SizeOutcome::Kept));
+        assert_eq!(size_decision("ada-billing", "SKILL.md", &log, None, 12_000, both, None), None, "a reason for the log is not one for SKILL.md");
     }
 }

@@ -901,6 +901,31 @@ pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start
     }
 }
 
+/// Whether every line in `changes` gone from a reference pairs with one new in it that rewords it, and every new line
+/// with one gone: most of their words shared, at least 3 in 4 of the shorter line's, case folded and punctuation
+/// dropped, the `(Name, 5 Nov 2026)` ending left out. A line added or removed outright, or replaced by one sharing
+/// fewer words, makes it false. Pure.
+pub(super) fn only_rewordings(changes: &claude::PageChanges) -> bool {
+    fn words(line: &str) -> HashSet<String> {
+        unsigned(line).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    }
+    fn rewords(a: &HashSet<String>, b: &HashSet<String>) -> bool {
+        let shorter = a.len().min(b.len());
+        shorter > 0 && a.intersection(b).count() * 4 >= shorter * 3
+    }
+    if changes.gone.len() != changes.new.len() {
+        return false;
+    }
+    let mut new: Vec<Option<HashSet<String>>> = changes.new.iter().map(|l| Some(words(l))).collect();
+    changes.gone.iter().all(|g| {
+        let g = words(g);
+        match new.iter_mut().find(|n| n.as_ref().is_some_and(|n| rewords(&g, n))) {
+            Some(n) => n.take().is_some(),
+            None => false,
+        }
+    })
+}
+
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and
 /// headings, each joined with "; " and clipped to 500 characters. Pure.
 fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
@@ -1399,5 +1424,18 @@ mod tests {
         assert_eq!(line_changes(Some(before), Some("# Company page\n\n## Who to ask\n")), (String::new(), "- Releases: Sam.".into()));
         assert_eq!(line_changes(Some(before), Some("# Company\n\n## Ask\n\n- Releases: Kim.\n")), ("- Releases: Kim.".into(), "- Releases: Sam.".into()));
         assert_eq!(line_changes(None, Some("# Page\n## Decisions\n")), (String::new(), String::new()), "headings are skipped");
+    }
+
+    #[test]
+    fn a_line_reworded_in_a_reference_is_told_apart_from_one_added_removed_or_replaced() {
+        let changes = |gone: &[&str], new: &[&str]| claude::PageChanges { gone: gone.iter().map(|x| x.to_string()).collect(), new: new.iter().map(|x| x.to_string()).collect() };
+        let was = "- Say crème brûlée on the menu, never creme brulee (Ada, 3 Nov 2026)";
+        let reworded = "- On the menu, say Crème Brûlée and never creme brulee (Bo, 12 Dec 2026)";
+        assert!(only_rewordings(&changes(&[was], &[reworded])), "the same words in another order, case and signature");
+        assert!(only_rewordings(&changes(&[was, "- Prices are in euros."], &["- All prices are in euros!", reworded])), "each pairs with its own rewording");
+        assert!(!only_rewordings(&changes(&["- Prices are in euros."], &["- Never quote a price by phone."])), "replaced by a line that says something else");
+        assert!(!only_rewordings(&changes(&[was], &[reworded, "- Orders ship from Zürich on Mondays."])), "a line added outright");
+        assert!(!only_rewordings(&changes(&[was, "- Prices are in euros."], &[reworded])), "a line removed outright");
+        assert!(!only_rewordings(&changes(&[was, was], &[reworded, "- Orders ship from Zürich on Mondays."])), "one new line rewords only one gone line");
     }
 }
