@@ -440,7 +440,7 @@ impl Store {
     }
 
     /// Routines deleted since they last ran, as their newest run names them (`Schedule::former`): a weekly review's
-    /// card about one still names it after the employee stopped it as agreed. Weekly reviews and checks are left out.
+    /// card about one still names it after the employee stopped it as agreed. Weekly reviews, the office review and checks are left out.
     pub fn former_routines(&self) -> Result<Vec<Schedule>> {
         let newest = self.runs_where(
             "WHERE rowid IN (SELECT max(rowid) FROM runs WHERE schedule_id IS NOT NULL AND substr(schedule_id, 1, length(?1)) != ?1
@@ -450,7 +450,7 @@ impl Store {
         Ok(newest
             .into_iter()
             .filter_map(|r| match r.kind {
-                RunKind::Scheduled { schedule_id, label, review: false, .. } => Some(Schedule::former(schedule_id, r.employee_id, label)),
+                RunKind::Scheduled { schedule_id, label, review: false, office: false, .. } => Some(Schedule::former(schedule_id, r.employee_id, label)),
                 _ => None,
             })
             .collect())

@@ -406,7 +406,7 @@ impl Office {
         Ok(false)
     }
 
-    /// Whether `e` looks after the company page: the office's steward (`steward`).
+    /// Whether `e` looks after the company page: the office's steward (`Office::steward`).
     fn is_steward(&self, e: &Employee) -> Result<bool> {
         Ok(self.steward()?.is_some_and(|s| s.id == e.id))
     }

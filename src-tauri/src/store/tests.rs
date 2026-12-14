@@ -1634,8 +1634,9 @@ fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
     insert(sweep("gone", "Café orders", true, false, slot(2)), 2);
     insert(sweep("old-review", "Weekly review", false, true, slot(2)), 2);
     insert(sweep(&format!("{CHECK_PREFIX}c1"), "Check", true, false, slot(2)), 2);
+    insert(RunKind::Scheduled { schedule_id: "old-office".into(), slot: slot(2), label: "Office review".into(), quiet: false, model: None, effort: None, review: false, office: true }, 2);
     let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
-    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, a review and a check are not");
+    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, either review and a check are not");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

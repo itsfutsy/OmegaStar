@@ -345,13 +345,13 @@ fn card_words(c: &Card) -> String {
 }
 
 /// The routine a card names: the longest routine name the card says, the asker's own first, then the lowest schedule id,
-/// so a tie always picks the same one. A weekly review never counts, since every card in the week comes from one. The
-/// computer and the phone both show this pick (`review_routines`).
+/// so a tie always picks the same one. A weekly review never counts, since every card in the week comes from one, and
+/// neither does the office review, which is not a routine. The computer and the phone both show this pick (`review_routines`).
 pub fn routine_named<'a>(card: &Card, asker_id: &str, routines: &'a [Schedule]) -> Option<&'a Schedule> {
     let words = card_words(card);
     routines
         .iter()
-        .filter(|s| !s.review && !s.label.trim().is_empty() && words.contains(&s.label.trim().to_lowercase()))
+        .filter(|s| !s.review && !s.office && !s.label.trim().is_empty() && words.contains(&s.label.trim().to_lowercase()))
         .max_by_key(|s| (s.employee_id == asker_id, s.label.trim().chars().count(), std::cmp::Reverse(s.id.as_str())))
 }
 
@@ -617,12 +617,14 @@ mod tests {
 
     #[test]
     fn a_review_card_names_the_longest_routine_it_says_the_askers_own_first() {
-        let routines = [routine("e2", "Payouts"), routine("e2", "Reconcile payouts"), routine("e1", "Payouts"), Schedule { review: true, ..routine("e1", "Weekly review") }];
+        let routines = [routine("e2", "Payouts"), routine("e2", "Reconcile payouts"), routine("e1", "Payouts"), Schedule { review: true, ..routine("e1", "Weekly review") }, Schedule { office: true, ..routine("e1", "Office review") }];
         let asks = Thread::new(review_asking("e3", "Stop Reconcile payouts until the bank feed is back? It's my weekly review call."), vec![]);
         let named = review_routines(std::slice::from_ref(&asks), &routines);
-        assert_eq!(named, vec![CardRoutine { run_id: asks.root.id.clone(), card: 0, label: "Reconcile payouts".into(), owner_id: "e2".into() }], "the longest name wins and a review is never the routine");
+        assert_eq!(named, vec![CardRoutine { run_id: asks.root.id.clone(), card: 0, label: "Reconcile payouts".into(), owner_id: "e2".into() }], "the longest name wins and neither review is ever the routine");
         let own = Thread::new(review_asking("e1", "Pause payouts for a week?"), vec![]);
         assert_eq!(review_routines(&[own], &routines)[0].owner_id, "e1", "the asker's own routine before a teammate's of the same name");
+        let cited = Thread::new(review_asking("e1", "Pause payouts for a week? The office review found them idle."), vec![]);
+        assert_eq!(review_routines(&[cited], &routines)[0].label, "Payouts", "the office review it cites is not the routine");
     }
 
     #[test]
