@@ -150,7 +150,7 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
     case "broken": {
       const name = ownName(d.thread.root, employees, people);
       return {
-        title: d.times >= STREAK ? `${name ?? "A routine"} failed ${d.times} times in a row` : name ? `${name} didn't finish` : "Didn't finish",
+        title: d.times >= STREAK ? `${name ?? "A schedule"} failed ${d.times} times in a row` : name ? `${name} didn't finish` : "Didn't finish",
         why: lines(r.error)[0] ?? null,
       };
     }

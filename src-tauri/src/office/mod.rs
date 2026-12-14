@@ -11,6 +11,7 @@ mod inbox;
 mod looks;
 mod media;
 mod members;
+mod owns;
 mod phone;
 mod requests;
 mod runs;
@@ -210,7 +211,7 @@ struct Inner {
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
-    /// Skills tab asks after every run update, so `skill_health` measures it at most once a minute.
+    /// tidy looks after every run update, so `skill_health` measures it at most once a minute.
     old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
@@ -412,6 +413,10 @@ impl Office {
             if let Err(e) = office.surface_thread(&run) {
                 log!("surfacing the thread after run {} failed: {e}", run.id);
             }
+        }
+        // Before any run starts, so each reads what it owns on its page and nowhere else.
+        if let Err(e) = office.fold_owns() {
+            log!("folding what each employee owns into their page failed: {e}");
         }
         if let Err(e) = office.seed_reviews() {
             log!("seeding weekly reviews failed: {e}");

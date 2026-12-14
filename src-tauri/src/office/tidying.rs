@@ -524,11 +524,6 @@ impl Office {
         Ok(approved)
     }
 
-    /// The employee's tidy runs, newest first, for the Skills tab.
-    pub fn tidy_runs(&self, employee_id: &str) -> Result<Vec<Run>> {
-        self.db().tidy_runs(employee_id)
-    }
-
     /// One pass over the employees who tidy on their own: queue a tidy for each that is due. Real work
     /// comes first: nobody is tidied while busy, or while the plan's windows are nearly full. Someone due the office
     /// upgrade gets it from the next tidy they would have, and skips the wait for it, but only one at a time across the

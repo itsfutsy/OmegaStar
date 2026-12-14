@@ -36,7 +36,7 @@ function score(q: string, text: string): number {
   return 20;
 }
 
-const GROUP_ORDER = ["Team", "Schedules", "Skills", "Waiting on people", "Actions", "Go to", "Run now", "Runs"];
+const GROUP_ORDER = ["Team", "Schedules", "Skills", "Waiting on people", "Actions", "Go to", "Run now", "Conversations"];
 const GROUP_CAP = 6;
 
 const quiet = <T,>(p: Promise<T[]>): Promise<T[]> => p.catch(() => []);
@@ -116,9 +116,8 @@ export function CommandPalette({ onClose, api, leaving = false }: { onClose: () 
       { id: "help", group: "Actions", label: "Open the Claude Code docs", icon: <Icon name="help" size={16} />, run: () => void openHelp(), keywords: "help documentation manual" },
       { id: "go-org", group: "Go to", label: "Org chart", icon: <Icon name="org" size={16} />, run: () => navigate({ page: "org", memberId: null, tab: null, focus: null }) },
       { id: "go-inbox", group: "Go to", label: "Inbox", icon: <Icon name="inbox" size={16} />, run: () => navigate({ page: "inbox" }), keywords: "inbox decisions reports snoozed archive" },
-      { id: "go-analytics", group: "Go to", label: "Analytics", icon: <Icon name="chart" size={16} />, run: () => navigate({ page: "analytics" }), keywords: "team stats staff headcount jobs charts" },
-      { id: "go-activity", group: "Go to", label: "Activity", icon: <Icon name="activity" size={16} />, run: () => navigate({ page: "activity", view: "runs" }), keywords: "runs history waiting requests colleagues numbers" },
-      { id: "go-skills", group: "Go to", label: "Skill changes", hint: "Activity", icon: <Icon name="layers" size={16} />, run: () => navigate({ page: "activity", view: "skills" }), keywords: "skills refinements growth learned" },
+      { id: "go-archive", group: "Go to", label: "Archive", hint: "Inbox", icon: <Icon name="archive" size={16} />, run: () => navigate({ page: "inbox", view: "archive", item: null }), keywords: "history past conversations reports runs done activity" },
+      { id: "go-usage", group: "Go to", label: "Usage", icon: <Icon name="chart" size={16} />, run: () => navigate({ page: "usage" }), keywords: "cost spend tokens numbers analytics team stats runs activity" },
       { id: "go-settings", group: "Go to", label: "Settings", icon: <Icon name="settings" size={16} />, run: () => navigate({ page: "settings" }), keywords: "preferences theme" },
     );
     for (const e of employees) {
@@ -127,10 +126,18 @@ export function CommandPalette({ onClose, api, leaving = false }: { onClose: () 
         {
           id: `run-now-${e.id}`, group: "Run now", label: `Run ${e.name} now`, hint: e.presence === "working" ? "Working, will queue" : undefined, icon: <Icon name="play" size={16} />,
           run: () => call("run_now", { employeeId: e.id, instruction: null }).then(
-            (r) => toast(`${e.name} is on it`, "ok", { label: "View", run: () => openRun(r.id) }),
+            (r) => toast(`${e.name} is on it`, "ok", { label: "Open", run: () => openRun(r.id) }),
             (err) => toast(errorMessage(err), "err"),
           ),
           when: "query",
+        },
+        {
+          id: `tidy-${e.id}`, group: "Run now", label: `Tidy ${e.name}'s skills now`, icon: <Icon name="checklist" size={16} />,
+          run: () => call("tidy", { employeeId: e.id }).then(
+            (r) => toast(`${e.name} is tidying their skills`, "ok", { label: "Open", run: () => openRun(r.id) }),
+            (err) => toast(errorMessage(err), "err"),
+          ),
+          when: "query", keywords: "clean up skills notes upkeep",
         },
       );
     }
@@ -141,7 +148,7 @@ export function CommandPalette({ onClose, api, leaving = false }: { onClose: () 
       out.push({
         id: `sched-${s.id}`, group: "Schedules", label: s.label, icon: <Icon name="calendar" size={16} />,
         hint: `${nameOf(s.employeeId)}${s.nextFire ? ` · ${whenShort(s.nextFire)}` : s.enabled ? "" : " · off"}`,
-        run: () => openMember(s.employeeId, "work"), keywords: `${s.instruction} schedule routine`, when: "query",
+        run: () => openMember(s.employeeId, "work", `sched~${s.id}`), keywords: `${s.instruction} schedule routine`, when: "query",
       });
     }
     for (const { employeeId, skills } of index?.skills ?? []) {
@@ -157,14 +164,14 @@ export function CommandPalette({ onClose, api, leaving = false }: { onClose: () 
     for (const r of found ?? []) runs.set(r.id, { r, words: [r.prompt, r.summary ?? "", ...r.cards.map((c) => c.message)].join(" ") });
     for (const { r, words } of runs.values()) {
       out.push({
-        id: `run-${r.id}`, group: "Runs", label: runLabel(r), hint: `${nameOf(r.employeeId)} · ${runWhen(r)}`, icon: <Icon name={kindIcon(r)} size={16} />,
+        id: `run-${r.id}`, group: "Conversations", label: runLabel(r), hint: `${nameOf(r.employeeId)} · ${runWhen(r)}`, icon: <Icon name={kindIcon(r)} size={16} />,
         run: () => openRun(r.id), keywords: words, when: "query",
       });
     }
     for (const r of index?.requests ?? []) {
       out.push({
         id: `req-${r.id}`, group: "Waiting on people", label: r.message.length > 70 ? `${r.message.slice(0, 70)}…` : r.message,
-        hint: `${nameOf(r.employeeId)} asks ${nameOf(r.personId)}`, icon: <Icon name="ask" size={16} />, run: () => navigate({ page: "activity", view: "runs" }),
+        hint: `${nameOf(r.employeeId)} asks ${nameOf(r.personId)}`, icon: <Icon name="ask" size={16} />, run: () => openMember(r.personId),
         keywords: `${r.message} request question`, when: "query",
       });
     }
@@ -189,7 +196,7 @@ export function CommandPalette({ onClose, api, leaving = false }: { onClose: () 
     scored.sort((a, b) => (best.get(b.it.group) ?? 0) - (best.get(a.it.group) ?? 0) || rank(a.it.group) - rank(b.it.group) || b.s - a.s);
     const perGroup = new Map<string, number>();
     return scored
-      .filter((x) => { const n = (perGroup.get(x.it.group) ?? 0) + 1; perGroup.set(x.it.group, n); return n <= (x.it.group === "Runs" ? 4 : GROUP_CAP); })
+      .filter((x) => { const n = (perGroup.get(x.it.group) ?? 0) + 1; perGroup.set(x.it.group, n); return n <= (x.it.group === "Conversations" ? 4 : GROUP_CAP); })
       .map((x) => x.it);
   }, [items, q]);
 

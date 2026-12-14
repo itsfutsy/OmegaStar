@@ -105,7 +105,7 @@ export function RunRedirect({ runId }: { runId: string }) {
     let live = true;
     call("thread", { runId }).then(
       (t) => { if (live) navigate({ page: "chat", employeeId: t.root.employeeId, focus: threadFocus(t.root.id) }, { replace: true }); },
-      () => { if (live) navigate({ page: "activity", view: "runs" }, { replace: true }); },
+      () => { if (live) navigate({ page: "inbox", view: "archive", item: null }, { replace: true }); },
     );
     return () => { live = false; };
   }, [runId]);

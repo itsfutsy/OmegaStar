@@ -400,12 +400,12 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <textarea className="textarea" rows={2} value={draft.description} onChange={(e) => set("description", e.target.value)} placeholder="What they look after, in a sentence or two." />
           </label>
           <label className="field">
-            <span className="field-label">Objective</span>
-            <textarea className="textarea" rows={2} value={draft.objective} onChange={(e) => set("objective", e.target.value)} placeholder="What success looks like, in one sentence." />
-            <span className="field-help">Their role skill opens with this, so every task starts from it.</span>
+            <span className="field-label">What they own</span>
+            <textarea className="textarea" rows={4} value={draft.objective} onChange={(e) => set("objective", e.target.value)} placeholder="What they look after and what good looks like. Add what they decide alone and what they ask you first, if you know." />
+            <span className="field-help">This starts their job description, the one page they read before every run. You can edit it on their page any time.</span>
           </label>
           <div className="field">
-            <span className="field-label">Tools they can use <span className="hint">from your Claude Code skills</span></span>
+            <span className="field-label">Claude Code skills they can use <span className="hint">yours, as they are</span></span>
             <SkillPicker catalog={catalog.data} keys={draft.skills.keys} builtins={draft.skills.builtins} onChange={(s) => set("skills", s)} imports={imports} onImportsChange={setImports} />
           </div>
           <div className="field">
@@ -471,7 +471,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             </div>
           </div>
           <ol className="preview-steps">
-            <li><b>OmegaStar writes their role skill</b> from the objective, listing the skills they may use.</li>
+            <li><b>OmegaStar sets up their page and role skill</b> from what they own, listing the skills they may use.</li>
             {imports.some((k) => draft.skills.keys.includes(k)) ? <li><b>They organize what you import</b> into their own skill family, first thing. Your originals stay as they are.</li> : null}
             <li><b>You teach them in conversation.</b> Every procedure you explain becomes one of their own skills.</li>
             <li><b>Give them a schedule</b> and they run on their own, refining their skills after each run.</li>

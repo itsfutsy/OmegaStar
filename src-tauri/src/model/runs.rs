@@ -678,7 +678,7 @@ pub fn add_tokens(total: &mut Vec<ModelTokens>, more: &[ModelTokens]) {
     }
 }
 
-/// What runs did and used since a time, for Activity's digest of today and its usage this week. Usage is what
+/// What runs did and used since a time, for the Usage page's today and this week. Usage is what
 /// runs cost in US dollars at API list price, as Claude Code reckons it; a run with no cost recorded adds nothing.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -687,7 +687,7 @@ pub struct RunUsage {
     pub routines: Vec<RoutineUsage>,
 }
 
-/// What the Analytics page reads, all time: who works here, what each person asked you, every weekly number they
+/// What the Usage page reads, all time: who works here, what each person asked you, every weekly number they
 /// reported and the tokens they used. Days are this computer's local dates.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

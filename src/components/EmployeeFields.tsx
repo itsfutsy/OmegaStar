@@ -158,6 +158,62 @@ function ModelField({ value, onChange }: { value: string | null; onChange: (mode
   );
 }
 
+/** The settings few roles need: the model and effort they run on, browser control, tidying on their own, and the
+ *  folders they may work in. */
+export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
+  return (
+    <div className="advanced-body">
+      <div className="form-2">
+        <ModelField value={value.model} onChange={(model) => onChange({ ...value, model })} />
+        <div className="field">
+          <span className="field-label">Browser control</span>
+          <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+            <span className="field-help" style={{ margin: 0 }}>Lets them drive your Chrome, signed in as you, through the Claude in Chrome extension.</span>
+            <Switch checked={value.browser} onChange={(v) => onChange({ ...value, browser: v })} label="Browser control" />
+          </span>
+        </div>
+      </div>
+      <div className="field">
+        <span className="field-label">Tidy on its own</span>
+        <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+          <span className="field-help" style={{ margin: 0 }}>Now and then, when OmegaStar finds something worth it, they follow up what they promised to check, make sure what you taught them is written down, and clean up their skills. Bigger changes wait for your OK.</span>
+          <Switch checked={value.autoTidy} onChange={(v) => onChange({ ...value, autoTidy: v })} label="Tidy on its own" />
+        </span>
+      </div>
+      <div className="field">
+        <span className="field-label">Effort</span>
+        <div className="seg" role="group" aria-label="Effort">
+          {EFFORTS.map((ef) => (
+            <button key={ef.label} type="button" aria-pressed={value.effort === ef.value} onClick={() => onChange({ ...value, effort: ef.value })}>{ef.label}</button>
+          ))}
+        </div>
+        <span className="field-help">More effort thinks longer and uses more of your limits. Default suits most roles.</span>
+      </div>
+      <div className="field">
+        <span className="field-label">Workspace folders <span className="hint">they can read and edit these</span></span>
+        <div className="stack" style={{ gap: 6 }}>
+          {value.workspaces.map((w, i) => (
+            <div key={i} className="row">
+              <span className="input-affix grow">
+                <span className="affix"><Icon name="folder" size={13} /></span>
+                <input className="input mono" value={w} placeholder="C:\\work\\project" style={{ paddingLeft: 30 }}
+                  onChange={(e) => onChange({ ...value, workspaces: value.workspaces.map((x, j) => (j === i ? e.target.value : x)) })} />
+              </span>
+              <button type="button" className="btn btn-ghost btn-icon" aria-label="Remove folder" onClick={() => onChange({ ...value, workspaces: value.workspaces.filter((_, j) => j !== i) })}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          ))}
+          <button type="button" className="btn btn-sm btn-ghost" style={{ alignSelf: "flex-start" }} onClick={() => onChange({ ...value, workspaces: [...value.workspaces, ""] })}>
+            <Icon name="plus" size={12} /> Add folder
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The advanced settings behind their own line, for a form that shows the rest in full (the Hire sheet). */
 export function AdvancedFields({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
   const [open, setOpen] = useState(false);
   return (
@@ -167,56 +223,7 @@ export function AdvancedFields({ value, onChange }: { value: Advanced; onChange:
         Advanced
         <span className="advanced-summary">Model, effort, browser, tidying, folders</span>
       </button>
-      {open ? (
-        <div className="advanced-body">
-          <div className="form-2">
-            <ModelField value={value.model} onChange={(model) => onChange({ ...value, model })} />
-            <div className="field">
-              <span className="field-label">Browser control</span>
-              <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-                <span className="field-help" style={{ margin: 0 }}>Lets them drive your Chrome, signed in as you, through the Claude in Chrome extension.</span>
-                <Switch checked={value.browser} onChange={(v) => onChange({ ...value, browser: v })} label="Browser control" />
-              </span>
-            </div>
-          </div>
-          <div className="field">
-            <span className="field-label">Tidy on its own</span>
-            <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-              <span className="field-help" style={{ margin: 0 }}>Now and then, when OmegaStar finds something worth it, they follow up what they promised to check, make sure what you taught them is written down, and clean up their skills. Bigger changes wait for your OK.</span>
-              <Switch checked={value.autoTidy} onChange={(v) => onChange({ ...value, autoTidy: v })} label="Tidy on its own" />
-            </span>
-          </div>
-          <div className="field">
-            <span className="field-label">Effort</span>
-            <div className="seg" role="group" aria-label="Effort">
-              {EFFORTS.map((ef) => (
-                <button key={ef.label} type="button" aria-pressed={value.effort === ef.value} onClick={() => onChange({ ...value, effort: ef.value })}>{ef.label}</button>
-              ))}
-            </div>
-            <span className="field-help">More effort thinks longer and uses more of your limits. Default suits most roles.</span>
-          </div>
-          <div className="field">
-            <span className="field-label">Workspace folders <span className="hint">they can read and edit these</span></span>
-            <div className="stack" style={{ gap: 6 }}>
-              {value.workspaces.map((w, i) => (
-                <div key={i} className="row">
-                  <span className="input-affix grow">
-                    <span className="affix"><Icon name="folder" size={13} /></span>
-                    <input className="input mono" value={w} placeholder="C:\\work\\project" style={{ paddingLeft: 30 }}
-                      onChange={(e) => onChange({ ...value, workspaces: value.workspaces.map((x, j) => (j === i ? e.target.value : x)) })} />
-                  </span>
-                  <button type="button" className="btn btn-ghost btn-icon" aria-label="Remove folder" onClick={() => onChange({ ...value, workspaces: value.workspaces.filter((_, j) => j !== i) })}>
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
-              ))}
-              <button type="button" className="btn btn-sm btn-ghost" style={{ alignSelf: "flex-start" }} onClick={() => onChange({ ...value, workspaces: [...value.workspaces, ""] })}>
-                <Icon name="plus" size={12} /> Add folder
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {open ? <AdvancedBody value={value} onChange={onChange} /> : null}
     </div>
   );
 }

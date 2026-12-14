@@ -1,9 +1,11 @@
 .sched-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-/* A row's band and the hairlines share one geometry: the list's edges, with 12px inside. */
-.sched { display: flex; align-items: center; gap: 12px; padding-right: 12px; border-bottom: 1px solid var(--line); }
+/* A row's band and the hairlines share one geometry: the list's edges, with 12px inside. A schedule is its row, then
+   one line saying how it last went, which opens its past runs in place. */
+.sched-item { display: flex; flex-direction: column; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.sched { display: flex; align-items: center; gap: 12px; padding-right: 12px; }
 .sched-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; text-align: left; padding: 10px 12px; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease); }
 .sched-main:hover { background: var(--sunken); }
-/* The row a routine link landed on: a cobalt ring and a pale grey fill across the whole row, which fade after about two seconds.
+/* The row a link to a schedule landed on: a cobalt ring and a pale grey fill across the whole row, which fade after about two seconds.
    With Reduce Motion on, the mark stays put instead of fading. */
 .sched.is-focus { position: relative; isolation: isolate; }
 .sched.is-focus::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--r-inner); pointer-events: none; animation: sched-land 2.6s var(--ease) both; }
@@ -18,6 +20,23 @@
 .sched-when { grid-column: 1; font-size: var(--t-sm); color: var(--muted); }
 .sched-next { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: var(--t-sm); color: var(--muted); }
 .sched-off .sched-label, .sched-off .sched-next { color: var(--muted); }
+/* How it last went: when, then what came of it, cut to the line; the count of its runs ends the line. */
+.sched-last {
+  align-self: stretch; display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 4px 12px 4px 8px; border-radius: var(--r-inner);
+  font-size: var(--t-sm); color: var(--muted); text-align: left; transition: background var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
+}
+button.sched-last:hover { background: var(--sunken); color: var(--ink-2); }
+button.sched-last:focus-visible { outline: none; box-shadow: var(--focus); }
+.sched-last-none { padding-left: 12px; }
+.sched-chev { flex: none; transition: transform var(--d-ui) var(--ease); }
+.sched-last[aria-expanded="true"] .sched-chev { transform: rotate(90deg); }
+.sched-last-when { flex: none; color: var(--ink-2); white-space: nowrap; }
+.sched-last-what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sched-last-what::before { content: "· "; color: var(--muted); }
+.sched-last-bad { color: var(--err-text); font-weight: 500; }
+.sched-last-n { flex: none; margin-left: auto; white-space: nowrap; }
+.sched-runs { display: flex; flex-direction: column; padding: 2px 0 4px; }
+.sched-more { align-self: flex-start; margin: 4px 0 0 8px; }
 .sched-paused { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--r-card); background: var(--warn-soft); color: var(--ink-2); font-size: var(--t-sm); }
 .sched-paused svg { color: var(--warn); }
 .sched-empty { display: flex; align-items: center; gap: 12px; font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }

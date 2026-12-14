@@ -12,7 +12,8 @@ export type Clearance = "supervised" | "autonomous";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type Employee = {
-  id: string; slug: string; name: string; title: string; description: string; objective: string;
+  id: string; slug: string; name: string; title: string; description: string;
+  objective: string;                        // empty on a saved employee: what they own is their page (what-you-own.md). A hire's draft carries what you wrote they own here, and it starts that page
   managerId: string | null;                 // any member id below you (employee or person); null = you
   skills: { builtins: boolean; keys: string[] };   // catalog ids
   clearance: Clearance; allowRules: string[];
@@ -24,10 +25,10 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
-  responsibilities?: Responsibility[];      // their ongoing duties; only their office tools change them, so a save keeps them
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "responsibilities">;
-/** An ongoing duty an employee owns. routines: ids of their own schedules. decides: what they may decide alone in it. */
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+/** One section of what an employee owns, as a proposal to widen someone's role shows it (`HireExtend`): its name is the
+ *  section's heading. routines: the schedules it names. decides: what they may decide alone in it. */
 export type Responsibility = {
   id: string; name: string; outcome: string; measure?: string;
   skills: string[]; routines: string[];
@@ -128,8 +129,8 @@ export type HireAsk =
   | { at: "proposed"; proposal: HireProposal }
   | { at: "answered"; line: string | null }
   | { at: "failed" };
-/** Adding a responsibility to someone on the team, offered beside a hire. `extend_proposal` stores `after` exactly, in place
- *  of `before` when it widens one they have. why / hireWhy: one line for each way. close: either way works about as well. applied: you chose it, so nobody was hired. */
+/** Widening someone's role instead of hiring, offered beside a hire. `extend_proposal` writes `after` into what they own
+ *  as a section, in place of `before` when it widens one they have. why / hireWhy: one line for each way. close: either way works about as well. applied: you chose it, so nobody was hired. */
 export type HireExtend = {
   employeeId: string; before?: Responsibility; after: Responsibility;
   why: string; hireWhy: string; pick: HireWay; close: boolean; applied: boolean;
@@ -234,8 +235,9 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
- *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. responsibility: one of
- *  the employee's responsibilities from before (none: new) to exactly after (none: dropped). resume: one run that
+ *  title or description, each given one replacing theirs; the card's file shows each now and proposed (objective: only on
+ *  a card an older build raised, and it goes onto what they own). responsibility: a card an older build raised, which
+ *  now writes that section of what they own from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
@@ -256,14 +258,6 @@ export type Card = {
   proposal: Proposal | null;
   brief: BriefRow[];
   edited: boolean;
-};
-/** A change to one of an employee's responsibilities still waiting on its card, for their Profile: card `index` of run
- *  `runId`, in the thread `threadId` starts, from `before` (null: a new one) to `after` (null: dropped). wait: open in
- *  the Inbox, put off with Later (back at `backAt`), or parked in the Later list. */
-export type WaitingDuty = {
-  runId: string; threadId: string; index: number;
-  before: Responsibility | null; after: Responsibility | null;
-  wait: "open" | "later" | "parked"; backAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
@@ -344,7 +338,6 @@ export type HealthKind =
   | "overdueCheck" | "dangling" | "unreachable" | "looseNotes" | "churn" | "repeatedEntries"
   | "tooLong" | "unused" | "datedLines" | "history" | "saidTwice" | "descriptionsHeavy" | "description" | "junk" | "oldFiles" | "nameMismatch";
 export type HealthFinding = { kind: HealthKind; skill: string | null; file: string | null; detail: string };
-export type SkillHealth = { findings: HealthFinding[] };
 /** The page every employee reads at the start of every run. */
 export type CompanyPage = { text: string; findings: HealthFinding[] };
 /** Something an employee said they would look at again; open ones come back when they are due. */
@@ -356,18 +349,6 @@ export type Check = {
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
-};
-/** A piece of work as the Activity page lists it: open, or closed in the last week. */
-export type WorkStands = "blocked" | "asks" | "working" | "failed" | "waits" | "checks" | "idle" | "done" | "dropped";
-export type WorkPartState = "queued" | "working" | "reported" | "blocked" | "failed" | "cancelled"; // queued too when the usage limit stopped it, as OmegaStar retries it
-export type WorkPiece = {
-  id: string; title: string; owner: string; state: "open" | "done" | "dropped"; createdAt: string; runId: string;
-  closedAt: string | null; result: string | null;
-  stands: WorkStands;  // where it stands: the first of these that holds, top down. Blocked and asks hold for a closed piece too
-  since?: string;      // since when: the stopping run ended, the wait was set, the check is due, or it closed
-  waitsOn?: string;    // what its open wait is for, when it stands "waits"
-  parts: { employeeId: string; runId: string; state: WorkPartState }[]; // everyone but its owner with a run in it, by their newest run there
-  runs: number;        // how many runs it has had
 };
 /** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
@@ -553,10 +534,8 @@ export type Commands = {
   open_report_path: { args: { path: string }; ret: null };
   /** The text of a notes file (.md or .txt) a path in a report names, to read beside the conversation. */
   report_file: { args: { path: string }; ret: string };
-  /** The newest runs, of one employee or everyone; with `work`, the runs in that piece of work, whoever ran them. */
-  runs: { args: { employeeId: string | null; work?: string | null; limit: number }; ret: Run[] };
-  /** The open pieces of work and those closed in the last week: what needs you first, then the newest. */
-  work_list: { args: Record<string, never>; ret: WorkPiece[] };
+  /** The newest runs, of one employee or everyone. */
+  runs: { args: { employeeId: string | null; limit: number }; ret: Run[] };
   /** The newest runs whose instruction, report or a card's question contains `query`, ignoring case. */
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
   /** What each employee's runs and each routine did and used since `since`. */
@@ -599,18 +578,11 @@ export type Commands = {
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
-  /** Colleague asks still in flight (queued, running, or answered and not yet collected), oldest first. */
-  open_asks: { args: Record<string, never>; ret: Run[] };
-  /** Weekly reviews from the last eight days, oldest first. */
-  week_reviews: { args: Record<string, never>; ret: Run[] };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
-  waiting_duties: { args: { employeeId: string }; ret: WaitingDuty[] };
-  skill_health: { args: { employeeId: string }; ret: SkillHealth };
   checks: { args: { employeeId: string }; ret: Check[] };
   drop_check: { args: { checkId: string }; ret: Check };
   tidy: { args: { employeeId: string }; ret: Run };
   approve_tidy: { args: { runId: string }; ret: Run };
-  tidy_runs: { args: { employeeId: string }; ret: Run[] };
   read_skill_file: { args: { employeeId: string; skill: string; file: string }; ret: string };
   save_skill_file: { args: { employeeId: string; skill: string; file: string; base: string | null; text: string }; ret: SkillRevision | null };
   company_page: { args: Record<string, never>; ret: CompanyPage };

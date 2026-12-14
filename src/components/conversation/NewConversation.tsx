@@ -12,7 +12,7 @@ import "./Chat.css";
 /** What "Teach a new task" puts in the composer, to finish in your own words. */
 export const TEACH_PREFIX = "I want to teach you a new task: ";
 const SUGGESTIONS = [
-  "What's your objective, in your own words?",
+  "What do you own, in your own words?",
   "When you're unsure, ask me before acting.",
   "Here's how I like reports written: status line first, then evidence.",
 ];

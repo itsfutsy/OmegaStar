@@ -6,6 +6,7 @@ import { firstName, threadTitle, whenInline } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
 import { setMark } from "../../lib/marks";
 import { openChat, openMember } from "../../lib/router";
+import { openArchiveOf } from "../../lib/archiveWho";
 import { snoozePresets, threadStatus, type Status } from "../../lib/status";
 import { toast } from "../../lib/toasts";
 import { doneHeld, isLive, rowThreads, threadFocus } from "../../lib/threads";
@@ -85,8 +86,9 @@ export function QuietState({ s }: { s: ThreadState }) {
 const WORD: Partial<Record<Status["state"], string>> = { needsYou: "Needs you", working: "Working", queued: "Up next", snoozed: "Later" };
 
 /**
- * The conversation's title, which opens a menu of the employee's other conversations (each with where it stands) and
- * New conversation. `rootId` is the open conversation, or null for a new one.
+ * The conversation's title, which opens a menu of the employee's other open conversations (each with where it stands),
+ * New conversation, and their earlier conversations (the Archive, showing only theirs). `rootId` is the open
+ * conversation, or null for a new one.
  */
 export function ConversationPicker({ e, rootId, title }: { e: EmployeeView; rootId: string | null; title: string }) {
   const { items } = useStatuses();
@@ -132,6 +134,9 @@ export function ConversationPicker({ e, rootId, title }: { e: EmployeeView; root
           {list.length ? <div className="menu-sep" /> : null}
           <button type="button" role="menuitemradio" aria-checked={focus === null} className="menu-item" onClick={() => go(null)}>
             <Icon name="plus" size={14} /><span className="grow">New conversation</span>
+          </button>
+          <button type="button" role="menuitem" className="menu-item" onClick={() => { setOpen(false); openArchiveOf(e.id); }}>
+            <Icon name="archive" size={14} /><span className="grow">Earlier conversations</span>
           </button>
         </div>
       </Popover>
@@ -188,7 +193,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
       if (s.ready && !s.carded && s.status?.state !== "needsYou") entries.push({ label: "Archive", icon: "archive", hint: "E", onSelect: () => void archive() });
     }
   }
-  entries.push("sep", { label: `Open ${name}'s page`, icon: "org", onSelect: () => openMember(e.id, "work") });
+  entries.push("sep", { label: `Open ${name}'s page`, icon: "org", onSelect: () => openMember(e.id) });
 
   const presets = later ? snoozePresets(new Date()) : [];
   return (

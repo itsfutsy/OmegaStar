@@ -3,10 +3,9 @@
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
   AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
-  OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
-  SkillRevision, StagedImport, Thread, UsageLimits, Watch, WorkPartState, WorkPiece,
+  OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillInfo,
+  SkillRevision, StagedImport, UsageLimits, Watch,
 } from "../api/types";
-import { blocked, blockedNow, broken, flags, lastReply, latestFinished, proposalWaits } from "../lib/threads";
 
 // ---------------------------------------------------------------- time
 
@@ -72,10 +71,8 @@ export type World = {
   /** Skill files by `<employee>/<skill>/<file>`. */
   files: Record<string, string>;
   revisions: Record<string, SkillRevision[]>;
-  health: Record<string, SkillHealth>;
   checks: Check[];
   /** The pieces of work the Activity page lists, as Rust `work_list` reads them from `runs` and `checks`. */
-  work: WorkPiece[];
   staged: Record<string, StagedImport[]>;
   originals: Record<string, OriginalSkill[]>;
   /** What a text file holds, by its full path: a card's file, or a notes file a reply names. */
@@ -158,7 +155,7 @@ export function emptyOffice(): World {
   return {
     setup: setupStatus(company), company, employees: [], people: [], status: {}, schedules: [], runs: [], events: {},
     open: [], inbox: [], archive: [], related: {}, requests: [], proposals: [], catalog: CATALOG, skills: {}, files: {},
-    revisions: {}, health: {}, checks: [], work: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
+    revisions: {}, checks: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
     settings: structuredClone(SETTINGS), usage: emptyUsage(), backup: backupStatus(), update: null,
   };
 }
@@ -206,7 +203,7 @@ function schedule(id: string, employeeId: string, label: string, cron: string, i
   return { id, employeeId, label, cron, instruction, enabled: true, quiet: false, model: null, effort: null, activeHours: false, nextFire, ...o };
 }
 export const review = (employeeId: string): Schedule =>
-  schedule(`${employeeId}-review`, employeeId, "Weekly review", "0 16 * * 5", "Your weekly review: how the week went against your objective, one number, and what you'd change.", nextDow(5, 16), { review: true });
+  schedule(`${employeeId}-review`, employeeId, "Weekly review", "0 16 * * 5", "Your weekly review: how the week went against what you own, one number, and what you'd change.", nextDow(5, 16), { review: true });
 
 function employee(id: string, name: string, title: string, o: Partial<Employee>): Employee {
   return {
@@ -216,10 +213,17 @@ function employee(id: string, name: string, title: string, o: Partial<Employee>)
   };
 }
 
-/** One of an employee's responsibilities, begun `sinceDays` from today. */
+/** One section of what an employee owns, written since `sinceDays` from today. */
 const duty = (id: string, name: string, outcome: string, sinceDays: number, o: Partial<Responsibility> = {}): Responsibility =>
   ({ id, name, outcome, skills: [], routines: [], since: onDay(sinceDays, 9), ...o });
-/** Mae's one responsibility, every field set; the responsibility-change preview proposes a change to it. */
+/** A section as their page says it: its name as a heading, what good looks like, then a line for each detail it has.
+ *  `label` names a schedule by its id. Mirrors Rust `own_page::section`. */
+export const ownsSection = (r: Responsibility, label: (id: string) => string = (id) => id): string => [
+  `## ${r.name}`, r.outcome,
+  r.measure ? `Measure: ${r.measure}` : "", r.decides ? `Decides alone: ${r.decides}` : "", r.asksFirst ? `Asks first: ${r.asksFirst}` : "",
+  r.skills.length ? `Skills: ${r.skills.join(", ")}` : "", r.routines.length ? `Schedules: ${r.routines.map(label).join(", ")}` : "",
+].filter(Boolean).join("\n\n");
+/** Mae's one section, every line set; the owns-change preview proposes a change to it. */
 export const MAE_SUPPORT = duty("support-inbox", "Support inbox", "Every studio gets a clear answer within a day.", -46, {
   measure: "Answered within a day", skills: ["ticket-triage", "refunds"], routines: ["m-triage"],
   decides: "Refunds up to $50.", asksFirst: "Anything about a chargeback." });
@@ -337,7 +341,7 @@ export function fullOffice(): World {
   };
   w.schedules = [...Object.values(S), ...w.employees.map((e) => review(e.id))];
 
-  // ---- responsibilities: one for Mae and Ines, three for Juniper, five for Theo, Otto's long one; Rafi has none yet
+  // ---- what each one owns, as sections of their page: one for Mae and Ines, three for Juniper, five for Theo, Otto's long one; Rafi has none yet
   const board = schedule("j-board", "juniper", "Board update draft", "0 9 1 * *", "Draft the one-page board update for Harriet, numbers first.", onDay(18, 9));
   const costs = schedule("o-costs", "otto", "Server cost check", "30 7 * * 1", "Compare last week's server bill with the week before, and turn off anything idle for a week.", nextDow(1, 7, 30));
   w.schedules.push(board, costs);
@@ -378,7 +382,6 @@ export function fullOffice(): World {
         decides: "Restart a stuck server, roll back a deploy that breaks booking, renew a certificate or domain on the account we already have, add servers for a busy evening and remove them after, and turn off anything idle for a week. He says what he did, why, and what it cost in the next Monday report, every time.",
         asksFirst: "Anything that adds more than $200 a month, deleting any data or backup, a new hosting company or other vendor, changing who can sign in to the servers, downtime a studio would notice, and any change to how card payments run. He asks on a card with the cost, the risk, and what happens if you say no." })],
   };
-  for (const e of w.employees) if (duties[e.id]) e.responsibilities = duties[e.id];
 
   const runs: Run[] = [];
   const add = (r: Run, events: RunEvent[] = []) => {
@@ -912,18 +915,34 @@ export function fullOffice(): World {
     }
   }
   const limits = (answers: string, never: string, pronoun: string) => `**Answers for:** ${answers}\n\n**Never on ${pronoun} own:** ${never}`;
-  w.files["mae/@own/what-you-own.md"] = limits("tickets answered within a day.", "money beyond a refund, anything legal, or closing a studio's account.", "her");
-  w.files["ines/@own/what-you-own.md"] = limits("payouts reconciled.", "paying anyone, or anything that goes to Lena.", "her");
-  w.files["theo/@own/what-you-own.md"] = limits("trial signups.", "a price, a discount, or a post that isn't on the approved list.", "his");
-  w.files["otto/@own/what-you-own.md"] = limits("uptime.", "deleting data, a new vendor, or changing who can sign in.", "his");
-  w.files["juniper/@own/what-you-own.md"] = "# What Juniper owns\n\n- The Monday report, and its format\n- Every plan that touches more than one person\n- Following up on anything Maren asks for in a conversation\n\nJuniper decides alone: when to chase, who to ask, how to word a reminder.\nJuniper asks first: anything sent to every studio, anything about money.";
-  w.health = {
-    juniper: { findings: [
-      { kind: "looseNotes", skill: null, file: "notes/scratch.md", detail: "3 notes sit outside any skill." },
-      { kind: "unused", skill: "old-launch-checklist", file: null, detail: "old-launch-checklist hasn't been used in 60 days." },
-      { kind: "oldFiles", skill: null, file: "workspace/", detail: "1.8 GB of files in workspace/ have not changed in 14 days, and every backup copies them. Biggest: builds/booking-widget (1.1 GB), exports/january-bookings.csv (420 MB), renders/promo (180 MB). Delete what finished work left that can be rebuilt or fetched again; keep notes, scripts and finished work." },
-    ] },
+  const written: Record<string, string> = {
+    mae: limits("tickets answered within a day.", "money beyond a refund, anything legal, or closing a studio's account.", "her"),
+    ines: limits("payouts reconciled.", "paying anyone, or anything that goes to Lena.", "her"),
+    theo: limits("trial signups.", "a price, a discount, or a post that isn't on the approved list.", "his"),
+    otto: limits("uptime.", "deleting data, a new vendor, or changing who can sign in.", "his"),
+    juniper: "- The Monday report, and its format\n- Every plan that touches more than one person\n- Following up on anything Maren asks for in a conversation\n\nJuniper decides alone: when to chase, who to ask, how to word a reminder.\nJuniper asks first: anything sent to every studio, anything about money.",
   };
+  // One page per employee says what they own: what they are there for under the title, what was written by hand, then
+  // a section for each thing they look after. Nothing is kept beside it, so the objective on the employee is empty.
+  const scheduleLabel = (id: string) => w.schedules.find((x) => x.id === id)?.label ?? id;
+  for (const e of w.employees) {
+    const parts = [e.objective, written[e.id] ?? "", ...(duties[e.id] ?? []).map((r) => ownsSection(r, scheduleLabel))].filter(Boolean);
+    if (parts.length) w.files[`${e.id}/@own/what-you-own.md`] = `# What ${e.name.split(" ")[0]} owns\n\n${parts.join("\n\n")}\n`;
+    e.objective = "";
+  }
+  // The files recorded like skills that are not skills, each with a change to read and undo: Mae's page of what she
+  // owns, Juniper's notes, and the company page Juniper changed in a conversation.
+  const maeOwns = w.files["mae/@own/what-you-own.md"];
+  w.revisions.mae.push({ id: "rev-own-mae", runId: null, at: onDay(-7, 9), skill: "@own", file: "what-you-own.md", change: "modified", before: maeOwns.replace("Decides alone: Refunds up to $50.", "Decides alone: Nothing yet."), after: maeOwns });
+  const companyBefore = "# Fernbrook\n\nBooking software for small fitness studios.\n";
+  const companyAfter = `${companyBefore}\n- Studios always get 30 days' notice of a price change.\n`;
+  const notesAfter = "# Open loops\n\n- Staging database upgrade: Otto, Thursday\n- March price email: Theo, waiting on the headline\n";
+  w.files["juniper/@company/CLAUDE.md"] = companyAfter;
+  w.files["juniper/@workspace/open-loops.md"] = notesAfter;
+  w.revisions.juniper.push(
+    { id: "rev-company", runId: "plan-1", at: ago(31), skill: "@company", file: "CLAUDE.md", change: "modified", before: companyBefore, after: companyAfter },
+    { id: "rev-notes", runId: "tidy-1", at: ago(205), skill: "@workspace", file: "open-loops.md", change: "added", before: null, after: notesAfter },
+  );
   w.checks = [
     { id: "chk-5", employeeId: "juniper", what: "The App Store review result for the new booking app version", how: "Open App Store Connect; if it was rejected, read why and fix it", dueAt: ago(25), state: "open", createdAt: onDay(-2, 10), runId: null, closedAt: null, result: null, wait: { arrived: { at: ago(25), by: "Mae Okonkwo", found: "Apple approved version 2.4 this morning; the email is in help@fernbrook.app." } } },
     { id: "chk-4", employeeId: "juniper", what: "Reply from the Northgate studio owner to the annual plan quote, to help@fernbrook.app", how: "Look in the support inbox; if nothing came, email them again", dueAt: onDay(4, 9), state: "open", createdAt: ago(60 * 26), runId: "plan-1", closedAt: null, result: null, wait: { arrived: null } },
@@ -998,7 +1017,7 @@ export function largeOffice(): World {
     ["mira", "Mira Solano", "Partnerships Lead", null, 150, "Finds studio chains and gyms to partner with."],
   ];
   more.forEach(([id, name, title, managerId, hue, description], i) => {
-    w.employees.push(employee(id, name, title, { managerId, hue, description, objective: description, hiredAt: id === "wren" ? ago(40) : onDay(-20 + i, 9) }));
+    w.employees.push(employee(id, name, title, { managerId, hue, description, hiredAt: id === "wren" ? ago(40) : onDay(-20 + i, 9) }));
     if (id !== "wren") w.schedules.push(review(id));
   });
   w.people.push(
@@ -1108,23 +1127,16 @@ export function teamWeekOffice(how: "ask" | "two" | "shared" | "news" | "long" |
   return w;
 }
 
-/** Mae proposes, from a run nobody watched, to decide refunds up to $100 alone: one responsibility card waiting, with
- *  the rows the card's brief gets from Rust `duty_brief`. Her Profile tab shows it in Support inbox. */
-export function responsibilityChangeOffice(): World {
+/** Mae proposes, from a run nobody watched, to decide refunds up to $100 alone: she wrote it into what she owns, so
+ *  OmegaStar put the page back and raised her version as one card. Use it writes that version in. */
+export function ownsChangeOffice(): World {
   const w = fullOffice();
-  const after = { ...MAE_SUPPORT, decides: "Refunds up to $100." };
-  const why = "Most refund asks are $50 to $100, and each waits a day for you now.";
-  addOpen(w, mk("duty-1", "mae", { type: "manual" }, "Look at last month's refund asks.", {
+  const path = `${HOME}/OmegaStar/employees/mae/workspace/proposals/what-you-own.md`;
+  w.textFiles[path] = w.files["mae/@own/what-you-own.md"].replace("Decides alone: Refunds up to $50.", "Decides alone: Refunds up to $100.");
+  addOpen(w, mk("owns-1", "mae", { type: "manual" }, "Look at last month's refund asks.", {
     end: ago(48), mins: 6, summary: "Most refund asks last month were between $50 and $100. I'd like to approve those myself.",
-    cards: [card(`Use Mae's responsibility "Support inbox"?`, { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
-      key: "responsibility:mae-okonkwo:support-inbox", why, proposal: { type: "responsibility", before: MAE_SUPPORT, after },
-      brief: [
-        { label: "Responsibility", text: after.outcome, shows: null },
-        { label: "Decides alone now", text: MAE_SUPPORT.decides!, shows: null },
-        { label: "Decides alone, proposed", text: after.decides, shows: null },
-        { label: "Asks first now", text: MAE_SUPPORT.asksFirst!, shows: null },
-        { label: "Asks first, proposed", text: after.asksFirst!, shows: null },
-      ],
+    cards: [card("Use Mae's update to what they own?", { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
+      key: "owns:mae-okonkwo", why: 'Adds "Decides alone: Refunds up to $100.", removes "Decides alone: Refunds up to $50."', file: path, proposal: { type: "owns" },
     })],
   }));
   return w;
@@ -1147,169 +1159,6 @@ export function liveMoreOffice(): World {
     steps.push(...tool(`s${i}`, name, brief, result));
   }
   w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...steps, said(slow.summary ?? ""), done(slow)];
-  return w;
-}
-
-const latestOf = (times: (string | null)[]) => times.filter((t): t is string => !!t).sort().pop();
-/** The first run of the conversation `r` is a turn of, or `r` itself. Mirrors Rust `Run::reply_to`. */
-const rootOf = (r: Run) => (r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" && r.kind.thread ? r.kind.thread : r.id);
-/** A later turn of the thread is queued or running. Mirrors Rust `threads::on_its_way`. */
-const onItsWay = (t: Thread) => { const r = lastReply(t); return !!r && !r.endedAt; };
-/** Some turn of the thread left a card you have not answered. Mirrors Rust `threads::holds_card`. */
-const holdsCard = (t: Thread) => [t.root, ...t.replies].some((r) => r.cards.some((c) => !c.answer));
-/** The thread asks you something. Mirrors Rust `threads::asks_you`. */
-const asksYou = (t: Thread) => holdsCard(t) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
-/** Since when the thread has asked you. Mirrors Rust `asked_at` in office/work.rs. */
-const askedAt = (t: Thread) => latestOf([t.root, ...t.replies].filter((r) => r.cards.some((c) => !c.answer)).map((r) => r.endedAt ?? r.createdAt))
-  ?? latestFinished(t).endedAt ?? latestFinished(t).createdAt;
-/** What one employee's part is doing by its newest run, a block or failure counting until its thread is marked done
- *  (`done`). Mirrors Rust `part_state` in office/work.rs. */
-function partState(r: Run, done: boolean): WorkPartState {
-  if (r.state === "queued" || ((r.state === "failed" || r.state === "lost") && r.limited)) return "queued";
-  if (r.state === "running") return "working";
-  if (r.state === "cancelled") return "cancelled";
-  return done ? "reported" : blocked(r) ? "blocked" : broken(r) ? "failed" : "reported";
-}
-
-/** The turns of `t` that belong to piece `id`, as a thread of their own, and whether a later turn belongs to another
- *  piece. Turns before any piece belong to the first piece the thread reaches. Mirrors Rust `turns_in` in
- *  office/work.rs. */
-function turnsIn(t: Thread, id: string): [Thread, boolean] | null {
-  const turns = [t.root, ...t.replies];
-  const first = turns.find((r) => r.work)?.work ?? null;
-  let piece: string | null = null, movedOn = false;
-  const kept: Run[] = [];
-  for (const r of turns) {
-    piece = r.work ?? piece;
-    const of = piece ?? first;
-    if (of === null || of === id) {
-      kept.push(r);
-      movedOn = false;
-    } else movedOn = kept.length > 0;
-  }
-  return kept.length ? [{ root: kept[0], replies: kept.slice(1), related: [] }, movedOn] : null;
-}
-
-/** Sample piece of work `id`, read from the runs and checks of `w` that carry its id, each run's thread judged as the
- *  Inbox judges it until marked done, as Rust `piece` reads it. */
-function piece(w: World, id: string, title: string, owner: string, closed?: { at: string; result: string }): WorkPiece {
-  const runs = w.runs.filter((r) => r.work === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const checks = w.checks.filter((c) => c.work === id && c.state === "open").sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-  const done = (r: Run) => !!w.runs.find((x) => x.id === rootOf(r))?.archivedAt;
-  const parts: WorkPiece["parts"] = [];
-  for (const r of runs.filter((x) => x.employeeId !== owner)) {
-    const at = parts.findIndex((p) => p.employeeId === r.employeeId);
-    if (at < 0) parts.push({ employeeId: r.employeeId, runId: r.id, state: partState(r, done(r)) });
-    else parts[at] = { employeeId: r.employeeId, runId: r.id, state: partState(r, done(r)) };
-  }
-  const open = [...new Set(runs.map(rootOf))].flatMap((root) => {
-    const first = w.runs.find((r) => r.id === root);
-    const replies = w.runs.filter((r) => r.id !== root && rootOf(r) === root).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    const mine = first && !first.archivedAt ? turnsIn({ root: first, replies, related: [] }, id) : null;
-    return mine ? [mine] : [];
-  });
-  const current = open.filter(([, movedOn]) => !movedOn).map(([t]) => t);
-  const blockedAt = latestOf(current.filter(blockedNow).map((t) => latestFinished(t).endedAt));
-  const asksAt = latestOf(open.filter(([t, movedOn]) => (movedOn ? holdsCard(t) : asksYou(t))).map(([t]) => askedAt(t)));
-  const failedAt = latestOf(current.filter((t) => broken(latestFinished(t)) && !onItsWay(t)).map((t) => latestFinished(t).endedAt));
-  const wait = checks.find((c) => c.wait && !c.wait.arrived), check = checks.find((c) => !c.wait);
-  const [stands, since]: [WorkPiece["stands"], string | undefined] = blockedAt ? ["blocked", blockedAt]
-    : asksAt ? ["asks", asksAt]
-    : closed ? ["done", closed.at]
-    : failedAt ? ["failed", failedAt]
-    : runs.some((r) => r.state === "queued" || r.state === "running") ? ["working", undefined]
-    : wait ? ["waits", wait.createdAt]
-    : check ? ["checks", check.dueAt]
-    : ["idle", undefined];
-  return {
-    id, title, owner, state: closed ? "done" : "open", createdAt: runs[0]?.createdAt ?? ago(60), runId: runs[0]?.id ?? "", closedAt: closed?.at ?? null,
-    result: closed?.result ?? null, stands, ...(since ? { since } : {}), ...(stands === "waits" && wait ? { waitsOn: wait.what } : {}), parts, runs: runs.length,
-  };
-}
-
-/** What needs you first, then the newest, then the closed ones, as Rust `work_list` orders them. */
-function workOrder(pieces: WorkPiece[]): WorkPiece[] {
-  const rank = (p: WorkPiece) => (p.state !== "open" ? 2 : ["blocked", "asks", "failed"].includes(p.stands) ? 0 : 1);
-  return [...pieces].sort((a, b) => rank(a) - rank(b) || (a.state === "open" ? b.createdAt.localeCompare(a.createdAt) : (b.closedAt ?? "").localeCompare(a.closedAt ?? "")));
-}
-
-/**
- * The busy office with pieces of work: the March price change held up by Theo's blocked run, the new app version
- * waiting on Apple, the payouts failing, the reminders move with four hand-offs and one failed, and the waitlist
- * launch done yesterday. With `twelve`, eight more open pieces, so the list runs past what the menu shows at once, and
- * a newsletter done today whose card is still open.
- */
-export function workOffice(twelve = false): World {
-  const w = fullOffice();
-  const tag = (id: string, ...runIds: string[]) => { for (const r of w.runs) if (runIds.includes(r.id)) r.work = id; };
-  const put = (r: Run, events: RunEvent[] = [init(8), ...(r.summary ? [said(r.summary)] : []), ...(r.state === "running" || r.state === "queued" ? [] : [done(r)])]) => {
-    w.runs.push(r);
-    w.events[r.id] = events;
-  };
-  tag("w-price", "plan-1", "plan-2", "billing-1", "mail-1", "price-line-1");
-  put(mk("app-1", "juniper", { type: "manual" }, "Send the new booking app version to Apple for review.", {
-    end: onDay(-1, 15, 40), mins: 6, summary: "Sent version 2.5 to Apple for review. I'll watch for their answer.", work: "w-app",
-  }));
-  w.checks.push({
-    id: "chk-w1", employeeId: "juniper", what: "Apple's review of booking app version 2.5", how: "Look in App Store Connect; if it was rejected, read why and fix it",
-    dueAt: onDay(2, 9), state: "open", createdAt: onDay(-1, 15, 46), runId: "app-1", closedAt: null, result: null, wait: { arrived: null }, work: "w-app",
-  });
-  tag("w-recon", "recon-1", "recon-2", "recon-3");
-  const move = "Move every studio's booking reminders from the old SMS provider to the new one";
-  put(mk("sms-1", "otto", { type: "task", label: move, from: null, context: "" }, `${move}. No reminder should go missing during the switch.`, {
-    end: onDay(-3, 10, 40), mins: 24, title: move, work: "w-sms",
-    summary: "Planned the move in four parts and handed them out: delivery tests to Rafi, the texts to Theo, the notice to Mae and the budget line to Ines.",
-  }));
-  const from = { type: "delegated", parentRunId: "sms-1" } as const;
-  put(mk("sms-mae", "mae", from, "Tell studios their reminders come from a new sender name.", {
-    end: onDay(-1, 11, 15), mins: 9, work: "w-sms", summary: "Done: the notice is in tomorrow's studio newsletter and on the help centre.",
-  }));
-  put(mk("sms-rafi", "rafi", from, "Test reminder delivery on the new provider in every time zone.", {
-    state: "failed", end: ago(64), mins: 2, work: "w-sms", error: "Network error: couldn't reach the provider's test API (timed out after 30s)",
-  }));
-  put(mk("sms-theo", "theo", from, "Rewrite the reminder texts so each fits in one message.", { state: "running", end: ago(12), work: "w-sms" }),
-    [init(8), ...tool("r1", "Read", "reminders/templates.yml", "9 texts"), said("Working on it: 6 of the 9 texts are under 160 characters so far.")]);
-  put(mk("sms-ines", "ines", from, "Add the new provider's monthly cost to the budget.", { state: "queued", end: ago(5), work: "w-sms" }));
-  tag("w-waitlist", "followup-1");
-  const pieces = [
-    piece(w, "w-price", "March price change", "juniper"),
-    piece(w, "w-app", "New booking app version", "juniper"),
-    piece(w, "w-recon", "Reconcile payouts", "ines"),
-    piece(w, "w-sms", move, "otto"),
-    piece(w, "w-waitlist", "Waitlist launch", "juniper", { at: onDay(-1, 16, 5), result: "Waitlists are on for every studio, with the help articles and screenshots up to date." }),
-  ];
-  if (twelve) {
-    tag("w-refund", "refund-1", "refund-2");
-    tag("w-widget", "widget-1", "widget-2");
-    tag("w-welcome", "welcome-2");
-    tag("w-pricing", "pp-1", "pp-2");
-    tag("w-deploy", "deploy-1");
-    tag("w-slow", "slow-1");
-    tag("w-lena", "nudge-1", "check-1");
-    tag("w-board", "board-1", "stats-1");
-    w.checks = w.checks.map((c) => (c.id === "chk-2" ? { ...c, work: "w-slow" } : c));
-    w.checks.push({
-      id: "chk-w3", employeeId: "ines", what: "Lena's answer on the annual-plan question", how: "Look in the inbox for her reply.",
-      dueAt: onDay(1, 9), state: "open", createdAt: onDay(-2, 10, 20), runId: "nudge-1", closedAt: null, result: null, wait: { arrived: null }, work: "w-lena",
-    });
-    put(mk("newsletter-1", "mae", { type: "manual" }, "Send the March studio newsletter.", {
-      end: onDay(0, 9, 20), mins: 7, work: "w-news", summary: "Sent the March newsletter to every studio.",
-      cards: [card("Send a short follow-up to the studios that didn't open it?", { type: "choices", choices: ["Send it Friday", "Leave it"], recommended: 0, details: [] }, { key: "ask:newsletter:follow-up" })],
-    }));
-    pieces.push(
-      piece(w, "w-news", "March studio newsletter", "mae", { at: onDay(0, 9, 30), result: "The March newsletter went to every studio." }),
-      piece(w, "w-refund", "Refund policy rewrite", "mae"),
-      piece(w, "w-widget", "Booking widget on the new Safari", "rafi"),
-      piece(w, "w-welcome", "Welcome email for new studios", "mae"),
-      piece(w, "w-pricing", "Pricing page for the new price", "theo"),
-      piece(w, "w-deploy", "Staging after this morning's deploy", "otto"),
-      piece(w, "w-slow", "Slow booking page on Tuesday evenings", "otto"),
-      piece(w, "w-lena", "Annual-plan question for Lena", "ines"),
-      piece(w, "w-board", "January board update", "juniper"),
-    );
-  }
-  w.runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  w.work = workOrder(pieces);
   return w;
 }
 

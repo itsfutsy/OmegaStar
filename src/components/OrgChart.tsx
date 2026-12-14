@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Company, EmployeeView, PersonView } from "../api/types";
-import { employeeState, liveLines, personLine, statusNumber, type MemberState } from "../lib/memberState";
+import { employeeState, liveLines, personLine, type MemberState } from "../lib/memberState";
 import { YOU_ID, visibleMembers, type OrgView } from "../lib/org";
 import { COMPACT, WIDE, layoutOrg, type ChartMetrics } from "../lib/orgLayout";
 import { shortTask } from "../lib/workTitle";
@@ -15,12 +15,8 @@ type Org = { company: Company; employees: EmployeeView[]; people: PersonView[] }
 // ---------------------------------------------------------------- card heights
 
 const LINE_H = { 2: 58, 3: 78, 4: 94 } as const;
-/** The text a card's last line carries: what they are working on, shortened at a clause, else their number. */
-function glanceOf(e: EmployeeView, s: MemberState): string | null {
-  if (s.about) return shortTask(s.about);
-  const n = statusNumber(e.status);
-  return n ? [n.metric, n.value].filter(Boolean).join(" ") : null;
-}
+/** The text a card's last line carries: what they are working on, shortened at a clause. Nothing while they are not. */
+const glanceOf = (s: MemberState): string | null => (s.about ? shortTask(s.about) : null);
 // The width a card's text has (card, less its padding, avatar and gap), for deciding when the last line wraps.
 const TEXT_W = WIDE.w - 24 - 32 - 10;
 let measure: CanvasRenderingContext2D | null = null;
@@ -39,7 +35,7 @@ function cardHeight(org: Org, id: string, compact: boolean): number {
   if (compact || id === YOU_ID) return LINE_H[2];
   const e = org.employees.find((x) => x.id === id);
   if (e) {
-    const glance = glanceOf(e, employeeState(e, org.employees, org.people));
+    const glance = glanceOf(employeeState(e, org.employees, org.people));
     return glance ? LINE_H[4] + (wraps(glance) ? 16 : 0) : LINE_H[3];
   }
   // A person: name and role, and a third line only while an employee waits on them (the ring says "person").
@@ -246,8 +242,8 @@ export function YouCard({ company, compact = false, onOpen }: { company: Company
 function EmployeeCard({ e, employees, people, compact, onOpen }: { e: EmployeeView; employees: EmployeeView[]; people: PersonView[]; compact: boolean; onOpen: () => void }) {
   const s = employeeState(e, employees, people);
   const busy = s.tone !== "plain";
-  // While they work, what on; otherwise their number, without its change (the band says that, in words).
-  const glance = glanceOf(e, s);
+  // While they work, what on.
+  const glance = glanceOf(s);
   // Someone who needs you leads the chart: their card takes the coral surface, their state the name's weight.
   const needs = s.tone === "attn" || s.tone === "fail";
   return (

@@ -41,9 +41,9 @@ export function extendee(x: HireExtend, snap: OrgSnapshot | null): EmployeeView 
 }
 
 /**
- * What someone takes on when their role is extended, said once: the responsibility's name, outcome, measure, skills,
- * what they decide alone and what they ask first. When it widens one they have already, each line that changes
- * shows how it reads now under it.
+ * What extending someone's role adds to what they own, said once: the new section's name, outcome, measure, skills,
+ * what they decide alone and what they ask first. Approving writes it onto their page, where you can edit it like the
+ * rest. When it widens a section they have already, each line that changes shows how it reads now under it.
  */
 export function TakesOn({ x, who, bare = false }: {
   x: HireExtend; who: string;
@@ -72,8 +72,8 @@ export function TakesOn({ x, who, bare = false }: {
   );
   if (bare) return list;
   return (
-    <section className="takes-on" aria-label={`What ${who} takes on`}>
-      <h3 className="field-label">What {who} takes on</h3>
+    <section className="takes-on" aria-label={`Added to what ${who} owns`}>
+      <h3 className="field-label">{b ? `Changes what ${who} owns` : `Added to what ${who} owns`}</h3>
       {list}
     </section>
   );

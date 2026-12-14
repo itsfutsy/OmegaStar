@@ -19,16 +19,6 @@ pub(super) enum ReplyBy {
 }
 
 impl Office {
-    /// Colleague asks still in flight, for Activity's "Waiting on others".
-    pub fn open_asks(&self) -> Result<Vec<Run>> {
-        self.db().open_asks()
-    }
-
-    /// Weekly reviews from the last eight days, for Activity's Numbers.
-    pub fn week_reviews(&self) -> Result<Vec<Run>> {
-        self.db().review_runs(now() - chrono::Duration::days(8))
-    }
-
     /// The Archive: every row that reached you and needs nothing from you now, the rows you archived, and the
     /// conversations you started and marked done, newest first (`threads::archive_at`), with the routine each
     /// answered card on a weekly review in it names, from every schedule and every routine deleted since it last ran,

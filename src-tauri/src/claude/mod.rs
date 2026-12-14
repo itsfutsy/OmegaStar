@@ -225,7 +225,7 @@ pub struct Report {
     pub name: String,
     pub slug: String,
     pub title: String,
-    pub objective: String,
+    pub description: String,
 }
 
 /// Another agent in the company, outside your own reports, as the handbook introduces them.
@@ -233,7 +233,6 @@ pub struct Colleague {
     pub name: String,
     pub slug: String,
     pub title: String,
-    pub objective: String,
     pub description: String,
 }
 

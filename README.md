@@ -51,7 +51,7 @@ The environment is the other half. Your machine already has your apps, your CLI 
 
 ### Think in people, not prompts
 
-Making an agent autonomous is hard mostly because it's hard to decide what it should do. Thinking of agents as people makes that easy. You hire a specialist for a job, give them an objective and the tools they need, and tell them who they report to.
+Making an agent autonomous is hard mostly because it's hard to decide what it should do. Thinking of agents as people makes that easy. You hire a specialist for a job, say what they own and give them the tools they need, and tell them who they report to.
 
 The real people you work with go on the same org chart, each with a description, their strengths and how to reach them. Employees know when to bring in a human and how, just like a colleague would. If you'd hire someone for a job in your team, project or business, you can hire an employee for it.
 
@@ -63,7 +63,7 @@ You teach an employee by talking to them, the way you'd teach a new hire. Each l
 
 | Step | You | Your employee |
 |---|---|---|
-| **1. Hire** | Pick a template or start blank. Set a title, an objective and skills. | Gets a role skill that starts from that objective. |
+| **1. Hire** | Pick a template or start blank. Set a title, what they own and skills. | Gets one page that says what they own, which they read at the start of every run and you can edit. |
 | **2. Teach** | Explain a task in a conversation, or correct a report by replying to it. | Writes it into a skill and names the one that changed. |
 | **3. Delegate** | Give them a schedule, a manager and people to ask. | Works on their own, asks when stuck, reports back. |
 

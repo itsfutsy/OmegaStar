@@ -754,7 +754,7 @@ mod tests {
         assert!(!handbook(&s).contains("or the run fails"));
         let manual = frame(&s, &run(RunKind::Manual));
         assert!(manual.starts_with("Pat started this run from the app. Nobody is watching"), "{manual}");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
+        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("A task handed over in a conversation Pat started comes back as that conversation's next turn. Any other report waits for your next run"), "{h}");
         assert!(h.contains("Outside a conversation with Pat, a report takes at most 4 tasks a day from you"), "{h}");
@@ -813,7 +813,7 @@ nothing, finish.";
     fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
         let mut s = snap();
         assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new() }];
+        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
 Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");

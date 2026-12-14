@@ -106,8 +106,6 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
-        "responsibility" => office.responsibility_tool(&run_id, &me, args),
-        "drop_responsibility" => office.drop_responsibility_tool(&run_id, &me, args),
         "report_number" => office.report_number_tool(&run_id, args),
         "catalog" => office.catalog_tool(),
         "propose_hire" => office.propose_hire_tool(&run_id, &me, args),
@@ -336,31 +334,6 @@ fn tools() -> Value {
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
         "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
     });
-    // Built apart, so the list stays within json!'s recursion limit.
-    let duty_tools = json!([
-        {
-            "name": "responsibility",
-            "description": "Record one of your ongoing duties: what it is for, how its success is measured, the skills and routines it uses, what you may decide alone in it and what you ask first. Record one when the person you work for gives you an ongoing duty or changes one. Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one. In a conversation with them it stands at once; from any other run it goes to them on a card that shows decides alone and asks first as they are now and as proposed, and a later call for the same responsibility changes that card. You have at most 12.",
-            "inputSchema": obj(json!({
-                "id": { "type": "string", "description": "Omit to add a new one; pass the id of one of yours (your handbook lists them under What you own) to change only the fields you pass." },
-                "name": { "type": "string", "description": "What it is, at most 60 characters with at least one letter or digit, e.g. 'Payroll'. Required for a new one." },
-                "outcome": { "type": "string", "description": "What success looks like, at most 200 characters, e.g. 'Everyone is paid right and on time.' Required for a new one." },
-                "measure": { "type": "string", "description": "Optional. How its success is measured, at most 100 characters, e.g. 'Days late, target 0'. Blank clears it." },
-                "skills": { "type": "array", "items": { "type": "string" }, "description": "Optional. Names of your own or granted skills it uses, at most 12. Replaces the list." },
-                "routines": { "type": "array", "items": { "type": "string" }, "description": "Optional. Ids of your own routines it uses, from the schedules list that schedules returns, never from yourReports, at most 12. Replaces the list." },
-                "decides": { "type": "string", "description": "Optional. What you may decide alone in it, at most 300 characters, written in full as it should read. Blank clears it." },
-                "asksFirst": { "type": "string", "description": "Optional. What you ask the person you work for first, at most 300 characters, written in full as it should read. Blank clears it." }
-            }), &[]),
-        },
-        {
-            "name": "drop_responsibility",
-            "description": "Drop one of your responsibilities when it is no longer yours. In a conversation with the person you work for it goes at once; from any other run it goes to them on a card first.",
-            "inputSchema": obj(json!({
-                "id": { "type": "string", "description": "The responsibility's id, as your handbook lists it under What you own." },
-                "reason": { "type": "string", "description": "Why, in at most 140 characters." }
-            }), &["id", "reason"]),
-        }
-    ]);
     let mut list = json!([
         {
             "name": "schedules",
@@ -424,11 +397,10 @@ fn tools() -> Value {
         },
         {
             "name": "update_profile",
-            "description": "Change your own profile: your title, the description under it, or your objective, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. An ongoing duty is a responsibility instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
+            "description": "Change your own profile: your title or the description under it, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. What you look after, decide alone and ask first is in what-you-own.md instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "Optional. Your job title, at most 60 characters, e.g. 'Member of technical staff'." },
-                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." },
-                "objective": { "type": "string", "description": "Optional. What success looks like in your work, at most 1000 characters." }
+                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." }
             }), &[]),
         },
         {
@@ -497,7 +469,7 @@ fn tools() -> Value {
         },
         {
             "name": "team",
-            "description": "List your direct reports (agents) with title, objective, the names of the responsibilities they own, presence, their last run summary and how many tasks you handed them today (tasksToday, at most tasksPerDay).",
+            "description": "List your direct reports (agents) with title, description, what they own (owns: the sections of their what-you-own page), presence, their last run summary and how many tasks you handed them today (tasksToday, at most tasksPerDay).",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -513,7 +485,7 @@ fn tools() -> Value {
         },
         {
             "name": "colleagues",
-            "description": "List every other agent in the company with title, objective, description, the names of the responsibilities they own, who they report to and presence. Who owns what is on each colleague's responsibilities.",
+            "description": "List every other agent in the company with title, description, what they own (owns: the sections of their what-you-own page), who they report to and presence. Who owns what is in each colleague's owns.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -545,12 +517,12 @@ fn tools() -> Value {
                 "name": { "type": "string", "description": "A first name for the new hire, e.g. 'Maya'." },
                 "title": { "type": "string", "description": "The role, e.g. 'SEO Specialist'." },
                 "description": { "type": "string", "description": "What they look after, in a sentence or two." },
-                "objective": { "type": "string", "description": "What success looks like, in one sentence. Their role skill opens with it." },
-                "reason": { "type": "string", "description": "Why the company needs this role now: the gap, what it costs today, and what they would own. The person you work for decides on this." },
+                "owns": { "type": "string", "description": "What they would own: what they look after and what good looks like, in a sentence or two. It starts their what-you-own page." },
+                "reason": { "type": "string", "description": "Why the company needs this role now: the gap and what it costs today. The person you work for decides on this." },
                 "skills": { "type": "array", "items": { "type": "string" }, "description": "Names of catalog skills they need (see catalog). Skills not in the catalog are listed as missing." },
                 "reportsTo": { "type": "string", "description": "Omit to have them report to you, or name one of your direct reports." },
                 "extend": extend_schema()
-            }), &["name", "title", "objective", "reason"]),
+            }), &["name", "title", "owns", "reason"]),
         },
         {
             "name": "my_proposals",
@@ -612,7 +584,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, edit_reference]).chain(duty_tools.as_array().cloned().unwrap_or_default()));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, edit_reference]));
     list
 }
 
@@ -620,17 +592,17 @@ fn tools() -> Value {
 fn extend_schema() -> Value {
     json!({
         "type": "object",
-        "description": "The other way: give the work to someone already on the team instead. Add it when someone already does something close (`colleagues` lists who owns what). The person you work for sees both ways and picks one. If they pick this one, OmegaStar adds the responsibility exactly as written here and nobody is hired.",
+        "description": "The other way: give the work to someone already on the team instead. Add it when someone already does something close (`colleagues` lists who owns what). The person you work for sees both ways and picks one. If they pick this one, OmegaStar writes the section into what that person owns exactly as written here and nobody is hired.",
         "properties": {
             "employee": { "type": "string", "description": "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you." },
-            "responsibility": {
+            "section": {
                 "type": "object",
-                "description": "What they would take on. A new responsibility needs name and outcome. To widen one they already have, pass its id and only the fields that change.",
+                "description": "What they would take on, as a section of what they own. A new section needs name and outcome. To widen one they already have, pass its name as replaces (`colleagues` lists each one's sections in owns) and only the fields that change.",
                 "properties": {
-                    "id": { "type": "string" },
-                    "name": { "type": "string" },
-                    "outcome": { "type": "string" },
-                    "measure": { "type": "string" },
+                    "replaces": { "type": "string", "description": "The name of the section of theirs this widens. Omit for a new one." },
+                    "name": { "type": "string", "description": "What it is, at most 60 characters, e.g. 'Refunds'." },
+                    "outcome": { "type": "string", "description": "What good looks like, at most 200 characters." },
+                    "measure": { "type": "string", "description": "Optional. How it is measured, at most 100 characters." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Only skills they already have." },
                     "decides": { "type": "string", "description": "What they may decide alone in it." },
                     "asksFirst": { "type": "string", "description": "What they must ask about first." }
@@ -641,7 +613,7 @@ fn extend_schema() -> Value {
             "pick": { "type": "string", "enum": ["extend", "hire"], "description": "The way you recommend." },
             "close": { "type": "boolean", "description": "true when either way works about as well." }
         },
-        "required": ["employee", "responsibility", "why", "hireWhy", "pick"]
+        "required": ["employee", "section", "why", "hireWhy", "pick"]
     })
 }
 
@@ -691,12 +663,9 @@ mod tests {
         }
         assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails."));
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
-        assert!(description("responsibility").contains("Without id it adds a new one; with id it changes only what you pass, so use id to change or rename one."));
-        assert!(description("responsibility").contains("from any other run it goes to them on a card"));
-        assert!(description("responsibility").contains("a later call for the same responsibility changes that card. You have at most 12."));
-        assert!(!description("responsibility").contains("stands at once in any run"), "no change skips the card");
-        assert!(description("colleagues").contains("Who owns what is on each colleague's responsibilities."));
-        assert!(description("update_profile").contains("An ongoing duty is a responsibility instead."));
+        assert!(description("colleagues").contains("Who owns what is in each colleague's owns."));
+        assert!(description("update_profile").contains("What you look after, decide alone and ask first is in what-you-own.md instead."));
+        assert!(tools().as_array().unwrap().iter().all(|t| t["name"] != "responsibility" && t["name"] != "drop_responsibility"), "what you own is one page, not a list of tools");
         let tools = tools();
         let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
         let args = &report_number["inputSchema"]["properties"];

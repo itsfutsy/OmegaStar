@@ -1,56 +1,109 @@
 import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { EmployeeView } from "../../api/types";
+import type { EmployeeView, ScheduleDraft } from "../../api/types";
 import { elapsedMs, firstName, relTime } from "../../lib/format";
-import { useNow, useOrg } from "../../lib/hooks";
-import { employeeState, statusNumber, type MemberState } from "../../lib/memberState";
+import { refreshOrg, useNow, useOrg, useQuery } from "../../lib/hooks";
+import { employeeState, type MemberState } from "../../lib/memberState";
 import { toast } from "../../lib/toasts";
 import { openChat, openMember, openRun, openWork, type PanelTab } from "../../lib/router";
 import { shortTask } from "../../lib/workTitle";
 import { conversationFor, useStatuses } from "../conversation/useStatuses";
 import { Icon } from "../Icon";
-import { Avatar, Popover, Roll, Tabs } from "../ui";
-import { WorkTab } from "./WorkTab";
-import { SkillsTab } from "./SkillsTab";
-import { ProfileTab } from "./ProfileTab";
+import { Avatar, ErrorNote, Popover, Roll, Skeleton } from "../ui";
+import { EmployeePage } from "./EmployeePage";
+import { ScheduleEditor } from "./Schedules";
+import { FileView, pseudoFolder, RevisionView } from "./SkillFile";
 import "./Panel.css";
+import "./Skills.css";
 
-const TABS: { id: PanelTab; label: string }[] = [
-  { id: "work", label: "Work" }, { id: "skills", label: "Skills" }, { id: "profile", label: "Profile" },
-];
+/** What the page shows in place of itself: one file of a skill, one change to a file, or a link to a run's change
+ *  that is still being found. */
+type Opened =
+  | { kind: "file"; skill: string; file: string }
+  | { kind: "rev"; id: string }
+  | { kind: "resolve"; runId: string; skill: string; file: string };
+
+function parseFocus(tab: PanelTab | null, focus: string | null): Opened | null {
+  if (tab !== "skills" || !focus) return null;
+  const [k, ...rest] = focus.split("~");
+  if (k === "file" && rest.length >= 2) return { kind: "file", skill: rest[0], file: rest.slice(1).join("~") };
+  if (k === "rev" && rest[0]) return { kind: "rev", id: rest[0] };
+  if (k === "diff" && rest.length >= 3) return { kind: "resolve", runId: rest[0], skill: rest[1], file: rest.slice(2).join("~") };
+  return null;
+}
 
 /**
- * An employee's page beside the outline: who they are, one band saying what they are doing now, the tabs, and the
- * body. You talk to them in their conversation: Message opens it, on what matters now.
+ * An employee's page beside the outline: who they are and what they are doing now on one line, then one page that
+ * scrolls (see `EmployeePage`). A schedule being edited, a skill's file or one change to it takes the page's place,
+ * with a way back. You talk to them in their conversation: Message opens it, on what matters now.
  */
 export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { employee: EmployeeView; tab: PanelTab | null; focus: string | null; short: boolean; onClose: () => void }) {
-  const { snap } = useOrg();
-  const current = tab ?? "work";
-  const managerName = e.managerId
-    ? snap?.employees.find((x) => x.id === e.managerId)?.name ?? snap?.people.find((x) => x.id === e.managerId)?.name ?? "None"
-    : null;
-  const s = employeeState(e, snap?.employees ?? [], snap?.people ?? []);
-  // On a short window a quiet band (nothing running, nothing needing you) folds into the header's line, so the tab
-  // gets that room; the outline already shows who they report to.
-  const fold = short && s.tone === "plain";
-
+  const [editing, setEditing] = useState<ScheduleDraft | null>(null);
+  const opened = parseFocus(tab, focus);
+  const key = editing ? "schedule" : opened ? `${opened.kind}` : "page";
   return (
     <section className={`mpage ${short ? "mpage-short" : ""}`} aria-label={`${e.name}, ${e.title}`}>
       <PageHead
         av={<Avatar name={e.name} hue={e.hue} image={e.image} size={short ? 32 : 56} />}
-        name={e.name} role={fold ? `${e.title} · ${quietLine(e, s)}` : `${e.title} · Reports to ${managerName ?? "you"}`}
+        name={e.name} role={<><span>{e.title}</span><StateLine e={e} /></>}
         actions={<><Message e={e} /><RunNow e={e} /></>} onClose={onClose}
       />
-      {fold ? null : <Band e={e} s={s} tab={current} />}
-      <div className="mpage-tabs">
-        <Tabs tabs={TABS} value={current} onChange={(t) => openMember(e.id, t, null, true)} />
-      </div>
-      <div key={current} className="mpage-body enter-rise">
-        {current === "work" ? <WorkTab e={e} focus={focus} /> : null}
-        {current === "skills" ? <SkillsTab e={e} focus={focus} /> : null}
-        {current === "profile" ? <ProfileTab e={e} onGone={onClose} /> : null}
+      <div key={key} className="mpage-body enter-rise">
+        {editing ? (
+          <ScheduleEditor e={e} initial={editing} onDone={() => { setEditing(null); refreshOrg(); }} />
+        ) : opened ? (
+          <SkillView e={e} opened={opened} />
+        ) : (
+          <EmployeePage
+            e={e} part={tab} focus={focus} onEditSchedule={setEditing} onGone={onClose}
+            onOpenFile={(skill, file) => openMember(e.id, "skills", `file~${skill}~${file}`)}
+          />
+        )}
       </div>
     </section>
+  );
+}
+
+/** A skill's file or one change to it, in place of the page. A link to a run's change to a file lands on that change
+ *  once the history is in, else on the file. Back returns to the page, at its skills. */
+function SkillView({ e, opened }: { e: EmployeeView; opened: Opened }) {
+  const skills = useQuery(() => call("employee_skills", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const history = useQuery(() => call("skill_history", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const runs = useQuery(() => call("runs", { employeeId: e.id, limit: 300 }), [e.id], ["run:updated"]);
+  const go = (f: string | null, replace = true) => openMember(e.id, "skills", f, replace);
+  const found = history.data;
+  useEffect(() => {
+    if (opened.kind !== "resolve" || !found) return;
+    const match = found.find((r) => r.runId === opened.runId && r.skill === opened.skill && r.file === opened.file)
+      ?? found.find((r) => r.skill === opened.skill && r.file === opened.file);
+    openMember(e.id, "skills", match ? `rev~${match.id}` : `file~${opened.skill}~${opened.file}`, true);
+  }, [opened, found, e.id]);
+
+  const reload = () => { skills.reload(); history.reload(); };
+  const err = skills.error ?? history.error;
+  if (err) return <div className="tab-scroll"><ErrorNote text={err} onRetry={reload} /></div>;
+  if (!skills.data || !history.data || opened.kind === "resolve") {
+    return <div className="tab-scroll stack" style={{ gap: 12 }}><Skeleton h={72} r={12} /><Skeleton h={40} /><Skeleton h={40} /><Skeleton h={40} /></div>;
+  }
+  const runById = new Map((runs.data ?? []).map((r) => [r.id, r]));
+  // What they own is on the page itself, so its way back lands at the top; a skill's lands on the skills.
+  const back = (skill: string) => (pseudoFolder(skill) ? openMember(e.id, null, null, true) : go(null));
+  if (opened.kind === "file") {
+    const s = pseudoFolder(opened.skill) ?? skills.data.find((x) => x.name === opened.skill);
+    return (
+      <FileView
+        key={`${opened.skill}~${opened.file}`} e={e} skill={s} file={opened.file} history={history.data} runById={runById}
+        onBack={() => back(opened.skill)} onOpenFile={(sk, f) => go(`file~${sk}~${f}`)} onOpenRev={(id) => go(`rev~${id}`, false)} onChanged={reload}
+      />
+    );
+  }
+  const rev = history.data.find((r) => r.id === opened.id);
+  return (
+    <RevisionView
+      e={e} rev={rev} run={rev?.runId ? runById.get(rev.runId) : undefined}
+      onBack={() => (rev ? back(rev.skill) : go(null))} onOpenFile={(sk, f) => go(`file~${sk}~${f}`)}
+      onChanged={() => { reload(); if (rev) go(`file~${rev.skill}~${rev.file}`); else go(null); }}
+    />
   );
 }
 
@@ -77,75 +130,31 @@ export function PageHead({ av, name, role, actions, onClose }: {
 }
 
 /** What is true of someone with nothing running and nothing needing you: when they next run, else when they last
- *  worked, else that they work when asked. Never "No runs yet": the Work tab says that once. */
+ *  worked, else that they work when asked. */
 function quietLine(e: EmployeeView, s: MemberState, now = Date.now()): string {
   if (s.word !== "Works when asked") return s.word;
   return e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Works when asked";
 }
 
-/** One full-width band, one line: on the left what they are doing now (or what is true instead), on the right their
- *  number, and their last report only when it is a few words ("on track"); a longer report is on the Work tab. The task
- *  is its short name, the one the chart card uses, so it never wraps or cuts; what is up next is on the Work tab. Nothing
- *  is said twice: on the Work tab, a failure has its own card, so the band gives the state only. Working is
- *  ultramarine, needing you is coral, the rest is quiet. */
-function Band({ e, s, tab }: { e: EmployeeView; s: MemberState; tab: PanelTab }) {
-  const running = e.live.filter((r) => r.state === "running");
-  const now = useNow(15_000, running.length > 0);
-  const n = statusNumber(e.status);
-  const reportWords = e.status.lastReport ? lastReportWords(e.status.lastReport.text) : null;
-  const report = reportWords ? e.status.lastReport : null;
-  const minutes = s.run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(s.run, now) ?? 0) / 60_000)) : null;
-
-  let left: React.ReactNode;
-  if (s.tone === "live" || s.tone === "wait") {
-    const run = s.run;
-    left = (
-      <>
-        <span className="band-word">{s.word}</span>
-        {!s.about ? null : (
-          <>
-            <span className="band-sep" aria-hidden>·</span>
-            <button className="band-what" onClick={() => run && openWork(run)} data-tip={s.about}>{shortTask(s.about)}</button>
-          </>
-        )}
-        {minutes !== null ? <><span className="band-sep" aria-hidden>·</span><span className="band-meta num"><Roll value={minutes} /> min</span></> : null}
-      </>
-    );
-  } else if (s.tone === "attn" || s.tone === "fail") {
-    const run = s.run;
-    left = (
-      <>
-        <span className="band-word">{s.word}</span>
-        {run && tab !== "work" ? <button className="band-more" onClick={() => openRun(run.id)}>Take a look <Icon name="arrowRight" size={11} /></button> : null}
-      </>
-    );
-  } else {
-    left = <span className="band-text">{quietLine(e, s, now)}</span>;
-  }
-
+/** What they are doing now, after their title on the header's one line: working on what and for how long (the task
+ *  opens its conversation), up next, needing you, or what is true while they are quiet. Working is ultramarine and
+ *  needing you is coral, each with its dot; the rest is quiet. */
+function StateLine({ e }: { e: EmployeeView }) {
+  const { snap } = useOrg();
+  const s = employeeState(e, snap?.employees ?? [], snap?.people ?? []);
+  const now = useNow(15_000, s.tone === "live");
+  const run = s.run;
+  const minutes = run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(run, now) ?? 0) / 60_000)) : null;
+  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{quietLine(e, s, now)}</span>;
   return (
-    <div className={`band band-employee band-${s.tone}`}>
-      <div className="band-left">{left}</div>
-      {n || report ? (
-        <div className="band-right">
-          {n ? (
-            <span className="band-m" data-tip={e.status.number ?? undefined}>
-              {n.metric ? `${n.metric} ` : ""}<b className="num">{n.value}</b>{n.change ? <>, <span className="band-change">{n.change}</span></> : null}
-            </span>
-          ) : null}
-          {n && report ? <span className="band-div" aria-hidden /> : null}
-          {report ? <span className="band-m band-report" data-tip={`Reported ${relTime(report.at, now)}: ${report.text}`}>Last report: {reportWords}</span> : null}
-        </div>
-      ) : null}
-    </div>
+    <span className="mpage-state" data-tone={s.tone}>
+      <span className="mpage-state-dot" aria-hidden />
+      <span className="mpage-state-word">{s.word}</span>
+      {run && s.about ? <button className="mpage-state-what" onClick={() => openWork(run)} data-tip={s.about}>{shortTask(s.about)}</button> : null}
+      {minutes !== null ? <span className="num"><Roll value={minutes} /> min</span> : null}
+      {run && (s.tone === "attn" || s.tone === "fail") ? <button className="mpage-state-what" onClick={() => openRun(run.id)}>Take a look</button> : null}
+    </span>
   );
-}
-
-/** The last report's status line when it is a few words: "On track. One open item." becomes "on track". Anything
- *  longer is null: the band leaves it to the Work tab rather than cut it. */
-function lastReportWords(text: string): string | null {
-  const first = text.split(/(?<=[.!?])\s/)[0].replace(/[.!?]+$/, "").trim();
-  return first.length > 0 && first.length <= 24 ? first.charAt(0).toLowerCase() + first.slice(1) : null;
 }
 
 /** Their conversation, on what matters now: what needs you, what they are working on, else the newest. */
@@ -169,7 +178,7 @@ function RunNow({ e }: { e: EmployeeView }) {
       const r = await call("run_now", { employeeId: e.id, instruction: text.trim() || null });
       setOpen(false);
       setText("");
-      toast(r.state === "queued" && e.presence === "working" ? `Up next. ${firstName(e.name)} will start when the current run ends` : `${firstName(e.name)} is on it`, "ok", { label: "View run", run: () => openRun(r.id) });
+      toast(r.state === "queued" && e.presence === "working" ? `Up next. ${firstName(e.name)} will start when they finish what they are on` : `${firstName(e.name)} is on it`, "ok", { label: "Open", run: () => openRun(r.id) });
     } catch (err) {
       toast(errorMessage(err), "err");
     } finally {

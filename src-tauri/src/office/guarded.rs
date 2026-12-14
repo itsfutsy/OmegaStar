@@ -188,7 +188,7 @@ impl Office {
             ("Added", (!added.is_empty()).then(|| list(&added))),
             ("Removed", (!removed.is_empty()).then(|| list(&removed))),
             ("Told", Some(told_row)),
-            ("Undo", Some(format!("Open {}'s skills: it is under Changes, where you can undo it.", keeper.name))),
+            ("Undo", Some(format!("Open the file from {}'s page: its history has the undo.", keeper.name))),
         ];
         let message = claude::clip(&format!("{} changed the shared reference {name}", keeper.name), 80);
         let why = format!("{0} keeps it, so the change stands. These are {0}'s changes to it today.", keeper.name);
@@ -572,7 +572,7 @@ impl Office {
         Ok(card)
     }
 
-    /// Changes an employee's own title, description or objective as `change` says. The caller tells the app
+    /// Changes an employee's own title or description as `change` says. The caller tells the app
     /// (`org_changed`) once it lets go of `db`.
     pub(super) fn change_profile(&self, db: &Store, employee_id: &str, change: &ProfileChange) -> Result<Employee> {
         let mut e = db.employee(employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
@@ -599,34 +599,8 @@ impl Office {
         serde_json::from_str(&fs::read_to_string(dir.join(BASE)).ok()?).ok()
     }
 
-    /// Puts one of an employee's responsibilities from `before` (None: a new one) to `after` (None: dropped). The caller
-    /// tells the app (`org_changed`) once it lets go of `db`.
-    pub(super) fn put_responsibility(db: &Store, employee_id: &str, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<()> {
-        Self::edit_org(db, |org| {
-            let e = org.employees.iter_mut().find(|x| x.id == employee_id).ok_or_else(|| AppError::not_found("employee not found"))?;
-            // Only over what the change was made from: never bring back one dropped meanwhile, or undo a change made since.
-            let at = before.and_then(|b| e.responsibilities.iter().position(|r| r == b));
-            let other = |r: &Responsibility| before.is_none_or(|b| b.id != r.id);
-            let taken = after.is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
-            if at.is_none() != before.is_none() || taken {
-                return Err(AppError::conflict("That responsibility changed meanwhile, so nothing was changed. Read What you own in your handbook and try again."));
-            }
-            if before.is_none() && after.is_some() && e.responsibilities.len() >= cards::DUTIES_MAX {
-                return Err(AppError::invalid(cards::too_many_duties()));
-            }
-            match (at, after) {
-                (Some(i), Some(a)) => e.responsibilities[i] = a.clone(),
-                (Some(i), None) => {
-                    e.responsibilities.remove(i);
-                }
-                (None, Some(a)) => e.responsibilities.push(a.clone()),
-                (None, None) => {}
-            }
-            Ok(())
-        })
-    }
-
-    /// The text a card about `e`'s responsibility shows (`cards::duty_text`), each routine by its label.
+    /// The text an older build's card about one of `e`'s responsibilities shows (`cards::duty_text`), each schedule by
+    /// its label.
     pub(super) fn duty_text(db: &Store, e: &Employee, before: Option<&Responsibility>, after: Option<&Responsibility>) -> Result<String> {
         let schedules = db.schedules(&e.id)?;
         let label = |id: &str| schedules.iter().find(|s| s.id == id).map_or_else(|| id.to_string(), |s| claude::one_line(&s.label));
@@ -634,8 +608,8 @@ impl Office {
     }
 
     /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, writes the
-    /// employee's saved version (the card's file) into what they own or the company page, or changes their profile or
-    /// one of their responsibilities exactly as the card shows. You decided, so it stands like your own edit: a run that
+    /// employee's saved version (the card's file) into what they own or the company page, or changes their profile
+    /// exactly as the card shows. You decided, so it stands like your own edit: a run that
     /// changed the same file meanwhile has its change shown to you, not put back over it. The company page and its shared
     /// references keep what changed on them since the proposal (`reconciled`). When that cannot be done safely, or a
     /// later proposal of the same employee's took its files' place (the base kept beside them is not its own), nothing is
@@ -714,25 +688,33 @@ impl Office {
             Some(Proposal::Profile(change)) => {
                 // Only what the card shows you: not if the file was edited since, or the profile changed under it.
                 let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-                if saved()? != change.text(&e) {
-                    return Err(AppError::conflict(format!("{}'s profile or this update changed since the card went up, so nothing was changed. Answer No and ask them to propose it again.", e.name)));
+                let changed = || AppError::conflict(format!("{}'s profile or this update changed since the card went up, so nothing was changed. Answer No and ask them to propose it again.", e.name));
+                let shown = saved()?;
+                let plain = ProfileChange { objective: None, ..change.clone() };
+                match &change.objective {
+                    // A card from before what they own held their objective: it goes onto that page, over what the
+                    // card showed as the objective then.
+                    Some(to) => {
+                        let was = owns::objective_was(&shown, &plain.text(&e), to).ok_or_else(changed)?;
+                        self.put_own_objective(db, &run.employee_id, to, Some(&was).filter(|w| *w != "not set").map(String::as_str))?;
+                    }
+                    None if shown != plain.text(&e) => return Err(changed()),
+                    None => {}
                 }
-                self.change_profile(db, &run.employee_id, change)?;
+                self.change_profile(db, &run.employee_id, &plain)?;
             }
             Some(Proposal::Responsibility { before, after }) => {
-                // Exactly the words on the card: not if the file was edited since, the responsibility changed under it,
-                // or another took its name.
+                // A card from before what they own held their responsibilities: exactly the words on the card, as a
+                // section of that page, and not if the file was edited since or that section is no longer there.
                 let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-                let now = before.as_deref().and_then(|b| e.responsibilities.iter().find(|r| r.id == b.id));
-                let other = |r: &Responsibility| before.as_deref().is_none_or(|b| b.id != r.id);
-                let taken = after.as_deref().is_some_and(|a| e.responsibilities.iter().any(|r| other(r) && (r.id == a.id || cards::same_duty(&r.name, &a.name))));
-                if now != before.as_deref() || taken || saved()? != Self::duty_text(db, &e, before.as_deref(), after.as_deref())? {
-                    return Err(AppError::conflict(format!(
-                        "{}'s responsibility or this card changed since it went up, so nothing was changed. Answer No and ask them to propose it again.",
-                        e.name
-                    )));
+                let changed = || AppError::conflict(format!("What {} owns or this card changed since it went up, so nothing was changed. Answer No and ask them to write it into what they own.", e.name));
+                if saved()? != Self::duty_text(db, &e, before.as_deref(), after.as_deref())? {
+                    return Err(changed());
                 }
-                Self::put_responsibility(db, &run.employee_id, before.as_deref(), after.as_deref())?;
+                self.put_own_section(db, &run.employee_id, before.as_deref(), after.as_deref()).map_err(|err| match err.code {
+                    crate::error::ErrorCode::Conflict => changed(),
+                    _ => err,
+                })?;
             }
             // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
             Some(Proposal::Resume { .. }) | None => {}

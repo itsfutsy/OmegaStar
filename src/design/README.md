@@ -71,7 +71,7 @@ travels).
   hollow ring and a quiet word (`StatePill tone="wait"`), never ultramarine.
 - A selected row is the **inverted grey selection** (`--sel`, `--sel-ink`, `--sel-muted`): ultramarine means working,
   only. No selection tint.
-- A page the sidebar names (Inbox, Org chart, Analytics, Settings) shows **no title**: its name is read aloud only
+- A page the sidebar names (Inbox, Org chart, Settings) shows **no title**: its name is read aloud only
   (`.sr-only`), and its first row of controls takes the title's place.
 - The Inbox's words for what an item needs: Hire, Decide, Approve, Do, Answer, Know, Failed and **Reply** (`.tag`).
 

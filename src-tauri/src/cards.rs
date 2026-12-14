@@ -429,11 +429,14 @@ pub fn wants_attachment(card: &Card) -> bool {
 
 /// The longest title `update_profile` sets.
 const PROFILE_TITLE_CHARS: usize = 60;
-/// The longest description or objective `update_profile` sets.
+/// The longest description `update_profile` sets.
 const PROFILE_TEXT_CHARS: usize = 1000;
 
-/// The change `update_profile` asks for, from its title, description and objective, at least one of them given.
+/// The change `update_profile` asks for, from its title and description, at least one of them given.
 pub fn profile_change(args: &Value) -> Result<ProfileChange> {
+    if args.get("objective").is_some_and(|v| !v.is_null()) {
+        return Err(AppError::invalid("Your profile has no objective any more: what you are there for is in `what-you-own.md` in your folder. Write it there."));
+    }
     let field = |k: &str, max: usize| -> Result<Option<String>> {
         let Some(raw) = args.get(k).and_then(Value::as_str) else { return Ok(None) };
         let v = if k == "title" { one_line(raw) } else { raw.trim().to_string() };
@@ -442,61 +445,41 @@ pub fn profile_change(args: &Value) -> Result<ProfileChange> {
         }
         Ok(Some(v))
     };
-    let change = ProfileChange {
-        title: field("title", PROFILE_TITLE_CHARS)?,
-        description: field("description", PROFILE_TEXT_CHARS)?,
-        objective: field("objective", PROFILE_TEXT_CHARS)?,
-    };
+    let change = ProfileChange { title: field("title", PROFILE_TITLE_CHARS)?, description: field("description", PROFILE_TEXT_CHARS)?, objective: None };
     if change == ProfileChange::default() {
-        return Err(AppError::invalid("Give at least one of title, description or objective."));
+        return Err(AppError::invalid("Give at least one of title or description."));
     }
     Ok(change)
 }
 
-/// The longest name a responsibility has.
-const DUTY_NAME_CHARS: usize = 60;
-/// The longest outcome a responsibility has.
-const DUTY_OUTCOME_CHARS: usize = 200;
-/// The longest measure a responsibility has.
-const DUTY_MEASURE_CHARS: usize = 100;
-/// The longest decides-alone or asks-first text a responsibility has.
-const DUTY_RULE_CHARS: usize = 300;
-/// The longest skill name or routine id a responsibility lists.
-const DUTY_SKILL_CHARS: usize = 80;
-/// The most skills, and the most routines, one responsibility lists.
-const DUTY_LIST_MAX: usize = 12;
-/// The most responsibilities one employee has.
-pub const DUTIES_MAX: usize = 12;
+/// The longest name a section of what someone owns has.
+const SECTION_NAME_CHARS: usize = 60;
+/// The longest outcome a section has.
+const SECTION_OUTCOME_CHARS: usize = 200;
+/// The longest measure a section has.
+const SECTION_MEASURE_CHARS: usize = 100;
+/// The longest decides-alone or asks-first text a section has.
+const SECTION_RULE_CHARS: usize = 300;
+/// The longest skill name a section lists.
+const SECTION_SKILL_CHARS: usize = 80;
+/// The most skills one section lists.
+const SECTION_SKILLS_MAX: usize = 12;
 
-/// Why a new responsibility is refused once its employee has DUTIES_MAX.
-pub fn too_many_duties() -> String {
-    format!("You have {DUTIES_MAX} responsibilities, the most one employee has: drop one, or fold this into one you have.")
-}
-
-/// `s` cut to at most `max` bytes, at a character boundary.
-pub fn cut_bytes(s: &str, max: usize) -> &str {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// What `responsibility` asks to change: each field given replaces the one stored, a field left out stays as it is, and
-/// a blank measure, decides or asksFirst clears it.
+/// The section of what someone owns a `propose_hire` call's `extend` asks for: each field given replaces the one the
+/// section has, a field left out stays as it is, and a blank measure, decides or asksFirst clears it.
 #[derive(Debug, Default)]
-pub struct DutyChange {
-    pub id: Option<String>,
+pub struct SectionChange {
+    /// The name of the section they have that this widens. None for a new one.
+    pub replaces: Option<String>,
     pub name: Option<String>,
     pub outcome: Option<String>,
     pub measure: Option<Option<String>>,
     pub skills: Option<Vec<String>>,
-    pub routines: Option<Vec<String>>,
     pub decides: Option<Option<String>>,
     pub asks_first: Option<Option<String>>,
 }
 
-impl DutyChange {
+impl SectionChange {
     /// Puts each field it gives on `r`.
     pub fn apply(&self, r: &mut Responsibility) {
         let set = |field: &mut Option<String>, to: &Option<Option<String>>| {
@@ -516,16 +499,13 @@ impl DutyChange {
         if let Some(s) = &self.skills {
             r.skills.clone_from(s);
         }
-        if let Some(s) = &self.routines {
-            r.routines.clone_from(s);
-        }
     }
 }
 
-/// The change `responsibility` asks for. Without `id` it is a new one, so `name` and `outcome` are needed; with `id`,
-/// at least one field besides it.
-pub fn duty_change(args: &Value) -> Result<DutyChange> {
-    // Every field is one line, so nothing written on a responsibility can start a section of the handbook or card it is shown in.
+/// The section `extend.section` asks for. Without `replaces` it is a new one, so `name` and `outcome` are needed;
+/// with `replaces`, at least one field besides it.
+pub fn section_change(args: &Value) -> Result<SectionChange> {
+    // Every field is one line, so nothing written in a section can start another section of the page it goes on.
     let text = |k: &str, max: usize| -> Result<Option<String>> {
         let Some(raw) = args.get(k).and_then(Value::as_str) else { return Ok(None) };
         let v = one_line(raw);
@@ -541,80 +521,52 @@ pub fn duty_change(args: &Value) -> Result<DutyChange> {
         }
     };
     let clearable = |k: &str, max: usize| -> Result<Option<Option<String>>> { Ok(text(k, max)?.map(|v| Some(v).filter(|v| !v.is_empty()))) };
-    let list = |k: &str| -> Result<Option<Vec<String>>> {
-        let Some(raw) = args.get(k) else { return Ok(None) };
-        let Some(items) = raw.as_array() else { return Err(AppError::invalid(format!("{k} is a list of names."))) };
-        let mut out: Vec<String> = vec![];
-        for v in items {
-            let v = v.as_str().map(str::trim).unwrap_or_default();
-            if v.is_empty() || v.contains(char::is_control) || v.chars().count() > DUTY_SKILL_CHARS {
-                return Err(AppError::invalid(format!("each of {k} is one line of at most {DUTY_SKILL_CHARS} characters.")));
+    let skills = match args.get("skills") {
+        None => None,
+        Some(raw) => {
+            let Some(items) = raw.as_array() else { return Err(AppError::invalid("skills is a list of names.")) };
+            let mut out: Vec<String> = vec![];
+            for v in items {
+                let v = v.as_str().map(str::trim).unwrap_or_default();
+                if v.is_empty() || v.contains(char::is_control) || v.contains(',') || v.chars().count() > SECTION_SKILL_CHARS {
+                    return Err(AppError::invalid(format!("each of skills is one name of at most {SECTION_SKILL_CHARS} characters.")));
+                }
+                if !out.iter().any(|o| o == v) {
+                    out.push(v.to_string());
+                }
             }
-            if !out.iter().any(|o| o == v) {
-                out.push(v.to_string());
+            if out.len() > SECTION_SKILLS_MAX {
+                return Err(AppError::invalid(format!("A section lists at most {SECTION_SKILLS_MAX} skills.")));
             }
+            Some(out)
         }
-        if out.len() > DUTY_LIST_MAX {
-            return Err(AppError::invalid(format!("A responsibility lists at most {DUTY_LIST_MAX} {k}.")));
-        }
-        Ok(Some(out))
     };
-    let name = needed("name", DUTY_NAME_CHARS)?;
-    if name.as_deref().is_some_and(|n| duty_slug(n).is_empty()) {
-        return Err(AppError::invalid("name needs at least one letter or digit, so it can be told apart from your other responsibilities."));
+    let name = needed("name", SECTION_NAME_CHARS)?;
+    if name.as_deref().is_some_and(|n| !crate::own_page::names_a_section(n)) {
+        return Err(AppError::invalid("name needs at least one letter or digit, so the section can be told apart from the others."));
     }
-    let change = DutyChange {
-        id: args.get("id").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from),
+    let change = SectionChange {
+        replaces: args.get("replaces").and_then(Value::as_str).map(one_line).filter(|v| !v.is_empty()),
         name,
-        outcome: needed("outcome", DUTY_OUTCOME_CHARS)?,
-        measure: clearable("measure", DUTY_MEASURE_CHARS)?,
-        skills: list("skills")?,
-        routines: list("routines")?,
-        decides: clearable("decides", DUTY_RULE_CHARS)?,
-        asks_first: clearable("asksFirst", DUTY_RULE_CHARS)?,
+        outcome: needed("outcome", SECTION_OUTCOME_CHARS)?,
+        measure: clearable("measure", SECTION_MEASURE_CHARS)?,
+        skills,
+        decides: clearable("decides", SECTION_RULE_CHARS)?,
+        asks_first: clearable("asksFirst", SECTION_RULE_CHARS)?,
     };
-    let given = change.name.is_some()
-        || change.outcome.is_some()
-        || change.measure.is_some()
-        || change.skills.is_some()
-        || change.routines.is_some()
-        || change.decides.is_some()
-        || change.asks_first.is_some();
-    match &change.id {
+    let given = change.name.is_some() || change.outcome.is_some() || change.measure.is_some() || change.skills.is_some() || change.decides.is_some() || change.asks_first.is_some();
+    match &change.replaces {
         None if change.name.is_none() || change.outcome.is_none() => {
-            Err(AppError::invalid("A new responsibility needs a name and an outcome. To change one you have, pass its id."))
+            Err(AppError::invalid("A new section needs a name and an outcome. To widen one they have, pass its name as replaces."))
         }
-        Some(_) if !given => Err(AppError::invalid("Pass at least one field to change besides id.")),
+        Some(_) if !given => Err(AppError::invalid("Pass at least one field to change besides replaces.")),
         _ => Ok(change),
     }
 }
 
-/// Whether two responsibility names are the same one: the same card key, so whatever their case, spacing and
-/// punctuation. Two responsibilities never share a card.
-pub fn same_duty(a: &str, b: &str) -> bool {
-    duty_slug(a) == duty_slug(b)
-}
-
-/// `name` lowercased, its letters and digits kept and each run of anything else made one `-`.
-fn duty_slug(name: &str) -> String {
-    let mut s = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_alphanumeric() {
-            s.push(c);
-        } else if !s.is_empty() && !s.ends_with('-') {
-            s.push('-');
-        }
-    }
-    s.trim_end_matches('-').to_string()
-}
-
-/// The key of the card about `slug`'s responsibility called `name`: one card per responsibility.
-pub fn duty_key(slug: &str, name: &str) -> String {
-    format!("responsibility:{slug}:{}", duty_slug(name))
-}
-
-/// What a responsibility card's file shows: the responsibility as proposed, each field changed beside what it is now,
-/// then decides alone and asks first, each now and as proposed. `routine` names a routine by its id.
+/// What a responsibility card an older build raised shows in its file: the responsibility as proposed, each field
+/// changed beside what it is now, then decides alone and asks first, each now and as proposed. `routine` names a
+/// schedule by its id. Kept so such a card still waiting is used only as it was shown (`carry_out`).
 pub fn duty_text(before: Option<&Responsibility>, after: Option<&Responsibility>, routine: impl Fn(&str) -> String) -> String {
     let none = || "Nothing written.".to_string();
     let Some(shown) = after.or(before) else { return String::new() };
@@ -654,23 +606,6 @@ pub fn duty_text(before: Option<&Responsibility>, after: Option<&Responsibility>
         rule(after, |r| r.asks_first.as_ref()),
     );
     t
-}
-
-/// A responsibility card's rows: what it is for, then decides alone and asks first, each as it is now and as proposed.
-pub fn duty_brief(before: Option<&Responsibility>, after: Option<&Responsibility>, why: &str) -> Vec<BriefRow> {
-    let row = |label: &str, text: String| BriefRow { label: label.into(), text, shows: None };
-    let say = |r: Option<&Responsibility>, f: fn(&Responsibility) -> Option<&String>| r.and_then(f).cloned().unwrap_or_else(|| "Nothing written.".into());
-    let about = match after {
-        Some(a) => a.outcome.clone(),
-        None => format!("Drop it. {why}"),
-    };
-    vec![
-        row("Responsibility", about),
-        row("Decides alone now", say(before, |r| r.decides.as_ref())),
-        row("Decides alone, proposed", say(after, |r| r.decides.as_ref())),
-        row("Asks first now", say(before, |r| r.asks_first.as_ref())),
-        row("Asks first, proposed", say(after, |r| r.asks_first.as_ref())),
-    ]
 }
 
 /// The text of a company page bullet, trimmed and without its `- ` or `* `; None for a line that is no bullet.

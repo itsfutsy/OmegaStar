@@ -2,6 +2,7 @@
 //! run, from the time and your answers to what their team finished.
 
 use super::*;
+use crate::own_page;
 
 /// How a request the employee is waiting on stands, as their opening note says it.
 fn watch_status(r: &HumanRequest) -> &'static str {
@@ -151,18 +152,28 @@ fn newest_first(mut lines: Vec<(Ts, String)>, max: usize) -> Vec<String> {
     v
 }
 
-/// The lines under the "What I decide alone" heading of what the employee owns, as written, so an exception
-/// under them keeps its place, down to the next heading as high.
-fn decide_alone(owns: &str) -> Vec<&str> {
-    let mut level = None;
+/// What the employee's page says they decide alone. The lines under a "What I decide alone" heading come as written,
+/// so an exception under them keeps its place, down to the next heading as high. A `Decides alone:` line anywhere
+/// else comes as a bullet named after the section it is in.
+fn decide_alone(owns: &str) -> Vec<String> {
+    let (mut level, mut section) = (None, "");
     let mut lines = vec![];
     for line in owns.lines().map(str::trim_end) {
-        let t = line.trim_start();
-        let depth = t.chars().take_while(|c| *c == '#').count();
-        if depth > 0 && t[depth..].starts_with(' ') && level.is_none_or(|l| depth <= l) {
-            level = t.to_lowercase().contains("decide alone").then_some(depth);
-        } else if level.is_some() && !t.is_empty() {
-            lines.push(line);
+        match own_page::heading(line) {
+            Some((depth, words)) if level.is_none_or(|l| depth <= l) => {
+                level = words.to_lowercase().contains("decide alone").then_some(depth);
+                section = if depth > 1 { words } else { "" };
+            }
+            _ if level.is_some() => {
+                if !line.trim().is_empty() {
+                    lines.push(line.to_string());
+                }
+            }
+            _ => {
+                if let Some(v) = own_page::labelled(line, own_page::DECIDES).filter(|v| !v.is_empty()) {
+                    lines.push(if section.is_empty() { format!("- {v}") } else { format!("- {section}: {v}") });
+                }
+            }
         }
     }
     lines
@@ -341,10 +352,8 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
 
     // In your words, so a session that has not heard them works within them: Claude Code's checks look for
     // your approval in the conversation, not in the handbook.
-    // What they decide alone in what they own, then within each responsibility.
     let mut standing = vec![];
-    let mut approved: Vec<String> = decide_alone(&s.owns).into_iter().map(String::from).collect();
-    approved.extend(s.employee.responsibilities.iter().filter_map(|r| Some(format!("- {}: {}", r.name, one_line(r.decides.as_deref()?)))));
+    let approved = decide_alone(&s.owns);
     if !s.resume && !approved.is_empty() {
         standing.push(format!("{ceo} has approved these for you to do without asking:\n{}", approved.join("\n")));
     }
@@ -576,25 +585,18 @@ mod tests {
     }
 
     #[test]
-    fn the_note_quotes_what_you_own_and_what_each_responsibility_decides() {
+    fn the_note_quotes_what_the_page_says_you_decide_alone() {
         let mut s = snap();
-        s.owns = "# What Ada owns\n\n## What I decide alone\n\n- Reconcile a bank line with one match.\n".into();
-        let duty = |id: &str, name: &str, decides: Option<&str>| crate::model::Responsibility {
-            id: id.into(),
-            name: name.into(),
-            outcome: "Done well.".into(),
-            decides: decides.map(String::from),
-            since: chrono::Utc::now(),
-            ..Default::default()
-        };
-        s.employee.responsibilities = vec![duty("r1", "Payroll", Some("Pay a timesheet\nup to 40 hours for Zoë.")), duty("r2", "Receipts", None)];
+        s.owns = "# What Ada owns\n\n## What I decide alone\n\n- Reconcile a bank line with one match.\n\n## Payroll\n\nEveryone is paid on time.\n\n\
+Decides alone: Pay a timesheet up to 40 hours for Zoë.\n\nAsks first: A new payee.\n\n## Receipts\n\nFiled weekly.\n"
+            .into();
         s.opening = Some(Opening { now: chrono::Utc::now(), ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
         assert!(
             text.contains("Pat has approved these for you to do without asking:\n- Reconcile a bank line with one match.\n- Payroll: Pay a timesheet up to 40 hours for Zoë.\n</omega-star>"),
-            "what you own, word for word, and each responsibility beside it: {text}"
+            "the list word for word, and each section's line beside it: {text}"
         );
-        assert!(!text.contains("- Receipts"), "a responsibility that decides nothing alone adds nothing: {text}");
+        assert!(!text.contains("- Receipts"), "a section that decides nothing alone adds nothing: {text}");
     }
 
     #[test]

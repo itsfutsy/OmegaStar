@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { CronPreview, EmployeeView, Schedule, ScheduleDraft } from "../../api/types";
+import type { CronPreview, EmployeeView, PersonView, Run, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
-import { firstName, officeClock, whenInline, whenShort } from "../../lib/format";
-import { refreshOrg, useDebounced, useQuery } from "../../lib/hooks";
+import { firstName, officeClock, relTime, whenInline, whenShort } from "../../lib/format";
+import { refreshOrg, useDebounced, useNow, useOrg, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
-import { scheduleDuties } from "../../lib/responsibilities";
 import { useScrollFade } from "../../lib/scrollFade";
+import { isLive } from "../../lib/threads";
 import { Icon } from "../Icon";
+import { RunRow, runOutcome } from "../RunRow";
 import { ConfirmButton, ErrorNote, Section, Skeleton, Switch } from "../ui";
 import "./Schedules.css";
 
@@ -17,18 +18,30 @@ export const blankSchedule = (e: EmployeeView): ScheduleDraft => ({ employeeId: 
 /** The model and effort it runs on, as the schedule's row says them: "haiku, low effort". */
 const runsOn = (s: { model: string | null; effort: string | null }) => [s.model, s.effort && `${s.effort} effort`].filter(Boolean).join(", ");
 
-/** The employee's schedules, at the top of the Work tab: when they run on their own, and which responsibility each
- *  serves. `focus` ("sched~<id>", from a routine on the Profile tab) brings that row into view, marked. */
-export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: string | null; onEdit: (d: ScheduleDraft) => void }) {
+/** How many of a schedule's past runs its row lists before "Show all". */
+const PAST_SHOWN = 5;
+
+/** The employee's schedules, first on their page: when they run on their own, how each last went, and its past runs
+ *  under it. `runs` are the employee's recent runs, newest first. `focus` ("sched~<id>") brings that row into view,
+ *  marked. */
+export function Schedules({ e, runs, focus, onEdit }: { e: EmployeeView; runs: Run[] | undefined; focus?: string | null; onEdit: (d: ScheduleDraft) => void }) {
+  const { snap } = useOrg();
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
-  const duties = scheduleDuties(e.responsibilities);
   const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
   const mark = useRef<HTMLDivElement>(null);
   const loaded = q.data !== undefined;
   useEffect(() => { if (loaded) mark.current?.scrollIntoView({ block: "nearest" }); }, [focused, loaded]);
+  const bySchedule = useMemo(() => {
+    const m = new Map<string, Run[]>();
+    for (const r of runs ?? []) {
+      if (r.kind.type !== "scheduled") continue;
+      m.set(r.kind.scheduleId, [...(m.get(r.kind.scheduleId) ?? []), r]);
+    }
+    return m;
+  }, [runs]);
 
   const toggle = async (s: Schedule, enabled: boolean) => {
     q.set((q.data ?? []).map((x) => (x.id === s.id ? { ...x, enabled } : x)));
@@ -61,24 +74,60 @@ export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: strin
       {q.data && q.data.length > 0 ? (
         <div className="sched-list">
           {q.data.map((s) => (
-            <div key={s.id} ref={s.id === focused ? mark : undefined} className={`sched ${s.enabled ? "" : "sched-off"} ${s.id === focused ? "is-focus" : ""}`}>
-              <button className="sched-main" onClick={() => onEdit({ ...s })}>
-                <span className="sched-label">{s.label}</span>
-                <span className="sched-when">
-                  {describeCron(s.cron, office?.city) ?? <span className="mono">{s.cron}</span>}
-                  {s.activeHours ? <> · business hours only</> : null}
-                  {s.quiet ? <> · reports only when needed</> : null}
-                  {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
-                  {duties.has(s.id) ? <> · for {duties.get(s.id)}</> : null}
-                </span>
-                <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
-              </button>
-              <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
+            <div key={s.id} className={`sched-item ${s.enabled ? "" : "sched-off"}`}>
+              <div ref={s.id === focused ? mark : undefined} className={`sched ${s.id === focused ? "is-focus" : ""}`}>
+                <button className="sched-main" onClick={() => onEdit({ ...s })}>
+                  <span className="sched-label">{s.label}</span>
+                  <span className="sched-when">
+                    {describeCron(s.cron, office?.city) ?? <span className="mono">{s.cron}</span>}
+                    {s.activeHours ? <> · business hours only</> : null}
+                    {s.quiet ? <> · reports only when needed</> : null}
+                    {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
+                  </span>
+                  <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
+                </button>
+                <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
+              </div>
+              {runs ? <PastRuns label={s.label} runs={bySchedule.get(s.id) ?? []} employees={snap?.employees ?? []} people={snap?.people ?? []} /> : null}
             </div>
           ))}
         </div>
       ) : null}
     </Section>
+  );
+}
+
+/** How a schedule last went, in one line under its row; the line opens its past runs in place, newest first, each
+ *  opening its conversation. A schedule that has not run says so and opens nothing. */
+function PastRuns({ label, runs, employees, people }: { label: string; runs: Run[]; employees: EmployeeView[]; people: PersonView[] }) {
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  const live = runs.find(isLive);
+  const last = runs.find((r) => !isLive(r));
+  const now = useNow(60_000, runs.length > 0);
+  if (!runs.length) return <p className="sched-last sched-last-none">Not run yet</p>;
+  const failed = !live && last && (last.state === "failed" || last.state === "lost");
+  const blocked = !live && last && last.state === "succeeded" && last.denials.length > 0;
+  const when = live ? (live.state === "queued" ? "Up next" : "Running now") : last ? `Last run ${relTime(last.endedAt ?? last.startedAt ?? last.createdAt, now)}` : "";
+  const what = live ? "" : failed ? (last.state === "lost" ? "Interrupted" : "Failed") : blocked ? "Blocked" : last ? runOutcome(last) : "";
+  const shown = all ? runs : runs.slice(0, PAST_SHOWN);
+  return (
+    <>
+      <button type="button" className="sched-last" aria-expanded={open} aria-label={`${label}: ${when}${what ? `, ${what}` : ""}. ${open ? "Hide" : "Show"} past runs`} onClick={() => setOpen((o) => !o)}>
+        <Icon name="chevronRight" size={12} className="sched-chev" />
+        <span className="sched-last-when">{when}</span>
+        {what ? <span className={`sched-last-what ${failed || blocked ? "sched-last-bad" : ""}`}>{what}</span> : null}
+        <span className="sched-last-n num">{runs.length === 1 ? "1 run" : `${runs.length} runs`}</span>
+      </button>
+      <div className="collapse" data-open={open} inert={!open}>
+        <div>
+          <div className="sched-runs">
+            {shown.map((r) => <RunRow key={r.id} run={r} employees={employees} people={people} />)}
+            {runs.length > PAST_SHOWN && !all ? <button type="button" className="btn btn-ghost btn-sm sched-more" onClick={() => setAll(true)}>Show all {runs.length}</button> : null}
+          </div>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -114,7 +163,7 @@ export function ScheduleEditor({ e, initial, onDone }: { e: EmployeeView; initia
     setErr(null);
     try {
       await call("save_schedule", { draft: { ...d, cron, label: d.label.trim() } });
-      toast(initial.id ? "Schedule saved" : `${firstName(e.name)} has a new routine`, "ok");
+      toast(initial.id ? "Schedule saved" : `${firstName(e.name)} has a new schedule`, "ok");
       onDone();
     } catch (x) {
       setErr(errorMessage(x));
@@ -136,7 +185,7 @@ export function ScheduleEditor({ e, initial, onDone }: { e: EmployeeView; initia
     <div className="fileview">
       <div className="tab-scroll scroll-fade" ref={scroll}>
         <nav className="crumbs" aria-label="Breadcrumb">
-          <button onClick={onDone}>Work</button><Icon name="chevronRight" size={11} />
+          <button onClick={onDone}>Schedules</button><Icon name="chevronRight" size={11} />
           <span className="crumb-here">{initial.id ? initial.label : "New schedule"}</span>
         </nav>
         <div className="stack" style={{ gap: 18 }}>
@@ -198,7 +247,7 @@ export function ScheduleEditor({ e, initial, onDone }: { e: EmployeeView; initia
                 <span className="sched-reports-radio" /><span className="stack"><b>Every run</b><span>Each report reaches you, in your Inbox when it needs you and in the Archive when it does not.</span></span>
               </button>
               <button type="button" role="radio" aria-checked={d.quiet} className="sched-reports-opt" onClick={() => set("quiet", true)}>
-                <span className="sched-reports-radio" /><span className="stack"><b>Only when something needs you</b><span>Routine runs stay in Activity. Anything {firstName(e.name)} flags, and any failed run, reaches you with a desktop notification.</span></span>
+                <span className="sched-reports-radio" /><span className="stack"><b>Only when something needs you</b><span>Quiet runs are kept under the schedule, on {firstName(e.name)}'s page. Anything {firstName(e.name)} flags, and any failed run, reaches you with a desktop notification.</span></span>
               </button>
             </div>
           </div>

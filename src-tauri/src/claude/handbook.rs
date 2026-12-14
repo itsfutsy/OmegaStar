@@ -27,35 +27,26 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     if !e.description.trim().is_empty() {
         h += &format!("{}\n\n", e.description.trim());
     }
-    if !e.objective.trim().is_empty() {
-        h += &format!("**Objective.** {}\n\n", e.objective.trim());
-    }
-    let duties = !e.responsibilities.is_empty();
     let owns = if s.owns.trim().is_empty() {
         format!(
-            "Not set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you \
-decide alone. In a conversation with {ceo} it stands; from any other run, OmegaStar shows {ceo} your version first."
+            "Not set yet. Write it in `what-you-own.md` in this folder: what you look after and what good looks like, the \
+number you answer for, your limits, what you decide alone and what you ask {ceo} first. In a conversation with {ceo} it \
+stands; from any other run, OmegaStar shows {ceo} your version first."
         )
     } else {
         format!(
-            "{}\n\nKeep this true. When {ceo} gives you a limit or a new number, or asks you to change this, rewrite \
-`what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
-OmegaStar shows {ceo} your version first.",
+            "{}\n\nKeep this true. When {ceo} gives you something new to look after, a limit or a new number, or asks you to \
+change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you \
+propose there: OmegaStar shows {ceo} your version first.",
             s.owns.trim()
         )
     };
-    h += "## What you own\n\n";
-    if duties {
-        h += &responsibilities(s);
-        h += "What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your \
-limits and anything you decide alone outside one:\n\n";
-    }
-    h += &format!("{owns}\n\n");
+    h += &format!("## What you own\n\n{owns}\n\n");
 
     h += &format!(
         "## Your skills are you\n\n\
-Start every task by invoking your role skill `{slug}`. It holds your objective, your procedures and your standing \
-preferences, and points to every skill you use.\n\n\
+Start every task by invoking your role skill `{slug}`. It holds your procedures and your standing preferences, and \
+points to every skill you use.\n\n\
 Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep}{slug}{sep}SKILL.md`).\n\
 Claude Code loads them through `.claude{sep}skills`, which is a read-only view: always read them under `{dir}`, never\n\
 under `.claude` and never in your user profile. Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
@@ -83,10 +74,9 @@ folder each, named by its date and what it is (`2026-03-14-lease/`), listed in `
 Every backup keeps this folder whole. Never delete, move or overwrite a record unless {ceo} asks.\n\
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
-handbook. When {ceo} gives you a new title, role or responsibility, or asks you to change one, change them in that \
-conversation: `update_profile` for the profile, `responsibility` for an ongoing duty and what you decide alone and ask \
-first in it (`drop_responsibility` once it is not yours), `what-you-own.md` for the rest of what you own. From any other \
-run, each goes to {ceo} first.\n\
+handbook. When {ceo} gives you a new title or role, or something new to look after, or asks you to change one, change \
+them in that conversation: `update_profile` for your title and the lines under it, `what-you-own.md` for what you look \
+after, what you decide alone and what you ask first. From any other run, each goes to {ceo} first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
@@ -119,7 +109,11 @@ When this list and your role skill disagree, this list is right: fix your role s
     if !s.reports.is_empty() {
         h += "## Your team\n\nYour direct reports are agents like you:\n\n";
         for r in &s.reports {
-            h += &format!("- **{}** (`{}`), {}: {}\n", r.name, r.slug, r.title, one_line(&r.objective));
+            h += &format!("- **{}** (`{}`), {}", r.name, r.slug, r.title);
+            match one_line(&r.description) {
+                about if about.is_empty() => h += "\n",
+                about => h += &format!(": {about}\n"),
+            }
         }
         h += &format!(
             "\nHand work down with the `omega` tools. `team` shows who is free, what they did last and how many tasks you \
@@ -143,18 +137,14 @@ at most 4 runs a day between them, and {ceo} gets a news card for each one you s
         h += "## Colleagues\n\nThe other agents at the company. Know what each one knows:\n\n";
         for c in &s.colleagues {
             h += &format!("- **{}** (`{}`), {}", c.name, c.slug, c.title);
-            let about = [one_line(&c.objective), one_line(&c.description)]
-                .into_iter()
-                .map(|p| p.trim_end_matches('.').to_string())
-                .filter(|p| !p.is_empty())
-                .collect::<Vec<_>>();
+            let about = one_line(&c.description);
             if !about.is_empty() {
-                h += &format!(": {}.", about.join(". "));
+                h += &format!(": {}.", about.trim_end_matches('.'));
             }
             h += "\n";
         }
         h += &format!(
-            "\nWho owns what is on each colleague's responsibilities (`colleagues` lists them). \
+            "\n`colleagues` lists what each one owns. \
 Work across the team with `ask_colleague(to, question, kind)`. A question or a task starts a run for the \
 colleague and returns its run id:\n\
 - `kind: \"question\"` when something falls in their area and not yours (a security questionnaire for the security \
@@ -300,9 +290,9 @@ You can propose a new agent for your area with the `omega` tool `propose_hire`. 
 their Inbox, may change it, and approve or decline it. Their decision comes back to you as a new run.\n\n\
 - Propose when {ceo} asks what hires you need, or when your area keeps hitting a gap that a dedicated role would\n\
   own. Never to offload one task: hand that to a colleague. Never propose a role a colleague already covers.\n\
-- One role per proposal: a first name, a title, a one-line description, an objective (what success looks like, in\n\
-  one sentence), the catalog skills they need (`catalog` lists them), and the reason: the gap, what it costs today,\n\
-  and what the hire would own.\n\
+- One role per proposal: a first name, a title, a one-line description, what they would own (what they look after\n\
+  and what good looks like, in a sentence or two), the catalog skills they need (`catalog` lists them), and the\n\
+  reason: the gap and what it costs today.\n\
 - The hire reports to you unless you name one of your direct reports in `reportsTo`. Once hired, you hand them their first task.\n\
 - `my_proposals` lists yours; `withdraw_proposal(id)` takes one back. Never propose a role that is already waiting.\n\
 - In a conversation with {ceo}, propose with the tool, then tell them in a line that it is in their Inbox.\n\n"
@@ -314,7 +304,7 @@ their Inbox, may change it, and approve or decline it. Their decision comes back
 Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
-    let decide = if duties { "What you own and your responsibilities say what you decide alone" } else { "What you own says what you decide alone" };
+    let decide = "What you own says what you decide alone";
     h += &format!(
         "## Your report\n\n\
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
@@ -385,33 +375,6 @@ once you have aggregated them. Never weaken browser protections without asking.\
 - Write clock times for {ceo} in 12-hour local time (3:15 pm), never 24-hour or UTC.\n"
     );
     h
-}
-
-/// The employee's responsibilities as What you own lists them: each by name and id, then its outcome, measure, skills,
-/// routines, what they decide alone and what they ask first.
-fn responsibilities(s: &Snapshot) -> String {
-    let mut t = String::from("Your responsibilities:\n\n");
-    for r in &s.employee.responsibilities {
-        t += &format!("### {} (id `{}`)\n\n{}\n\n", r.name, r.id, r.outcome);
-        if let Some(m) = &r.measure {
-            t += &format!("- Measure: {m}\n");
-        }
-        if !r.skills.is_empty() {
-            t += &format!("- Skills: {}\n", r.skills.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "));
-        }
-        let routines: Vec<String> = r
-            .routines
-            .iter()
-            .filter_map(|id| s.schedules.iter().find(|x| &x.id == id))
-            .map(|x| format!("{} (`{}`)", one_line(&x.label), x.id))
-            .collect();
-        if !routines.is_empty() {
-            t += &format!("- Routines: {}\n", routines.join(", "));
-        }
-        t += &format!("- Decides alone: {}\n", r.decides.as_deref().unwrap_or("nothing yet"));
-        t += &format!("- Asks first: {}\n\n", r.asks_first.as_deref().unwrap_or("nothing beyond your limits"));
-    }
-    t
 }
 
 /// A granted skill as the handbook and the role skill list it: its name, a plugin's skills, and its description.
@@ -490,84 +453,36 @@ you chase it or drop it."), "{h}");
         assert!(h.contains("A frequent watch gets a `condition`: a command OmegaStar runs first, and the run starts only when it prints something or fails."), "{h}");
 
         let mut s = snap();
-        s.owns = "The monthly close, on time.".into();
-        // A new responsibility is recorded with the tool even before an employee has one, so What you own never sends it to the file.
+        s.owns = "# What Ada owns\n\nThe monthly close, on time.\n\n## Payroll\n\nEveryone paid on time.\n\nDecides alone: Pay a timesheet up to 40 hours.".into();
         assert!(handbook(&s).contains(
-            "## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to \
-change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: OmegaStar \
-shows Pat your version first.\n\n## Your skills are you"
-        ));
+            "## What you own\n\n# What Ada owns\n\nThe monthly close, on time.\n\n## Payroll\n\nEveryone paid on time.\n\nDecides alone: Pay a timesheet up to 40 hours.\n\n\
+Keep this true. When Pat gives you something new to look after, a limit or a new number, or asks you to change this, rewrite `what-you-own.md` \
+in this folder in that conversation. From any other run, write the version you propose there: OmegaStar shows Pat your version first.\n\n## Your skills are you"
+        ), "{}", handbook(&s));
         assert!(handbook(&s).contains(
-            "When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the \
-profile, `responsibility` for an ongoing duty and what you decide alone and ask first in it (`drop_responsibility` once it is not yours), \
-`what-you-own.md` for the rest of what you own. From any other run, each goes to Pat first."
+            "When Pat gives you a new title or role, or something new to look after, or asks you to change one, change them in that conversation: \
+`update_profile` for your title and the lines under it, `what-you-own.md` for what you look after, what you decide alone and what you ask first. \
+From any other run, each goes to Pat first."
         ));
         let mut none = snap();
         none.owns = String::new();
         assert!(handbook(&none).contains(
-            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide \
-alone. In a conversation with Pat it stands; from any other run, OmegaStar shows Pat your version first.\n\n## Your skills are you"
+            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: what you look after and what good looks like, the number you \
+answer for, your limits, what you decide alone and what you ask Pat first. In a conversation with Pat it stands; from any other run, OmegaStar \
+shows Pat your version first.\n\n## Your skills are you"
         ));
-        assert_eq!(handbook(&s).matches("`responsibility`").count(), 1, "one home for how to record one");
+        // One page says what they own: no objective beside it, and no tool that records a part of it.
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
-        assert!(handbook(&s).contains("**Objective.** Close the books.\n\n## What you own\n\n"), "What you own follows the Objective");
-    }
-
-    #[test]
-    fn what_you_own_lists_each_responsibility_beside_what_you_own() {
-        let mut s = snap();
-        s.owns = "Days to close.".into();
-        s.schedules = vec![Schedule {
-            id: "s1".into(),
-            employee_id: s.employee.id.clone(),
-            label: "Café payroll".into(),
-            cron: "0 9 * * 1".into(),
-            instruction: "Run payroll.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::default(),
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            condition_log: None,
-            set_by_manager: false,
-            unattended: false,
-            next_fire: None,
-        }];
-        s.employee.responsibilities = vec![
-            Responsibility {
-                id: "r1".into(),
-                name: "Payroll for Zoë's café".into(),
-                outcome: "Everyone paid on time.".into(),
-                measure: Some("Days late per month.".into()),
-                skills: vec!["payroll".into()],
-                routines: vec!["s1".into(), "gone".into()],
-                decides: Some("Pay a timesheet up to 40 hours.".into()),
-                asks_first: Some("A new payee.".into()),
-                since: chrono::Utc::now(),
-            },
-            Responsibility { id: "r2".into(), name: "Receipts".into(), outcome: "Filed weekly.".into(), since: chrono::Utc::now(), ..Default::default() },
-        ];
-        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Designer".into(), objective: String::new(), description: String::new() }];
+        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Designer".into(), description: "Draws the labels.".into() }];
         let h = handbook(&s);
-        let want = "## What you own\n\nYour responsibilities:\n\n### Payroll for Zoë's café (id `r1`)\n\nEveryone paid on time.\n\n- Measure: Days late per month.\n\
-- Skills: `payroll`\n- Routines: Café payroll (`s1`)\n- Decides alone: Pay a timesheet up to 40 hours.\n- Asks first: A new payee.\n\n\
-### Receipts (id `r2`)\n\nFiled weekly.\n\n- Decides alone: nothing yet\n- Asks first: nothing beyond your limits\n\n\
-What you may decide alone within a responsibility is written on it. `what-you-own.md` still holds your number, your limits and anything you \
-decide alone outside one:\n\n\
-Days to close.\n\nKeep this true. When Pat gives you a limit or a new number, or asks you to change this, rewrite `what-you-own.md`";
-        assert!(h.contains(want), "{h}");
-        assert!(h.contains("What you own and your responsibilities say what you decide alone: those decisions never become cards."), "{h}");
-        assert!(!h.contains("nowhere else"), "{h}");
-        assert!(h.contains("Who owns what is on each colleague's responsibilities (`colleagues` lists them). Work across the team"), "{h}");
-        assert!(!h.contains("The company page does not repeat it"), "{h}");
-        s.owns = String::new();
-        let h = handbook(&s);
-        assert!(h.contains("Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you decide alone."), "{h}");
+        assert!(h.contains("Keeps the ledgers.\n\n## What you own\n\n"), "What you own follows the description: {h}");
+        for gone in ["**Objective.**", "`responsibility`", "drop_responsibility", "Your responsibilities"] {
+            assert!(!h.contains(gone), "{gone} in {h}");
+        }
+        assert!(h.contains("What you own says what you decide alone: those decisions never become cards."), "{h}");
+        assert!(h.contains("- **Bo** (`bo`), Designer: Draws the labels.\n"), "{h}");
+        assert!(h.contains("\n`colleagues` lists what each one owns. Work across the team"), "{h}");
     }
 
     #[test]
@@ -649,7 +564,7 @@ it in your report.\n";
         let description = format!("{}Ends here", "Knows the warehouse and the carriers. ".repeat(11));
         let description = description[description.len() - 413..].to_string();
         assert_eq!(description.chars().count(), 413);
-        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new(), description: description.clone() }];
+        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: description.clone() }];
         assert!(handbook(&s).contains(&format!("{description}.\n")));
     }
 
@@ -700,7 +615,7 @@ it in your report.\n";
     #[test]
     fn the_handbook_explains_news_pauses_and_chrome() {
         let mut s = snap();
-        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: String::new(), description: String::new() }];
+        s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         for want in [
             "- `kind: \"info\"` for news that needs no answer and no work from them: it starts no run, and they read it at the top of their next run.",

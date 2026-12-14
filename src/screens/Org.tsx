@@ -263,7 +263,7 @@ function EmptyOrg({ company, onHire, onAddPerson }: { company: Company; onHire: 
       <div className="org-empty-slot">
         <h2 className="org-empty-title">Hire your first employee</h2>
         <p className="org-empty-text">
-          Give them a role and the tools they may use, then teach them how you like things done. Everything you teach
+          Give them a role and the skills they may use, then teach them how you like things done. Everything you teach
           becomes a skill, so they get better every week.
         </p>
         <div className="org-empty-templates" role="group" aria-label="Start from a role">
