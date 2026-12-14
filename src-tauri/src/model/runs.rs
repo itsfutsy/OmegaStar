@@ -681,7 +681,7 @@ pub fn add_tokens(total: &mut Vec<ModelTokens>, more: &[ModelTokens]) {
     }
 }
 
-/// What runs did and used since a time, for Activity's digest of today and its usage this week. Usage is what
+/// What runs did and used since a time, for the Usage page's today and this week. Usage is what
 /// runs cost in US dollars at API list price, as Claude Code reckons it; a run with no cost recorded adds nothing.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -690,7 +690,7 @@ pub struct RunUsage {
     pub routines: Vec<RoutineUsage>,
 }
 
-/// What the Analytics page reads, all time: who works here, what each person asked you, every weekly number they
+/// What the Usage page reads, all time: who works here, what each person asked you, every weekly number they
 /// reported and the tokens they used. Days are this computer's local dates.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -809,8 +809,8 @@ pub struct EmployeeTime {
     pub tokens: u64,
 }
 
-/// One routine and what its runs did since it began, for the sentence under it on the Work tab and in Activity's
-/// Numbers. A routine that has not run yet has every count at 0. Weekly reviews are here too; due checks and the office
+/// One routine and what its runs did since it began, for the sentence under it on the employee's page and on the
+/// Usage page. A routine that has not run yet has every count at 0. Weekly reviews are here too; due checks and the office
 /// review never are.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

@@ -33,7 +33,7 @@ export function ConversationScreen({ route }: { route: Extract<Route, { page: "c
       <div className="convo empty">
         <Icon name="chat" size={22} />
         <span className="empty-title">They no longer work here</span>
-        <p>Their conversations left with them. Their runs are still in Activity.</p>
+        <p>Their conversations left with them. What they sent you is still in the Archive.</p>
       </div>
     );
   }
@@ -105,7 +105,7 @@ export function RunRedirect({ runId }: { runId: string }) {
     let live = true;
     call("thread", { runId }).then(
       (t) => { if (live) navigate({ page: "chat", employeeId: t.root.employeeId, focus: threadFocus(t.root.id) }, { replace: true }); },
-      () => { if (live) navigate({ page: "activity", view: "runs" }, { replace: true }); },
+      () => { if (live) navigate({ page: "inbox", view: "archive", item: null }, { replace: true }); },
     );
     return () => { live = false; };
   }, [runId]);

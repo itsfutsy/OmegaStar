@@ -4,15 +4,15 @@ import { firstName, plural, sameDay, usd, whenInline } from "./format";
 /** A piece of a routine's sentence; `bad` ones (a failure) show in the failed colour. */
 export type LinePart = { text: string; bad?: boolean };
 
-/** A tag beside the routine's name in Numbers, where the sentence keeps only its counts. */
+/** A tag beside the schedule's name on the Usage page, where the sentence keeps only its counts. */
 export type LineTag = { text: string; bad?: boolean };
 
 /** How often, said the way people do: "once", "twice", "7 times". */
 const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
 /**
- * What a routine's check does before each run, as words for the Work tab (a sentence after the counts) and for Numbers
- * (a tag by the name): the runs it saved, how often it failed and what its last check found. A failed check is said as a
+ * What a routine's check does before each run, as words for the employee's page (a sentence after the counts) and for the Usage
+ * page (a tag by the name): the runs it saved, how often it failed and what its last check found. A failed check is said as a
  * failure, since its run started anyway. The check's time is read on the office's clock (`zone`).
  */
 function conditionWords(l: RoutineLine, now = Date.now(), zone?: string): { sentence: LinePart[] | null; tag: LineTag | null } {
@@ -62,7 +62,7 @@ export function joinCounts(counts: LinePart[]): LinePart[] {
 }
 
 /**
- * The Work tab's whole sentence: who set it and whether it is off, the counts, and what it cost in all.
+ * The whole sentence under a schedule on its employee's page: who set it and whether it is off, the counts, and what it cost in all.
  * "Set by Juniper. 84 runs, reached you 3 times, handed on 19 times. $58.90 in all."
  */
 export function routineSentence(l: RoutineLine, now = Date.now(), zone?: string): LinePart[] {
@@ -77,7 +77,7 @@ export function routineSentence(l: RoutineLine, now = Date.now(), zone?: string)
   return parts.filter((p) => p.text);
 }
 
-/** Numbers' tags by a routine's name: who set it, how it reports, said as the Work tab says it, and its check. */
+/** The Usage page's tags by a schedule's name: who set it, how it reports, said as its row says it, and its check. */
 export function routineTags(l: RoutineLine): LineTag[] {
   const tags: LineTag[] = [];
   if (l.setBy) tags.push({ text: `set by ${firstName(l.setBy)}` });

@@ -1,0 +1,16 @@
+/* What they will check again: one line under the schedules that opens its list in place. */
+.checks { display: flex; flex-direction: column; }
+.checks-summary {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; padding: 4px 6px 4px 4px;
+  border-radius: var(--r-inner); font-size: var(--t-sm); color: var(--ink-2); text-align: left; transition: color var(--d-ui) var(--ease);
+}
+.checks-summary:hover { color: var(--ink); }
+.checks-summary:focus-visible { outline: none; box-shadow: var(--focus); }
+.checks-chev { flex: none; color: var(--muted); transition: transform var(--d-ui) var(--ease); }
+.checks-summary[aria-expanded="true"] .checks-chev { transform: rotate(90deg); }
+.checks-late { color: var(--warn); }
+.checks-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.checks-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.checks-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.checks-what { font-size: 13px; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+.checks-detail { font-size: var(--t-sm); color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }

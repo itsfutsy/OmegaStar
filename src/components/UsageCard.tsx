@@ -3,6 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { AccountUsage, UsageLimits, UsageWindow } from "../api/types";
 import { clockHM, relTime, resetsLabel, untilShort } from "../lib/format";
 import { useNow, useQuery, useUsage } from "../lib/hooks";
+import { navigate } from "../lib/router";
 import { toast } from "../lib/toasts";
 import { Icon } from "./Icon";
 import { Avatar, Popover } from "./ui";
@@ -80,8 +81,9 @@ function Tile({ a, w: reported, now }: { a: AccountUsage; w: UsageWindow; now: n
   );
 }
 
-/** The detail behind the meters: each limit's total, and each CLI proxy account's share of it. Refresh lives here. */
-function UsageDetails({ usage, now, refreshing, refresh }: { usage: UsageLimits | null; now: number; refreshing: boolean; refresh: () => void }) {
+/** The detail behind the meters: each limit's total, and each CLI proxy account's share of it. Refresh lives here, and
+ *  the way to the Usage page, which says who used it. */
+function UsageDetails({ usage, now, refreshing, refresh, onByEmployee }: { usage: UsageLimits | null; now: number; refreshing: boolean; refresh: () => void; onByEmployee: () => void }) {
   const ls = usage ? limits(usage) : [];
   const several = (usage?.accounts.length ?? 0) > 1;
   return (
@@ -89,6 +91,7 @@ function UsageDetails({ usage, now, refreshing, refresh }: { usage: UsageLimits 
       <div className="ud-head">
         <span className="ud-title">Claude usage</span>
         <span className="ud-checked">{usage?.observedAt ? `Checked ${relTime(usage.observedAt, now)}` : "Not checked yet"}</span>
+        <button className="btn btn-ghost btn-sm" onClick={onByEmployee}>By employee <Icon name="arrowRight" size={12} /></button>
         <button className="btn btn-ghost btn-icon btn-sm" onClick={refresh} disabled={refreshing} aria-label="Refresh" data-tip="Refresh"><Icon name="refresh" size={15} /></button>
       </div>
       {ls.map((l) => {
@@ -110,24 +113,28 @@ function UsageDetails({ usage, now, refreshing, refresh }: { usage: UsageLimits 
   );
 }
 
-/** API-key accounts have no usage limits, so the card counts today's runs instead. */
+/** API-key accounts have no usage limits, so the card counts today's runs instead. It opens the Usage page. */
 function RunsToday() {
   const runs = useQuery(() => call("runs", { employeeId: null, limit: 500 }), [], ["run:updated"]);
   const startToday = new Date().setHours(0, 0, 0, 0);
   const n = (runs.data ?? []).filter((r) => Date.parse(r.createdAt) >= startToday).length;
+  const said = `${n} ${n === 1 ? "run" : "runs"} today`;
+  const open = () => navigate({ page: "usage" });
   return (
     <>
       <div className="usage" aria-label="Runs today" title="API-key accounts have no usage limits">
-        <div className="usage-head"><span>Runs today</span><span className="mono num">{n}</span></div>
+        <button className="usage-open" onClick={open} aria-label={`${said}. Show usage by employee`}>
+          <span className="usage-head"><span>Runs today</span><span className="mono num">{n}</span></span>
+        </button>
       </div>
-      <div className="usage-mini" data-tip={`${n} ${n === 1 ? "run" : "runs"} today`} aria-hidden>
+      <button className="usage-mini" onClick={open} data-tip={said} aria-label={`${said}. Show usage by employee`}>
         <span className="usage-mini-cost mono num">{n}</span>
-      </div>
+      </button>
     </>
   );
 }
 
-/** Routines wait for the account the office was set up with; the button makes the signed-in one the office's own. */
+/** Schedules wait for the account the office was set up with; the button makes the signed-in one the office's own. */
 function AccountIssue({ message, signedInAs }: { message: string; signedInAs: string | null }) {
   const [busy, setBusy] = useState(false);
   const use = () => {
@@ -142,7 +149,8 @@ function AccountIssue({ message, signedInAs }: { message: string; signedInAs: st
   );
 }
 
-/** Sidebar card: Claude's 5-hour and 7-day usage limits. A click opens the detail beside it. */
+/** Sidebar card: Claude's 5-hour and 7-day usage limits. A click opens the detail beside it, which leads on to the
+ *  Usage page (who used it, and what it cost). */
 export function UsageCard() {
   const { usage, refreshing, refresh } = useUsage();
   const now = useNow(60_000);
@@ -189,7 +197,7 @@ export function UsageCard() {
         <span className="usage-mini-bar"><span style={{ transform: `scaleX(${top ? Math.min(100, top.percent) / 100 : 0})` }} /></span>
       </button>
       <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} side="right" width={500} label="Claude usage">
-        <UsageDetails usage={usage} now={now} refreshing={refreshing} refresh={refresh} />
+        <UsageDetails usage={usage} now={now} refreshing={refreshing} refresh={refresh} onByEmployee={() => { setOpen(false); navigate({ page: "usage" }); }} />
       </Popover>
     </>
   );

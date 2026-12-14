@@ -29,7 +29,7 @@ const skillName = (key: string, catalog: SkillInfo[] | undefined) => catalog?.fi
 
 /**
  * A hire an employee proposed, as the record of the person they would hire: who, the role and who they report to,
- * their objective, what they do, their skills (a skill not installed is flagged), and how they start. With
+ * what they would own, what they do, their skills (a skill not installed is flagged), and how they start. With
  * `extending`, the person whose role would grow and what they take on, in its place. Under it the reason in the
  * proposer's own words, with the way to the conversation that asked.
  */
@@ -60,7 +60,7 @@ export function ProposalRecord({ p, proposer, snap, catalog, extending = null }:
           <div className="hire-name">{d.name}</div>
           <div className="hire-role">{d.title ? `${d.title}, would` : "Would"} report to {managerOf(p, snap)}</div>
           <dl className="hire-dl">
-            {d.objective ? <><dt>Objective</dt><dd>{d.objective}</dd></> : null}
+            {d.objective ? <><dt>Owns</dt><dd>{d.objective}</dd></> : null}
             {d.description ? <><dt>Does</dt><dd>{d.description}</dd></> : null}
             {skills.length || p.missingSkills.length ? (
               <>

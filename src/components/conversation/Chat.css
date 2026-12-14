@@ -93,6 +93,7 @@
 .wic-file { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .wic-path { font-size: 11.5px; color: var(--muted); }
 .wic-gone { margin: 0; font-size: var(--t-sm); color: var(--muted); }
+.wic-undo { display: flex; }
 
 /* A reply that didn't finish: the coral is the mark; the words stay ink. */
 .msg-failed { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); }

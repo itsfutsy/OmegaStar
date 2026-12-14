@@ -187,44 +187,17 @@ pub enum Proposal {
     },
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
-    /// Changes the employee's own title, description or objective (`update_profile`).
+    /// Changes the employee's own title or description (`update_profile`).
     Profile(ProfileChange),
-    /// Puts one of the employee's responsibilities from `before` (None: a new one) to exactly `after` (None: dropped),
-    /// as the card shows them (`responsibility`, `drop_responsibility`).
+    /// A card an older build raised, while responsibilities were kept beside what an employee owns: puts one from
+    /// `before` (None: a new one) to exactly `after` (None: dropped). Using it now writes that section of their page
+    /// (`put_own_section`). Nothing raises one any more.
     Responsibility {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<Box<Responsibility>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Box<Responsibility>>,
     },
-}
-
-/// Where a responsibility card still waiting on you waits (`WaitingDuty`).
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum DutyWait {
-    /// Not answered yet: it is in the Inbox.
-    Open,
-    /// You put it off with Later, and it comes back by itself (`Card::back_at`).
-    Later,
-    /// You put it off again once it came back: it waits in your Later list.
-    Parked,
-}
-
-/// A change one of an employee's responsibilities waits on, for their Profile: card `index` of run `run_id`, in the
-/// thread `thread_id` starts, proposing to put the responsibility from `before` (None: a new one) to `after` (None:
-/// dropped). Desktop only; never stored.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct WaitingDuty {
-    pub run_id: String,
-    pub thread_id: String,
-    pub index: usize,
-    pub before: Option<Box<Responsibility>>,
-    pub after: Option<Box<Responsibility>>,
-    pub wait: DutyWait,
-    /// When a card put off with Later comes back.
-    pub back_at: Option<Ts>,
 }
 
 /// What an employee changes on their own profile: each field given replaces theirs, and one left out stays as it is.
@@ -235,6 +208,8 @@ pub struct ProfileChange {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Set only on a card an older build raised, while an employee had an objective beside what they own: using it
+    /// writes it onto their page (`put_own_objective`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective: Option<String>,
 }

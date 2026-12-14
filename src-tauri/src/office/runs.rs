@@ -104,28 +104,19 @@ impl Office {
         self.db().recent_runs(employee_id, limit.clamp(1, 1000))
     }
 
-    /// The newest `limit` runs in piece of work `work`, newest first, whoever ran them, for the Activity page when a
-    /// piece is picked.
-    pub fn work_runs(&self, work: &str, limit: u32) -> Result<Vec<Run>> {
-        let mut runs = self.db().runs_in_work(&[work.to_string()])?;
-        runs.reverse();
-        runs.truncate(limit.clamp(1, 1000) as usize);
-        Ok(runs)
-    }
-
     /// The newest runs whose instruction, report or a card's question contains `query`, for the command palette.
     pub fn search_runs(&self, query: &str, limit: u32) -> Result<Vec<Run>> {
         self.db().search_runs(query, limit.clamp(1, 200))
     }
 
-    /// What each employee's runs and each routine did and used since `since`, for Activity.
+    /// What each employee's runs and each schedule did and used since `since`, for the Usage page.
     pub fn run_usage(&self, since: Ts) -> Result<RunUsage> {
         let db = self.db();
         Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
     }
 
     /// Each routine of `employee_id` (with `None`, everyone's) and what its runs did since it began, for the one
-    /// sentence under it on the Work tab and in Activity's Numbers.
+    /// sentence under it on the employee's page.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let db = self.db();
         let ceo = ceo_of(&db)?;
@@ -137,7 +128,7 @@ impl Office {
         Ok(lines)
     }
 
-    /// How the team grew and what it got done, day by day, for the Analytics page.
+    /// How the team grew and what it got done, day by day, for the Usage page.
     pub fn team_stats(&self) -> Result<TeamStats> {
         self.db().team_stats()
     }
@@ -439,7 +430,7 @@ impl Office {
         let reports = employees
             .iter()
             .filter(|x| x.reports_to(&e.id))
-            .map(|x| claude::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), objective: x.objective.clone() })
+            .map(|x| claude::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), description: x.description.clone() })
             .collect();
         let colleagues = employees
             .iter()
@@ -448,7 +439,6 @@ impl Office {
                 name: x.name.clone(),
                 slug: x.slug.clone(),
                 title: x.title.clone(),
-                objective: x.objective.clone(),
                 description: x.description.clone(),
             })
             .collect();
@@ -3196,7 +3186,7 @@ mod tests {
             ("Added", both.as_str()),
             ("Removed", "- Replies are one line (Ada, 2 Nov 2026)"),
             ("Told", "Bo, whose skills point to it."),
-            ("Undo", "Open Ada's skills: it is under Changes, where you can undo it."),
+            ("Undo", "Open the file from Ada's page: its history has the undo."),
         ]);
         assert_eq!(news(&bo).len(), 1, "one row a day");
 

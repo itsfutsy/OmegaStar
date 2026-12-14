@@ -76,7 +76,6 @@ fn yaml_quote(s: &str) -> String {
 
 /// The role skill a hire starts with, as `scaffold_role_skill` writes it.
 pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
-    let objective = if e.objective.trim().is_empty() { "Not set yet. Ask the person you work for." } else { e.objective.trim() };
     let about = e.description.trim();
     let granted_list = if granted.is_empty() {
         "None granted yet.".to_string()
@@ -84,7 +83,9 @@ pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
         granted.iter().map(granted_line).collect::<Vec<_>>().join("\n")
     };
     format!(
-        "---\nname: {slug}\ndescription: {desc}\n---\n\n# {name}, {title}\n\n## Objective\n\n{objective}\n\n{about}\n\n\
+        "---\nname: {slug}\ndescription: {desc}\n---\n\n# {name}, {title}\n\n{about}\n\n\
+## What you own\n\n`what-you-own.md` in your folder says what you look after, what good looks like, what you decide alone and what you\n\
+ask first. Your handbook shows it at the start of every run. Work from it.\n\n\
 ## Procedures\n\nYour own procedures are sibling skills named `{slug}-<task>`. List each here with one line on when to\n\
 use it. None yet: when you learn a repeatable task, write it as a leaf per `omega-skill-craft` and link it here.\n\n\
 ## Granted skills\n\nCatalog skills you compose by name. Never copy their content.\n\n{granted_list}\n\n\
@@ -92,7 +93,7 @@ use it. None yet: when you learn a repeatable task, write it as a leaf per `omeg
 Never remove or reword one without the say-so of the person who taught it.\n",
         slug = e.slug,
         desc = yaml_quote(&format!(
-            "Role skill for {}, {}. Use at the start of every task to recall your objective, standing preferences, and which procedure or granted skill to reach for.",
+            "Role skill for {}, {}. Use at the start of every task to recall what you own, standing preferences, and which procedure or granted skill to reach for.",
             e.name, e.title
         )),
         name = one_line(&e.name),

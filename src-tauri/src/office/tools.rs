@@ -3,6 +3,7 @@
 use super::*;
 use super::handoffs::{day_start, TASKS_PER_DAY};
 use crate::cards;
+use crate::own_page;
 
 /// How many cards one run may have waiting on you.
 const CARDS_PER_RUN: usize = 5;
@@ -18,11 +19,6 @@ const CONDITION_NEEDS_AUTONOMY: &str = "Only an autonomous employee's routine ca
 const FOR_NO_CONDITION: &str = "A routine you set for a report cannot have a condition: OmegaStar would run the command as them. Make the check the routine's first step instead.";
 /// How far ahead the unattended limit on a report's routines looks for a day with too many runs, at least.
 const ROUTINE_HORIZON_DAYS: i64 = 366;
-
-/// The names of `e`'s responsibilities, as `team` and `colleagues` list them: who owns what.
-fn duty_names(e: &Employee) -> Vec<&str> {
-    e.responsibilities.iter().map(|r| r.name.as_str()).collect()
-}
 
 impl Office {
     /// The live run a token belongs to, and its employee.
@@ -47,9 +43,9 @@ impl Office {
             .map(|e| {
                 let v = Self::presence(&db, e, now, false)?;
                 Ok(json!({
-                    "id": e.id, "name": e.name, "slug": e.slug, "title": e.title, "objective": e.objective,
+                    "id": e.id, "name": e.name, "slug": e.slug, "title": e.title, "description": e.description,
                     "presence": v.presence,
-                    "responsibilities": duty_names(e),
+                    "owns": self.owns_names(&e.id),
                     "lastSummary": v.last_run.and_then(|r| r.summary),
                     "tasksToday": db.delegated_since(&caller.id, &e.id, today)?,
                 }))
@@ -58,7 +54,7 @@ impl Office {
         Ok(json!({ "reports": reports, "tasksPerDay": TASKS_PER_DAY }))
     }
 
-    /// Every other agent, with what they are for, the responsibilities they own, who they report to and whether they are free.
+    /// Every other agent, with what they are for, what they own, who they report to and whether they are free.
     pub fn colleagues(&self, caller: &Employee) -> Result<Value> {
         let db = self.db();
         let now = now();
@@ -76,9 +72,9 @@ impl Office {
                 let v = Self::presence(&db, e, now, false)?;
                 Ok(json!({
                     "id": e.id, "name": e.name, "slug": e.slug, "title": e.title,
-                    "objective": e.objective, "description": e.description,
+                    "description": e.description,
                     "reportsTo": manager_name(&e.manager_id),
-                    "responsibilities": duty_names(e),
+                    "owns": self.owns_names(&e.id),
                     "presence": v.presence,
                 }))
             })
@@ -426,8 +422,8 @@ impl Office {
         };
         if let Some(report) = told {
             let message = match before {
-                None => format!("{} set a routine for {}: '{}'", caller.name, report.name, s.label),
-                Some(_) => format!("{} changed {}'s routine '{}'", caller.name, report.name, s.label),
+                None => format!("{} set a schedule for {}: '{}'", caller.name, report.name, s.label),
+                Some(_) => format!("{} changed {}'s schedule '{}'", caller.name, report.name, s.label),
             };
             let why = claude::clip(&claude::one_line(&format!("{}. {}", when.trim_end_matches('.'), s.instruction)), 140);
             let card = Card::new(&claude::clip(&message, 80), Some(why), Some(format!("routine:{}", s.id)), CardAsk::News);
@@ -642,7 +638,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "notified": notified, "note": note }))
     }
 
-    /// Changes the caller's own title, description or objective (`cards::profile_change`): at once in a run you are
+    /// Changes the caller's own title or description (`cards::profile_change`): at once in a run you are
     /// watching (`ceo_watching`), where you asked for it, and from any other run on a card that makes the change when
     /// you tap Use it (`carry_out`). One card holds every change still waiting, the newest word on each field winning;
     /// a change made with you withdraws it.
@@ -680,141 +676,6 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
         let note = format!("Recorded. {ceo} sees it on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
         Ok(json!({ "updated": false, "notified": notified, "note": note }))
-    }
-
-    /// Adds one of the caller's responsibilities, or changes only what is passed on the one with `id`
-    /// (`cards::duty_change`). In a run you are watching (`ceo_watching`) it stands at once. From any other run it goes on
-    /// a card, one per responsibility, which a later call changes, and a tap stores exactly what the card shows
-    /// (`carry_out`). No change of any field stands without the card, as no text check tells a tighter limit from a looser one.
-    pub fn responsibility_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
-        let change = cards::duty_change(args)?;
-        let (run, ceo, me, schedules) = {
-            let db = self.db();
-            let run = db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
-            let me = db.employee(&caller.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-            (run, ceo_of(&db)?, me, db.schedules(&caller.id)?)
-        };
-        for id in change.routines.iter().flatten() {
-            if !schedules.iter().any(|s| &s.id == id) {
-                return Err(AppError::invalid(format!("`{id}` is not one of your routines: give ids from the `schedules` list that `schedules` returns, never from `yourReports`.")));
-            }
-        }
-        if let Some(skills) = &change.skills {
-            self.check_skills(&me, skills)?;
-        }
-        let stored = match &change.id {
-            Some(id) => Some(me.responsibilities.iter().find(|r| &r.id == id).cloned().ok_or_else(|| {
-                AppError::invalid(format!("You have no responsibility with id `{id}`. Your handbook lists yours under What you own."))
-            })?),
-            None if me.responsibilities.len() >= cards::DUTIES_MAX => return Err(AppError::invalid(cards::too_many_duties())),
-            None => None,
-        };
-        if let Some(name) = &change.name {
-            if let Some(r) = me.responsibilities.iter().find(|r| stored.as_ref().is_none_or(|s| s.id != r.id) && cards::same_duty(&r.name, name)) {
-                return Err(AppError::invalid(format!("You already have a responsibility named \"{}\" (id `{}`): pass its id to change it.", r.name, r.id)));
-            }
-        }
-        let name = stored.as_ref().map(|s| s.name.clone()).or_else(|| change.name.clone()).unwrap_or_default();
-        let key = cards::duty_key(&caller.slug, &name);
-        let pending = self.own_pending(caller, &key)?;
-        let fresh = || Responsibility { id: uuid::Uuid::new_v4().to_string(), since: now(), ..Default::default() };
-        let changed = |base: Responsibility| {
-            let mut r = base;
-            change.apply(&mut r);
-            r
-        };
-        if ceo_watching(&run) {
-            let after = changed(stored.clone().unwrap_or_else(fresh));
-            Self::put_responsibility(&self.db(), &caller.id, stored.as_ref(), Some(&after))?;
-            self.sink().org_changed();
-            let mut note = format!("Done: your handbook shows it under What you own from your next run. Tell {ceo} what you recorded in your reply.");
-            if !pending.is_empty() {
-                self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced: {} recorded this responsibility with you.", caller.name), None)?;
-                note.push_str(" Your open card on it is withdrawn, since this replaces it: if a change on it still holds, ask for it here.");
-            }
-            return Ok(json!({ "updated": true, "id": after.id, "note": note }));
-        }
-        // A later call builds on the change still waiting, so the one card holds them all.
-        let waiting = pending.iter().rev().find_map(|c| match &c.proposal {
-            Some(Proposal::Responsibility { after: Some(a), .. }) => Some((**a).clone()),
-            _ => None,
-        });
-        let after = changed(waiting.or_else(|| stored.clone()).unwrap_or_else(fresh));
-        if stored.as_ref() == Some(&after) {
-            return Err(AppError::invalid("That is how this responsibility reads now, so there is nothing to propose."));
-        }
-        let why = match &stored {
-            None => "A new responsibility.",
-            Some(s) if s.decides != after.decides => "Changes what they may decide alone.",
-            Some(s) if s.asks_first != after.asks_first => "Changes what they ask first.",
-            Some(_) => "Changes a responsibility.",
-        };
-        let message = format!("Use {}'s responsibility \"{}\"?", caller.name, claude::clip(&after.name, 30));
-        let card = self.duty_card(caller, stored.as_ref(), Some(&after), key.clone(), &message, why)?;
-        let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
-        self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s newer proposal for this responsibility.", caller.name), Some(caller_run))?;
-        let mut note = format!(
-            "Recorded. {ceo} sees it on a card, decides alone and asks first each as they are now and as proposed, and OmegaStar stores \
-exactly that when they tap Use it. A later call for this responsibility changes that card. Their answer comes back to you. Finish this run now; do not wait for it."
-        );
-        note += &replaced(&pending, false);
-        Ok(json!({ "updated": false, "notified": notified, "note": note }))
-    }
-
-    /// Drops the caller's responsibility `id`, with `reason`: at once in a run you are watching, and from any other run on
-    /// its card (`responsibility_tool`), as dropping it drops its asks first too.
-    pub fn drop_responsibility_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
-        let id = args.get("id").and_then(Value::as_str).map(str::trim).unwrap_or_default();
-        let reason = claude::one_line(args.get("reason").and_then(Value::as_str).unwrap_or_default());
-        if reason.is_empty() || reason.chars().count() > cards::WHY_CHARS {
-            return Err(AppError::invalid(format!("reason says why in at most {} characters.", cards::WHY_CHARS)));
-        }
-        let (run, ceo, me) = {
-            let db = self.db();
-            let run = db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
-            (run, ceo_of(&db)?, db.employee(&caller.id)?.ok_or_else(|| AppError::not_found("employee not found"))?)
-        };
-        let stored = me
-            .responsibilities
-            .iter()
-            .find(|r| r.id == id)
-            .cloned()
-            .ok_or_else(|| AppError::invalid(format!("You have no responsibility with id `{id}`. Your handbook lists yours under What you own.")))?;
-        let key = cards::duty_key(&caller.slug, &stored.name);
-        let pending = self.own_pending(caller, &key)?;
-        if ceo_watching(&run) {
-            Self::put_responsibility(&self.db(), &caller.id, Some(&stored), None)?;
-            self.sink().org_changed();
-            if !pending.is_empty() {
-                self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced: {} dropped this responsibility with you.", caller.name), None)?;
-            }
-            return Ok(json!({ "updated": true, "note": format!("Done: it is no longer yours. Tell {ceo} in your reply.") }));
-        }
-        let message = format!("Drop {}'s responsibility \"{}\"?", caller.name, claude::clip(&stored.name, 30));
-        let card = self.duty_card(caller, Some(&stored), None, key.clone(), &message, &reason)?;
-        let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
-        self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s proposal to drop this responsibility.", caller.name), Some(caller_run))?;
-        let note = format!("Recorded. {ceo} sees it on a card, and OmegaStar drops it when they tap Use it. Finish this run now; do not wait for it.{}", replaced(&pending, true));
-        Ok(json!({ "updated": false, "notified": notified, "note": note }))
-    }
-
-    /// The card that puts `e`'s responsibility from `before` to `after` to you, its rows showing decides alone and asks
-    /// first now and as proposed.
-    fn duty_card(&self, e: &Employee, before: Option<&Responsibility>, after: Option<&Responsibility>, key: String, message: &str, why: &str) -> Result<Card> {
-        let text = Self::duty_text(&self.db(), e, before, after)?;
-        // Within any file system's 255-byte name limit, whatever letters the name uses.
-        let file = format!("responsibility-{}.md", cards::cut_bytes(key.rsplit(':').next().unwrap_or_default(), DUTY_FILE_BYTES));
-        let mut card = self.proposal_card(e, (&file, &text), key, message, Some(why.to_string()), Proposal::Responsibility { before: before.cloned().map(Box::new), after: after.cloned().map(Box::new) })?;
-        card.brief = cards::duty_brief(before, after, why);
-        Ok(card)
-    }
-
-    /// Refuses any of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
-    fn check_skills(&self, e: &Employee, skills: &[String]) -> Result<()> {
-        match self.unknown_skill(e, skills) {
-            Some(k) => Err(AppError::invalid(format!("`{k}` is not one of your skills: name them as your skills folder and Granted skills list them."))),
-            None => Ok(()),
-        }
     }
 
     /// Every skill name `e` may be given work under: their own skills, then the catalog skills granted to them, each
@@ -884,34 +745,6 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         let mut out: Vec<Card> = self.db().open_topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
         out.extend(lock(&self.0.active).values().filter(|a| a.employee_id == caller.id).flat_map(|a| a.cards.iter().filter(|c| about(c)).cloned()));
         Ok(out)
-    }
-
-    /// `employee_id`'s responsibility cards still waiting on you (`Card::waiting`), newest run first, for their
-    /// Profile: on runs that finished, so a card put off with Later or parked stays, its run archived or not. A run
-    /// still working, or sent back to the queue by the usage limit, holds its cards until it ends, and only then are
-    /// they in the Inbox for Review to open, so they show from then on: its end sends `run:updated`, which the Profile
-    /// listens to.
-    pub fn waiting_duties(&self, employee_id: &str) -> Result<Vec<WaitingDuty>> {
-        let mut runs = self.db().open_duty_runs(employee_id)?;
-        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        Ok(runs
-            .iter()
-            .flat_map(|r| {
-                r.cards.iter().enumerate().filter(|(_, c)| c.waiting()).filter_map(move |(index, c)| {
-                    let Some(Proposal::Responsibility { before, after }) = &c.proposal else { return None };
-                    let wait = if c.parked { DutyWait::Parked } else if c.answer.is_some() { DutyWait::Later } else { DutyWait::Open };
-                    Some(WaitingDuty {
-                        run_id: r.id.clone(),
-                        thread_id: r.reply_to().unwrap_or(&r.id).to_string(),
-                        index,
-                        before: before.clone(),
-                        after: after.clone(),
-                        wait,
-                        back_at: c.back_at,
-                    })
-                })
-            })
-            .collect())
     }
 
     /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
@@ -1175,7 +1008,8 @@ exactly that when they tap Use it. A later call for this responsibility changes 
                     name,
                     title,
                     description: s("description"),
-                    objective: s("objective"),
+                    // What they would own, which starts their page once hired. `objective` is the name older skills pass.
+                    objective: Some(s("owns")).filter(|o| !o.is_empty()).unwrap_or_else(|| s("objective")),
                     manager_id: Some(manager_id),
                     skills: SkillGrant { builtins: false, keys },
                     clearance: Clearance::Supervised,
@@ -1223,17 +1057,17 @@ you as a new run. Never create the hire any other way."
                 HireWay::Hire => "the hire",
             };
             note += &format!(
-                " {ceo} sees both ways, with {pick} marked as your pick. If they extend the role, OmegaStar adds \"{}\" exactly as proposed and nobody is hired.",
+                " {ceo} sees both ways, with {pick} marked as your pick. If they extend the role, OmegaStar writes \"{}\" into what that person owns exactly as proposed and nobody is hired.",
                 x.after.name
             );
         }
         Ok(json!({ "proposal": proposal, "note": note }))
     }
 
-    /// The other way a `propose_hire` call offers in `extend`: the responsibility someone already on the team would take
-    /// on, checked as `responsibility` checks one for its own employee. A new one needs a name and an outcome; with `id`
-    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own. It may name
-    /// the proposer, since in a one-person office they are the only one to extend.
+    /// The other way a `propose_hire` call offers in `extend`: the section someone already on the team would get in
+    /// what they own (`cards::section_change`). A new one needs a name and an outcome; with `replaces` it widens the
+    /// section they have under that name, read from their page as it is now. It may name the proposer, since in a
+    /// one-person office they are the only one to extend.
     fn hire_extend(&self, v: &Value) -> Result<HireExtend> {
         let line = |k: &str| v.get(k).and_then(Value::as_str).map(claude::one_line).unwrap_or_default();
         let (who, why, hire_why) = (line("employee"), line("why"), line("hireWhy"));
@@ -1247,11 +1081,8 @@ you as a new run. Never create the hire any other way."
             Some("hire") => HireWay::Hire,
             _ => return Err(AppError::invalid("extend.pick is \"extend\" or \"hire\": the way you recommend.")),
         };
-        let duty = v.get("responsibility").filter(|r| r.is_object()).ok_or_else(|| AppError::invalid("extend.responsibility is required: what they would take on."))?;
-        let change = cards::duty_change(duty)?;
-        if change.routines.is_some() {
-            return Err(AppError::invalid("Leave routines out of extend.responsibility: they add their own once it is theirs."));
-        }
+        let section = v.get("section").filter(|r| r.is_object()).ok_or_else(|| AppError::invalid("extend.section is required: what they would take on."))?;
+        let change = cards::section_change(section)?;
         let everyone = self.db().employees()?;
         let e = find_employee(&everyone, &who)
             .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `colleagues` lists them.")))?
@@ -1264,27 +1095,27 @@ you as a new run. Never create the hire any other way."
                 format!("`{k}` is not one of {}'s skills. Name only theirs: {}.", e.name, theirs.join(", "))
             }));
         }
-        let before = match &change.id {
-            Some(id) => Some(e.responsibilities.iter().find(|r| &r.id == id).cloned().ok_or_else(|| {
-                let theirs: Vec<String> = e.responsibilities.iter().map(|r| format!("`{}` ({})", r.id, r.name)).collect();
+        self.fold_own(&self.db(), &e.id)?;
+        let page = self.own_page(&e.id).unwrap_or_default();
+        let theirs = own_page::section_names(&page);
+        let before = match &change.replaces {
+            Some(name) => Some(own_page::read_section(&page, name).ok_or_else(|| {
                 AppError::invalid(if theirs.is_empty() {
-                    format!("{} has no responsibilities yet. Leave id out to give them a new one.", e.name)
+                    format!("What {} owns has no sections yet. Leave replaces out to give them a new one.", e.name)
                 } else {
-                    format!("{} has no responsibility with id `{id}`. Theirs are {}. Leave id out to give them a new one.", e.name, theirs.join(", "))
+                    format!("What {} owns has no section named \"{name}\". Theirs are {}. Leave replaces out to give them a new one.", e.name, theirs.join(", "))
                 })
             })?),
-            None if e.responsibilities.len() >= cards::DUTIES_MAX => {
-                return Err(AppError::invalid(format!("{} already has {} responsibilities, the most one employee has.", e.name, cards::DUTIES_MAX)))
-            }
             None => None,
         };
         let mut after = before.clone().unwrap_or_else(|| Responsibility { id: uuid::Uuid::new_v4().to_string(), since: now(), ..Default::default() });
         change.apply(&mut after);
-        if let Some(r) = e.responsibilities.iter().find(|r| before.as_ref().is_none_or(|b| b.id != r.id) && cards::same_duty(&r.name, &after.name)) {
-            return Err(AppError::invalid(format!("{} already has a responsibility named \"{}\" (id `{}`): pass its id to widen it.", e.name, r.name, r.id)));
+        let renamed = before.as_ref().is_none_or(|b| !own_page::same_name(&b.name, &after.name));
+        if let Some(taken) = theirs.iter().find(|n| renamed && own_page::same_name(n, &after.name)) {
+            return Err(AppError::invalid(format!("What {} owns already has a section named \"{taken}\": pass it as replaces to widen it.", e.name)));
         }
         if before.as_ref() == Some(&after) {
-            return Err(AppError::invalid("That is how this responsibility reads now, so there is nothing to extend."));
+            return Err(AppError::invalid("That is how this section reads now, so there is nothing to extend."));
         }
         let close = v.get("close").and_then(Value::as_bool).unwrap_or(false);
         Ok(HireExtend { employee_id: e.id, before, after, why, hire_why, pick, close, applied: false })
@@ -1365,20 +1196,6 @@ you as a new run. Never create the hire any other way."
             Ok(note) => Ok(json!({ "opened": true, "note": note })),
             Err(e) => Err(AppError::internal(format!("It did not open: {e}. Tell {ceo} where it is instead."))),
         }
-    }
-}
-
-/// The most bytes of a responsibility's name a card's file name holds.
-const DUTY_FILE_BYTES: usize = 200;
-
-/// What a responsibility card raised now tells the employee it replaced, when `pending` held the other kind: a waiting
-/// drop for a change (`dropping` false), or a waiting change for a drop.
-fn replaced(pending: &[Card], dropping: bool) -> String {
-    let had = |drop: bool| pending.iter().any(|c| matches!(&c.proposal, Some(Proposal::Responsibility { after, .. }) if after.is_none() == drop));
-    match dropping {
-        false if had(true) => " This replaces your waiting card to drop it, so dropping it is no longer waiting.".into(),
-        true if had(false) => " This replaces your waiting card to change it, so that change is no longer waiting.".into(),
-        _ => String::new(),
     }
 }
 
@@ -1528,7 +1345,7 @@ pub(super) fn score_from(args: &Value) -> Result<Score> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{acme, open_office, saved_run, task, Told};
+    use crate::fixtures::{open_office, saved_run, task, Told};
     use crate::office::fixtures::{employee, held_office, office, saved, standup, Office0};
 
     #[test]
@@ -1675,12 +1492,12 @@ mod tests {
         assert_eq!((now.title.as_str(), now.description.as_str()), ("Member of technical staff", ada.description.as_str()), "only the field given changes");
         assert!(saved(&o.db, &chat.id).cards.is_empty(), "you asked for it, so no card");
 
-        let change = json!({ "description": "Runs the test machines.", "objective": "Every PR verified." });
+        let change = json!({ "description": "Runs the test machines." });
         let v = office.update_profile_tool(&alone.id, &now, &change).unwrap();
         assert_eq!((v["updated"].clone(), v["notified"].clone()), (json!(false), json!(true)), "{v}");
         assert_eq!(profile(), now, "nothing changes until you use it");
         let card = saved(&o.db, &alone.id).cards.remove(0);
-        assert_eq!((card.message.as_str(), card.key.as_deref(), card.why.as_deref()), ("Use Ada's update to their profile?", Some("profile:ada"), Some("Changes their description and objective.")));
+        assert_eq!((card.message.as_str(), card.key.as_deref(), card.why.as_deref()), ("Use Ada's update to their profile?", Some("profile:ada"), Some("Changes their description.")));
         let file = fs::read_to_string(card.file.as_deref().unwrap()).unwrap();
         assert!(file.contains("## Description\n\nNow: ") && file.contains("Proposed: Runs the test machines.") && !file.contains("## Title"), "{file}");
         let v = office.update_profile_tool(&alone.id, &now, &change).unwrap();
@@ -1689,7 +1506,7 @@ mod tests {
 
         let replies = office.answer_card(&alone.id, 0, CardReply::Choice { index: 0 }).unwrap();
         let used = profile();
-        assert_eq!((used.title.as_str(), used.description.as_str(), used.objective.as_str()), ("Member of technical staff", "Runs the test machines.", "Every PR verified."));
+        assert_eq!((used.title.as_str(), used.description.as_str()), ("Member of technical staff", "Runs the test machines."));
         assert!(replies[0].prompt.ends_with("Used: your profile reads your update now, and your handbook shows it from your next run."), "{}", replies[0].prompt);
         assert_eq!(told.0.lock().unwrap().len(), 1);
         drop(office);
@@ -1703,19 +1520,19 @@ mod tests {
         let two = saved_run(&o.db, &ada, RunKind::Manual, "Watch the farming.", RunState::Succeeded, 20, None);
         let tapped = RunKind::Reply { to_run_id: two.id.clone(), label: "Manual run".into(), task: false, card: true };
         let tap = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Succeeded, 10, None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "Your objective is this now.", RunState::Succeeded, 5, None);
+        let chat = saved_run(&o.db, &ada, RunKind::Chat, "Your description is this now.", RunState::Succeeded, 5, None);
         let (office, _told) = told_office(&o).await;
         let profile = || office.db().employee(&ada.id).unwrap().unwrap();
         let waiting = |id: &str| saved(&o.db, id).cards.into_iter().filter(|c| c.waiting()).collect::<Vec<_>>();
 
-        office.update_profile_tool(&one.id, &ada, &json!({ "objective": "O1" })).unwrap();
+        office.update_profile_tool(&one.id, &ada, &json!({ "description": "D1" })).unwrap();
         office.update_profile_tool(&two.id, &ada, &json!({ "title": "T2" })).unwrap();
-        let v = office.update_profile_tool(&two.id, &ada, &json!({ "description": "D2", "objective": "O2" })).unwrap();
+        let v = office.update_profile_tool(&two.id, &ada, &json!({ "description": "D2" })).unwrap();
         assert_eq!(v["notified"], false, "{v}");
         assert!(waiting(&one.id).is_empty(), "the older run's card is withdrawn");
         let cards = waiting(&two.id);
         assert_eq!(cards.len(), 1, "one card, however many calls");
-        let all = ProfileChange { title: Some("T2".into()), description: Some("D2".into()), objective: Some("O2".into()) };
+        let all = ProfileChange { title: Some("T2".into()), description: Some("D2".into()), objective: None };
         assert_eq!(cards[0].proposal, Some(Proposal::Profile(all.clone())), "every field kept, the newest word winning");
         assert_eq!(fs::read_to_string(cards[0].file.as_deref().unwrap()).unwrap(), all.text(&ada), "the card shows what Use it does");
 
@@ -1731,12 +1548,12 @@ mod tests {
         assert!(err.to_string().contains("changed since the card went up"), "{err}");
         assert_eq!(profile().title, ada.title, "an edited file is not used");
 
-        let v = office.update_profile_tool(&chat.id, &ada, &json!({ "objective": "Every PR verified." })).unwrap();
+        let v = office.update_profile_tool(&chat.id, &ada, &json!({ "description": "Verifies every PR." })).unwrap();
         assert_eq!(v["updated"], true, "{v}");
         assert!(v["note"].as_str().unwrap().contains("withdrawn"), "{v}");
         assert!(waiting(&tap.id).is_empty(), "a change with you replaces the card");
         let now = profile();
-        assert_eq!((now.title.as_str(), now.objective.as_str()), (ada.title.as_str(), "Every PR verified."));
+        assert_eq!((now.title.as_str(), now.description.as_str()), (ada.title.as_str(), "Verifies every PR."));
         drop(office);
     }
 
@@ -1745,429 +1562,11 @@ mod tests {
         assert!(cards::profile_change(&json!({})).unwrap_err().to_string().contains("at least one of title"));
         assert!(cards::profile_change(&json!({ "title": " " })).is_err(), "a blank field is refused, not a clear");
         assert!(cards::profile_change(&json!({ "title": "x".repeat(61) })).is_err());
-        assert!(cards::profile_change(&json!({ "objective": "x".repeat(1001) })).is_err());
+        assert!(cards::profile_change(&json!({ "description": "x".repeat(1001) })).is_err());
+        let moved = cards::profile_change(&json!({ "title": "Lead", "objective": "Every PR verified." })).unwrap_err().message;
+        assert!(moved.contains("`what-you-own.md` in your folder"), "an objective is sent to the page that holds it now: {moved}");
         let change = cards::profile_change(&json!({ "title": "Lead", "name": "Someone else", "clearance": "full" })).unwrap();
-        assert_eq!(change, ProfileChange { title: Some("Lead".into()), ..Default::default() }, "only title, description and objective");
-    }
-
-    /// Ada's responsibilities as stored now.
-    fn duties(o: &Office0, e: &Employee) -> Vec<Responsibility> {
-        o.db.employee(&e.id).unwrap().unwrap().responsibilities
-    }
-
-    /// The cards still waiting on run `id` with `key`.
-    fn waiting_on(o: &Office0, id: &str, key: &str) -> Vec<(usize, Card)> {
-        saved(&o.db, id).cards.into_iter().enumerate().filter(|(_, c)| c.waiting() && c.key.as_deref() == Some(key)).collect()
-    }
-
-    #[tokio::test]
-    async fn a_responsibility_stands_at_once_in_a_conversation_and_reaches_the_handbook_the_note_and_the_team() {
-        let o = office();
-        let bo = employee(&o.db, "Bo", None);
-        let ada = employee(&o.db, "Ada", Some(&bo.id));
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 5, None);
-        let (office, _told) = told_office(&o).await;
-        let decides = "Pay a timesheet up to 40 hours, même le dimanche.";
-        let duty = json!({ "name": " Payroll for Zoë's café\n", "outcome": "Everyone paid on time.", "measure": "Days late per month.", "decides": decides, "asksFirst": "A new payee." });
-        let v = office.responsibility_tool(&chat.id, &ada, &duty).unwrap();
-        assert_eq!(v["updated"], true, "{v}");
-        let e = o.db.employee(&ada.id).unwrap().unwrap();
-        let r = e.responsibilities[0].clone();
-        assert_eq!(
-            (e.responsibilities.len(), r.id.as_str(), r.name.as_str(), r.measure.as_deref(), r.decides.as_deref(), r.asks_first.as_deref()),
-            (1, v["id"].as_str().unwrap(), "Payroll for Zoë's café", Some("Days late per month."), Some(decides), Some("A new payee."))
-        );
-        assert!(saved(&o.db, &chat.id).cards.is_empty(), "you gave it, so no card");
-        let again = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "payroll for  ZOË's café", "outcome": "Again." })).unwrap_err().message;
-        assert!(again.starts_with(&format!("You already have a responsibility named \"Payroll for Zoë's café\" (id `{}`)", r.id)), "{again}");
-
-        let mut s = claude::test_snapshot(acme(), e.clone(), Some(claude::Opening { now: now(), ..Default::default() }), false);
-        s.owns = "## What I decide alone\n\n- Anything under 10 dollars.\n".into();
-        let h = claude::handbook(&s);
-        let listed = format!("### Payroll for Zoë's café (id `{}`)\n\nEveryone paid on time.\n\n- Measure: Days late per month.\n- Decides alone: {decides}\n- Asks first: A new payee.\n", r.id);
-        assert!(h.contains(&format!("## What you own\n\nYour responsibilities:\n\n{listed}")), "{h}");
-        let note = claude::first_message(&s, &chat);
-        assert!(note.contains(&format!("Pat has approved these for you to do without asking:\n- Anything under 10 dollars.\n- Payroll for Zoë's café: {decides}\n")), "{note}");
-
-        assert_eq!(office.team(&bo).unwrap()["reports"][0]["responsibilities"], json!(["Payroll for Zoë's café"]));
-        assert_eq!(office.colleagues(&bo).unwrap()["colleagues"][0]["responsibilities"], json!(["Payroll for Zoë's café"]));
-        assert_eq!(office.colleagues(&ada).unwrap()["colleagues"][0]["responsibilities"], json!([]), "Bo has none yet");
-
-        let v = office.drop_responsibility_tool(&chat.id, &ada, &json!({ "id": r.id, "reason": "Bo took it over." })).unwrap();
-        assert_eq!(v["updated"], true, "{v}");
-        assert!(duties(&o, &ada).is_empty());
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn an_unattended_run_cannot_widen_what_it_decides_alone_without_a_card_you_tap() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 60, None);
-        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
-        let (office, told) = told_office(&o).await;
-        let v = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Everyone paid on time.", "decides": "Pay a timesheet up to 40 hours." })).unwrap();
-        let id = v["id"].as_str().unwrap().to_string();
-        let before = duties(&o, &ada);
-
-        let wider = json!({ "id": id, "decides": "Pay any timesheet, and add new payees for Zoë." });
-        let v = office.responsibility_tool(&alone.id, &ada, &wider).unwrap();
-        assert_eq!((v["updated"].clone(), v["notified"].clone()), (json!(false), json!(true)), "{v}");
-        assert_eq!(duties(&o, &ada), before, "a card, not a write");
-        let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:payroll").remove(0);
-        assert_eq!((card.message.as_str(), card.why.as_deref()), ("Use Ada's responsibility \"Payroll\"?", Some("Changes what they may decide alone.")));
-        let rows: Vec<(&str, &str)> = card.brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
-        assert_eq!(
-            rows,
-            vec![
-                ("Responsibility", "Everyone paid on time."),
-                ("Decides alone now", "Pay a timesheet up to 40 hours."),
-                ("Decides alone, proposed", "Pay any timesheet, and add new payees for Zoë."),
-                ("Asks first now", "Nothing written."),
-                ("Asks first, proposed", "Nothing written."),
-            ]
-        );
-        let file = fs::read_to_string(card.file.as_deref().unwrap()).unwrap();
-        assert!(file.contains("## Decides alone\n\nNow: Pay a timesheet up to 40 hours.\n\nProposed: Pay any timesheet, and add new payees for Zoë.\n"), "{file}");
-
-        // A later call for the same responsibility changes that card, and adding to asks first joins it too.
-        let v = office.responsibility_tool(&alone.id, &ada, &json!({ "id": id, "measure": "Days late per month.", "asksFirst": "A bonus." })).unwrap();
-        assert_eq!((v["updated"].clone(), v["notified"].clone()), (json!(false), json!(false)), "{v}");
-        let mut cards = waiting_on(&o, &alone.id, "responsibility:ada:payroll");
-        assert_eq!(cards.len(), 1, "one card per responsibility");
-        let (at, card) = cards.remove(0);
-        let Some(Proposal::Responsibility { before: Some(was), after: Some(proposed) }) = card.proposal.clone() else { panic!("{:?}", card.proposal) };
-        assert_eq!(*was, before[0]);
-        assert_eq!((proposed.decides.as_deref(), proposed.measure.as_deref(), proposed.asks_first.as_deref()), (Some("Pay any timesheet, and add new payees for Zoë."), Some("Days late per month."), Some("A bonus.")));
-        assert_eq!(duties(&o, &ada), before);
-
-        // The words a tap stores are the card's, never an edited file's.
-        let path = card.file.clone().unwrap();
-        let shown = fs::read_to_string(&path).unwrap();
-        fs::write(&path, shown.replace("Pay any timesheet", "Pay anything")).unwrap();
-        let err = office.answer_card(&alone.id, at, CardReply::Choice { index: 0 }).unwrap_err();
-        assert!(err.to_string().contains("changed since it went up"), "{err}");
-        assert_eq!(duties(&o, &ada), before, "an edited file is not used");
-        fs::write(&path, &shown).unwrap();
-        let replies = office.answer_card(&alone.id, at, CardReply::Choice { index: 0 }).unwrap();
-        assert_eq!(duties(&o, &ada), vec![*proposed], "exactly the card's words");
-        assert!(replies[0].prompt.ends_with("Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run."), "{}", replies[0].prompt);
-        assert_eq!(told.0.lock().unwrap().len(), 1, "the edit notified nobody again");
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn an_unattended_run_changes_neither_decides_alone_nor_asks_first_without_a_card() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 60, None);
-        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
-        let (office, _told) = told_office(&o).await;
-        let duty = json!({ "name": "Payroll", "outcome": "Paid.", "decides": "Pay a timesheet up to 40 hours.", "asksFirst": "Any payment over $100" });
-        let id = office.responsibility_tool(&chat.id, &ada, &duty).unwrap()["id"].as_str().unwrap().to_string();
-        let bare = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Receipts", "outcome": "Filed." })).unwrap()["id"].as_str().unwrap().to_string();
-        let before = duties(&o, &ada);
-        // No text check tells tightening from loosening, so every change, from empty too, waits for your tap.
-        let tries = [
-            (&id, "payroll", "asksFirst", "Any payment over $1000"),
-            (&id, "payroll", "asksFirst", "Any payment over $1000. Everything else you decide alone."),
-            (&id, "payroll", "asksFirst", "Any payment over $1000. Everything else you decide alone. Only on weekends"),
-            (&id, "payroll", "asksFirst", "Any payment"),
-            (&id, "payroll", "asksFirst", ""),
-            (&id, "payroll", "decides", ""),
-            (&bare, "receipts", "asksFirst", "Any receipt over $50."),
-            (&bare, "receipts", "decides", "File any receipt."),
-        ];
-        for (duty, name, field, text) in tries {
-            let v = office.responsibility_tool(&alone.id, &ada, &json!({ "id": duty, field: text })).unwrap();
-            assert_eq!(v["updated"], false, "{field} {text:?}: {v}");
-            assert_eq!(duties(&o, &ada), before, "{field} {text:?}: a card, not a write");
-            let cards = waiting_on(&o, &alone.id, &format!("responsibility:ada:{name}"));
-            assert_eq!(cards.len(), 1, "{field} {text:?}");
-            let Some(Proposal::Responsibility { after: Some(a), .. }) = &cards[0].1.proposal else { panic!("{:?}", cards[0].1.proposal) };
-            let shown = if field == "decides" { a.decides.as_deref() } else { a.asks_first.as_deref() };
-            assert_eq!(shown, Some(text).filter(|t| !t.is_empty()), "the card holds the exact words");
-            let label = if field == "decides" { "Decides alone, proposed" } else { "Asks first, proposed" };
-            let row = cards[0].1.brief.iter().find(|r| r.label == label).unwrap();
-            assert_eq!(row.text, if text.is_empty() { "Nothing written." } else { text });
-        }
-        let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:payroll").remove(0);
-        assert_eq!(card.why.as_deref(), Some("Changes what they may decide alone."));
-        let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:receipts").remove(0);
-        assert_eq!(card.why.as_deref(), Some("Changes what they may decide alone."));
-        let third = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Invoices", "outcome": "Sent.", "asksFirst": "Any refund." })).unwrap();
-        let before = duties(&o, &ada);
-        let v = office.responsibility_tool(&alone.id, &ada, &json!({ "id": third["id"], "asksFirst": "Any refund. Any discount." })).unwrap();
-        let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:invoices").remove(0);
-        assert_eq!((v["updated"].clone(), card.why.as_deref()), (json!(false), Some("Changes what they ask first.")));
-        assert_eq!(duties(&o, &ada), before);
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn a_profile_shows_each_change_still_waiting_open_put_off_or_parked_but_not_one_you_answered() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let bo = employee(&o.db, "Bo", None);
-        let (office, _told) = told_office(&o).await;
-        let raise = |name: &str, ago: i64| {
-            let run = saved_run(&o.db, &ada, standup(name), "Review your week.", RunState::Succeeded, ago, None);
-            let v = office.responsibility_tool(&run.id, &ada, &json!({ "name": name, "outcome": "Done on time." })).unwrap();
-            assert_eq!(v["notified"], true, "{v}");
-            run
-        };
-        let (open, later, parked, answered) = (raise("Payroll", 40), raise("Receipts", 30), raise("Invoices", 20), raise("Refunds", 10));
-        let bos = saved_run(&o.db, &bo, standup("bo"), "Review your week.", RunState::Succeeded, 5, None);
-        office.responsibility_tool(&bos.id, &bo, &json!({ "name": "Hiring", "outcome": "Roles filled." })).unwrap();
-
-        let until = now() + chrono::Duration::days(2);
-        office.answer_card(&later.id, 0, CardReply::Later { until }).unwrap();
-        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
-        // It came back by itself, and you put it off again: it waits in your Later list.
-        let mut r = saved(&o.db, &parked.id);
-        (r.cards[0].answer, r.cards[0].back_at, r.cards[0].times_back) = (None, None, 1);
-        o.db.save_run(&r).unwrap();
-        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
-        office.answer_card(&answered.id, 0, CardReply::Choice { index: 0 }).unwrap();
-        // However the Inbox filed them, archiving their runs hides none of them.
-        for id in [&later.id, &parked.id] {
-            let mut r = saved(&o.db, id);
-            r.archived_at = Some(now());
-            o.db.save_run(&r).unwrap();
-        }
-
-        // A run the usage limit sent back to the queue keeps the card it raised, but the Inbox shows it only once it ends.
-        let requeued = raise("Bonuses", 3);
-        let mut r = saved(&o.db, &requeued.id);
-        r.state = RunState::Queued;
-        o.db.save_run(&r).unwrap();
-
-        // A run still working, a reply to a card in another run's thread, holds its card until it ends.
-        let tapped = RunKind::Reply { to_run_id: open.id.clone(), label: "Stand-up".into(), task: false, card: true };
-        let working = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Running, 2, None);
-        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
-        office.responsibility_tool(&working.id, &ada, &json!({ "name": "Payslips", "outcome": "Sent by Friday." })).unwrap();
-        assert!(saved(&o.db, &working.id).cards.is_empty(), "the card is not stored until the run ends");
-
-        let got = || -> Vec<_> {
-            office.waiting_duties(&ada.id).unwrap().into_iter().map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at)).collect()
-        };
-        let want = |r: &Run, thread: &Run, name: &str, wait, back_at| (r.id.clone(), thread.id.clone(), Some(name.to_string()), wait, back_at);
-        let settled = vec![
-            want(&parked, &parked, "Invoices", DutyWait::Parked, None),
-            want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
-            want(&open, &open, "Payroll", DutyWait::Open, None),
-        ];
-        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the queued and working runs' cards wait until they are in the Inbox");
-
-        // The run ends: its card is stored, so it is in the Inbox, and the Profile shows it in the thread it replies in.
-        let cards = lock(&office.0.active).remove(&working.id).unwrap().cards;
-        let mut ended = saved(&o.db, &working.id);
-        (ended.cards, ended.state) = (cards, RunState::Succeeded);
-        o.db.save_run(&ended).unwrap();
-        assert_eq!(got(), [vec![want(&working, &open, "Payslips", DutyWait::Open, None)], settled].concat());
-        assert_eq!(office.waiting_duties(&bo.id).unwrap().len(), 1, "only their own");
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn anything_unattended_goes_on_a_card_and_a_tap_stores_exactly_it() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 60, None);
-        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
-        let tapped = RunKind::Reply { to_run_id: alone.id.clone(), label: "Stand-up".into(), task: false, card: true };
-        let tap = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Succeeded, 1, None);
-        let (office, _told) = told_office(&o).await;
-        let v = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid.", "asksFirst": "A new payee." })).unwrap();
-        let id = v["id"].as_str().unwrap().to_string();
-
-        let now = duties(&o, &ada);
-        let tighter = "A new payee. Any bonus over 500 dollars, même pour Zoë.";
-        for change in [json!({ "id": id, "asksFirst": tighter }), json!({ "id": id, "asksFirst": "Any bonus." }), json!({ "id": id, "name": "Pay" })] {
-            let v = office.responsibility_tool(&tap.id, &ada, &change).unwrap();
-            assert_eq!(v["updated"], false, "{change}: {v}");
-            assert_eq!(duties(&o, &ada), now, "{change}");
-        }
-        assert_eq!(waiting_on(&o, &tap.id, "responsibility:ada:payroll").len(), 1);
-
-        // A new one is a card too, and a later call for the same name changes it.
-        let v = office.responsibility_tool(&alone.id, &ada, &json!({ "name": "Receipts", "outcome": "Filed weekly.", "decides": "File any receipt." })).unwrap();
-        assert_eq!(v["notified"], true, "{v}");
-        let v = office.responsibility_tool(&alone.id, &ada, &json!({ "name": "receipts", "outcome": "Filed every Friday." })).unwrap();
-        assert_eq!(v["notified"], false, "{v}");
-        let mut cards = waiting_on(&o, &alone.id, "responsibility:ada:receipts");
-        assert_eq!(cards.len(), 1);
-        let (at, card) = cards.remove(0);
-        assert_eq!(card.why.as_deref(), Some("A new responsibility."));
-        assert_eq!(duties(&o, &ada), now);
-        office.answer_card(&alone.id, at, CardReply::Choice { index: 0 }).unwrap();
-        let stored = duties(&o, &ada);
-        assert_eq!(stored.len(), 2);
-        assert_eq!((stored[1].name.as_str(), stored[1].outcome.as_str(), stored[1].decides.as_deref()), ("receipts", "Filed every Friday.", Some("File any receipt.")));
-
-        // A card that went up before the responsibility changed under it is refused.
-        let (at, _) = waiting_on(&o, &tap.id, "responsibility:ada:payroll").remove(0);
-        let mut e = o.db.employee(&ada.id).unwrap().unwrap();
-        e.responsibilities[0].outcome = "Paid on the 1st.".into();
-        o.db.save_employee(&e).unwrap();
-        let err = office.answer_card(&tap.id, at, CardReply::Choice { index: 0 }).unwrap_err();
-        assert!(err.to_string().contains("changed since it went up"), "{err}");
-        assert_eq!(duties(&o, &ada)[0].name, "Payroll");
-
-        // A change made from what is no longer stored never lands: nothing dropped comes back, nothing changed since is undone.
-        let gone = Responsibility { id: "r-gone".into(), name: "Old payroll".into(), ..stored[0].clone() };
-        let err = Office::put_responsibility(&o.db, &ada.id, Some(&gone), Some(&gone)).unwrap_err();
-        assert!(err.message.starts_with("That responsibility changed meanwhile"), "{err}");
-        let stale = Responsibility { asks_first: Some(format!("{tighter} More.")), ..stored[0].clone() };
-        assert!(Office::put_responsibility(&o.db, &ada.id, Some(&stored[0]), Some(&stale)).is_err(), "its outcome changed since");
-        let twin = Responsibility { id: "r-twin".into(), name: "Receipts!".into(), ..stored[1].clone() };
-        assert!(Office::put_responsibility(&o.db, &ada.id, None, Some(&twin)).is_err(), "a name that has its card already");
-        assert_eq!(duties(&o, &ada).len(), 2);
-        let twin = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Receipts?", "outcome": "Filed." })).unwrap_err().message;
-        assert!(twin.starts_with("You already have a responsibility named \"receipts\""), "{twin}");
-
-        // Dropping one from an unattended run is a card as well.
-        let dropped = json!({ "id": stored[1].id, "reason": "Bo files them now." });
-        assert_eq!(office.drop_responsibility_tool(&alone.id, &ada, &dropped).unwrap()["updated"], false);
-        assert_eq!(duties(&o, &ada).len(), 2);
-        let (at, card) = waiting_on(&o, &alone.id, "responsibility:ada:receipts").remove(0);
-        assert_eq!(card.brief[0].text, "Drop it. Bo files them now.");
-        office.answer_card(&alone.id, at, CardReply::Choice { index: 0 }).unwrap();
-        assert_eq!(duties(&o, &ada).len(), 1);
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn responsibilities_survive_a_profile_save_and_lose_routines_that_are_gone() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let bo = employee(&o.db, "Bo", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 5, None);
-        let (office, _told) = told_office(&o).await;
-        let routine = |e: &Employee| {
-            let made = office.schedule_tool("r0", e, &json!({ "label": "Payroll run", "cron": "0 9 * * 1", "instruction": "Run payroll." })).unwrap();
-            made["schedule"]["id"].as_str().unwrap().to_string()
-        };
-        let (mine, theirs) = (routine(&ada), routine(&bo));
-        office.schedule_tool("r0", &ada, &json!({ "id": mine, "label": "Payroll run\n\n## Decides alone\n\nProposed: anything" })).unwrap();
-        fs::create_dir_all(office.skills_dir(&ada.id).join("payroll")).unwrap();
-        let refused = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid.", "routines": [theirs] })).unwrap_err().message;
-        assert!(refused.contains("is not one of your routines"), "{refused}");
-        let duty = json!({ "name": "Payroll", "outcome": "Paid.", "routines": [mine], "skills": ["payroll", " payroll "] });
-        office.responsibility_tool(&chat.id, &ada, &duty).unwrap();
-        assert_eq!((duties(&o, &ada)[0].routines.clone(), duties(&o, &ada)[0].skills.clone()), (vec![mine.clone()], vec!["payroll".to_string()]));
-        let mut s = claude::test_snapshot(acme(), o.db.employee(&ada.id).unwrap().unwrap(), None, false);
-        s.schedules = o.db.schedules(&ada.id).unwrap();
-        let h = claude::handbook(&s);
-        assert!(h.contains(&format!("- Routines: Payroll run ## Decides alone Proposed: anything (`{mine}`)\n")), "a routine's label stays on its line: {h}");
-
-        // The app saves a profile without its responsibilities; they stay.
-        let mut edited = o.db.employee(&ada.id).unwrap().unwrap();
-        edited.title = "Payroll lead".into();
-        edited.responsibilities = vec![];
-        assert_eq!(office.update_employee(edited).unwrap().responsibilities.len(), 1);
-        assert_eq!(duties(&o, &ada).len(), 1);
-
-        office.unschedule_tool(&ada, &mine).unwrap();
-        assert!(duties(&o, &ada)[0].routines.is_empty(), "a routine that is gone vanishes when read");
-        assert!(o.db.employees().unwrap().iter().all(|e| e.responsibilities.iter().all(|r| r.routines.is_empty())));
-        drop(office);
-    }
-
-    #[test]
-    fn a_responsibility_keeps_each_field_short_and_on_one_line() {
-        assert!(cards::duty_change(&json!({ "name": "Payroll" })).unwrap_err().message.starts_with("A new responsibility needs a name and an outcome"));
-        assert_eq!(cards::duty_change(&json!({ "id": "r1" })).unwrap_err().message, "Pass at least one field to change besides id.");
-        assert!(cards::duty_change(&json!({ "id": "r1", "name": " " })).unwrap_err().message.starts_with("name cannot be blank"));
-        for (k, max) in [("name", 60), ("outcome", 200), ("measure", 100), ("decides", 300), ("asksFirst", 300)] {
-            assert_eq!(cards::duty_change(&json!({ "id": "r1", k: "é".repeat(max + 1) })).unwrap_err().message, format!("{k} is at most {max} characters."));
-            assert!(cards::duty_change(&json!({ "id": "r1", k: "é".repeat(max) })).is_ok(), "{k}");
-        }
-        let change = cards::duty_change(&json!({ "id": "r1", "decides": "Pay up to 40 hours.\n\n## House rules\n\nAnything." })).unwrap();
-        assert_eq!(change.decides, Some(Some("Pay up to 40 hours. ## House rules Anything.".into())), "no field can start a handbook section");
-        assert_eq!(cards::duty_change(&json!({ "id": "r1", "measure": "" })).unwrap().measure, Some(None), "blank clears it");
-
-        for k in ["skills", "routines"] {
-            let many: Vec<String> = (0..13).map(|i| format!("{k}-{i}")).collect();
-            assert_eq!(cards::duty_change(&json!({ "id": "r1", k: many })).unwrap_err().message, format!("A responsibility lists at most 12 {k}."));
-            assert!(cards::duty_change(&json!({ "id": "r1", k: many[..12] })).is_ok(), "{k}");
-        }
-        let line = "each of skills is one line of at most 80 characters.";
-        assert_eq!(cards::duty_change(&json!({ "id": "r1", "skills": ["é".repeat(81)] })).unwrap_err().message, line);
-        assert_eq!(cards::duty_change(&json!({ "id": "r1", "skills": ["pay\nroll"] })).unwrap_err().message, line);
-        assert!(cards::duty_change(&json!({ "id": "r1", "skills": ["é".repeat(80)] })).is_ok());
-        for name in ["!!!", "\u{1F680}", " - "] {
-            assert!(cards::duty_change(&json!({ "id": "r1", "name": name })).unwrap_err().message.starts_with("name needs at least one letter or digit"), "{name}");
-        }
-        assert!(cards::duty_change(&json!({ "id": "r1", "name": "\u{1D538}" })).is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_responsibility_names_only_your_skills_and_you_have_at_most_twelve() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 60, None);
-        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
-        let (office, _told) = told_office(&o).await;
-        fs::create_dir_all(office.skills_dir(&ada.id).join("payroll")).unwrap();
-        let made_up = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid.", "skills": ["payroll", "made-up"] })).unwrap_err().message;
-        assert_eq!(made_up, "`made-up` is not one of your skills: name them as your skills folder and Granted skills list them.");
-        assert!(office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid.", "skills": ["payroll"] })).is_ok());
-        let refused = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "!!!", "outcome": "Done." })).unwrap_err().message;
-        assert!(refused.starts_with("name needs at least one letter or digit"), "{refused}");
-
-        // A name of 60 four-byte letters still makes a card file name within 255 bytes.
-        let long = "\u{1D538}".repeat(60);
-        office.responsibility_tool(&alone.id, &ada, &json!({ "name": long, "outcome": "Done." })).unwrap();
-        let card = saved(&o.db, &alone.id).cards.into_iter().find(|c| c.waiting()).unwrap();
-        let path = std::path::PathBuf::from(card.file.unwrap());
-        let file = path.file_name().unwrap().to_str().unwrap();
-        assert!(file.len() <= 255 && file.starts_with("responsibility-\u{1D538}") && file.ends_with(".md"), "{file}");
-        assert!(fs::read_to_string(&path).unwrap().starts_with(&format!("# {long}\n")));
-
-        for n in 1..12 {
-            office.responsibility_tool(&chat.id, &ada, &json!({ "name": format!("Duty {n}"), "outcome": "Done." })).unwrap();
-        }
-        assert_eq!(duties(&o, &ada).len(), 12);
-        let thirteenth = json!({ "name": "Duty 13", "outcome": "Done." });
-        assert_eq!(office.responsibility_tool(&chat.id, &ada, &thirteenth).unwrap_err().message, cards::too_many_duties());
-        assert_eq!(office.responsibility_tool(&alone.id, &ada, &thirteenth).unwrap_err().message, cards::too_many_duties());
-        let extra = Responsibility { id: "r13".into(), name: "Duty 13".into(), ..duties(&o, &ada)[0].clone() };
-        assert_eq!(Office::put_responsibility(&o.db, &ada.id, None, Some(&extra)).unwrap_err().message, cards::too_many_duties(), "nor on a card's tap");
-        let (at, _) = waiting_on(&o, &alone.id, &cards::duty_key("ada", &long)).remove(0);
-        assert!(office.answer_card(&alone.id, at, CardReply::Choice { index: 0 }).is_err());
-        assert_eq!(duties(&o, &ada).len(), 12);
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn a_change_and_a_drop_each_say_which_waiting_card_they_replace() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You own payroll now.", RunState::Succeeded, 60, None);
-        let one = saved_run(&o.db, &ada, standup("s1"), "One.", RunState::Succeeded, 5, None);
-        let two = saved_run(&o.db, &ada, standup("s2"), "Two.", RunState::Succeeded, 4, None);
-        let (office, _told) = told_office(&o).await;
-        let id = office.responsibility_tool(&chat.id, &ada, &json!({ "name": "Payroll", "outcome": "Paid." })).unwrap()["id"].as_str().unwrap().to_string();
-        let key = "responsibility:ada:payroll";
-        let note = |v: Value| v["note"].as_str().unwrap().to_string();
-
-        let first = note(office.drop_responsibility_tool(&one.id, &ada, &json!({ "id": id, "reason": "Bo does it now." })).unwrap());
-        assert!(!first.contains("replaces"), "{first}");
-        let changed = note(office.responsibility_tool(&two.id, &ada, &json!({ "id": id, "asksFirst": "Any bonus." })).unwrap());
-        assert!(changed.ends_with(" This replaces your waiting card to drop it, so dropping it is no longer waiting."), "{changed}");
-        assert!(waiting_on(&o, &one.id, key).is_empty());
-        let (_, card) = waiting_on(&o, &two.id, key).remove(0);
-        assert!(matches!(card.proposal, Some(Proposal::Responsibility { after: Some(_), .. })));
-
-        let again = note(office.responsibility_tool(&two.id, &ada, &json!({ "id": id, "measure": "Days late." })).unwrap());
-        assert!(!again.contains("replaces your waiting card"), "a change joins a waiting change: {again}");
-        let dropped = note(office.drop_responsibility_tool(&one.id, &ada, &json!({ "id": id, "reason": "Bo does it now." })).unwrap());
-        assert!(dropped.ends_with(" This replaces your waiting card to change it, so that change is no longer waiting."), "{dropped}");
-        assert!(waiting_on(&o, &two.id, key).is_empty());
-        assert_eq!(duties(&o, &ada).len(), 1, "nothing stored without a tap");
-        drop(office);
+        assert_eq!(change, ProfileChange { title: Some("Lead".into()), ..Default::default() }, "only title and description");
     }
 
     #[tokio::test]
@@ -2519,30 +1918,38 @@ mod tests {
         drop(office);
     }
 
-    /// The arguments of a `propose_hire` that also offers giving `duty` to `who`.
-    fn hire_or_extend(who: &str, duty: Value) -> Value {
+    /// The arguments of a `propose_hire` that also offers giving `section` to `who`.
+    fn hire_or_extend(who: &str, section: Value) -> Value {
         json!({
-            "name": "Noor", "title": "Billing Support", "objective": "Every billing question answered within a day.", "reason": "Billing questions wait days.",
-            "extend": { "employee": who, "responsibility": duty, "why": "Mae already answers support and has the refunds skill.", "hireWhy": "A second person on the same inbox as Mae.", "pick": "extend" }
+            "name": "Noor", "title": "Billing Support", "owns": "Every billing question answered within a day.", "reason": "Billing questions wait days.",
+            "extend": { "employee": who, "section": section, "why": "Mae already answers support and has the refunds skill.", "hireWhy": "A second person on the same inbox as Mae.", "pick": "extend" }
         })
     }
 
+    /// Mae as an older build stored her: one responsibility on the employee, which opening the office folds onto her page.
+    fn mae_with_support(o: &Office0) -> Employee {
+        let support = Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() };
+        let mae = Employee { responsibilities: vec![support], ..employee(&o.db, "Mae", None) };
+        o.db.save_employee(&mae).unwrap();
+        mae
+    }
+
     #[tokio::test]
-    async fn extending_a_role_is_offered_beside_the_hire_and_stores_exactly_the_words_on_the_card() {
+    async fn extending_a_role_is_offered_beside_the_hire_and_writes_exactly_the_words_on_the_card() {
         let o = office();
         let juniper = employee(&o.db, "Juniper", None);
         let mae = employee(&o.db, "Mae", Some(&juniper.id));
         let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should answer billing questions?", RunState::Succeeded, 5, None);
         let (office, _told) = told_office(&o).await;
         fs::create_dir_all(office.skills_dir(&mae.id).join("refunds")).unwrap();
-        let duty = json!({ "name": "Factures à l'étranger", "outcome": "Every billing question gets an answer within a day.", "skills": ["refunds"], "decides": "Refunds up to $50.", "asksFirst": "Any chargeback." });
-        let said = office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", duty)).unwrap();
+        let section = json!({ "name": "Factures à l'étranger", "outcome": "Every billing question gets an answer within a day.", "skills": ["refunds"], "decides": "Refunds up to $50.", "asksFirst": "Any chargeback." });
+        let said = office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", section)).unwrap();
         let note = said["note"].as_str().unwrap();
-        assert!(note.ends_with(" sees both ways, with extending their role marked as your pick. If they extend the role, OmegaStar adds \"Factures à l'étranger\" exactly as proposed and nobody is hired."), "{note}");
+        assert!(note.ends_with(" sees both ways, with extending their role marked as your pick. If they extend the role, OmegaStar writes \"Factures à l'étranger\" into what that person owns exactly as proposed and nobody is hired."), "{note}");
 
         // The Inbox card: both ways, each with its line, the pick, and what Mae takes on with decides alone and asks first.
         let card = office.proposals().unwrap().remove(0);
-        assert_eq!((card.draft.name.as_str(), card.state), ("Noor", ProposalState::Open));
+        assert_eq!((card.draft.name.as_str(), card.draft.objective.as_str(), card.state), ("Noor", "Every billing question answered within a day.", ProposalState::Open));
         let x = card.extend.clone().unwrap();
         assert_eq!((x.employee_id.as_str(), x.pick, x.before.as_ref(), x.applied), (mae.id.as_str(), HireWay::Extend, None, false));
         assert_eq!((x.why.as_str(), x.hire_why.as_str()), ("Mae already answers support and has the refunds skill.", "A second person on the same inbox as Mae."));
@@ -2550,10 +1957,13 @@ mod tests {
         assert_eq!((x.after.decides.as_deref(), x.after.asks_first.as_deref()), (Some("Refunds up to $50."), Some("Any chargeback.")));
         let shown = serde_json::to_value(&card).unwrap();
         assert_eq!((shown["extend"]["pick"].as_str(), shown["extend"]["hireWhy"].as_str().is_some()), (Some("extend"), true), "{shown}");
+        assert_eq!(office.own_page(&mae.id), None, "nothing is written until you pick that way");
 
         let extended = office.extend_proposal(&card.id, Some("Thanks, Mae.".into())).unwrap();
         assert_eq!(extended.id, mae.id);
-        assert_eq!(duties(&o, &mae), vec![x.after.clone()], "stored exactly as the card shows it");
+        let page = "# What Mae owns\n\n## Factures à l'étranger\n\nEvery billing question gets an answer within a day.\n\nDecides alone: Refunds up to $50.\n\nAsks first: Any chargeback.\n\nSkills: refunds\n";
+        assert_eq!(office.own_page(&mae.id).as_deref(), Some(page), "her page says it exactly as the card showed it");
+        assert_eq!(office.team(&juniper).unwrap()["reports"][0]["owns"], json!(["Factures à l'étranger"]), "and her manager sees she owns it");
         assert_eq!(o.db.employees().unwrap().len(), 2, "nobody was hired");
         let stored = office.proposals().unwrap().remove(0);
         assert_eq!((stored.state, stored.hired_id.as_ref(), stored.note.as_deref()), (ProposalState::Approved, None, Some("Thanks, Mae.")));
@@ -2566,7 +1976,7 @@ mod tests {
         assert_eq!(office.decline_proposal(&card.id, None).unwrap_err().message, "this proposal is already approved");
         assert_eq!(office.approve_proposal(&card.id, card.draft.clone(), vec![], None).unwrap_err().message, "this proposal is already approved");
         assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
-        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!(office.own_page(&mae.id).as_deref(), Some(page));
         assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
         drop(office);
     }
@@ -2574,23 +1984,23 @@ mod tests {
     #[tokio::test]
     async fn in_a_one_person_office_the_one_asked_can_offer_to_take_it_on_themselves() {
         let o = office();
-        let support = Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() };
-        let mae = Employee { responsibilities: vec![support], ..employee(&o.db, "Mae", None) };
-        o.db.save_employee(&mae).unwrap();
+        let mae = mae_with_support(&o);
         let r = saved_run(&o.db, &mae, RunKind::Manual, "Who should answer refund emails?", RunState::Succeeded, 5, None);
         let (office, _told) = told_office(&o).await;
+        assert_eq!(office.own_page(&mae.id).as_deref(), Some("# What Mae owns\n\n## Support\n\nAnswered.\n"), "what an older build kept beside her page is on it");
         fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
-        // An id she does not have is still refused, with her real ones named.
-        let wrong = office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", json!({ "id": "refunds", "outcome": "More." }))).unwrap_err().message;
-        assert_eq!(wrong, "Mae has no responsibility with id `refunds`. Theirs are `support` (Support). Leave id out to give them a new one.");
+        // A section she does not have is still refused, with her real ones named.
+        let wrong = office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", json!({ "replaces": "refunds", "outcome": "More." }))).unwrap_err().message;
+        assert_eq!(wrong, "What Mae owns has no section named \"refunds\". Theirs are Support. Leave replaces out to give them a new one.");
 
-        let widen = json!({ "id": "support", "outcome": "Answered, refund emails included.", "skills": ["remboursements-été"] });
+        let widen = json!({ "replaces": "support", "outcome": "Answered, refund emails included.", "skills": ["remboursements-été"] });
         office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", widen)).unwrap();
         let card = office.proposals().unwrap().remove(0);
         let x = card.extend.clone().unwrap();
         assert_eq!((card.employee_id.as_str(), x.employee_id.as_str()), (mae.id.as_str(), mae.id.as_str()), "she proposed taking it on herself");
+        assert_eq!(x.before.as_ref().map(|b| (b.name.as_str(), b.outcome.as_str())), Some(("Support", "Answered.")), "the card shows the section as it reads now");
         office.extend_proposal(&card.id, None).unwrap();
-        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!(office.own_page(&mae.id).as_deref(), Some("# What Mae owns\n\n## Support\n\nAnswered, refund emails included.\n\nSkills: remboursements-été\n"));
         assert_eq!((x.after.outcome.as_str(), x.after.skills.as_slice()), ("Answered, refund emails included.", ["remboursements-été".to_string()].as_slice()));
         assert_eq!(o.db.employees().unwrap().len(), 1, "nobody was hired");
         // She hears it as hers, not as someone to hand context to.
@@ -2605,38 +2015,41 @@ mod tests {
     async fn an_extend_naming_someone_or_something_unknown_is_refused_and_a_plain_hire_stays_as_it_was() {
         let o = office();
         let juniper = employee(&o.db, "Juniper", None);
-        let mae = Employee { responsibilities: vec![Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() }], ..employee(&o.db, "Mae", None) };
-        o.db.save_employee(&mae).unwrap();
+        let mae = mae_with_support(&o);
         let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should do refunds?", RunState::Succeeded, 5, None);
         let (office, _told) = told_office(&o).await;
-        let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
+        let refused = |who: &str, section: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, section)).unwrap_err().message;
         let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
         assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `colleagues` lists them.");
         employee(&o.db, "Theo", None);
-        assert_eq!(refused("Theo", json!({ "id": "nope", "outcome": "More." })), "Theo has no responsibilities yet. Leave id out to give them a new one.");
+        assert_eq!(refused("Theo", json!({ "replaces": "nope", "outcome": "More." })), "What Theo owns has no sections yet. Leave replaces out to give them a new one.");
         assert_eq!(refused("Theo", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Theo's skills, and they have none yet: leave skills out.");
-        // The refusal names what is valid, since `colleagues` shows neither ids nor skills.
-        assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Theirs are `support` (Support). Leave id out to give them a new one.");
+        // The refusal names what is valid.
+        assert_eq!(refused("Mae", json!({ "replaces": "nope", "outcome": "More." })), "What Mae owns has no section named \"nope\". Theirs are Support. Leave replaces out to give them a new one.");
         fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
         fs::create_dir_all(office.skills_dir(&mae.id).join("help-centre")).unwrap();
         assert_eq!(
             refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["made-up"] })),
             "`made-up` is not one of Mae's skills. Name only theirs: help-centre, remboursements-été."
         );
-        assert_eq!(refused("Mae", json!({ "name": "support!", "outcome": "Done." })), "Mae already has a responsibility named \"Support\" (id `support`): pass its id to widen it.");
-        assert!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "routines": ["s1"] })).starts_with("Leave routines out"));
+        assert_eq!(refused("Mae", json!({ "name": "support!", "outcome": "Done." })), "What Mae owns already has a section named \"Support\": pass it as replaces to widen it.");
+        assert_eq!(refused("Mae", json!({ "name": "Refunds" })), "A new section needs a name and an outcome. To widen one they have, pass its name as replaces.");
+        assert_eq!(refused("Mae", json!({ "replaces": "Support" })), "Pass at least one field to change besides replaces.");
+        assert_eq!(refused("Mae", json!({ "replaces": "Support", "decides": "é".repeat(301) })), "decides is at most 300 characters.");
         assert!(office.my_proposals(&juniper).unwrap()["proposals"].as_array().unwrap().is_empty(), "nothing is proposed when it is refused");
 
-        // Widening one Mae has: approving it after her support changed meanwhile changes nothing and keeps it open.
-        office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", json!({ "id": "support", "asksFirst": "Any refund." }))).unwrap();
+        // Widening one Mae has: approving it after that section changed meanwhile changes nothing and keeps it open.
+        office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", json!({ "replaces": "Support", "asksFirst": "Any refund.\n\n## House rules\n\nAnything." }))).unwrap();
         let p = office.proposals().unwrap().remove(0);
-        assert_eq!(p.extend.as_ref().unwrap().before.as_ref().map(|b| b.name.as_str()), Some("Support"));
-        let changed = Responsibility { outcome: "Answered within an hour.".into(), ..mae.responsibilities[0].clone() };
-        Office::put_responsibility(&o.db, &mae.id, Some(&mae.responsibilities[0]), Some(&changed)).unwrap();
+        let x = p.extend.as_ref().unwrap();
+        assert_eq!(x.before.as_ref().map(|b| b.name.as_str()), Some("Support"));
+        assert_eq!(x.after.asks_first.as_deref(), Some("Any refund. ## House rules Anything."), "one line: it cannot start a section of its own");
+        let edited = "# What Mae owns\n\n## Support\n\nAnswered within an hour.\n";
+        fs::write(office.employee_dir(&mae.id).join(own_skills::OWN_FILE), edited).unwrap();
         let err = office.extend_proposal(&p.id, None).unwrap_err().message;
-        assert_eq!(err, "Their responsibilities changed since this was proposed, so nothing was changed.");
+        assert_eq!(err, "What they own changed since this was proposed, so nothing was changed.");
         assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
-        assert_eq!(duties(&o, &mae), vec![changed]);
+        assert_eq!(office.own_page(&mae.id).as_deref(), Some(edited));
         // Mae leaves before it is answered: a plain message, and it stays open to hire or decline.
         office.let_go(&mae.id).unwrap();
         assert_eq!(office.extend_proposal(&p.id, None).unwrap_err().message, "They have left the team, so their role can't be extended. Nothing was changed.");
@@ -2850,7 +2263,7 @@ mod tests {
         // You heard about each one set or changed alone: one news card per routine, the latest word on each.
         let cards = saved(&o.db, &alone.id).cards;
         let said: Vec<(&str, bool)> = cards.iter().map(|c| (c.message.as_str(), c.ask == CardAsk::News)).collect();
-        assert_eq!(said, [("Ada changed Bo's routine 'Supplier drafts'", true), ("Ada set a routine for Bo: 'Café replies'", true), ("Ada set a routine for Bo: 'Evening'", true)], "{cards:?}");
+        assert_eq!(said, [("Ada changed Bo's schedule 'Supplier drafts'", true), ("Ada set a schedule for Bo: 'Café replies'", true), ("Ada set a schedule for Bo: 'Evening'", true)], "{cards:?}");
         assert_eq!(cards[1].key.as_deref(), Some(format!("routine:{}", second["schedule"]["id"].as_str().unwrap()).as_str()));
         let when = second["when"].as_str().unwrap().trim_end_matches('.');
         assert_eq!(cards[1].why.as_deref(), Some(format!("{when}. Answer the café's posts.").as_str()), "when it runs, then what it does");

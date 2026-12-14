@@ -3,16 +3,17 @@ import type { Run } from "../api/types";
 import { YOU_ID } from "./org";
 import { conversationOf, threadFocus } from "./threads";
 
-/** An employee panel's tabs. People and you have a single page, so no tab. You talk to an employee in the
- *  conversation, not on their page. */
+/** A part of an employee's page to land on: their schedules ("work"), their skills, or their details and settings
+ *  ("profile"). It is one page; this only says where to scroll. People and you have a single page, so no part. You talk
+ *  to an employee in the conversation, not on their page. */
 export type PanelTab = "work" | "skills" | "profile";
-export type ActivityView = "runs" | "numbers" | "skills";
 /** The Inbox's tabs. */
 export type InboxView = "inbox" | "snoozed" | "archive";
 const INBOX_VIEWS: InboxView[] = ["inbox", "snoozed", "archive"];
 
 export type Route =
-  /** The org chart, with a member's panel open. On the Skills tab, `focus` says which file or change is open. */
+  /** The org chart, with a member's page open. `tab` is the part of the page to land on; under "skills", `focus` says
+   *  which file or change is open, and under "work" which schedule to mark (`sched~<id>`). */
   | { page: "org"; memberId: string | null; tab: PanelTab | null; focus: string | null }
   /** A conversation with an employee, the one place you talk to them. `focus`: `thread~<root run id>`, or null for a new
    *  conversation. */
@@ -20,11 +21,10 @@ export type Route =
   /** The Inbox, on a tab, with one item open: `item` is the id the Inbox gives its entries (a Decision's id, or a hire
    *  proposal's). Both optional: `#/inbox` is the Inbox tab with the first item. */
   | { page: "inbox"; view?: InboxView; item?: string | null }
-  | { page: "activity"; view: ActivityView }
   /** Settings, with `group` open: the id of one of its groups, as `data` for Data and backups. */
   | { page: "settings"; group?: string | null }
-  /** The Analytics page: how big the team is and how much it gets done, in the sidebar under the Org chart. */
-  | { page: "analytics" }
+  /** What the team used and what it cost, per employee and per schedule. The sidebar's usage meter opens it. */
+  | { page: "usage" }
   /** A run (from `openRun`, or an old link to a run's own page): it opens the run's conversation. */
   | { page: "run"; runId: string };
 
@@ -34,9 +34,10 @@ function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   switch (parts[0]) {
     case "inbox": return { page: "inbox", view: INBOX_VIEWS.find((v) => v === parts[1]) ?? "inbox", item: parts[2] ?? null };
-    case "activity": return { page: "activity", view: parts[1] === "skills" || parts[1] === "numbers" ? parts[1] : "runs" };
+    // Old links: the Activity page's numbers and the Analytics page are the Usage page now.
+    case "usage": case "analytics": return { page: "usage" };
+    case "activity": return parts[1] === "numbers" ? { page: "usage" } : { page: "inbox", view: "archive", item: null };
     case "settings": return { page: "settings", group: parts[1] ?? null };
-    case "analytics": return { page: "analytics" };
     case "run": if (parts[1]) return { page: "run", runId: parts[1] }; break;
     case "chat": if (parts[1]) return { page: "chat", employeeId: parts[1], focus: parts[2] ?? null }; break;
   }
@@ -59,7 +60,6 @@ function routeHash(r: Route): string {
     }
     case "run": return `#/run/${encodeURIComponent(r.runId)}`;
     case "chat": return "#/" + ["chat", r.employeeId, ...(r.focus ? [r.focus] : [])].map(encodeURIComponent).join("/");
-    case "activity": return r.view === "runs" ? "#/activity" : `#/activity/${r.view}`;
     case "inbox": {
       const view = r.view ?? "inbox";
       if (view === "inbox" && !r.item) return "#/inbox";

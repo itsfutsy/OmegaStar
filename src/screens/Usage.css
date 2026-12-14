@@ -1,0 +1,121 @@
+/* Usage: one column under the page's header, as wide as a line of figures reads well. */
+.usepage { height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.usepage > .pagehead { padding-right: 24px; }
+.usepage-main { min-height: 0; overflow: auto; }
+.usepage-inner { width: min(100%, 808px); min-height: 100%; padding: 4px 24px 64px; display: flex; flex-direction: column; gap: 20px; }
+
+/* One big total over the week's seven days. */
+.use-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "value span" "label label" "days days"; align-items: center; row-gap: 4px; }
+.use-total {
+  grid-area: value; display: inline-flex; justify-self: start; font-size: var(--t-xl); font-variation-settings: var(--display); font-weight: 700;
+  letter-spacing: -0.035em; line-height: 1.05; color: var(--ink);
+}
+/* The switch sits on the figure's line, so the figure and what it covers read together. */
+.use-span { grid-area: span; justify-self: end; }
+.use-pick { gap: 4px; padding: 0 8px; color: var(--ink-2); font-weight: 600; }
+.use-pick svg { color: var(--muted); }
+.use-pick-mark { width: 14px; display: inline-flex; color: var(--ink); }
+.use-total-label { grid-area: label; display: inline-flex; white-space: pre; font-size: var(--t-sm); color: var(--muted); }
+/* The week across the column: seven equal columns, a thin bar in each, today labelled with its figure. */
+.use-days { grid-area: days; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: end; gap: 8px; margin-top: 18px; }
+.use-day { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
+.use-day-figure { display: inline-flex; min-height: 16px; font-size: var(--t-xs); font-weight: 650; color: var(--ink); }
+/* Each bar is the track's full height, slid down out of its clipped track by what it lacks, so a change of value moves
+   on transform alone and the rounded top never stretches. */
+.use-bar-track { width: 100%; height: 48px; display: flex; justify-content: center; overflow: hidden; box-shadow: 0 1px 0 var(--line-strong); }
+.use-bar {
+  width: 20px; height: 100%; border-radius: 4px 4px 0 0; background: var(--line-strong);
+  transform: translateY(calc(100% - var(--v, 0%))); transition: transform var(--d-roll) var(--ease), background var(--d-roll) var(--ease);
+}
+.use-day[data-on="true"] .use-bar { background: var(--ink-2); }
+.use-day-label { font-size: var(--t-xs); color: var(--muted); white-space: nowrap; }
+.use-day[data-on="true"] .use-day-label { color: var(--ink-2); }
+
+/* One row per person on one grid that keeps its shape between Today and This week. */
+.use-list { display: flex; flex-direction: column; margin: 0 -12px; }
+.use-group { position: relative; }
+.use-group + .use-group::before {
+  content: ""; position: absolute; z-index: 1; top: 0; left: 12px; right: 12px; height: 1px; background: var(--line); pointer-events: none;
+}
+/* The whole row is one hover fill, between its rules with equal room above and below. The chevron leads it, so the
+   dollars end every row on one edge. */
+.use-row {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; margin: 6px 0; padding-left: 4px;
+  border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
+}
+.use-row:hover { background: var(--sunken); }
+/* An open group is read as one: its person line does not light on its own over the schedules under it. */
+.use-group[data-open="true"] .use-row:hover { background: none; }
+.use-main, .use-skel {
+  display: grid; grid-template-columns: 20px 96px minmax(0, 1fr) 112px 64px 72px; align-items: center; column-gap: 12px;
+  min-height: 40px; padding: 8px 12px 8px 4px; border-radius: var(--r-inner); text-align: left;
+}
+.use-skel { grid-template-columns: 20px minmax(0, 1fr) 44px; padding-left: 36px; margin: 6px 0; }
+.use-main:focus-visible { outline: none; box-shadow: var(--focus); }
+.use-who { font-size: var(--t-base); font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.use-what { min-width: 0; display: grid; font-size: 13px; color: var(--ink-2); }
+.use-what-in { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.use-failed { color: var(--err-text); }
+/* Their share of what the figure above covers: a thin track filled from the left, then the percent. */
+.use-share { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 8px; align-items: center; }
+.use-track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.use-track i { display: block; height: 100%; border-radius: 3px; background: var(--ink-2); transform-origin: left; transition: transform var(--d-roll) var(--ease); }
+.use-pct { justify-self: end; display: inline-flex; font-size: var(--t-sm); color: var(--muted); }
+.use-runs { justify-self: end; display: inline-flex; gap: 0.25em; font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
+.use-cost { justify-self: end; display: inline-flex; font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.use-fold, .use-fold-slot { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-inner); color: var(--muted); }
+.use-fold:hover { color: var(--ink); }
+.use-fold:focus-visible { outline: none; box-shadow: var(--focus); }
+.use-fold svg { transition: transform var(--d-ui) var(--ease); }
+.use-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.use-subs { padding: 0 0 8px; }
+/* Each schedule's row: its name and tags with its counts since it began, then this week's runs and cost under the
+   person's own. The header over the list shares the tracks. */
+.use-sub, .use-cols {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 64px 72px; align-items: baseline; column-gap: 12px;
+  padding: 5px 12px 5px 68px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
+}
+.use-sub { min-height: 32px; }
+.use-cols { align-items: center; padding-top: 0; padding-bottom: 6px; font-size: var(--t-xs); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.use-cols-span { grid-column: 2 / span 2; justify-self: end; }
+.use-sub:hover { background: var(--sunken); }
+.use-sub:focus-visible { outline: none; box-shadow: var(--focus); }
+/* The name on its first line, its tags beside it, and the counts always on their own line under it, at every width.
+   The name wraps only when it cannot fit on one line, and the counts wrap rather than being cut off. */
+.use-sub-main { display: flex; flex-direction: column; row-gap: 2px; min-width: 0; }
+.use-sub-name { min-width: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.use-sub-name .routine-tag { margin-left: 4px; font-size: var(--t-xs); }
+.use-sub-what { min-width: 0; font-size: var(--t-sm); color: var(--ink-2); }
+.use-sub-other .use-sub-name { color: var(--muted); }
+.use-sub-other:hover { background: none; }
+.use-sub .use-cost { font-weight: 500; color: var(--ink-2); }
+@media (max-width: 720px) {
+  .use-main { grid-template-columns: 20px 96px minmax(0, 1fr) 64px 72px; }
+  .use-share { display: none; }
+}
+
+/* The lines the list ends on: what it covered, under a rule. */
+.use-foot { display: flex; flex-direction: column; gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); font-size: var(--t-sm); line-height: 1.5; color: var(--muted); }
+.use-foot p { display: block; }
+.use-waiting { color: var(--err-text); }
+
+/* Something couldn't load. */
+.use-error {
+  width: min(480px, 100%); display: flex; align-items: flex-start; gap: 12px; padding: 14px 14px 14px 16px;
+  border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface);
+  animation: m-fade-in var(--d-ui) var(--ease);
+}
+.use-error-icon { flex: none; margin-top: 2px; color: var(--err-text); }
+.use-error-body { flex: 1; min-width: 0; }
+.use-error-title { font-size: var(--t-base); font-weight: 650; line-height: 1.35; color: var(--ink); }
+.use-error-text { margin-top: 2px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.use-error > .btn { flex: none; }
+
+/* Nothing yet: no box, the message as page type. */
+.use-blank { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 540px; padding-top: 24px; }
+.use-blank-title {
+  font-size: var(--t-xl); font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.035em; line-height: 1.1;
+  color: var(--ink); text-wrap: balance;
+}
+.use-blank-text { font-size: var(--t-md); line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+.use-blank-action { margin-top: 10px; }

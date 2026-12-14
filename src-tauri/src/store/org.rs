@@ -9,34 +9,11 @@ impl Store {
         let mut st = self.conn.prepare("SELECT data FROM employees WHERE departed_at IS NULL")?;
         let mut v: Vec<Employee> = readable("employees", st.query_map([], |r| from_row(r, 0))?)?;
         v.sort_by_key(|e| e.hired_at);
-        self.keep_live_routines(&mut v)?;
         Ok(v)
     }
 
     pub fn employee(&self, id: &str) -> Result<Option<Employee>> {
-        let e: Option<Employee> = self
-            .conn
-            .query_row("SELECT data FROM employees WHERE id = ? AND departed_at IS NULL", [id], |r| from_row(r, 0))
-            .optional()?;
-        let mut v: Vec<Employee> = e.into_iter().collect();
-        self.keep_live_routines(&mut v)?;
-        Ok(v.pop())
-    }
-
-    /// Drops from each responsibility the routines that are no longer the employee's own schedules, so a removed
-    /// routine never needs a hook to leave them. One query, and none when nobody lists a routine.
-    fn keep_live_routines(&self, employees: &mut [Employee]) -> Result<()> {
-        if !employees.iter().flat_map(|e| &e.responsibilities).any(|r| !r.routines.is_empty()) {
-            return Ok(());
-        }
-        let mut st = self.conn.prepare("SELECT id, employee_id FROM schedules")?;
-        let live: HashSet<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        for e in employees {
-            for r in &mut e.responsibilities {
-                r.routines.retain(|id| live.contains(&(id.clone(), e.id.clone())));
-            }
-        }
-        Ok(())
+        Ok(self.conn.query_row("SELECT data FROM employees WHERE id = ? AND departed_at IS NULL", [id], |r| from_row(r, 0)).optional()?)
     }
 
     /// Every slug ever used, departed employees included (the column is UNIQUE).

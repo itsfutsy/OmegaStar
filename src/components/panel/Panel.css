@@ -19,44 +19,45 @@
 .mpage-short .mpage-role { font-size: var(--t-base); }
 .mpage-short .mpage-acts { align-self: center; padding-top: 0; }
 
-/* The band: what they are doing now, full width, on one line. Nothing in it is ever cut: the task is its short name,
-   and the right side (a number, a short report) gives way whenever it does not fit beside the work: it wraps onto a
-   second line that the band's fixed height hides. */
+/* What they are doing now, after the title on the header's line. Nothing in it wraps: the task is its short name. */
+.mpage-role { display: flex; align-items: center; gap: 0 8px; }
+.mpage-role > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* When the line runs out of room the task gives way first, cut with an ellipsis; the title and the state's word stay. */
+.mpage-state { flex: 0 8 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mpage-state > * { flex: none; }
+.mpage-state::before { content: "·"; flex: none; margin-right: 2px; color: var(--muted); }
+.mpage-state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.mpage-state-word { font-weight: 600; }
+.mpage-state > .mpage-state-what { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mpage-state-what { font-weight: 500; border-radius: 4px; color: inherit; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color var(--d-ui) var(--ease); }
+.mpage-state-what::before { content: "· "; }
+.mpage-state-what:hover { text-decoration-color: currentColor; }
+.mpage-state .num::before { content: "· "; }
+.mpage-state[data-tone="live"] { color: var(--live-text); }
+.mpage-state[data-tone="live"] .mpage-state-dot { background: var(--live); }
+.mpage-state[data-tone="wait"] { color: var(--ink-2); }
+.mpage-state[data-tone="wait"] .mpage-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.mpage-state[data-tone="attn"], .mpage-state[data-tone="fail"] { color: var(--err-text); }
+.mpage-state[data-tone="attn"] .mpage-state-dot, .mpage-state[data-tone="fail"] .mpage-state-dot { background: var(--err); }
+
+/* A person's page keeps its one band (people and you); an employee's state is on their header's line. */
 .band {
   flex: none; display: flex; align-items: flex-start; gap: 16px; min-height: 40px; padding: 10px 24px; font-size: var(--t-base); line-height: 20px;
   background: var(--raised); color: var(--ink-2); box-shadow: inset 0 1px 0 var(--line), inset 0 -1px 0 var(--line);
 }
 .band::before { content: ""; flex: none; width: 8px; height: 8px; margin: 6px -8px 0 0; border-radius: 50%; background: var(--line-strong); }
 .band-left { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-start; gap: 6px; white-space: nowrap; }
-.band-right { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; color: var(--ink-2); }
 .band-word { flex: none; font-weight: 600; }
-.band-sep { flex: none; }
-.band-what { flex: none; font-weight: 600; text-align: left; border-radius: 4px; color: inherit; }
-.band-what:hover { text-decoration: underline; text-underline-offset: 3px; }
-.band-meta { flex: none; }
-.band-more { display: inline-flex; align-items: center; gap: 3px; font-weight: 500; border-radius: 4px; color: inherit; white-space: nowrap; }
-.band-more:hover { text-decoration: underline; text-underline-offset: 3px; }
 .band-text { color: var(--ink-2); }
-.band-m { white-space: nowrap; }
-.band-m b { font-weight: 700; color: var(--ink); }
-.band-div { width: 1px; height: 16px; align-self: center; background: var(--line-strong); }
-.band-live { background: var(--live-soft); color: var(--live-text); }
-.band-live::before { background: var(--live); }
-.band-live .band-meta { font-weight: 500; }
-.band-wait::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
-.band-attn, .band-fail { background: var(--err-soft); color: var(--err-text); }
-.band-attn::before, .band-fail::before { background: var(--err); }
+.band-attn { background: var(--err-soft); color: var(--err-text); }
+.band-attn::before { background: var(--err); }
 .band-warn::before { background: var(--warn); }
 .band-plain::before { display: none; }
-.band-employee { flex-wrap: wrap; height: 40px; overflow: hidden; }
 
-.mpage-tabs { flex: none; display: flex; align-items: flex-end; padding: 0 16px 0 24px; box-shadow: inset 0 -1px 0 var(--line); }
-.mpage-tabs .tabs { border-bottom: 0; flex: none; padding: 0; }
+/* The body box: full height, full width, no padding, under the header's rule. */
+.mpage-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; box-shadow: inset 0 1px 0 var(--line); }
 
-/* The body box: full height, full width, no padding. */
-.mpage-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-
-/* Inside a tab: a scrolling column with the page's 24px inset. */
+/* The page: a scrolling column with the page's 24px inset. */
 .tab-scroll { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 32px; }
 .tab-scroll .psec + .psec { margin-top: 32px; }
 .psec.tab-form { gap: 16px; }
@@ -79,15 +80,20 @@ button.section-note:hover:not(:disabled) { color: var(--ink); text-decoration: n
 .you-effect { display: inline-flex; align-items: flex-start; gap: 6px; color: var(--ink-2); }
 .you-effect svg { flex: none; margin-top: 2px; color: var(--muted); }
 
-/* A run that needs a look leads the Work tab, above the schedules. */
+/* A run that needs a look leads the page, above the schedules. */
 .tab-scroll > .needs-look + .psec { margin-top: 28px; }
-
-/* A new hire's Work tab: one next step, said once. */
-.first-work { max-width: 560px; padding: 8px 0 0; }
-.first-work-title { font-size: var(--t-lg); font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.03em; line-height: 1.2; color: var(--ink); }
-.first-work-text { margin-top: 8px; font-size: var(--t-base); line-height: 1.55; color: var(--muted); }
-.first-work-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+/* What they will check again belongs to the schedules above it. */
+.tab-scroll > .checks { margin-top: 8px; }
+.tab-scroll > .checks + .psec { margin-top: 32px; }
+/* Where a link to a part of the page lands: no room of its own. */
+.emp-anchor { height: 0; scroll-margin-top: 20px; }
+.tab-scroll > .emp-anchor + .psec, .tab-scroll > .emp-anchor + .emp-groups { margin-top: 32px; }
+/* What is set once and rarely touched: one line per group, as in Settings, each opening its fields in place. */
+.emp-set { display: flex; flex-direction: column; gap: 16px; padding-bottom: var(--sp-4); }
+.emp-set .advanced-body { padding-top: 0; animation: none; }
+.emp-set .danger { margin-top: 0; }
+.owns-editor { min-height: 260px; font-size: var(--t-sm); line-height: 1.6; background: var(--raised); }
 
 /* A request on a person's page: its menu sits beside its Answer button, not across the page. (RequestCard is shared with
-   Activity; this keeps the change to this page.) */
+   the Inbox; this keeps the change to this page.) */
 .mpage .req-actions > .grow { display: none; }

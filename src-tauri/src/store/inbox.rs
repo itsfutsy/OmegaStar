@@ -128,20 +128,6 @@ impl Store {
         )
     }
 
-    /// Colleague asks still in flight: queued or running, or answered while the asker's own run is
-    /// still going and has not collected the answer yet. Oldest first.
-    pub fn open_asks(&self) -> Result<Vec<Run>> {
-        self.runs_where(
-            concat!("WHERE json_valid(data)
-               AND json_extract(data, '$.kind.type') = 'asked'
-               AND (state IN ", active!(), "
-                    OR (json_valid(data) AND json_extract(data, '$.deliveredAt') IS NULL
-                        AND parent_run_id IN (SELECT id FROM runs WHERE state IN ", active!(), ")))
-             ORDER BY created_at, rowid"),
-            &[],
-        )
-    }
-
     /// Every run bringing back the answer or report of the hand-off `asked_run_id`, oldest first.
     pub fn answers_to(&self, asked_run_id: &str) -> Result<Vec<Run>> {
         self.runs_where(

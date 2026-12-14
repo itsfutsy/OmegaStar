@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { call } from "../../api/client";
+import { call, errorMessage } from "../../api/client";
 import type { Run } from "../../api/types";
 import { listNames, recordedName } from "../../lib/format";
-import { useQuery } from "../../lib/hooks";
+import { refreshOrg, useQuery } from "../../lib/hooks";
 import { isLive } from "../../lib/threads";
+import { toast } from "../../lib/toasts";
 import { Diff } from "../Diff";
 import { Icon } from "../Icon";
-import { ErrorNote, Skeleton } from "../ui";
+import { ConfirmButton, ErrorNote, Skeleton } from "../ui";
 import "./Chat.css";
 
 /** The skills a finished run changed, each once, in the order the run recorded them. The employee's notes, the company page
@@ -37,13 +38,32 @@ export function WhatIChanged({ run }: { run: Run }) {
 }
 
 /** The diffs of `run`'s changes to `skills`, in the line's order and oldest first within a skill, each named by its
- *  skill and file when there is more than one of either. A skill with no revision under this run, such as one edited
- *  in the Skills tab while it worked, is named as one that can't be shown here. */
+ *  skill and file when there is more than one of either. A skill with no revision under this run, such as one you
+ *  edited while it worked, is named as one that can't be shown here. Undo puts back every file the run changed,
+ *  apart from any changed again since. */
 function Changes({ run, skills }: { run: Run; skills: string[] }) {
   const q = useQuery(() => call("skill_history", { employeeId: run.employeeId }), [run.employeeId]);
   const revs = (q.data ?? []).filter((r) => r.runId === run.id && skills.includes(r.skill)).reverse()
     .sort((a, b) => skills.indexOf(a.skill) - skills.indexOf(b.skill));
   const unshown = skills.filter((s) => !revs.some((r) => r.skill === s));
+  // Undo puts back everything the run recorded, so what it changed besides skills is named before you confirm.
+  const all = (q.data ?? []).filter((r) => r.runId === run.id);
+  const besides = [...new Set(all.map((r) => r.skill).filter((s) => recordedName(s) !== s))].map(recordedName);
+  const undo = async () => {
+    try {
+      const { undone, kept } = await call("revert_run", { runId: run.id });
+      refreshOrg();
+      q.reload();
+      if (kept.length) {
+        const files = kept.map((k) => (recordedName(k.skill) === k.skill ? `${k.skill}/${k.file}` : recordedName(k.skill))).join(", ");
+        toast(`Undone, apart from ${kept.length} ${kept.length === 1 ? "file" : "files"} changed again since: ${files}.`, "neutral");
+      } else {
+        toast(`Undone. ${undone} ${undone === 1 ? "file is" : "files are"} back to how ${undone === 1 ? "it was" : "they were"} before this.`, "ok");
+      }
+    } catch (x) {
+      toast(errorMessage(x), "err");
+    }
+  };
   return (
     <div className="wic-body">
       {q.error ? <ErrorNote text={q.error} onRetry={q.reload} />
@@ -57,6 +77,13 @@ function Changes({ run, skills }: { run: Run; skills: string[] }) {
               </div>
             ))}
             {unshown.length ? <p className="wic-gone">{unshown.length > 1 ? `The changes to ${listNames(unshown)} can't be shown here.` : `The change to ${unshown[0]} can't be shown here.`}</p> : null}
+            {revs.length ? (
+              <div className="wic-undo">
+                <ConfirmButton label={all.length > 1 ? "Undo these changes" : "Undo this change"} icon="undo" className="btn btn-ghost" size="btn-sm"
+                  question={besides.length ? `Undo every change from this reply, including ${listNames(besides)}?` : all.length > 1 ? "Undo every change from this reply?" : "Undo this change?"}
+                  confirmLabel="Undo" onConfirm={undo} />
+              </div>
+            ) : null}
           </>
         )}
     </div>

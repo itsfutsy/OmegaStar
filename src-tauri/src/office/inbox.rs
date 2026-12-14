@@ -19,12 +19,7 @@ pub(super) enum ReplyBy {
 }
 
 impl Office {
-    /// Colleague asks still in flight, for Activity's "Waiting on others".
-    pub fn open_asks(&self) -> Result<Vec<Run>> {
-        self.db().open_asks()
-    }
-
-    /// Weekly reviews from the last eight days, for Activity's Numbers.
+    /// Weekly reviews from the last eight days, oldest first, for the Usage page.
     pub fn week_reviews(&self) -> Result<Vec<Run>> {
         self.db().review_runs(now() - chrono::Duration::days(8))
     }

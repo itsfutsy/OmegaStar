@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
-import type { Card, CardReply, HireProposal, Run, Thread } from "../api/types";
+import type { Card, CardReply, EmployeeView, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdit } from "../lib/cardEdits";
 import { inboxLists, inInbox, inLater, type Decision } from "../lib/decisions";
@@ -12,13 +12,14 @@ import { storageGet, storageSet } from "../lib/storage";
 import { ms, reducedMotion, useFlip } from "../lib/motion";
 import { clearPending, markPending, usePending } from "../lib/pending";
 import { openChat, openInbox, openRun, useRoute, type InboxView } from "../lib/router";
+import { setArchiveWho, useArchiveWho } from "../lib/archiveWho";
 import { useScrollFade } from "../lib/scrollFade";
 import { dismissToast, toast } from "../lib/toasts";
 import { archiveAt, archivable, isLive, isOpen, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { useShell } from "../Shell";
 import { TEMPLATES } from "../components/HireSheet";
 import { Icon } from "../components/Icon";
-import { MenuButton, Popover, Roll, type MenuItem } from "../components/ui";
+import { Avatar, MenuButton, Popover, Roll, type MenuItem } from "../components/ui";
 import { LaterMenu } from "../components/conversation/LaterMenu";
 import { markDone, reopen, sendAndDone, SnoozeButton } from "../components/conversation/ThreadView";
 import { toItem, useStatuses, type Item } from "../components/conversation/useStatuses";
@@ -136,6 +137,9 @@ export function InboxScreen() {
   const shownRoutines = view === "archive" ? archive.data?.routines : routines;
   const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
   const [filter, setFilter] = useState<Word | null>(null);
+  // The Archive can show one employee's conversations only (their earlier conversations open it that way).
+  const archiveWho = useArchiveWho();
+  const whoEmployee = view === "archive" ? employees.find((e) => e.id === archiveWho) ?? null : null;
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
   const keysAnchor = useRef<HTMLButtonElement>(null);
@@ -193,6 +197,7 @@ export function InboxScreen() {
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
     : snap && archive.data ? archive.data.threads.flatMap((t: Thread): Row[] => {
+      if (whoEmployee && t.root.employeeId !== whoEmployee.id) return [];
       const item = toItem(t, snap, false, ctx);
       return item ? [{ kind: "archived", id: t.root.id, item, day: dayHeading(archiveAt(item.thread)) }] : [];
     }) : null;
@@ -310,7 +315,14 @@ export function InboxScreen() {
     over.current = false;
     held.current.clear();
     setFilter(null);
+    // Leaving the Archive, or opening it from here, shows everyone's again.
+    setArchiveWho(null);
     openInbox(v, lastOpen.get(v) ?? null);
+  };
+  const pickWho = (id: string | null) => {
+    over.current = false;
+    held.current.clear();
+    setArchiveWho(id);
   };
 
   /** Settles entries `ids`: they leave the list at once and the next rises into place, while `go` runs. `text` and
@@ -561,7 +573,8 @@ export function InboxScreen() {
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
       <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.threads.length ?? null }} onPick={pickView}
-        lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} /> : null} />
+        lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} />
+          : view === "archive" && employees.length > 1 ? <WhoMenu value={whoEmployee?.id ?? null} employees={employees} onPick={pickWho} /> : null} />
     </header>
   );
 
@@ -583,6 +596,13 @@ export function InboxScreen() {
           <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={() => setFilter(null)}>Show all {inboxCount}</button></div>
         </EmptyCard>
       );
+    } else if (whoEmployee) {
+      card = (
+        <EmptyCard title={`Nothing from ${firstName(whoEmployee.name)} in the Archive`}>
+          <p>Their conversations land here once they need nothing more from you. Schedules that report only when needed keep their runs on {firstName(whoEmployee.name)}'s page.</p>
+          <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={() => pickWho(null)}>Show everyone's</button></div>
+        </EmptyCard>
+      );
     } else {
       card = <EmptyView view={view} hired={employees.length > 0} snoozedNext={snoozedNext} laterCount={snoozedDecisions?.length ?? 0} onView={pickView} onHire={(template, from) => shell.hire(template, from)} />;
     }
@@ -598,7 +618,8 @@ export function InboxScreen() {
     <div className="ibx">
       <section className="ilist" aria-label={viewTitle}>
         {bar(true)}
-        {view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
+        {whoEmployee ? <p className="ilist-note">Only {firstName(whoEmployee.name)}'s. <button type="button" className="linkish" onClick={() => pickWho(null)}>Show everyone's</button></p>
+          : view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
           : projects.length ? <p className="ilist-note ilist-sum num" aria-label="Open by project">{projects.map((g) => `${g.name} ${g.count}`).join(" · ")}</p> : null}
         {loading ? (
           <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>
@@ -980,6 +1001,37 @@ function GroupMenu({ value, onPick }: { value: Grouping; onPick: (g: Grouping) =
           {GROUPINGS.map((g) => (
             <button key={g.id} type="button" role="menuitemradio" aria-checked={g.id === value} className="menu-item" onClick={() => { setOpen(false); onPick(g.id); }}>
               <span className="grow">{g.label}</span>{g.id === value ? <Icon name="check" size={13} /> : null}
+            </button>
+          ))}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+/** Whose conversations the Archive shows: everyone's, or one employee's. Lit while it is narrowed to one. */
+function WhoMenu({ value, employees, onPick }: { value: string | null; employees: EmployeeView[]; onPick: (id: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const chosen = employees.find((e) => e.id === value);
+  const label = chosen ? `Only ${firstName(chosen.name)}'s` : "Everyone's";
+  const pick = (id: string | null) => { setOpen(false); onPick(id); };
+  return (
+    <>
+      <button
+        ref={anchor} type="button" className="btn btn-ghost btn-icon" aria-pressed={!!chosen} aria-label={`Show: ${label}`}
+        aria-haspopup="menu" aria-expanded={open} data-tip={open ? undefined : label} onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="user" size={15} />
+      </button>
+      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={200} align="end">
+        <div className="menu" role="menu" aria-label="Whose conversations">
+          <button type="button" role="menuitemradio" aria-checked={!chosen} className="menu-item" onClick={() => pick(null)}>
+            <span className="grow">Everyone</span>{!chosen ? <Icon name="check" size={13} /> : null}
+          </button>
+          {employees.map((e) => (
+            <button key={e.id} type="button" role="menuitemradio" aria-checked={e.id === value} className="menu-item" onClick={() => pick(e.id)}>
+              <Avatar name={e.name} hue={e.hue} image={e.image} size={18} /><span className="grow">{firstName(e.name)}</span>{e.id === value ? <Icon name="check" size={13} /> : null}
             </button>
           ))}
         </div>

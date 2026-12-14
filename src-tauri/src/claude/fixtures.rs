@@ -4,7 +4,7 @@ use super::*;
 use crate::fixtures::{self, scheduled};
 
 fn ada() -> Employee {
-    Employee { id: "e1".into(), title: "Analyst".into(), objective: "Keep the numbers right.".into(), ..fixtures::employee() }
+    Employee { id: "e1".into(), title: "Analyst".into(), ..fixtures::employee() }
 }
 
 pub(super) fn snapshot(opening: Option<Opening>, resume: bool) -> Snapshot {
@@ -40,8 +40,8 @@ pub(super) fn every_text() -> Vec<String> {
     let mut s = snap();
     s.counterpart = Some(("Bo".into(), "Ops".into()));
     s.source = Some("This began with Pat's own message to Mo.".into());
-    s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), objective: "Ship.".into(), description: "Knows the warehouse.".into() }];
-    s.reports = vec![Report { name: "Cy".into(), slug: "cy".into(), title: "Clerk".into(), objective: "File.".into() }];
+    s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: "Knows the warehouse.".into() }];
+    s.reports = vec![Report { name: "Cy".into(), slug: "cy".into(), title: "Clerk".into(), description: "Files what comes in.".into() }];
     s.people = vec![Person { id: "p1".into(), ..fixtures::person() }];
     let request = |kind: fn(String, String) -> RunKind| kind("q1".into(), "p1".into());
     let kinds = vec![

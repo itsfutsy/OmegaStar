@@ -18,7 +18,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, responsibilityChangeOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, workOffice, type World,
+  onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -34,7 +34,7 @@ const STATES = [
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
-  "responsibility-change", "work", "work-twelve", "work-loading",
+  "owns-change",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -77,9 +77,7 @@ function worldFor(state: State): World {
     case "team-week-long": return teamWeekOffice("long");
     case "team-week-answered": return teamWeekOffice("answered");
     case "team-week-first": return teamWeekOffice("first");
-    case "responsibility-change": return responsibilityChangeOffice();
-    case "work": case "work-loading": return workOffice();
-    case "work-twelve": return workOffice(true);
+    case "owns-change": return ownsChangeOffice();
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
@@ -544,9 +542,11 @@ export function previewTransport(): Transport {
 
   function hire(draft: Commands["hire"]["args"]["draft"]): Employee {
     const slug = draft.name.toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "") || "new-hire";
-    const e: Employee = { ...draft, id: slug, slug, chatSession: "", hiredAt: iso(Date.now()) };
+    // What you wrote they own starts their page, and nothing is kept beside it.
+    const e: Employee = { ...draft, objective: "", id: slug, slug, chatSession: "", hiredAt: iso(Date.now()) };
     w.employees.push(e);
-    w.skills[e.id] = [own(slug, `${draft.name.split(" ")[0]}'s role: ${draft.objective || draft.title}`, iso(Date.now()), ["SKILL.md"], { role: true }), CRAFT(iso(Date.now()))];
+    if (draft.objective.trim()) w.files[`${e.id}/@own/what-you-own.md`] = `# What ${draft.name.split(" ")[0]} owns\n\n${draft.objective.trim()}\n`;
+    w.skills[e.id] = [own(slug, `${draft.name.split(" ")[0]}'s role: ${draft.title}`, iso(Date.now()), ["SKILL.md"], { role: true }), CRAFT(iso(Date.now()))];
     w.schedules.push({ ...review(e.id), nextFire: onDay(7, 16) });
     changed();
     return e;
@@ -697,8 +697,7 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound(`Nothing is at ${path} any more.`);
       return text;
     },
-    runs: ({ employeeId, work, limit }) => w.runs.filter((r) => (work ? r.work === work : !employeeId || r.employeeId === employeeId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
-    work_list: () => w.work,
+    runs: ({ employeeId, limit }) => w.runs.filter((r) => !employeeId || r.employeeId === employeeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
     search_runs: ({ query, limit }) => {
       const q = query.toLowerCase();
       return w.runs.filter((r) => [r.prompt, r.summary ?? "", ...r.cards.map((c) => c.message)].some((t) => t.toLowerCase().includes(q))).slice(0, limit);
@@ -751,6 +750,7 @@ export function previewTransport(): Transport {
     }),
     // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you
     // less as their skills grow, with two asks still waiting on you. Stable from load to load (no randomness).
+    week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     team_stats: () => {
       const now = Date.now(), today = new Date();
       const asks: TeamStats["asks"] = [];
@@ -876,20 +876,7 @@ export function previewTransport(): Transport {
       throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
-    open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
-    // As Rust's waiting_duties: responsibility cards still waiting (open, put off, parked) on finished work runs, archived
-    // runs included. A run still working or queued holds its cards, and a chat lane run is not work.
-    waiting_duties: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId && !isLive(r) && r.kind.type !== "chat" && !(r.kind.type === "answered" && r.kind.chat)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).flatMap((r) =>
-      r.cards.flatMap((c, index) => {
-        const p = c.proposal;
-        const wait = c.parked ? "parked" as const : !c.answer ? "open" as const : c.backAt ? "later" as const : null;
-        if (p?.type !== "responsibility" || !wait) return [];
-        const threadId = r.kind.type === "reply" ? r.kind.toRunId : r.kind.type === "answered" ? r.kind.thread ?? r.id : r.id;
-        return [{ runId: r.id, threadId, index, before: p.before ?? null, after: p.after ?? null, wait, backAt: c.backAt }];
-      })),
-    skill_health: ({ employeeId }) => w.health[employeeId] ?? { findings: [] },
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {
       const c = w.checks.find((x) => x.id === checkId);
@@ -909,7 +896,6 @@ export function previewTransport(): Transport {
       emitRun(r);
       return respond(newRun(r.employeeId, { type: "tidy", reason: "approved", signature: [], plan: r.proposed }, "Make the changes Maren approved."), "Done. weekly-report is split in two, and old-launch-checklist is retired.");
     },
-    tidy_runs: ({ employeeId }) => w.runs.filter((r) => r.employeeId === employeeId && r.kind.type === "tidy"),
     read_skill_file: ({ employeeId, skill, file }) => {
       const text = w.files[`${employeeId}/${skill}/${file}`];
       if (text === undefined) throw notFound(`${skill}/${file} doesn't exist yet.`);
@@ -1009,7 +995,12 @@ export function previewTransport(): Transport {
       const x = p.extend;
       const e = x && w.employees.find((m) => m.id === x.employeeId);
       if (!x || !e) throw notFound("This proposal only offers a hire.");
-      e.responsibilities = [...(e.responsibilities ?? []).filter((r) => r.id !== x.after.id), x.after];
+      // As Rust's put_own_section: the section goes onto their page, over the one it widens or at its end.
+      const key = `${e.id}/@own/what-you-own.md`;
+      const label = (id: string) => w.schedules.find((sc) => sc.id === id)?.label ?? id;
+      const page = w.files[key] ?? `# What ${e.name.split(" ")[0]} owns\n`;
+      const was = x.before ? ownsSection(x.before, label) : null;
+      w.files[key] = was && page.includes(was) ? page.replace(was, ownsSection(x.after, label)) : `${page.trimEnd()}\n\n${ownsSection(x.after, label)}\n`;
       Object.assign(p, { state: "approved", note, resolvedAt: iso(Date.now()), extend: { ...x, applied: true } });
       emit("proposal:updated", p);
       changed();
@@ -1131,7 +1122,6 @@ export function previewTransport(): Transport {
       if (state === "error-boot" && name === "setup_status") throw BOOT_ERROR;
       if (state === "error" && name !== "setup_status") throw OFFICE_ERROR;
       if (state === "thread-error" && name === "thread") throw THREAD_ERROR;
-      if (state === "work-loading" && name === "work_list") return never();
       if (state === "slow-saves" && SAVES.includes(name)) await wait(1500);
       if (state === "failed-saves" && SAVES.includes(name)) { await wait(600); throw SAVE_ERROR; }
       await wait(0);

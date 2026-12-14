@@ -140,7 +140,9 @@ impl Office {
             own_skills::install_craft(&skills_dir)?;
             Self::save_org(&db, &before, &after)?;
             Self::seed_review(&db, &e, &ceo_of(&db)?, db.employees()?.len().saturating_sub(1))?;
-            e
+            // What you wrote they own starts their page, the one place that says it.
+            self.fold_own(&db, &e.id)?;
+            db.employee(&e.id)?.unwrap_or(e)
         };
         if !picked.is_empty() {
             self.stage_and_organize(&e, &picked)?;
@@ -161,7 +163,9 @@ impl Office {
                 org.employees.push(e.clone());
                 Ok(())
             })?;
-            e
+            // An objective sent by a build that still has one goes onto their page.
+            self.fold_own(&db, &e.id)?;
+            db.employee(&e.id)?.unwrap_or(e)
         };
         self.sink().org_changed();
         Ok(e)
@@ -348,16 +352,16 @@ impl Office {
         Ok(e)
     }
 
-    /// Takes the proposal's other way: stores its responsibility on the person it names, exactly as the card shows it,
-    /// through the same guarded change a responsibility card uses, and tells the proposer nobody was hired. Refused
-    /// for a proposal without that way, and, leaving it open, when that person's responsibilities changed meanwhile.
+    /// Takes the proposal's other way: writes what it proposes into what the person it names owns, as a section of
+    /// their page exactly as the card shows it (`put_own_section`), and tells the proposer nobody was hired. Refused
+    /// for a proposal without that way, and, leaving it open, when that part of their page changed meanwhile.
     pub fn extend_proposal(&self, proposal_id: &str, note: Option<String>) -> Result<Employee> {
         let open = self.db().proposal(proposal_id)?.ok_or_else(|| AppError::not_found("proposal not found"))?;
         let Some(x) = open.extend.clone() else {
             return Err(AppError::invalid("This proposal only offers a hire."));
         };
         let mut p = self.claim_proposal(proposal_id, ProposalState::Approved, note)?;
-        let stored = Self::put_responsibility(&self.db(), &x.employee_id, x.before.as_ref(), Some(&x.after));
+        let stored = self.put_own_section(&self.db(), &x.employee_id, x.before.as_ref(), Some(&x.after));
         let e = match stored.and_then(|()| self.db().employee(&x.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))) {
             Ok(e) => e,
             Err(err) => {
@@ -365,10 +369,7 @@ impl Office {
                 p.note = None;
                 p.resolved_at = None;
                 self.db().save_proposal(&p)?;
-                // The guarded change speaks to an employee; you get what happened to the person on the card.
                 return Err(match err.code {
-                    crate::error::ErrorCode::Conflict => AppError::conflict("Their responsibilities changed since this was proposed, so nothing was changed."),
-                    crate::error::ErrorCode::Invalid => AppError::invalid("They already have the most responsibilities one employee can have, so nothing was changed."),
                     crate::error::ErrorCode::NotFound => AppError::not_found("They have left the team, so their role can't be extended. Nothing was changed."),
                     _ => err,
                 });
@@ -397,8 +398,7 @@ impl Office {
         }
         let Some(steward) = self.steward()? else { return Ok(None) };
         let ceo = ceo_of(&self.db())?;
-        let duties: Vec<String> = steward.responsibilities.iter().map(|r| format!("`{}` ({})", r.id, r.name)).collect();
-        let instruction = ask_hire_instruction(&want, &ceo, &duties, &self.skill_names(&steward));
+        let instruction = ask_hire_instruction(&want, &ceo, &self.owns_names(&steward.id), &self.skill_names(&steward));
         self.run_now(&steward.id, Some(instruction)).map(Some)
     }
 
@@ -577,20 +577,20 @@ fn link_end(target: &str) -> Option<usize> {
     None
 }
 
-/// What the steward is told when you ask from the Hire sheet. `duties` are their own responsibilities as `id` (name)
-/// and `skills` their skill names, since `colleagues` leaves them out and `extend` may name them. Pure.
-fn ask_hire_instruction(want: &str, ceo: &str, duties: &[String], skills: &[String]) -> String {
+/// What the steward is told when you ask from the Hire sheet. `owns` are the sections of what they own themselves and
+/// `skills` their skill names, since `colleagues` leaves them out and `extend` may name them. Pure.
+fn ask_hire_instruction(want: &str, ceo: &str, owns: &[String], skills: &[String]) -> String {
     let list = |items: &[String]| if items.is_empty() { "none yet".to_string() } else { items.join(", ") };
     format!(
         "{ceo} asked from the Hire sheet: \"{want}\"\n\n\
 Work out who should do this. `colleagues` lists everyone else and what they own. `extend` names one of them, or you by your own name. \
-Your own responsibilities are {}, and your skills are {}. \
+The sections of what you own are {}, and your skills are {}. \
 When someone already covers it as their role reads now, propose nothing and finish with one line that says who covers it. \
 Otherwise call `propose_hire` once, now, with the hire you would make. When someone already does something close, \
 add `extend` with that person and what they would take on, and set its pick to the way you recommend. \
 {ceo} sees your answer in the Hire sheet and picks one way there. \
 Raise no cards and ask no colleague. Finish with one line on the way you picked and why.",
-        list(duties),
+        list(owns),
         list(skills)
     )
 }
@@ -742,26 +742,26 @@ mod tests {
         let office = open_office(&dir).await;
         assert_eq!(office.ask_hire("Send invoices.").unwrap(), None, "nobody to ask yet, so the sheet shows the form");
         let bo = employee_named("Bo");
-        let billing = Responsibility { id: "billing".into(), name: "Facturation été".into(), outcome: "Invoices out.".into(), ..Default::default() };
-        let juniper = Employee { hired_at: bo.hired_at + chrono::Duration::seconds(1), responsibilities: vec![billing], ..employee_named("Juniper") };
+        let juniper = Employee { hired_at: bo.hired_at + chrono::Duration::seconds(1), ..employee_named("Juniper") };
         let bo = Employee { manager_id: Some(juniper.id.clone()), ..bo };
         office.db().save_employee(&bo).unwrap();
         office.db().save_employee(&juniper).unwrap();
         fs::create_dir_all(office.skills_dir(&juniper.id).join("remboursements-été")).unwrap();
+        fs::write(office.employee_dir(&juniper.id).join(own_skills::OWN_FILE), "# What Juniper owns\n\n## Facturation été\n\nInvoices out.\n").unwrap();
         assert_eq!(office.ask_hire("  ").unwrap_err().message, "Say what you want done.");
         assert!(office.ask_hire(&"é".repeat(ASK_HIRE_CHARS + 1)).is_err());
 
         let run = office.ask_hire("Answer billing questions\nwithin a day, même le weekend.").unwrap().unwrap();
         assert_eq!((run.employee_id.as_str(), &run.kind), (juniper.id.as_str(), &RunKind::Manual), "Bo was hired first but reports to Juniper");
-        let duties = ["`billing` (Facturation été)".to_string()];
-        assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat", &duties, &["remboursements-été".into()]));
+        let owns = ["Facturation été".to_string()];
+        assert_eq!(run.prompt, ask_hire_instruction("Answer billing questions within a day, même le weekend.", "Pat", &owns, &["remboursements-été".into()]));
         assert!(run.prompt.starts_with("Pat asked from the Hire sheet: \"Answer billing questions within a day, même le weekend.\"\n\nWork out who should do this."), "{}", run.prompt);
         assert!(run.prompt.contains("call `propose_hire` once, now") && run.prompt.contains("add `extend`"));
         assert!(run.prompt.contains("propose nothing and finish with one line that says who covers it"));
-        // `colleagues` leaves the steward out, so the prompt names their own ids and skills for an extend that names them.
+        // `colleagues` leaves the steward out, so the prompt names their own sections and skills for an extend that names them.
         assert!(run.prompt.contains("`colleagues` lists everyone else and what they own. `extend` names one of them, or you by your own name."), "{}", run.prompt);
-        assert!(run.prompt.contains("Your own responsibilities are `billing` (Facturation été), and your skills are remboursements-été."), "{}", run.prompt);
-        assert!(ask_hire_instruction("Refunds.", "Pat", &[], &[]).contains("Your own responsibilities are none yet, and your skills are none yet."));
+        assert!(run.prompt.contains("The sections of what you own are Facturation été, and your skills are remboursements-été."), "{}", run.prompt);
+        assert!(ask_hire_instruction("Refunds.", "Pat", &[], &[]).contains("The sections of what you own are none yet, and your skills are none yet."));
         assert!(!run.prompt.contains("`team`") && !run.prompt.contains("room"), "team lists only the steward's own reports: {}", run.prompt);
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Working, "held, so still waiting");
         // A run that ends at once (no Claude Code, a spawn error) can end before the sheet listens: asked then, it says failed.

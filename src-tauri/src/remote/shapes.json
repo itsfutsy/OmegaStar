@@ -258,19 +258,6 @@
     "name": "string",
     "objective": "string",
     "project": "null",
-    "responsibilities": [
-      {
-        "asksFirst": "string",
-        "decides": "string",
-        "id": "string",
-        "measure": "string",
-        "name": "string",
-        "outcome": "string",
-        "routines": [],
-        "since": "string",
-        "skills": []
-      }
-    ],
     "skills": {
       "builtins": "boolean",
       "keys": []

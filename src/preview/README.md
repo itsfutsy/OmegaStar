@@ -72,10 +72,7 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `team-week-long` | `team-week` with Ines's review holding a to-do and then four long choices that each say what they do, to check the bar at 960 |
 | `team-week-answered` | `team-week` with Ines's question already answered (Stop until it's back), so the row is back in the Archive and says so |
 | `team-week-first` | `full` with Ines's review her first: no number yet, one proposed in her report, nothing to ask |
-| `responsibility-change` | `full` plus Mae's responsibility card, still waiting: she proposes to decide refunds up to $100 alone (`duty-1`). Her Profile tab shows it in Support inbox, with Review |
-| `work` | `full` plus pieces of work in Activity's Everyone menu: the March price change held up by Theo's blocked run, the new app version waiting on Apple, the failing payouts, the reminders move with four hand-offs and one failed (`sms-*`), and the waitlist launch done yesterday. `full` has none, so its menu shows how a piece starts |
-| `work-twelve` | `work` plus eight more open pieces, so the menu shows eight and folds the rest under "4 more open", and the March studio newsletter, done today with Mae's card still open, so it asks you though it is finished |
-| `work-loading` | `work` with the list of pieces never arriving: the Everyone menu shows only the people until it does |
+| `owns-change` | `full` plus Mae's card, still waiting: from a run nobody watched she wrote into what she owns that she decides refunds up to $100 alone (`owns-1`), so the page was put back and her version is on the card |
 
 ### Routes
 
@@ -83,12 +80,14 @@ The app's own hash routes (`src/lib/router.ts`), with these ids:
 
 - Employees: `juniper` (Chief of Staff), `otto` (Cloud Engineer, reports to Juniper), `rafi` (QA, reports to Otto),
   `mae` (Support Lead), `theo` (Growth Marketer), `ines` (Bookkeeper). People: `harriet`, `kofi`, `lena`. You: `you`.
-- Panels: `#/org/<id>` with `/work`, `/skills` or `/profile`. Skills files and changes:
-  `#/org/juniper/skills/file~price-changes~SKILL.md`, `#/org/juniper/skills/rev~rev-weekly`.
+- An employee's page: `#/org/<id>`, one page with their schedules, what they own, their skills and their settings.
+  `/skills` lands on the skills and `/profile` on the settings. A schedule's past runs: `#/org/otto/work/sched~o-backups`.
+  A skill's file and one change to it: `#/org/juniper/skills/file~price-changes~SKILL.md`, `#/org/juniper/skills/rev~rev-weekly`.
+  The history of what someone owns: `#/org/mae/skills/file~@own~what-you-own.md`.
 - Conversations: `#/chat/<employee>/thread~<root run>`, or `#/chat/<employee>` for a new one. A run's
   old link, `#/run/<run>`, opens its conversation.
-- Activity: `#/activity` (runs), `#/activity/numbers`, `#/activity/skills`.
-- Analytics: `#/analytics`.
+- Usage: `#/usage`. Older links still land somewhere: `#/analytics` and `#/activity/numbers` on Usage, any other
+  `#/activity` on the Inbox's Archive.
 - The Inbox: `#/inbox/<view>/<item>`, view `inbox`, `snoozed` or `archive`, item the id the Inbox gives an
   entry (`openInbox` in `src/lib/router.ts`). It opens that item once the Inbox reads the route.
 

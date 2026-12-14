@@ -64,7 +64,7 @@ export function SkillPicker({ catalog, keys, builtins, onChange, imports, onImpo
           <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search your skills" aria-label="Search skills" />
         </div>
         <span className="sp-count num">
-          {mode === "import" ? `${keys.length} to import` : imported ? `${keys.length - imported} tools · ${imported} imported` : `${keys.length} selected`}
+          {mode === "import" ? `${keys.length} to import` : imported ? `${keys.length - imported} to use · ${imported} imported` : `${keys.length} selected`}
         </span>
       </div>
       <div className={`sp-list ${capped ? "sp-list-capped" : ""}`}>

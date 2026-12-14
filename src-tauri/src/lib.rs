@@ -14,6 +14,7 @@ mod model;
 mod notices;
 mod office;
 mod org;
+mod own_page;
 mod own_skills;
 mod power;
 mod proxy;
@@ -500,11 +501,11 @@ pub fn run() {
             commands::open_report_path,
             commands::report_file,
             commands::runs,
-            commands::work_list,
             commands::search_runs,
             commands::run_usage,
             commands::routine_lines,
             commands::team_stats,
+            commands::week_reviews,
             commands::run_detail,
             commands::archived,
             commands::conversations,
@@ -520,14 +521,9 @@ pub fn run() {
             commands::save_card_file,
             commands::card_media,
             commands::parked_runs,
-            commands::open_asks,
-            commands::week_reviews,
             commands::employee_skills,
-            commands::waiting_duties,
-            commands::skill_health,
             commands::tidy,
             commands::approve_tidy,
-            commands::tidy_runs,
             commands::checks,
             commands::drop_check,
             commands::read_skill_file,

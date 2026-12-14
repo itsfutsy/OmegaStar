@@ -342,15 +342,16 @@ impl Store {
         readable("runs", rows)
     }
 
-    /// The proposals to change one of `employee_id`'s responsibilities (`Proposal::Responsibility`) that you answered
-    /// (a tap, your own words or No) on the cards of the runs of schedule `schedule_id`, each with when its run started.
-    /// Read through the (schedule_id, slot) index, so it reads one run a week for a weekly review.
-    pub fn answered_duty_proposals(&self, employee_id: &str, schedule_id: &str) -> Result<Vec<(Ts, Card)>> {
+    /// The proposals to change what `employee_id` owns (`Proposal::Owns`, and an older build's
+    /// `Proposal::Responsibility`) that you answered (a tap, your own words or No) on the cards of the runs of schedule
+    /// `schedule_id`, each with when its run started. Read through the (schedule_id, slot) index, so it reads one run a
+    /// week for a weekly review.
+    pub fn answered_role_proposals(&self, employee_id: &str, schedule_id: &str) -> Result<Vec<(Ts, Card)>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT r.created_at, c.value
              FROM runs r, ", cards!(), "
              WHERE r.schedule_id = ?1 AND +r.employee_id = ?2
-               AND json_extract(c.value, '$.proposal.type') = 'responsibility'
+               AND json_extract(c.value, '$.proposal.type') IN ('owns', 'responsibility')
                AND json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected')",
         ))?;
         let rows = st.query_map(params![schedule_id, employee_id], |r| Ok((Ts::from_timestamp_millis(r.get(0)?).unwrap_or_default(), from_row(r, 1)?)))?;
@@ -421,7 +422,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The Analytics page's numbers: everyone hired, every card that asked you something and who asked it, every weekly
+    /// The Usage page's numbers: everyone hired, every card that asked you something and who asked it, every weekly
     /// number reported, and the tokens finished runs used per employee per local day.
     pub fn team_stats(&self) -> Result<TeamStats> {
         let mut st = self.conn.prepare("SELECT data, departed_at FROM employees")?;

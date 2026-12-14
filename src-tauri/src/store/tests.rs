@@ -135,7 +135,6 @@ fn an_unreadable_row_is_left_out() {
     assert!(db.open_tasks(&ada.id).unwrap().is_empty());
     assert!(db.archived_tasks(10).unwrap().is_empty());
     assert!(db.conversation_runs().unwrap().is_empty());
-    assert!(db.open_asks().unwrap().is_empty());
     // So do the reply watch and Tidy.
     assert!(!db.has_run_for("req-1", RequestRun::Nudge).unwrap());
     assert!(db.active_run_for("req-1", RequestRun::Nudge).unwrap().is_none());
@@ -253,8 +252,6 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
     let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
     assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
-    let many_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_MANY_CLAUSE);
-    assert!(plan(&db, &many_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &many_sql, 1));
     let started_sql = work::open_work_started_sql(2);
     assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
     let w = vec!["w1".to_string(), "w2".to_string()];

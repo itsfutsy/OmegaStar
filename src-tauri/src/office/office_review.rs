@@ -4,6 +4,7 @@
 use super::schedules::{runs_text, usd};
 use super::tidying::steward;
 use super::*;
+use crate::own_page;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The days the office review looks back over.
@@ -19,7 +20,7 @@ const SHARED_LINE_WORDS: usize = 6;
 pub(super) fn office_instruction(ceo: &str) -> String {
     format!(
         "Your monthly office review. You look after the whole office, so OmegaStar counts what every employee did over the last {OFFICE_DAYS} days below.
-1. Read what OmegaStar counted. Find the few changes that would help the office most: a routine to reshape or stop, a hand-off to cut, a line kept in two places or in a colleague's folder, a responsibility with no routine, a routine under no responsibility, or work piling up on one employee.
+1. Read what OmegaStar counted. Find the few changes that would help the office most: a routine to reshape or stop, a hand-off to cut, a line kept in two places or in a colleague's folder, something an employee owns with no routine, a routine under nothing its owner owns, or work piling up on one employee.
 2. A routine that rarely reaches anyone, or that hands most of its runs to one colleague, is first a question to its owner or their manager with ask_colleague (kind question): what it does on those runs. Their answer, never the count alone, is grounds for a recommendation.
 3. Put at most three recommendations to {ceo}, each a card of its own with the evidence from the counts and a row labelled Based on: the counts it rests on, the {OFFICE_DAYS} days they cover, and anything you assumed.
 4. When {ceo} approves one, hand it to the employee whose work it changes with ask_colleague (kind task), saying what done looks like.
@@ -91,12 +92,21 @@ fn section(title: &str, lines: Vec<String>) -> Option<String> {
     Some(format!("{title}\n{}", shown.join("\n")))
 }
 
+/// One section of an employee's what-you-own.md, as the office brief reads it: its name, its words in lower case, and
+/// whether its Schedules line lists anything.
+struct Owned {
+    name: String,
+    text: String,
+    listed: bool,
+}
+
 /// What OmegaStar counted across the office over the `days` before `at`, measured with no model: each routine's
 /// runs, reach, skill changes, failures and cost; routines that hand a task to the same colleague in 60% or more of
 /// their finished runs; hand-offs per pair, with the ones the loop guard paused; skill lines that point into a
 /// colleague's folder; lines of 60 or more characters two or more employees keep word for word, leaving out the role
-/// skill's own scaffold (`catalog` gives its granted lines); responsibilities with no routine and routines under no
-/// responsibility; and each employee's runs, hours and share of tokens. Every section lists at most SECTION_LINES
+/// skill's own scaffold (`catalog` gives its granted lines); the sections of each employee's what-you-own.md that name
+/// no routine and the routines no section of their owner's page names; and each employee's runs, hours and share of
+/// tokens. Every section lists at most SECTION_LINES
 /// lines, a section with nothing in it is left out, and with nothing at all the brief is empty. `db` reads the whole
 /// office, so give it a connection of its own (`Store::reader`).
 pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], at: Ts, days: i64) -> Result<String> {
@@ -189,19 +199,44 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
     let shared = shared.into_iter().map(|(line, who)| format!("- \"{}\": kept by {}", quote(line), who.join(", "))).collect();
     sections.extend(section("Lines two or more employees keep word for word in their skills:", shared));
 
-    let unrouted = everyone.iter().flat_map(|e| e.responsibilities.iter().filter(|r| r.routines.is_empty()).map(move |r| format!("- {}: {}", e.name, claude::one_line(&r.name)))).collect();
-    sections.extend(section("Responsibilities with no routine:", unrouted));
-
-    let orphans = db
-        .all_schedules()?
-        .into_iter()
-        .filter(|(s, _)| s.enabled && !s.review && !s.office)
-        .filter_map(|(s, _)| {
-            let e = everyone.iter().find(|e| e.id == s.employee_id)?;
-            (!e.responsibilities.iter().any(|r| r.routines.contains(&s.id))).then(|| format!("- {}'s {}", e.name, s.label))
+    // What each employee owns is their page. A section names a routine on its Schedules line or anywhere in its words.
+    let schedules: Vec<Schedule> = db.all_schedules()?.into_iter().map(|(s, _)| s).collect();
+    let names = |part: &Owned, s: &Schedule| {
+        let label = claude::one_line(&s.label).to_lowercase();
+        !label.is_empty() && part.text.contains(&label)
+    };
+    let owned: Vec<(&Employee, Vec<Owned>)> = everyone
+        .iter()
+        .map(|e| {
+            let page = fs::read_to_string(data_dir.join("employees").join(&e.id).join(own_skills::OWN_FILE)).unwrap_or_default();
+            let part = |name: String| {
+                let listed = own_page::read_section(&page, &name).is_some_and(|r| !r.routines.is_empty());
+                Some(Owned { text: own_page::section_text(&page, &name)?.to_lowercase(), listed, name })
+            };
+            (e, own_page::section_names(&page).into_iter().filter_map(part).collect())
         })
         .collect();
-    sections.extend(section("Routines under no responsibility:", orphans));
+    let unrouted = owned
+        .iter()
+        .flat_map(|(e, parts)| {
+            let schedules = &schedules;
+            parts
+                .iter()
+                .filter(move |p| !p.listed && !schedules.iter().any(|s| s.employee_id == e.id && names(p, s)))
+                .map(move |p| format!("- {}: {}", e.name, claude::one_line(&p.name)))
+        })
+        .collect();
+    sections.extend(section("What someone owns with no routine:", unrouted));
+
+    let orphans = schedules
+        .iter()
+        .filter(|s| s.enabled && !s.review && !s.office)
+        .filter_map(|s| {
+            let (e, parts) = owned.iter().find(|(e, _)| e.id == s.employee_id)?;
+            (!parts.iter().any(|p| names(p, s))).then(|| format!("- {}'s {}", e.name, s.label))
+        })
+        .collect();
+    sections.extend(section("Routines under nothing their owner owns:", orphans));
 
     let mut time: Vec<(String, EmployeeTime)> = db.employee_time(since)?.into_iter().filter_map(|t| Some((name(&t.employee_id)?, t))).collect();
     time.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then(b.1.runs.cmp(&a.1.runs)).then(a.0.cmp(&b.0)));
@@ -467,30 +502,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Writes `e`'s what-you-own.md.
+    fn owns(dir: &Path, e: &Employee, page: &str) {
+        let folder = dir.join("employees").join(&e.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(own_skills::OWN_FILE), page).unwrap();
+    }
+
     #[test]
-    fn the_brief_lists_responsibilities_with_no_routine() {
-        let (dir, db, [mut ada, ..]) = counted_office("office-brief-unrouted");
+    fn the_brief_lists_what_someone_owns_with_no_routine() {
+        let (dir, db, [ada, ..]) = counted_office("office-brief-unrouted");
         db.save_schedule(&schedule(&ada, "s-orders", "Orders run"), now()).unwrap();
-        let duty = |name: &str, routines: Vec<String>| Responsibility {
-            id: name.to_lowercase(),
-            name: name.into(),
-            outcome: "Done.".into(),
-            measure: None,
-            skills: vec![],
-            routines,
-            decides: None,
-            asks_first: None,
-            since: now(),
-        };
-        ada.responsibilities = vec![duty("Weekly numbers", vec![]), duty("Orders", vec!["s-orders".into()])];
-        db.save_employee(&ada).unwrap();
-        assert_eq!(section_of(&brief(&dir, &db), "Responsibilities with no routine"), "Responsibilities with no routine:\n- Ada: Weekly numbers");
+        db.save_schedule(&schedule(&ada, "s-rota", "Café rota"), now()).unwrap();
+        owns(
+            &dir,
+            &ada,
+            "# What Ada owns\n\nThe shop runs itself.\n\n## Weekly numbers\n\nDone.\n\n## Orders\n\nDone.\n\nSchedules: Orders run\n\n\
+## Staffing\n\nThe café rota goes out on Thursdays.\n\n## Suppliers\n\nDone.\n\nSchedules: one since deleted\n",
+        );
+        assert_eq!(
+            section_of(&brief(&dir, &db), "What someone owns with no routine"),
+            "What someone owns with no routine:\n- Ada: Weekly numbers",
+            "a section is under a routine it lists or names in its words"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_brief_lists_routines_under_no_responsibility() {
-        let (dir, db, [mut ada, bo, ..]) = counted_office("office-brief-orphans");
+    fn the_brief_lists_routines_under_nothing_their_owner_owns() {
+        let (dir, db, [ada, bo, ..]) = counted_office("office-brief-orphans");
         for s in [
             schedule(&ada, "s-orders", "Orders run"),
             schedule(&ada, "s-tidy", "Inbox tidy"),
@@ -501,19 +541,12 @@ mod tests {
         ] {
             db.save_schedule(&s, now()).unwrap();
         }
-        ada.responsibilities = vec![Responsibility {
-            id: "orders".into(),
-            name: "Orders".into(),
-            outcome: "Done.".into(),
-            measure: None,
-            skills: vec![],
-            routines: vec!["s-orders".into()],
-            decides: None,
-            asks_first: None,
-            since: now(),
-        }];
-        db.save_employee(&ada).unwrap();
-        assert_eq!(section_of(&brief(&dir, &db), "Routines under no responsibility"), "Routines under no responsibility:\n- Ada's Inbox tidy\n- Bo's Supplier drafts");
+        owns(&dir, &ada, "# What Ada owns\n\n## Orders\n\nDone.\n\nSchedules: Orders run\n");
+        assert_eq!(
+            section_of(&brief(&dir, &db), "Routines under nothing"),
+            "Routines under nothing their owner owns:\n- Ada's Inbox tidy\n- Bo's Supplier drafts",
+            "Bo has no page yet, so nothing of his names his routine"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

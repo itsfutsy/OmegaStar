@@ -40,14 +40,21 @@ export function kindIcon(run: Run): IconName {
 /** The first line of a report, without its markdown. */
 const firstLine = (text: string) => unmark(text).replace(/[#>|]/g, "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 
-/** A row's second line: what came of the run, else what went wrong, else what it was asked (less the line its title
- *  already shows). */
-function detailOf(run: Run, label: string): string {
+/** What came of a run, in a line: its report's first line, else what went wrong. Empty while it has neither. */
+export function runOutcome(run: Run): string {
   if (run.summary) {
     const line = firstLine(run.summary);
     if (line) return line;
   }
   if ((run.state === "failed" || run.state === "lost") && run.error) return firstLine(run.error);
+  return "";
+}
+
+/** A row's second line: what came of the run, else what went wrong, else what it was asked (less the line its title
+ *  already shows). */
+function detailOf(run: Run, label: string): string {
+  const outcome = runOutcome(run);
+  if (outcome) return outcome;
   const text = run.prompt.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
   return text.startsWith(label) ? text.slice(label.length).replace(/^[.!?]?\s*/, "") : text;
 }
@@ -82,8 +89,7 @@ function StatusTrack({ status }: { status: Status | null }) {
   );
 }
 
-/** A list age ("4m", "3h") that rolls up when it moves on, as time only goes one way. Exported for the area's other
- *  rows (skill changes) so every age in Activity moves alike. */
+/** A list age ("4m", "3h") that rolls up when it moves on, as time only goes one way. */
 export function Age({ at, now }: { at: string | null; now: number }) {
   const value = shortAge(at, now);
   const [roll, setRoll] = useState<{ value: string; from: string | null }>({ value, from: null });
