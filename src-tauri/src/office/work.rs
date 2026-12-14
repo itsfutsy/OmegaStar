@@ -449,7 +449,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert!(office.work_done_tool(&bo, &id, "Done.", false).is_err(), "only its owner closes it");
         let closed = office.work_done_tool(&ada, &id, "The listing is live.", false).unwrap();
         assert_eq!(closed, json!({ "closed": "done", "note": "Closed. Hand-offs, checks and waits still open in it carry on." }));
-        let next = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Running, 0, None);
+        let next = saved_run(&o.db, &ada, standup("s1-next"), "Stand-up.", RunState::Running, 0, None);
         assert!(!note_for(&o.db, &ada, &employees, &next).contains("Work in hand"));
         assert!(in_hand(&o.db, &cy.id).unwrap().is_empty(), "closed for everyone");
         assert_eq!(text(&office.my_work_tool(&next.id, &ada, "").unwrap(), "work"), "You have no work in hand. Start a piece with track_work(title).");
@@ -526,7 +526,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         // A check set in it brings back a run in it.
         let check = office.check_later_tool(&start.id, &ada, &json!({ "what": "Is the listing live?", "how": "Open the store.", "inDays": 2 })).unwrap();
         assert_eq!(check["check"]["work"], json!(id));
-        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false };
         assert_eq!(work(&saved_run(&o.db, &ada, kind, "Check.", RunState::Queued, 0, None)), mine);
         // Moved by id, it joins another piece only when told.
         let moved = office.check_later_tool(&start.id, &ada, &json!({ "id": text(&check["check"], "id"), "inDays": 3 })).unwrap();
@@ -649,7 +649,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let closed = record(&id);
         assert!(closed.contains(": Shipped.") && closed.contains(": The Android copy is in."), "{closed}");
 
-        let due = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false };
+        let due = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false };
         assert_eq!(saved(&o.db, &saved_run(&o.db, &ada, due, "Check.", RunState::Queued, 0, None).id).work, None, "a check coming due");
 
         let turn = |prompt: &str| {
@@ -699,7 +699,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         finish(&o.db, &first.id, RunState::Succeeded, "Started winter.");
         let reply = RunKind::Reply { to_run_id: first.id.clone(), label: "The menu".into(), task: true, card: false };
         assert_eq!(saved(&o.db, &saved_run(&o.db, &ada, reply, "Go on.", RunState::Running, 0, Some(&first.id)).id).work, winter, "the next turn");
-        let due = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false };
+        let due = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", text(&check["check"], "id")), slot: now(), label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false };
         assert_eq!(saved(&o.db, &saved_run(&o.db, &ada, due, "Check.", RunState::Queued, 0, None).id).work, winter, "the check coming due");
         let later = saved_run(&o.db, &ada, RunKind::Manual, "Stand-up.", RunState::Queued, 0, None);
         assert!(note_for(&o.db, &ada, &employees, &later).contains("Winter menu"));
@@ -802,7 +802,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let note = caught_up_note(&o.db, &bo, &employees, &first);
         assert_eq!(note.matches(&news).count(), 1, "{note}");
         assert!(note.contains("News from colleagues. It needs no reply:\n- Ada, "), "{note}");
-        let next = saved_run(&o.db, &bo, standup("s2"), "Stand-up.", RunState::Running, 0, None);
+        let next = saved_run(&o.db, &bo, standup("s2-next"), "Stand-up.", RunState::Running, 0, None);
         assert!(!caught_up_note(&o.db, &bo, &employees, &next).contains(&news), "told once");
         let shown = text(&office.my_work_tool(&later.id, &ada, &id).unwrap(), "work");
         assert!(shown.contains("- Bo: the launch checks passing (told "), "{shown}");

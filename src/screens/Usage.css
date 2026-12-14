@@ -37,10 +37,10 @@
 .use-group + .use-group::before {
   content: ""; position: absolute; z-index: 1; top: 0; left: 12px; right: 12px; height: 1px; background: var(--line); pointer-events: none;
 }
-/* The whole row is one hover fill, between its rules with equal room above and below, the chevron inside it and as far
-   from its edge as the avatar is from the other. */
+/* The whole row is one hover fill, between its rules with equal room above and below. The chevron leads it, so the
+   dollars end every row on one edge. */
 .use-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; margin: 6px 0; padding-right: 5px;
+  display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; margin: 6px 0; padding-left: 4px;
   border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
 }
 .use-row:hover { background: var(--sunken); }
@@ -48,9 +48,9 @@
 .use-group[data-open="true"] .use-row:hover { background: none; }
 .use-main, .use-skel {
   display: grid; grid-template-columns: 20px 96px minmax(0, 1fr) 112px 64px 72px; align-items: center; column-gap: 12px;
-  min-height: 40px; padding: 8px 12px; border-radius: var(--r-inner); text-align: left;
+  min-height: 40px; padding: 8px 12px 8px 4px; border-radius: var(--r-inner); text-align: left;
 }
-.use-skel { grid-template-columns: 20px minmax(0, 1fr) 44px; padding-right: 45px; margin: 6px 0; }
+.use-skel { grid-template-columns: 20px minmax(0, 1fr) 44px; padding-left: 36px; margin: 6px 0; }
 .use-main:focus-visible { outline: none; box-shadow: var(--focus); }
 .use-who { font-size: var(--t-base); font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .use-what { min-width: 0; display: grid; font-size: 13px; color: var(--ink-2); }
@@ -67,16 +67,27 @@
 .use-fold:hover { color: var(--ink); }
 .use-fold:focus-visible { outline: none; box-shadow: var(--focus); }
 .use-fold svg { transition: transform var(--d-ui) var(--ease); }
-.use-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.use-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .use-subs { padding: 0 0 8px; }
-.use-sub {
-  width: 100%; display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) 64px 72px; align-items: baseline; column-gap: 12px;
-  padding: 5px 45px 5px 152px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
+/* Each schedule's row: its name and tags with its counts since it began, then this week's runs and cost under the
+   person's own. The header over the list shares the tracks. */
+.use-sub, .use-cols {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 64px 72px; align-items: baseline; column-gap: 12px;
+  padding: 5px 12px 5px 68px; text-align: left; border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
 }
+.use-sub { min-height: 32px; }
+.use-cols { align-items: center; padding-top: 0; padding-bottom: 6px; font-size: var(--t-xs); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.use-cols-span { grid-column: 2 / span 2; justify-self: end; }
 .use-sub:hover { background: var(--sunken); }
 .use-sub:focus-visible { outline: none; box-shadow: var(--focus); }
-.use-sub-name { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.use-sub-what { font-size: var(--t-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The name on its first line, its tags beside it, and the counts always on their own line under it, at every width.
+   The name wraps only when it cannot fit on one line, and the counts wrap rather than being cut off. */
+.use-sub-main { display: flex; flex-direction: column; row-gap: 2px; min-width: 0; }
+.use-sub-name { min-width: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.use-sub-name .routine-tag { margin-left: 4px; font-size: var(--t-xs); }
+.use-sub-what { min-width: 0; font-size: var(--t-sm); color: var(--ink-2); }
+.use-sub-other .use-sub-name { color: var(--muted); }
+.use-sub-other:hover { background: none; }
 .use-sub .use-cost { font-weight: 500; color: var(--ink-2); }
 @media (max-width: 720px) {
   .use-main { grid-template-columns: 20px 96px minmax(0, 1fr) 64px 72px; }

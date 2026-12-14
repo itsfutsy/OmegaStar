@@ -588,6 +588,7 @@ it in your report.\n";
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };

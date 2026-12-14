@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { CronPreview, EmployeeView, PersonView, Run, Schedule, ScheduleDraft } from "../../api/types";
+import type { CronPreview, EmployeeView, PersonView, RoutineLine, Run, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
 import { firstName, officeClock, relTime, whenInline, whenShort } from "../../lib/format";
 import { refreshOrg, useDebounced, useNow, useOrg, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
+import { routineSentence } from "../../lib/routineLine";
 import { useScrollFade } from "../../lib/scrollFade";
 import { isLive } from "../../lib/threads";
 import { Icon } from "../Icon";
+import { RoutineWords } from "../RoutineLine";
 import { RunRow, runOutcome } from "../RunRow";
 import { ConfirmButton, ErrorNote, Section, Skeleton, Switch } from "../ui";
 import "./Schedules.css";
@@ -28,11 +30,15 @@ export function Schedules({ e, runs, focus, onEdit }: { e: EmployeeView; runs: R
   const { snap } = useOrg();
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  // What each schedule's runs did since it began: one sentence under its times, kept fresh as runs finish.
+  const lines = useQuery(() => call("routine_lines", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const lineOf = new Map<string, RoutineLine>((lines.data ?? []).map((l) => [l.scheduleId, l]));
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
   const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
   const mark = useRef<HTMLDivElement>(null);
-  const loaded = q.data !== undefined;
+  // Scroll once the sentences are in too: they make the rows above taller.
+  const loaded = q.data !== undefined && (lines.data !== undefined || lines.error !== null);
   useEffect(() => { if (loaded) mark.current?.scrollIntoView({ block: "nearest" }); }, [focused, loaded]);
   const bySchedule = useMemo(() => {
     const m = new Map<string, Run[]>();
@@ -85,10 +91,11 @@ export function Schedules({ e, runs, focus, onEdit }: { e: EmployeeView; runs: R
                     {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
                   </span>
                   <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
+                  {lineOf.has(s.id) ? <RoutineWords className="sched-line" parts={routineSentence(lineOf.get(s.id)!, Date.now(), office?.zone)} /> : null}
                 </button>
                 <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
               </div>
-              {runs ? <PastRuns label={s.label} runs={bySchedule.get(s.id) ?? []} employees={snap?.employees ?? []} people={snap?.people ?? []} /> : null}
+              {runs ? <PastRuns label={s.label} runs={bySchedule.get(s.id) ?? []} said={lineOf.has(s.id)} employees={snap?.employees ?? []} people={snap?.people ?? []} /> : null}
             </div>
           ))}
         </div>
@@ -98,14 +105,15 @@ export function Schedules({ e, runs, focus, onEdit }: { e: EmployeeView; runs: R
 }
 
 /** How a schedule last went, in one line under its row; the line opens its past runs in place, newest first, each
- *  opening its conversation. A schedule that has not run says so and opens nothing. */
-function PastRuns({ label, runs, employees, people }: { label: string; runs: Run[]; employees: EmployeeView[]; people: PersonView[] }) {
+ *  opening its conversation. A schedule that has not run says so and opens nothing, unless the sentence of what its
+ *  runs did has already said it (`said`). */
+function PastRuns({ label, runs, said, employees, people }: { label: string; runs: Run[]; said: boolean; employees: EmployeeView[]; people: PersonView[] }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const live = runs.find(isLive);
   const last = runs.find((r) => !isLive(r));
   const now = useNow(60_000, runs.length > 0);
-  if (!runs.length) return <p className="sched-last sched-last-none">Not run yet</p>;
+  if (!runs.length) return said ? null : <p className="sched-last sched-last-none">Not run yet</p>;
   const failed = !live && last && (last.state === "failed" || last.state === "lost");
   const blocked = !live && last && last.state === "succeeded" && last.denials.length > 0;
   const when = live ? (live.state === "queued" ? "Up next" : "Running now") : last ? `Last run ${relTime(last.endedAt ?? last.startedAt ?? last.createdAt, now)}` : "";
@@ -117,7 +125,6 @@ function PastRuns({ label, runs, employees, people }: { label: string; runs: Run
         <Icon name="chevronRight" size={12} className="sched-chev" />
         <span className="sched-last-when">{when}</span>
         {what ? <span className={`sched-last-what ${failed || blocked ? "sched-last-bad" : ""}`}>{what}</span> : null}
-        <span className="sched-last-n num">{runs.length === 1 ? "1 run" : `${runs.length} runs`}</span>
       </button>
       <div className="collapse" data-open={open} inert={!open}>
         <div>

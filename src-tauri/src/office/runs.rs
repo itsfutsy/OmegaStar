@@ -115,6 +115,19 @@ impl Office {
         Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
     }
 
+    /// Each routine of `employee_id` (with `None`, everyone's) and what its runs did since it began, for the one
+    /// sentence under it on the employee's page.
+    pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
+        let db = self.db();
+        let ceo = ceo_of(&db)?;
+        let mut lines = db.routine_lines(employee_id)?;
+        // Only a routine that asks you every time says how your answers went, so only its cards are read.
+        for l in lines.iter_mut().filter(|l| l.runs >= 2 && l.asked == l.runs) {
+            l.approved_in_a_row = Some(approved_in_a_row(&db.newest_schedule_runs(&l.schedule_id, APPROVALS_READ)?, &ceo));
+        }
+        Ok(lines)
+    }
+
     /// How the team grew and what it got done, day by day, for the Usage page.
     pub fn team_stats(&self) -> Result<TeamStats> {
         self.db().team_stats()
@@ -1422,6 +1435,27 @@ pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.work = stored.work.clone().or(run.work.take());
 }
 
+/// The newest runs of a routine read for how your answers to it went: far more than a streak worth saying needs.
+const APPROVALS_READ: u32 = 50;
+
+/// How many of `runs` (newest first) in a row you approved as recommended. A run counts when each decision of yours
+/// on it went as recommended; one with no decision of yours to count (not answered yet, put off, settled without
+/// you) is passed over; the first where you chose otherwise ends the streak. Pure.
+fn approved_in_a_row(runs: &[Run], ceo: &str) -> u32 {
+    let mut n = 0;
+    for r in runs {
+        let verdicts: Vec<bool> = r.cards.iter().filter_map(|c| cards::as_recommended(c, ceo)).collect();
+        if verdicts.is_empty() {
+            continue;
+        }
+        if verdicts.contains(&false) {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
 /// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
 /// their employee's other background work, though they still keep to the cap and to their session. Pure.
 fn fast_lane(kind: &RunKind) -> bool {
@@ -1852,6 +1886,84 @@ mod tests {
     use super::*;
     use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
 
+    #[test]
+    fn a_streak_of_approvals_ends_at_the_first_run_you_chose_otherwise() {
+        let e = employee_named("theo");
+        // A run of the routine whose one card you answered by tapping `choice`, or left waiting with None.
+        let run = |choice: Option<&str>| {
+            let mut r = Run::new(&e.id, fixtures::scheduled("s1", false), "Draft the newsletter.".into(), now());
+            let mut c = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Hold it".into(), "Send it".into()], recommended: 1, details: vec![] });
+            c.answer = choice.map(|t| CardAnswer { at: now(), how: AnswerHow::Tapped, text: format!("Chose: {t}."), held: true });
+            r.cards = vec![c];
+            r
+        };
+        let newest_first = [run(None), run(Some("Send it")), run(Some("Send it")), run(Some("Hold it")), run(Some("Send it"))];
+        assert_eq!(approved_in_a_row(&newest_first, "Pat"), 2, "the waiting card is passed over, the held draft ends it");
+        assert_eq!(approved_in_a_row(&newest_first[..3], "Pat"), 2);
+        assert_eq!(approved_in_a_row(&[run(Some("Hold it")), run(Some("Send it"))], "Pat"), 0);
+        assert_eq!(approved_in_a_row(&[], "Pat"), 0);
+    }
+
+    #[tokio::test]
+    async fn routine_lines_say_how_your_answers_went_only_for_a_routine_that_asks_every_time() {
+        let dir = temp_dir("routine-lines");
+        let office = open_office(&dir).await;
+        let theo = employee_named("théo");
+        {
+            let db = office.db();
+            db.set_company(&acme()).unwrap();
+            db.save_employee(&theo).unwrap();
+            for (id, label) in [("s1", "Newsletter draft"), ("s2", "Inbox sweep")] {
+                let s = Schedule {
+                    id: id.into(),
+                    employee_id: theo.id.clone(),
+                    label: label.into(),
+                    cron: "0 9 * * 1".into(),
+                    instruction: "Go.".into(),
+                    enabled: true,
+                    created_at: None,
+                    misfire: Misfire::CatchUp,
+                    quiet: false,
+                    model: None,
+                    effort: None,
+                    review: false,
+                    active_hours: false,
+                    condition: None,
+                    condition_log: None,
+                    set_by_manager: false,
+                    unattended: false,
+                    next_fire: None,
+                    office: false,
+                };
+                db.save_schedule(&s, now()).unwrap();
+            }
+            let answered = |schedule: &str, ago: i64, chose: Option<&str>| {
+                let at = now() - chrono::Duration::hours(ago);
+                let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "x".into(), quiet: false, model: None, effort: None, review: false, office: false };
+                let mut r = Run::new(&theo.id, kind, "Go.".into(), at);
+                r.state = RunState::Succeeded;
+                let mut c = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Hold it".into(), "Send it".into()], recommended: 1, details: vec![] });
+                c.answer = chose.map(|t| CardAnswer { at: now(), how: AnswerHow::Tapped, text: format!("Chose: {t}."), held: true });
+                r.cards = vec![c];
+                r.needs_you = vec!["Send the draft?".into()];
+                assert!(db.insert_run(&r, &r.id).unwrap());
+            };
+            answered("s1", 4, Some("Hold it"));
+            answered("s1", 3, Some("Send it"));
+            answered("s1", 2, Some("Send it"));
+            answered("s1", 1, Some("Send it"));
+            // The sweep asked once in two runs, so it is not a routine that asks every time.
+            answered("s2", 2, Some("Send it"));
+            let mut plain = Run::new(&theo.id, fixtures::scheduled("s2", false), "Go.".into(), now() - chrono::Duration::hours(1));
+            plain.state = RunState::Succeeded;
+            assert!(db.insert_run(&plain, &plain.id).unwrap());
+        }
+        let lines = office.routine_lines(Some(&theo.id)).unwrap();
+        let seen: Vec<(&str, u32, u32, Option<u32>)> = lines.iter().filter(|l| !l.review).map(|l| (l.label.as_str(), l.runs, l.asked, l.approved_in_a_row)).collect();
+        assert_eq!(seen, vec![("Newsletter draft", 4, 4, Some(3)), ("Inbox sweep", 2, 1, None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
         Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false }
     }
@@ -1904,7 +2016,7 @@ mod tests {
             (0..threads::STREAK as i64)
                 .map(|i| {
                     let at = now() - chrono::Duration::minutes(30 - i);
-                    let mut r = Run::new(&e.id, RunKind::Scheduled { schedule_id: id.into(), slot: at, label: "Café sweep".into(), quiet: false, model: None, effort: None, review: false }, "Go.".into(), at);
+                    let mut r = Run::new(&e.id, RunKind::Scheduled { schedule_id: id.into(), slot: at, label: "Café sweep".into(), quiet: false, model: None, effort: None, review: false, office: false }, "Go.".into(), at);
                     (r.state, r.ended_at, r.error) = (RunState::Failed, Some(r.created_at), Some("Login expired.".into()));
                     assert!(db.insert_run(&r, &r.id.clone()).unwrap());
                     r
@@ -2072,7 +2184,7 @@ mod tests {
         let routine = |mins: i64, state: RunState, steered: bool| {
             // To the millisecond, as the store keeps when a run was made.
             let at = Ts::from_timestamp_millis((now() - chrono::Duration::minutes(mins)).timestamp_millis()).unwrap();
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&ada.id, kind, "Sweep the inbox.".into(), at);
             r.state = state;
             r.ended_at = Some(at);
@@ -2156,7 +2268,7 @@ mod tests {
     }
 
     fn scheduled(slot: i64) -> RunKind {
-        RunKind::Scheduled { schedule_id: "s1".into(), slot: now() + chrono::Duration::minutes(slot), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false }
+        RunKind::Scheduled { schedule_id: "s1".into(), slot: now() + chrono::Duration::minutes(slot), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false }
     }
 
     /// Sets how many runs go at the same time.
@@ -2242,7 +2354,7 @@ mod tests {
         let bo = Employee { slug: "bo".into(), chat_session: "chat-bo".into(), ..fixtures::employee() };
         let office = claiming_office(&dir, &[&ada, &bo]).await;
         let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
-        let routine = |id: &str, slot: i64| RunKind::Scheduled { schedule_id: id.into(), slot: now() + chrono::Duration::minutes(slot), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let routine = |id: &str, slot: i64| RunKind::Scheduled { schedule_id: id.into(), slot: now() + chrono::Duration::minutes(slot), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         queue(&office, &ada, routine("s1", 0), None, RunState::Running);
         let again = queue(&office, &ada, routine("s1", 1), None, RunState::Queued);
         let other = queue(&office, &ada, routine("s2", 2), None, RunState::Queued);
@@ -2482,7 +2594,7 @@ mod tests {
         let (dir, db) = opening_store();
         let ada = fixtures::employee();
         db.save_employee(&ada).unwrap();
-        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: false, model: None, effort: None, review: false };
+        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: false, model: None, effort: None, review: false, office: false };
         let first = finished(&db, &ada, task("Plan the offsite"), 180, "t1", "Earlier turn.");
         let reply = || RunKind::Reply { to_run_id: first.id.clone(), label: "Plan the offsite".into(), task: true, card: false };
         let last = finished(&db, &ada, reply(), 60, "t1", "Last turn.");
@@ -2511,7 +2623,7 @@ mod tests {
         db.save_employee(&bo).unwrap();
         let handed = finished(&db, &ada, RunKind::Manual, 240, "m0", "Handed Bo the audit.");
         finished(&db, &bo, RunKind::Delegated { parent_run_id: handed.id.clone() }, 100, "d1", "Audit done.");
-        let report = RunKind::Scheduled { schedule_id: "s9".into(), slot: now(), label: "Weekly numbers".into(), quiet: false, model: None, effort: None, review: false };
+        let report = RunKind::Scheduled { schedule_id: "s9".into(), slot: now(), label: "Weekly numbers".into(), quiet: false, model: None, effort: None, review: false, office: false };
         finished(&db, &bo, report, 50, "s9-run", "Sales are up 4 percent.");
         finished(&db, &bo, task("Draft the memo"), 45, "t-bo", "Drafted the memo for Pat.");
         let run = Run::new(&ada.id, RunKind::Manual, "Go.".into(), now());
@@ -2576,7 +2688,7 @@ mod tests {
         let office = claiming_office(&dir, &[&ada]).await;
         let run = |mins: i64, state: RunState| {
             let at = now() - chrono::Duration::minutes(mins);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&ada.id, kind, "Go.".into(), at);
             r.state = state;
             r.ended_at = Some(at);
@@ -2595,7 +2707,7 @@ mod tests {
 
     #[test]
     fn the_gate_holds_runs_by_kind() {
-        let scheduled = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let scheduled = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let tidy = RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
         let talk = task("Draft it");
         let holds = |kind: &RunKind, held, account_ok, busy, awake| holds(&Run::new("e1", kind.clone(), "Go.".into(), now()), held, account_ok, busy, awake);
@@ -3784,7 +3896,7 @@ mod tests {
         let card = |r: &mut Run, ask: CardAsk| r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), ask)];
         let scheduled = |schedule: &str, ago: i64, ask: CardAsk, replied: bool| {
             let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -3852,7 +3964,7 @@ mod tests {
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, question: bool| {
             let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Invoices".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Invoices".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -3884,7 +3996,7 @@ mod tests {
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, chore: bool| {
             let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -3922,7 +4034,7 @@ mod tests {
         };
         let scheduled = |ago: i64| {
             let slot = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let r = ended(kind, ago, ask("Post these?", "ask:drafts"));
             assert!(db.insert_run(&r, &r.id).unwrap());
             r
@@ -3949,7 +4061,7 @@ mod tests {
         let choices = || CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] };
         let routine = |ago: i64, state: RunState| {
             let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = state;
             r.ended_at = state.is_finished().then_some(at);

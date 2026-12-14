@@ -716,7 +716,7 @@ Decides alone: Pay a timesheet up to 40 hours for Zoë.\n\nAsks first: A new pay
     fn a_reports_routine_folds_into_one_team_line_quiet_or_not() {
         let mut o = now_opening(None);
         let mut drafts = |id: &str, quiet: bool, mins: i64, summary: &str| {
-            let mut r = done(RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Café drafts".into(), quiet, model: None, effort: None, review: false }, mins, summary);
+            let mut r = done(RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Café drafts".into(), quiet, model: None, effort: None, review: false, office: false }, mins, summary);
             r.employee_id = "e2".into();
             o.team.push(("Bo".into(), r));
         };

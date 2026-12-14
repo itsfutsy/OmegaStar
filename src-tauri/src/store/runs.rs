@@ -177,20 +177,21 @@ impl Store {
     }
 
     /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
-    /// due checks and the runs you stopped are left out.
+    /// the office review, due checks and the runs you stopped are left out.
     pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT schedule_id FROM runs
              WHERE employee_id = ?1 AND schedule_id IS NOT NULL AND schedule_id NOT LIKE ", check_run!(), " AND created_at >= ?2
-               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0",
+               AND state != 'cancelled' AND json_valid(data) AND COALESCE(json_extract(data, '$.kind.review'), 0) = 0
+               AND COALESCE(json_extract(data, '$.kind.office'), 0) = 0",
         ))?;
         let rows = st.query_map(params![employee_id, ms(since)], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
-    /// busiest first. Reviews and due checks are not routines. A run reached someone when it notified you or handed
-    /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
+    /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule, busiest
+    /// first. Reviews, the office review and due checks are not routines. A run reached someone when it notified you or
+    /// handed work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
     pub fn routine_counts(&self, employee_id: Option<&str>, since: Ts) -> Result<Vec<RoutineUsage>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT schedule_id, MAX(employee_id), MAX(json_extract(data, '$.kind.label')), MAX(COALESCE(json_extract(data, '$.kind.quiet'), 0)), COUNT(*),
@@ -200,7 +201,7 @@ impl Store {
                    FROM runs r
                    WHERE (?1 IS NULL OR r.employee_id = ?1) AND r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), " AND r.created_at >= ?2
                      AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-                     AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0)
+                     AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0)
              GROUP BY schedule_id ORDER BY 5 DESC",
         ))?;
         let rows = st.query_map(params![employee_id, ms(since)], |r| {
@@ -220,9 +221,92 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review or
-    /// a due check is no routine, and a run reached someone when it notified you or handed work to a colleague), or
-    /// None before its first. Counted in the database, so only the three numbers are read.
+    /// Every routine of `employee_id` (with `None`, of everyone still here) and what its finished runs did since it
+    /// began, in the order the routines were set up. The office review is no routine, so it has no line. Who a run
+    /// reached mirrors `threads::reaches_you`: an employee with no manager at all (`Office::top_ids`) reports to you,
+    /// so every run of theirs that is not quiet reaches you; anyone with a manager reaches you only when a run flags
+    /// something, or with a weekly review. `approved_in_a_row` is left `None` for `Office::routine_lines` to read from
+    /// the cards. A routine's condition log is its current condition's, as `condition_log` reads it, and only an
+    /// autonomous employee's routine checks first.
+    pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
+               COALESCE(SUM(CASE WHEN json_extract(e.data, '$.managerId') IS NULL THEN r.reach_top ELSE r.reach_below END), 0),
+               COALESCE(SUM(r.handed), 0),
+               COALESCE(SUM(r.failed), 0), COALESCE(SUM(r.newest AND r.failed), 0), COALESCE(SUM(r.asked), 0), TOTAL(r.cost),
+               COALESCE(json_extract(e.data, '$.clearance') = 'autonomous', 0)
+             FROM schedules s
+             JOIN employees e ON e.id = s.employee_id AND e.departed_at IS NULL
+             LEFT JOIN employees m ON m.id = json_extract(e.data, '$.managerId') AND m.departed_at IS NULL
+             LEFT JOIN (SELECT id, schedule_id, failed, asked, handed, cost,
+                          flagged OR steered OR NOT quiet_ok AS reach_top, flagged OR steered OR (NOT quiet_ok AND review) AS reach_below,
+                          ROW_NUMBER() OVER (PARTITION BY schedule_id ORDER BY created_at DESC, rowid DESC) = 1 AS newest
+                        FROM (SELECT r.id, r.rowid, r.schedule_id, r.created_at,
+                                r.state IN ('failed', 'lost') AND NOT COALESCE(json_extract(r.data, '$.limited'), 0) AS failed,
+                                COALESCE(json_extract(r.data, '$.costUsd'), 0) AS cost,
+                                COALESCE(json_extract(r.data, '$.steered'), 0) AS steered,
+                                COALESCE(json_extract(r.data, '$.kind.review'), 0) AS review,
+                                COALESCE(json_extract(r.data, '$.kind.quiet'), 0) AND r.state = 'succeeded' AS quiet_ok,
+                                COALESCE(json_array_length(r.data, '$.needsYou'), 0) > 0 OR COALESCE(json_array_length(r.data, '$.denials'), 0) > 0 AS flagged,
+                                EXISTS (SELECT 1 FROM json_each(r.data, '$.cards') c WHERE json_extract(c.value, '$.ask.type') IN ('choices', 'items')) AS asked,
+                                EXISTS (SELECT 1 FROM runs h WHERE h.parent_run_id = r.id AND json_valid(h.data)
+                                          AND (json_extract(h.data, '$.kind.type') = 'delegated' OR json_extract(h.data, '$.kind.task') = 1)) AS handed
+                              FROM runs r
+                              WHERE r.schedule_id IS NOT NULL AND r.schedule_id NOT LIKE ", check_run!(), "
+                                AND r.state NOT IN ", active!(), " AND json_valid(r.data))) r ON r.schedule_id = s.id
+             WHERE (?1 IS NULL OR s.employee_id = ?1) AND NOT COALESCE(json_extract(s.data, '$.office'), 0)
+             GROUP BY s.id ORDER BY s.rowid",
+        ))?;
+        let rows = st.query_map(params![employee_id], |r| {
+            let s: Schedule = from_row(r, 0)?;
+            let manager: Option<String> = r.get(1)?;
+            // A condition runs only for an autonomous employee (`Office::tick`); anyone else's routine runs every slot.
+            let autonomous = r.get::<_, i64>(9)? != 0;
+            let condition = s.condition.filter(|c| autonomous && !c.trim().is_empty());
+            let line = RoutineLine {
+                set_by: manager.filter(|_| s.set_by_manager),
+                schedule_id: s.id,
+                employee_id: s.employee_id,
+                label: s.label,
+                quiet: s.quiet,
+                enabled: s.enabled,
+                review: s.review,
+                created_at: s.created_at,
+                checks_first: condition.is_some(),
+                runs: r.get(2)?,
+                reached_you: r.get(3)?,
+                handed_on: r.get(4)?,
+                failed: r.get(5)?,
+                last_failed: r.get::<_, i64>(6)? != 0,
+                asked: r.get(7)?,
+                approved_in_a_row: None,
+                cost_usd: r.get(8)?,
+                condition_log: None,
+            };
+            Ok((line, condition))
+        })?;
+        readable("schedules", rows)?
+            .into_iter()
+            .map(|(mut line, condition)| {
+                if let Some(c) = condition {
+                    line.condition_log = self.condition_log(&line.schedule_id, &c)?;
+                }
+                Ok(line)
+            })
+            .collect()
+    }
+
+    /// The newest `limit` finished runs of one schedule, newest first.
+    pub fn newest_schedule_runs(&self, schedule_id: &str, limit: u32) -> Result<Vec<Run>> {
+        self.runs_where(
+            concat!("WHERE schedule_id = ? AND state NOT IN ", active!(), " ORDER BY created_at DESC, rowid DESC LIMIT ?"),
+            &[&schedule_id, &limit],
+        )
+    }
+
+    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review,
+    /// the office review or a due check is no routine, and a run reached someone when it notified you or handed work to
+    /// a colleague), or None before its first. Counted in the database, so only the three numbers are read.
     pub fn routine_total(&self, employee_id: &str, schedule_id: &str) -> Result<Option<RoutineTotal>> {
         // `+` keeps the employee test off runs_by_employee: the (schedule_id, slot) index reads only this routine's runs.
         let (runs, reached, began): (u32, u32, Option<i64>) = self.conn.query_row(
@@ -231,7 +315,7 @@ impl Store {
                  FROM runs r
                  WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
                    AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-                   AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0",
+                   AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0",
             ),
             params![schedule_id, employee_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -248,7 +332,7 @@ impl Store {
              FROM runs r
              WHERE r.schedule_id = ?1 AND +r.employee_id = ?2 AND r.schedule_id NOT LIKE ", check_run!(), "
                AND r.state NOT IN ", active!(), " AND json_valid(r.data)
-               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0
+               AND COALESCE(json_extract(r.data, '$.kind.review'), 0) = 0 AND COALESCE(json_extract(r.data, '$.kind.office'), 0) = 0
              ORDER BY r.slot DESC
              LIMIT ?3",
         ))?;
@@ -288,6 +372,52 @@ impl Store {
         ))?;
         let rows = st.query_map([ms(since)], |r| {
             Ok(EmployeeUsage { employee_id: r.get(0)?, runs: r.get(1)?, decisions: r.get(2)?, handoffs: r.get(3)?, failed: r.get(4)?, cost_usd: r.get(5)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hand-offs since `since` from one employee's runs to another's, one count per pair, busiest first.
+    pub fn handoff_counts(&self, since: Ts) -> Result<Vec<HandoffCount>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.employee_id, r.employee_id, SUM(k = 'delegated' OR task), SUM(k = 'asked' AND NOT task), SUM(paused)
+             FROM (SELECT r.parent_run_id, r.employee_id, json_extract(r.data, '$.kind.type') AS k,
+                     COALESCE(json_extract(r.data, '$.kind.task'), 0) AS task, COALESCE(json_extract(r.data, '$.chain') = r.id, 0) AS paused
+                   FROM runs r WHERE r.created_at >= ?1 AND r.parent_run_id IS NOT NULL AND json_valid(r.data)) r
+             JOIN runs p ON p.id = r.parent_run_id
+             WHERE r.k IN ('delegated', 'asked')
+             GROUP BY 1, 2 ORDER BY COUNT(*) DESC, 1, 2",
+        )?;
+        let rows = st.query_map([ms(since)], |r| Ok(HandoffCount { from: r.get(0)?, to: r.get(1)?, tasks: r.get(2)?, questions: r.get(3)?, paused: r.get(4)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many finished routine runs since `since` handed a task to each colleague, per schedule: (schedule id,
+    /// colleague id, runs). Counted as `routine_counts` counts runs, so the two divide.
+    pub fn routine_tasks(&self, since: Ts) -> Result<Vec<(String, String, u32)>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT p.schedule_id, r.employee_id, COUNT(DISTINCT p.id)
+             FROM runs r JOIN runs p ON p.id = r.parent_run_id
+             WHERE r.created_at >= ?1 AND p.created_at >= ?1 AND p.schedule_id IS NOT NULL AND p.schedule_id NOT LIKE ", check_run!(), "
+               AND p.state NOT IN ", active!(), " AND json_valid(r.data)
+               AND (json_extract(r.data, '$.kind.type') = 'delegated' OR (json_extract(r.data, '$.kind.type') = 'asked' AND json_extract(r.data, '$.kind.task') = 1))
+             GROUP BY 1, 2",
+        ))?;
+        let rows = st.query_map([ms(since)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Each employee's finished runs since `since`: how many, the hours from start to end, and the tokens. A run
+    /// cancelled before it started never ran, so it is left out.
+    pub fn employee_time(&self, since: Ts) -> Result<Vec<EmployeeTime>> {
+        let mut st = self.conn.prepare(concat!(
+            "SELECT employee_id, COUNT(*), TOTAL((julianday(json_extract(data, '$.endedAt')) - julianday(json_extract(data, '$.startedAt'))) * 24),
+               TOTAL((SELECT TOTAL(json_extract(t.value, '$.tokens')) FROM json_each(data, '$.tokens') t))
+             FROM runs WHERE created_at >= ?1 AND state NOT IN ", active!(), " AND json_valid(data)
+               AND NOT (state = 'cancelled' AND json_extract(data, '$.startedAt') IS NULL)
+             GROUP BY employee_id",
+        ))?;
+        let rows = st.query_map([ms(since)], |r| {
+            Ok(EmployeeTime { employee_id: r.get(0)?, runs: r.get(1)?, hours: r.get::<_, f64>(2)?.max(0.0), tokens: r.get::<_, f64>(3)? as u64 })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -394,7 +524,7 @@ impl Store {
     }
 
     /// Routines deleted since they last ran, as their newest run names them (`Schedule::former`): a weekly review's
-    /// card about one still names it after the employee stopped it as agreed. Weekly reviews and checks are left out.
+    /// card about one still names it after the employee stopped it as agreed. Weekly reviews, the office review and checks are left out.
     pub fn former_routines(&self) -> Result<Vec<Schedule>> {
         let newest = self.runs_where(
             "WHERE rowid IN (SELECT max(rowid) FROM runs WHERE schedule_id IS NOT NULL AND substr(schedule_id, 1, length(?1)) != ?1
@@ -404,7 +534,7 @@ impl Store {
         Ok(newest
             .into_iter()
             .filter_map(|r| match r.kind {
-                RunKind::Scheduled { schedule_id, label, review: false, .. } => Some(Schedule::former(schedule_id, r.employee_id, label)),
+                RunKind::Scheduled { schedule_id, label, review: false, office: false, .. } => Some(Schedule::former(schedule_id, r.employee_id, label)),
                 _ => None,
             })
             .collect())

@@ -33,7 +33,7 @@ export function ConversationScreen({ route }: { route: Extract<Route, { page: "c
       <div className="convo empty">
         <Icon name="chat" size={22} />
         <span className="empty-title">They no longer work here</span>
-        <p>Their conversations left with them. Their runs are still in Activity.</p>
+        <p>Their conversations left with them. What they sent you is still in the Archive.</p>
       </div>
     );
   }

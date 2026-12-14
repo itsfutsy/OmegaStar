@@ -165,6 +165,7 @@ export type Schedule = {
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
   unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
+  office?: boolean;          // the monthly office review OmegaStar seeds on the steward; saving keeps it as it was
   nextFire: string | null;
   conditionLog?: ConditionLog; // what the condition came to since it was last set; absent without one, or before it first ran
 };
@@ -178,13 +179,13 @@ export type ConditionLog = {
   saved: number;              // slots it printed nothing at, so no run started
   failures: number;           // slots it failed at
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended"> & { id?: string };
+export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended" | "office"> & { id?: string };
 export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
   | { type: "manual" }
   | { type: "chat" }   // a turn of the one long chat older builds had; nothing starts one now
-  | { type: "scheduled"; scheduleId: string; slot: string; label: string; quiet: boolean; model?: string | null; effort?: Effort | null; review?: boolean }
+  | { type: "scheduled"; scheduleId: string; slot: string; label: string; quiet: boolean; model?: string | null; effort?: Effort | null; review?: boolean; office?: boolean }
   | { type: "delegated"; parentRunId: string }
   | { type: "asked"; parentRunId: string; askedBy: string; task: boolean }   // a colleague's question or task; askedBy = their employee id
   | { type: "answered"; askedRunId: string; from: string; task: boolean; chat: boolean; thread?: string | null }    // brings an answer or report to an asker whose run had ended; thread: the conversation it came back into, as its next turn; chat: an older build's chat
@@ -264,7 +265,7 @@ export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
-/** A weekly review's one number, for Activity's week in numbers and the Inbox's team week, with the review's lines:
+/** A weekly review's one number, for the Inbox's team week, with the review's lines:
  *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
  *  (lastChange, which OmegaStar found). Each line is absent when the review gave none. */
 export type Score = {
@@ -379,7 +380,7 @@ export type RunEvent =
 export type TaskOutcome = "done" | "failed" | "stopped";
 export type RunDetail = { run: Run; events: RunEvent[]; children: Run[] };
 
-/** What the Analytics page reads, all time: who works here, what each person asked you, every weekly number reported and
+/** What the Usage page reads, all time: who works here, what each person asked you, every weekly number reported and
  *  the tokens each person used. */
 export type TeamStats = {
   /** Everyone ever hired, including those who have left. */
@@ -403,6 +404,19 @@ export type EmployeeUsage = { employeeId: string; runs: number; decisions: numbe
 export type RoutineUsage = {
   scheduleId: string; employeeId: string; label: string; quiet: boolean;
   runs: number; reached: number; skillChanged: number; failed: number; useful: number; costUsd: number;
+};
+
+/** One routine and what its runs did since it began, for the sentence under it (weekly reviews too, due checks never).
+ *  reachedYou: runs that reached your Inbox; handedOn: runs that handed work to a colleague; failed: runs that failed,
+ *  not counting the usage limit; asked: runs with a card of choices or a list to approve; approvedInARow: set only for a
+ *  routine that asked you every run, its newest runs in a row you approved as recommended; setBy: the agent manager who
+ *  set it. */
+export type RoutineLine = {
+  scheduleId: string; employeeId: string; label: string; quiet: boolean; enabled: boolean; review: boolean;
+  createdAt: string | null; checksFirst: boolean;
+  runs: number; reachedYou: number; handedOn: number; failed: number; lastFailed: boolean;
+  asked: number; approvedInARow?: number; costUsd: number; setBy?: string;
+  conditionLog?: ConditionLog; // what its condition came to since it was last set; absent without one, or before it first ran
 };
 
 /** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
@@ -540,7 +554,11 @@ export type Commands = {
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
   /** What each employee's runs and each routine did and used since `since`. */
   run_usage: { args: { since: string }; ret: RunUsage };
+  /** Each routine of one employee, or with no id everyone's, and what its runs did since it began. */
+  routine_lines: { args: { employeeId?: string }; ret: RoutineLine[] };
   team_stats: { args: Record<string, never>; ret: TeamStats };
+  /** Weekly reviews from the last eight days, oldest first. */
+  week_reviews: { args: Record<string, never>; ret: Run[] };
   run_detail: { args: { runId: string }; ret: RunDetail };
   /** Every row that reached you and needs nothing from you now, what you archived, and the conversations you marked
    *  done, newest first, with the routine each card you answered on a weekly review named. */

@@ -22,6 +22,9 @@ pub enum RunKind {
         effort: Option<Effort>,
         #[serde(default)]
         review: bool,
+        /// The monthly office review OmegaStar seeds on the steward (`Schedule::office`): not a routine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        office: bool,
     },
     Delegated { parent_run_id: String },
     /// A colleague (any employee, not only a manager) asked this employee a question, or with
@@ -784,6 +787,70 @@ pub struct RoutineUsage {
     pub cost_usd: f64,
 }
 
+/// The hand-offs from one employee's runs to another's since a time, as the monthly office review counts them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandoffCount {
+    pub from: String,
+    pub to: String,
+    /// Tasks: delegated, or handed over with `ask_colleague` as a task.
+    pub tasks: u32,
+    pub questions: u32,
+    /// Hand-offs the loop guard paused, each starting a chain of its own.
+    pub paused: u32,
+}
+
+/// An employee's finished runs since a time, as the monthly office review counts them: how many, the hours they ran
+/// from start to end, and the tokens they used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmployeeTime {
+    pub employee_id: String,
+    pub runs: u32,
+    pub hours: f64,
+    pub tokens: u64,
+}
+
+/// One routine and what its runs did since it began, for the sentence under it on the employee's page and on the
+/// Usage page. A routine that has not run yet has every count at 0. Weekly reviews are here too; due checks and the office
+/// review never are.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineLine {
+    pub schedule_id: String,
+    pub employee_id: String,
+    pub label: String,
+    pub quiet: bool,
+    pub enabled: bool,
+    pub review: bool,
+    /// When the routine was set up; unknown for one saved before schedules kept it.
+    pub created_at: Option<Ts>,
+    /// It checks a condition first and starts no run when there is nothing to do.
+    pub checks_first: bool,
+    /// Finished runs, stopped ones included.
+    pub runs: u32,
+    /// Runs that reached your Inbox, as `threads::reaches_you` decides it for the employee's place in the team.
+    pub reached_you: u32,
+    /// Runs that handed work to a colleague (a delegation or a task, not a question), counted once each.
+    pub handed_on: u32,
+    /// Runs that failed or were lost, leaving out those the usage limit stopped (nothing anyone could do).
+    pub failed: u32,
+    /// Its newest finished run failed or was lost, and not for the usage limit.
+    pub last_failed: bool,
+    /// Runs that asked you to decide something: a card with choices or a list to approve.
+    pub asked: u32,
+    /// Set only for a routine that asked you every run, two or more: how many of its newest runs in a row you
+    /// approved as recommended. Its sentence then says how your answers went instead of how often it reached you.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_in_a_row: Option<u32>,
+    pub cost_usd: f64,
+    /// The manager who set the routine, when they set it and are an agent in the office.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    /// What its condition came to since it was last set (`Schedule::condition_log`); absent without one, or before
+    /// it first ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition_log: Option<ConditionLog>,
+}
+
 /// One finished run of a routine, as the weekly review reads a routine's recent history: when it started, whether it
 /// reached someone (notified you or handed work to a colleague, as `RoutineUsage::reached` counts), and its cards.
 #[derive(Debug, Clone, PartialEq)]
@@ -882,7 +949,7 @@ mod tests {
 
     #[test]
     fn check_id_reads_only_check_runs() {
-        let scheduled = |id: &str| RunKind::Scheduled { schedule_id: id.into(), slot: Utc::now(), label: "x".into(), quiet: true, model: None, effort: None, review: false };
+        let scheduled = |id: &str| RunKind::Scheduled { schedule_id: id.into(), slot: Utc::now(), label: "x".into(), quiet: true, model: None, effort: None, review: false, office: false };
         assert_eq!(scheduled("check:abc").check_id(), Some("abc"));
         assert_eq!(scheduled("6f1c0e2a").check_id(), None);
         assert_eq!(RunKind::Chat.check_id(), None);
@@ -890,7 +957,7 @@ mod tests {
 
     #[test]
     fn a_check_that_came_back_into_a_conversation_is_still_the_check() {
-        let own = Run::new("e1", RunKind::Scheduled { schedule_id: "check:abc".into(), slot: Utc::now(), label: "x".into(), quiet: true, model: None, effort: None, review: false }, "go".into(), Utc::now());
+        let own = Run::new("e1", RunKind::Scheduled { schedule_id: "check:abc".into(), slot: Utc::now(), label: "x".into(), quiet: true, model: None, effort: None, review: false, office: false }, "go".into(), Utc::now());
         assert_eq!(own.check_id(), Some("abc"));
         let back = Run { check: Some("abc".into()), ..Run::new("e1", RunKind::Reply { to_run_id: "r0".into(), label: "Draft it".into(), task: true, card: false }, "go".into(), Utc::now()) };
         assert_eq!(back.check_id(), Some("abc"));

@@ -97,7 +97,7 @@ impl Store {
         let row = Schedule { condition_log: None, ..s.clone() };
         self.conn.execute(
             "INSERT INTO schedules(id, employee_id, last_slot, data) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET last_slot = ?3, data = ?4",
+             ON CONFLICT(id) DO UPDATE SET employee_id = ?2, last_slot = ?3, data = ?4",
             params![s.id, s.employee_id, ms(last_slot), to_json(&row)?],
         )?;
         Ok(())
@@ -105,6 +105,13 @@ impl Store {
 
     pub fn set_last_slot(&self, schedule_id: &str, slot: Ts) -> Result<()> {
         self.conn.execute("UPDATE schedules SET last_slot = ? WHERE id = ?", params![ms(slot), schedule_id])?;
+        Ok(())
+    }
+
+    /// Puts the last slot of `schedule_id` back to `last` while it is still `slot`, so a slot whose run could not be
+    /// made is due again. An edit or a later slot saved since stands.
+    pub fn unspend_slot(&self, schedule_id: &str, slot: Ts, last: Ts) -> Result<()> {
+        self.conn.execute("UPDATE schedules SET last_slot = ?1 WHERE id = ?2 AND last_slot = ?3", params![ms(last), schedule_id, ms(slot)])?;
         Ok(())
     }
 

@@ -12,8 +12,9 @@ impl Office {
         Ok((before, after, out))
     }
 
-    /// Saves every company, employee and person row a plan changed or added. Members the plan
-    /// removed are left to the caller, which keeps their rows for history.
+    /// Saves every company, employee and person row a plan changed or added, and keeps the office review on whoever
+    /// is steward after the change. Members the plan removed are left to the caller, which keeps their rows for
+    /// history and places the review again once a departing employee's row is marked.
     fn save_org(db: &Store, before: &Org, after: &Org) -> Result<()> {
         db.tx(|| {
             if after.company != before.company {
@@ -25,7 +26,7 @@ impl Office {
             for p in after.people.iter().filter(|p| !before.people.contains(p)) {
                 db.save_person(p)?;
             }
-            Ok(())
+            office_review::place_office_review(db)
         })
     }
 
@@ -199,9 +200,11 @@ impl Office {
                     org.remove_member(&e.id);
                     Ok(())
                 })?;
-                db.delete_schedules_of(&e.id)?;
                 let at = now();
                 db.depart_employee(&e.id, at)?;
+                // A steward who leaves hands the office review to the next one before their schedules go.
+                office_review::place_office_review(&db)?;
+                db.delete_schedules_of(&e.id)?;
                 for mut w in db.open_work_of(&e.id)? {
                     work::close(&db, &mut w, WorkState::Dropped, work::OWNER_LEFT.into(), &e.id, at)?;
                 }
@@ -407,12 +410,9 @@ impl Office {
         Ok(hire_ask_outcome(&run, proposals))
     }
 
-    /// Who looks after the company as a whole: the longest-serving employee who reports to you, or the longest-serving
-    /// one when nobody does. None when nobody is on the team.
+    /// Who looks after the company as a whole (`tidying::steward`). None when nobody is on the team.
     pub(super) fn steward(&self) -> Result<Option<Employee>> {
-        let everyone = self.db().employees()?;
-        let first = everyone.iter().position(|x| x.manager_id.is_none()).unwrap_or(0);
-        Ok(everyone.into_iter().nth(first))
+        Ok(super::tidying::steward(&self.db().employees()?).cloned())
     }
 
     pub fn decline_proposal(&self, proposal_id: &str, note: Option<String>) -> Result<HireProposal> {
@@ -915,13 +915,14 @@ mod tests {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };
         db.save_schedule(&schedule("r1", "Weekly review", "30 7 * * 1", true), t).unwrap();
         db.save_schedule(&schedule("s1", "Inbox sweep", "0 * * * *", false), t).unwrap();
         let day = chrono::Duration::days(1);
-        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: t - day, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut review = Run::new(&ada.id, kind, "go".into(), t - day);
         (review.state, review.ended_at) = (RunState::Succeeded, Some(t - day));
         review.score = Some(Score { metric: "Signups".into(), value: "42".into(), change: "+3".into(), ..Default::default() });

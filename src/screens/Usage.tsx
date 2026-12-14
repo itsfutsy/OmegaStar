@@ -1,13 +1,16 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { call } from "../api/client";
-import type { EmployeeUsage, RoutineUsage, RunUsage } from "../api/types";
-import { firstName, plural } from "../lib/format";
+import type { EmployeeUsage, RoutineLine, RunUsage } from "../api/types";
+import { dollars, firstName, officeClock, plural } from "../lib/format";
 import { refreshOrg, useNow, useOrg, useQuery } from "../lib/hooks";
 import { openMember } from "../lib/router";
+import { joinCounts, routineCounts, routineTags } from "../lib/routineLine";
 import { useScrollFade } from "../lib/scrollFade";
 import { teamWeek } from "../lib/teamStats";
+import { isLive } from "../lib/threads";
 import { useShell } from "../Shell";
 import { Icon } from "../components/Icon";
+import { RoutineTags, RoutineWords } from "../components/RoutineLine";
 import { Avatar, PageHeader, Popover, Roll, Skeleton } from "../components/ui";
 import "./Usage.css";
 
@@ -19,8 +22,6 @@ function dayStart(now: number, daysBack = 0): string {
   return d.toISOString();
 }
 
-/** Usage in US dollars at API list price, without its sign: "12.40", "<0.01", or "0" when no run recorded a cost. */
-const dollars = (n: number) => (n <= 0 ? "0" : n < 0.01 ? "<0.01" : n.toFixed(2));
 /** A share as a whole percent, never 0% for any use at all. */
 const percent = (share: number) => `${share > 0 ? Math.max(1, Math.round(share * 100)) : 0}%`;
 /** A token count, short: "840", "12k", "3.4M". */
@@ -38,13 +39,8 @@ function waitWords(ms: number): string {
   return `${d}${NBSP}${d === 1 ? "day" : "days"}`;
 }
 
-/** What a schedule's runs did, as a sentence: "1 of 5 runs did something". One run's count is beside it already. */
-function scheduleWords(r: RoutineUsage): string {
-  if (r.runs === 1) return r.useful ? "It did something" : "It did nothing";
-  if (r.useful === r.runs) return `All ${r.runs} runs did something`;
-  if (r.useful === 0) return `None of ${r.runs} runs did anything`;
-  return `${r.useful} of ${r.runs} runs did something`;
-}
+/** One schedule's line under its person: its counts since it began beside what it ran and used this week. */
+type ScheduleRow = { scheduleId: string; label: string; runs: number; costUsd: number; line?: RoutineLine };
 
 type Span = "today" | "week";
 const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, decisions: 0, handoffs: 0, failed: 0, costUsd: 0 });
@@ -53,8 +49,9 @@ const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, 
  * What the team used, and what it cost, today or over the last seven days. The sidebar's usage meter opens it. One big
  * figure with the last seven days under it, then one row per employee who ran this week: how often they asked you,
  * handed work on or failed, their share of the usage, their runs and what those cost. For the week, each person's
- * schedules open under them, since a schedule that runs often and does nothing is where usage goes. The table ends on
- * a line that says what it covered, and how the team did with what it asked you. It only shows, it changes nothing.
+ * schedules open under them, each with what its runs did since it began, since a schedule that runs often and does
+ * nothing is where usage goes. The table ends on a line that says what it covered, and how the team did with what it
+ * asked you. It only shows, it changes nothing.
  */
 export function UsageScreen() {
   const { snap, error } = useOrg();
@@ -64,6 +61,10 @@ export function UsageScreen() {
   // What was used since each of the last seven midnights: today's numbers are the first, the week's the last.
   const starts = useMemo(() => Array.from({ length: 7 }, (_, i) => dayStart(Date.parse(today), i)), [today]);
   const usage = useQuery((): Promise<RunUsage[]> => Promise.all(starts.map((since) => call("run_usage", { since }))), [starts], ["run:updated"]);
+  const reviews = useQuery(() => call("week_reviews"), [], ["run:updated"]);
+  const lines = useQuery(() => call("routine_lines", {}), [], ["run:updated", "org:changed"]);
+  const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  const zone = officeClock(settings.data?.timeZone)?.zone;
   const stats = useQuery(() => call("team_stats"), [], ["org:changed", "run:updated"]);
   const team = useMemo(() => (stats.data ? teamWeek(stats.data) : null), [stats.data]);
   const [span, setSpanNow] = useState<Span>("today");
@@ -78,8 +79,25 @@ export function UsageScreen() {
   const shown = usage.data ? (span === "today" ? usage.data[0] : usage.data[6]) : undefined;
   const rows = employees.filter((e) => week?.employees.some((y) => y.employeeId === e.id)).map((e) => {
     const x = shown?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
-    const schedules = (week?.routines ?? []).filter((r) => r.employeeId === e.id).sort((a, b) => b.costUsd - a.costUsd);
-    return { e, x, schedules };
+    const mine = (lines.data ?? []).filter((l) => l.employeeId === e.id);
+    const ran: ScheduleRow[] = (week?.routines ?? []).filter((r) => r.employeeId === e.id)
+      .map((r) => ({ scheduleId: r.scheduleId, label: r.label, runs: r.runs, costUsd: r.costUsd, line: mine.find((l) => l.scheduleId === r.scheduleId) }));
+    // The weekly review is a schedule too, with its own row: the week's usage counts it apart from the others.
+    for (const r of reviews.data ?? []) {
+      if (r.employeeId !== e.id || r.kind.type !== "scheduled" || !r.kind.review || isLive(r) || Date.parse(r.createdAt) < Date.parse(starts[6])) continue;
+      const { scheduleId, label } = r.kind;
+      const row = ran.find((y) => y.scheduleId === scheduleId);
+      if (row) { row.runs += 1; row.costUsd += r.costUsd ?? 0; }
+      else ran.push({ scheduleId, label, runs: 1, costUsd: r.costUsd ?? 0, line: mine.find((l) => l.scheduleId === scheduleId) });
+    }
+    // A schedule added this week that has not run yet still has its line, at nothing used.
+    const added: ScheduleRow[] = mine.filter((l) => l.enabled && l.createdAt && Date.parse(l.createdAt) >= Date.parse(starts[6]) && !ran.some((r) => r.scheduleId === l.scheduleId))
+      .map((l) => ({ scheduleId: l.scheduleId, label: l.label, runs: 0, costUsd: 0, line: l }));
+    const schedules = [...ran.sort((a, b) => b.costUsd - a.costUsd), ...added];
+    // What the schedules leave of the week's runs: conversations, hand-offs, due checks, the office review and one-off runs.
+    const w = week?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
+    const other = { runs: w.runs - ran.reduce((n, r) => n + r.runs, 0), costUsd: Math.max(0, w.costUsd - ran.reduce((n, r) => n + r.costUsd, 0)) };
+    return { e, x, schedules, other };
   });
   const total = rows.reduce((s, r) => s + r.x.costUsd, 0);
   const runsTotal = rows.reduce((s, r) => s + r.x.runs, 0);
@@ -105,12 +123,24 @@ export function UsageScreen() {
     list = (
       <>
         <div className="use-list">
-          {rows.map(({ e, x, schedules }) => {
+          {/* Which span the runs and costs are for. */}
+          <div className="use-cols" aria-hidden>
+            <span className="use-cols-span"><Roll value={span === "today" ? "Today" : "This week"} /></span>
+          </div>
+          {rows.map(({ e, x, schedules, other }) => {
             const open = span === "week" && schedules.length > 0 && !closed.has(e.id);
             const share = total > 0 ? x.costUsd / total : 0;
             return (
               <div key={e.id} className="use-group" data-open={open}>
                 <div className="use-row">
+                  {/* The chevron's slot is held in both spans, so a row is one height whichever is shown. */}
+                  <span className="use-fold-slot">
+                    {span === "week" && schedules.length ? (
+                      <button className="use-fold" aria-expanded={open} aria-label={`${firstName(e.name)}'s schedules`} data-tip={open ? "Hide schedules" : `Show ${plural(schedules.length, "schedule")}`} onClick={() => toggle(e.id)}>
+                        <Icon name="chevronDown" size={14} />
+                      </button>
+                    ) : null}
+                  </span>
                   <button className="use-main" onClick={() => openMember(e.id)}>
                     <Avatar name={e.name} hue={e.hue} image={e.image} size={20} />
                     <b className="use-who">{firstName(e.name)}</b>
@@ -122,14 +152,6 @@ export function UsageScreen() {
                     <span className="use-runs num"><Roll value={x.runs} /> {x.runs === 1 ? "run" : "runs"}</span>
                     <span className="use-cost num">$<Roll value={dollars(x.costUsd)} /></span>
                   </button>
-                  {/* The chevron's slot is held in both spans, so a row is one height whichever is shown. */}
-                  <span className="use-fold-slot">
-                    {span === "week" && schedules.length ? (
-                      <button className="use-fold" aria-expanded={open} aria-label={`${firstName(e.name)}'s schedules`} data-tip={open ? "Hide schedules" : `Show ${plural(schedules.length, "schedule")}`} onClick={() => toggle(e.id)}>
-                        <Icon name="chevronDown" size={14} />
-                      </button>
-                    ) : null}
-                  </span>
                 </div>
                 {schedules.length ? (
                   <div className="collapse" data-open={open} inert={!open}>
@@ -137,12 +159,21 @@ export function UsageScreen() {
                       <div className="use-subs">
                         {schedules.map((r) => (
                           <button key={r.scheduleId} className="use-sub" onClick={() => openMember(e.id, "work", `sched~${r.scheduleId}`)}>
-                            <span className="use-sub-name">{r.label}</span>
-                            <span className="use-sub-what" data-tip="A run did something when it raised a card, handed work to a colleague, changed a skill or failed.">{scheduleWords(r)}</span>
+                            <span className="use-sub-main">
+                              <span className="use-sub-name"><span className="use-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
+                              {r.line ? <RoutineWords className="use-sub-what" parts={joinCounts(routineCounts(r.line, now, zone))} /> : null}
+                            </span>
                             <span className="use-runs num">{plural(r.runs, "run")}</span>
                             <span className="use-cost num">${dollars(r.costUsd)}</span>
                           </button>
                         ))}
+                        {other.runs > 0 ? (
+                          <div className="use-sub use-sub-other">
+                            <span className="use-sub-main"><span className="use-sub-name">Other runs</span></span>
+                            <span className="use-runs num">{plural(other.runs, "run")}</span>
+                            <span className="use-cost num">${dollars(other.costUsd)}</span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>

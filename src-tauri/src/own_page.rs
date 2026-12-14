@@ -92,6 +92,12 @@ pub fn section_names(page: &str) -> Vec<String> {
     page.lines().filter_map(heading).filter(|(depth, _)| *depth == 2).map(|(_, words)| words.to_string()).collect()
 }
 
+/// The section of `page` headed `## <name>` as written, its heading first. None when the page has no such section.
+pub fn section_text(page: &str, name: &str) -> Option<String> {
+    let page = lf(page);
+    section_at(&page, name).map(|at| page[at].to_string())
+}
+
 /// Whether `page` already says `text`, however either is spaced or wrapped.
 pub fn says(page: &str, text: &str) -> bool {
     let text = one_line(text);

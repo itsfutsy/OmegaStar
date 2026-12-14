@@ -26,7 +26,7 @@ tool) get this file too, so a token they use keeps its meaning in both themes.
 | Space | `--sp-1` 4 to `--sp-8` 48 | An 8px grid with 4px halves. Words keep 12px from any edge. |
 | Radii | `--r-card` 6 `--r-inner` 4 `--r-input` 5 `--r-pill` | Pills only for avatars, filter chips and status pills. |
 | Motion | `--ease` `--ease-move` `--ease-arrive`; `--d-ui` 120 `--d-panel` 260 `--d-fold` 420 `--d-arrive` 320 `--d-settle` 380 `--d-swap` 200 `--d-roll` 240 `--d-fade` 140; `--stagger` 40 | See Motion below. |
-| Layout | `--side-w` 216 `--rail-w` 60 `--outline-w` 288 `--work-w` 336 `--head-h` 64 `--chrome-top` | `--chrome-top` is the room the window's own controls take at the top of the sidebar: 30px on macOS (overlay title bar, where `--rail-w` is also 84 so the traffic lights clear it), 0 elsewhere. |
+| Layout | `--side-w` 216 `--rail-w` 60 `--outline-w` 288 `--head-h` 64 `--chrome-top` | `--chrome-top` is the room the window's own controls take at the top of the sidebar: 30px on macOS (overlay title bar, where `--rail-w` is also 84 so the traffic lights clear it), 0 elsewhere. |
 
 ## Shared parts
 

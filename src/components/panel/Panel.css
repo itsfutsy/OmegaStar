@@ -95,5 +95,5 @@ button.section-note:hover:not(:disabled) { color: var(--ink); text-decoration: n
 .owns-editor { min-height: 260px; font-size: var(--t-sm); line-height: 1.6; background: var(--raised); }
 
 /* A request on a person's page: its menu sits beside its Answer button, not across the page. (RequestCard is shared with
-   Activity; this keeps the change to this page.) */
+   the Inbox; this keeps the change to this page.) */
 .mpage .req-actions > .grow { display: none; }

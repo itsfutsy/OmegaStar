@@ -1270,7 +1270,7 @@ mod tests {
 
     /// The kind of the run check `id` starts when it comes due outside any conversation, `ago` minutes ago.
     fn check_run(id: &str, ago: i64) -> RunKind {
-        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{id}"), slot: now() - chrono::Duration::minutes(ago), label: "Check: Try the café build".into(), quiet: true, model: None, effort: None, review: false }
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{id}"), slot: now() - chrono::Duration::minutes(ago), label: "Check: Try the café build".into(), quiet: true, model: None, effort: None, review: false, office: false }
     }
 
     #[test]
@@ -1609,7 +1609,7 @@ Pat also wrote into Bo's run on the way:\n\
             source(&o, &d)
         };
 
-        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let scheduled = saved_run(&o.db, &ada, sweep, "Sweep the inbox.", RunState::Running, 5, None);
         assert_eq!(from(&scheduled), "This began with Ada's scheduled 'Sweep', not a message from Pat.");
 
@@ -2250,7 +2250,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(read.news.len(), 2);
         assert!(read.news_seen.is_empty());
         // T3: the check runs, and hears the T1 news but not the one from before T0.
-        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));
         assert!(due.news.is_empty(), "nothing it hears for the first time");
         assert_eq!(seen(&due), vec![("Ada".into(), "The supplier order is cancelled.".into())]);
@@ -2285,7 +2285,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         };
         o.db.save_check(&check).unwrap();
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
-        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));
         assert_eq!(due.news.len(), 1, "in today's place");
         assert!(due.news_seen.is_empty(), "not twice");

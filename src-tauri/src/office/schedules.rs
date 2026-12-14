@@ -42,6 +42,7 @@ impl Office {
             let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
             let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
             let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
+            let office = existing.as_ref().is_some_and(|(o, _)| o.office);
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -59,6 +60,7 @@ impl Office {
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 set_by_manager,
                 unattended,
+                office,
                 next_fire: None,
                 condition_log: None,
             };
@@ -151,6 +153,7 @@ impl Office {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };
@@ -164,20 +167,22 @@ impl Office {
     /// One scheduler pass at `now`: cards you said Later to whose day has come (paused or not: no run starts for
     /// them), then due schedule slots and due checks. Inserting the run row is the claim, so a slot or a check's due
     /// date fires once however often this runs. A slot whose routine has a condition is spent here and its run waits
-    /// for the condition, which runs once the store is free (`poll`). OmegaStar runs one only for an autonomous
-    /// employee outside a sandbox, and never once Quit has begun: otherwise the run starts as if it had none.
+    /// for the condition, which runs once the store is free (`poll`). So does the office review's, whose brief is read
+    /// then (`office_run`): it never waits for a condition, and a slot whose run could not be made is given back.
+    /// OmegaStar runs one only for an autonomous employee outside a sandbox, and never once Quit has begun: otherwise
+    /// the run starts as if it had none.
     pub fn tick(&self, now: Ts) -> Result<()> {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
         }
-        let (created, held) = {
+        let (mut created, held, office_due) = {
             let db = self.db();
             let settings = db.settings()?.unwrap_or_default();
             if settings.paused {
                 return Ok(());
             }
             let tz = settings.zone();
-            let (mut created, mut held) = (vec![], vec![]);
+            let (mut created, mut held, mut office_due) = (vec![], vec![], vec![]);
             for (s, last) in db.all_schedules()? {
                 if !s.enabled {
                     continue;
@@ -196,8 +201,13 @@ impl Office {
                 if routine_cap_reached(&db, &s, &e, now, &tz)? {
                     continue;
                 }
+                // The office review's brief reads the whole office, so its run is made once the store is free.
+                if s.office {
+                    office_due.push((s, slot, last));
+                    continue;
+                }
                 let prompt = slot_prompt(&db, &s, &e, slot)?;
-                let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review };
+                let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review, office: s.office };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
                 let may_poll = e.clearance == Clearance::Autonomous && !self.0.sandbox && !self.0.closing.load(Ordering::SeqCst);
                 match s.condition.filter(|_| may_poll) {
@@ -246,8 +256,21 @@ impl Office {
                     created.push(run);
                 }
             }
-            (created, held)
+            (created, held, office_due)
         };
+        for (s, slot, last) in office_due {
+            match self.office_run(&s, slot, now) {
+                Ok(run) => created.extend(run),
+                // Its slot was spent above: give it back, so the next tick tries again. The slot's one run is the
+                // claim (`insert_run`), so a month never gets two.
+                Err(e) => {
+                    log!("starting the office review {} failed, so the next tick tries again: {e}", s.id);
+                    if let Err(e) = self.db().unspend_slot(&s.id, slot, last) {
+                        log!("giving back the office review's slot {slot} failed: {e}");
+                    }
+                }
+            }
+        }
         self.poll(held);
         for r in &created {
             self.sink().run_updated(r);
@@ -679,6 +702,7 @@ fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &Has
                 model: None,
                 effort: None,
                 review: false,
+                office: false,
             };
             Run::new(&c.employee_id, kind, check_prompt(&c, ceo, tz), now)
         })
@@ -1133,7 +1157,7 @@ pub(super) fn unattended_rule_lines(db: &Store, employee_id: &str, since: Ts, tz
 const RECENT_RUNS: usize = 5;
 
 /// "1 run" or "N runs". Pure.
-fn runs_text(n: impl Into<u64>) -> String {
+pub(super) fn runs_text(n: impl Into<u64>) -> String {
     match n.into() {
         1 => "1 run".to_string(),
         n => format!("{n} runs"),
@@ -1255,7 +1279,7 @@ fn routine_history(schedule_id: &str, total: RoutineTotal, recent: &[RoutineRun]
 }
 
 /// Usage in US dollars as the brief gives it, or `None` when no run recorded a cost. Pure.
-fn usd(cost: f64) -> Option<String> {
+pub(super) fn usd(cost: f64) -> Option<String> {
     (cost > 0.0).then(|| if cost < 0.01 { "under $0.01".to_string() } else { format!("${cost:.2}") })
 }
 
@@ -1333,7 +1357,7 @@ mod tests {
 
     #[test]
     fn a_check_back_in_a_report_thread_is_named_like_a_reply_there() {
-        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let report = Run::new("ada", sweep, "Sweep.".into(), now() - chrono::Duration::days(2));
         let c = check("ada", "Did the fix hold", now() - chrono::Duration::hours(1));
         let run = due_check_runs(vec![c.clone()], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC).remove(0);
@@ -1467,6 +1491,7 @@ vendors or credentials, and never for what the page says you ask first.\n4. "
             model: None,
             effort: None,
             review: false,
+            office: false,
         };
         let mut routine = finished(&ada, sweep(30), 30);
         routine.skill_changes = vec![SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }];
@@ -1476,7 +1501,7 @@ vendors or credentials, and never for what the page says you ask first.\n4. "
         carded.cost_usd = Some(1.234);
         carded.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] })];
         assert!(db.insert_run(&carded, &carded.id).unwrap());
-        let report = RunKind::Scheduled { schedule_id: "s2".into(), slot: t - chrono::Duration::hours(20), label: "Daily report".into(), quiet: false, model: None, effort: None, review: false };
+        let report = RunKind::Scheduled { schedule_id: "s2".into(), slot: t - chrono::Duration::hours(20), label: "Daily report".into(), quiet: false, model: None, effort: None, review: false, office: false };
         let daily = finished(&ada, report, 20);
         assert!(db.insert_run(&daily, &daily.id).unwrap());
         let mut c = check(&ada.id, "Did the fix hold", t + chrono::Duration::days(2));
@@ -1556,6 +1581,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         };
@@ -1586,7 +1612,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         };
         let ran = |e: &Employee, s: &Schedule, hours: i64, cards: Vec<Card>| {
             let at = t - chrono::Duration::hours(hours);
-            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -1680,7 +1706,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         db.save_schedule(&review, t).unwrap();
         let ran = |s: &Schedule, hours: i64, cards: Vec<Card>| {
             let at = ago(hours);
-            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review };
+            let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review, office: s.office };
             let mut r = Run::new(&ada.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -1798,7 +1824,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         for e in [&ada, &bo] {
             db.save_employee(e).unwrap();
             let at = t - chrono::Duration::hours(3);
-            let kind = RunKind::Scheduled { schedule_id: format!("digest-{}", e.slug), slot: at, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: format!("digest-{}", e.slug), slot: at, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
@@ -1829,7 +1855,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         // Managed by a person rather than an agent, the report goes to the CEO.
         let theo = Employee { manager_id: Some("person-1".into()), ..employee_named("theo") };
         db.save_employee(&theo).unwrap();
-        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: "digest-theo".into(), slot: t, label: "Daily digest".into(), quiet: false, model: None, effort: None, review: false, office: false };
         let mut r = Run::new(&theo.id, kind, "go".into(), t);
         r.state = RunState::Succeeded;
         r.ended_at = Some(t);
@@ -1849,7 +1875,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         db.save_employee(&ada).unwrap();
         let t = now();
         let since = t - chrono::Duration::days(7);
-        let review_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: since, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let review_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: since, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         db.save_schedule(&Schedule { id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), review: true, quiet: false, ..routine(&ada.id, "0 7 * * 1") }, since)
             .unwrap();
         let mut last = Run::new(&ada.id, review_kind, "Your weekly review.".into(), since);
@@ -1884,7 +1910,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
 
         // A week that recorded no number leaves an older proposal, which gives its day.
         let earlier = since - chrono::Duration::days(14);
-        let old_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: earlier, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let old_kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: earlier, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut old = Run::new(&ada.id, old_kind, "Your weekly review.".into(), earlier);
         old.state = RunState::Succeeded;
         old.score = Some(Score { metric: "Days late".into(), value: "3".into(), stop: "The Monday bank recount".into(), ..Default::default() });
@@ -1906,7 +1932,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let ada = employee_named("ada");
         db.save_employee(&ada).unwrap();
         let t = now();
-        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut sweep = Run::new(&ada.id, kind, "go".into(), t - chrono::Duration::hours(2));
         sweep.state = RunState::Succeeded;
         sweep.ended_at = Some(sweep.created_at);
@@ -1943,7 +1969,13 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             db.set_company(&acme()).unwrap();
             db.save_employee(e).unwrap();
         }
-        (open_office(&dir).await, dir)
+        let office = open_office(&dir).await;
+        // These tests are about one employee's own schedules: the office review has its own (`office_review`).
+        let reviews: Vec<Schedule> = office.db().all_schedules().unwrap().into_iter().filter_map(|(s, _)| s.office.then_some(s)).collect();
+        for s in reviews {
+            office.delete_schedule(&s.id).unwrap();
+        }
+        (office, dir)
     }
 
     fn routine(employee_id: &str, cron: &str) -> Schedule {
@@ -1964,6 +1996,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             condition: None,
             set_by_manager: false,
             unattended: false,
+            office: false,
             next_fire: None,
             condition_log: None,
         }

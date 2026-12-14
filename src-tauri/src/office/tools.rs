@@ -2314,7 +2314,7 @@ mod tests {
         // Four of its runs already started today.
         for i in 1..=4 {
             let t = day_start(at, &tz) + chrono::Duration::seconds(i);
-            let kind = RunKind::Scheduled { schedule_id: id.clone(), slot: t, label: "Supplier drafts".into(), quiet: false, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: id.clone(), slot: t, label: "Supplier drafts".into(), quiet: false, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&bo.id, kind, "Go.".into(), t);
             (r.state, r.ended_at) = (RunState::Succeeded, Some(t));
             assert!(o.db.insert_run(&r, &r.id.clone()).unwrap());
@@ -2412,7 +2412,7 @@ mod tests {
     async fn a_review_records_its_number_with_the_change_it_proposes_and_the_work_to_stop() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
-        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let review = saved_run(&o.db, &ada, kind, "Your weekly review.", RunState::Running, 5, None);
         let office = held_office(&o).await;
         lock(&office.0.active).insert(review.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
@@ -2441,10 +2441,10 @@ mod tests {
         let at = now();
         let review = Schedule {
             id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
-            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
         };
         o.db.save_schedule(&review, at).unwrap();
-        let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut before = saved_run(&o.db, &ada, week(at - chrono::Duration::days(7)), "Your weekly review.", RunState::Succeeded, 60 * 24 * 7, None);
         before.score = Some(Score { metric: "Signups".into(), value: "39".into(), next_change: "Send Zoë's digest at 9 am".into(), ..Default::default() });
         o.db.save_run(&before).unwrap();
@@ -2466,7 +2466,7 @@ mod tests {
     async fn a_first_review_has_no_change_from_last_week() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
-        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let review = saved_run(&o.db, &ada, kind, "Your weekly review.", RunState::Running, 5, None);
         let office = held_office(&o).await;
         lock(&office.0.active).insert(review.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });

@@ -18,7 +18,7 @@
 }
 .runrow-title b { flex: none; font-weight: 650; color: var(--ink); }
 .runrow-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); font-weight: 500; }
-/* Without a name in front (an employee's own Work tab), the run's label is the title. */
+/* Without a name in front (under a schedule on an employee's page), the run's label is the title. */
 .runrow-label:first-child { color: var(--ink); font-weight: 600; }
 .runrow-detail {
   grid-area: detail; min-width: 0; min-height: 1.35em; font-size: var(--t-sm); line-height: 1.35; color: var(--muted);
