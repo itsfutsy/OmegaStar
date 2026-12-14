@@ -435,6 +435,14 @@ impl Store {
     pub fn set_reviews_seeded(&self) -> Result<()> {
         self.set_meta("reviewsSeeded", &true)
     }
+    /// Whether the monthly office review was seeded: once it was, a review someone deletes never returns.
+    pub fn office_review_seeded(&self) -> Result<bool> {
+        Ok(self.meta::<bool>("officeReviewSeeded")?.unwrap_or(false))
+    }
+    /// Marks the office review seeded, or with `false` due again, as an office nobody is left in is.
+    pub fn set_office_review_seeded(&self, seeded: bool) -> Result<()> {
+        self.set_meta("officeReviewSeeded", &seeded)
+    }
     /// Whether the transcripts runs saved before images were left out of them have had theirs taken out.
     pub fn transcripts_compacted(&self) -> Result<bool> {
         Ok(self.meta::<bool>("transcriptsCompacted")?.unwrap_or(false))

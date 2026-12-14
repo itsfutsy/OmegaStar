@@ -68,6 +68,12 @@ fn removable(db: &Store, employee_id: &str, skills_dir: &Path, rules: &[schedule
     Ok(out.map(|r| r.written.clone()).collect())
 }
 
+/// Who looks after the whole office (the company page, the monthly office review): the longest-serving employee who
+/// reports to you, or the longest-serving one when nobody does. `everyone` is listed as `Store::employees` lists it.
+pub(super) fn steward(everyone: &[Employee]) -> Option<&Employee> {
+    everyone.iter().find(|x| x.manager_id.is_none()).or(everyone.first())
+}
+
 /// When a line was first in a skill file, as far as the kept history shows: at `.0`, or just after it when `.1`.
 /// `(Ts::MIN_UTC, false)` is from before the history begins. A line was there before a run that first wrote at
 /// `start` when its `Since` is at most `(start, false)`.
@@ -378,13 +384,13 @@ impl Office {
 
     /// The routines of `e` that could run on a condition (`upgrade::conditional_command`): their own, enabled, with no
     /// condition yet, and only when they are autonomous, since a condition runs for nobody else. Not one their manager
-    /// set: only that manager changes it, and it never takes a condition.
+    /// set: only that manager changes it, and it never takes a condition. Nor the office review, which never checks one.
     fn routines_for_a_condition(&self, e: &Employee) -> Result<Vec<Schedule>> {
         if e.clearance != Clearance::Autonomous {
             return Ok(vec![]);
         }
         let mine = self.db().schedules(&e.id)?;
-        Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && !s.set_by_manager && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
+        Ok(mine.into_iter().filter(|s| s.employee_id == e.id && s.enabled && !s.review && !s.office && !s.set_by_manager && s.condition.is_none() && crate::upgrade::conditional_command(&s.instruction).is_some()).collect())
     }
 
     /// Whether an upgrade tidy is queued or running anywhere in the office: the tick then queues no other, so upgrade
@@ -400,8 +406,7 @@ impl Office {
         Ok(false)
     }
 
-    /// Whether `e` looks after the company page: the longest-serving employee who reports to you, or the
-    /// longest-serving one when nobody does.
+    /// Whether `e` looks after the company page: the office's steward (`Office::steward`).
     fn is_steward(&self, e: &Employee) -> Result<bool> {
         Ok(self.steward()?.is_some_and(|s| s.id == e.id))
     }
@@ -813,7 +818,7 @@ mod tests {
 
     /// A routine of `e`'s that runs `instruction` every morning.
     fn routine(e: &Employee, id: &str, instruction: &str) -> Schedule {
-        Schedule { id: id.into(), employee_id: e.id.clone(), label: format!("Routine {id}"), cron: "0 9 * * *".into(), instruction: instruction.into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None }
+        Schedule { id: id.into(), employee_id: e.id.clone(), label: format!("Routine {id}"), cron: "0 9 * * *".into(), instruction: instruction.into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None, office: false }
     }
 
     #[tokio::test]
@@ -830,6 +835,7 @@ mod tests {
             Schedule { condition: Some("./zoë-orders.sh".into()), ..routine(&ada, "a3", watch) },
             Schedule { enabled: false, ..routine(&ada, "a4", watch) },
             Schedule { set_by_manager: true, ..routine(&ada, "a5", watch) },
+            Schedule { office: true, ..routine(&ada, "a6", watch) },
             routine(&kofi, "k1", watch),
         ] {
             office.db().save_schedule(&s, now()).unwrap();
@@ -843,7 +849,7 @@ mod tests {
         let brief = office.tidy_brief(&first, &ada).unwrap().unwrap();
         assert!(brief.restructure && brief.page == Some(vec![]), "Ada reports to you, so she also tidies the company page");
         let listed: Vec<String> = brief.upgrade.expect("and the new checks in the same tidy").into_iter().map(|s| s.id).collect();
-        assert_eq!(listed, vec!["a1"], "her own enabled routine of that shape with no condition yet, not a plain one, a conditioned, a disabled, one her manager set or a colleague's");
+        assert_eq!(listed, vec!["a1"], "her own enabled routine of that shape with no condition yet, not a plain one, a conditioned, a disabled, one her manager set, the office review or a colleague's");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "Kofi waits while Ada's upgrade tidy is queued");
 
         first.state = RunState::Succeeded;
@@ -990,7 +996,7 @@ mod tests {
         let dir = temp_path("tidy-moved");
         let e = Employee { auto_tidy: true, ..fixtures::employee() };
         let t = now();
-        let kind = |id: &str, l: &str| RunKind::Scheduled { schedule_id: id.into(), slot: t, label: l.into(), quiet: true, model: None, effort: None, review: false };
+        let kind = |id: &str, l: &str| RunKind::Scheduled { schedule_id: id.into(), slot: t, label: l.into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut a = Run::new(&e.id, kind("s1", "Inbox sweep"), "go".into(), t - chrono::Duration::hours(3));
         a.state = RunState::Succeeded;
         let mut b = Run::new(&e.id, kind("s2", "Bank check"), "go".into(), t - chrono::Duration::hours(2));
@@ -1059,7 +1065,7 @@ mod tests {
         let mut last = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t - chrono::Duration::days(tidied_days));
         last.state = RunState::Succeeded;
         let routine = |i: usize, minutes: i64| {
-            let kind = RunKind::Scheduled { schedule_id: format!("s{i}"), slot: t, label: format!("Routine {i}"), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: format!("s{i}"), slot: t, label: format!("Routine {i}"), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::minutes(minutes));
             r.state = RunState::Succeeded;
             r
@@ -1112,7 +1118,7 @@ mod tests {
         let dir = temp_path("tidy-unattended");
         let e = Employee { auto_tidy: true, ..fixtures::employee() };
         let t = now();
-        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: t, label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut sweep = Run::new(&e.id, kind, "go".into(), t - chrono::Duration::hours(2));
         sweep.state = RunState::Succeeded;
         let mut runs = told(&e, 0);

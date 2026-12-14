@@ -76,6 +76,10 @@ pub struct Schedule {
     /// started `TASKS_PER_DAY` runs, its slots are skipped. Never in a draft, like `set_by_manager`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// The monthly office review OmegaStar seeds on the steward: it looks across the whole office and is not a routine.
+    /// Never in a draft, like `review`, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub office: bool,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -149,6 +153,7 @@ impl Schedule {
             model: None,
             effort: None,
             review: false,
+            office: false,
             active_hours: false,
             condition: None,
             set_by_manager: false,

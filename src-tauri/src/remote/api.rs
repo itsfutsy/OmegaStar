@@ -628,7 +628,7 @@ mod tests {
     #[tokio::test]
     async fn what_names_a_run_in_at_most_120_characters_ending_in_one_ellipsis() {
         let tidy = |reason| RunKind::Tidy { reason, signature: vec![], plan: None };
-        let schedule = |label: String| RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label, quiet: true, model: None, effort: None, review: false };
+        let schedule = |label: String| RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label, quiet: true, model: None, effort: None, review: false, office: false };
         let cases = [
             (tidy(TidyReason::Auto), "Tidy".to_string()),
             (tidy(TidyReason::Approved), "Tidy: approved changes".into()),

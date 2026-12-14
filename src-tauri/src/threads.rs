@@ -345,13 +345,13 @@ fn card_words(c: &Card) -> String {
 }
 
 /// The routine a card names: the longest routine name the card says, the asker's own first, then the lowest schedule id,
-/// so a tie always picks the same one. A weekly review never counts, since every card in the week comes from one. The
-/// computer and the phone both show this pick (`review_routines`).
+/// so a tie always picks the same one. A weekly review never counts, since every card in the week comes from one, and
+/// neither does the office review, which is not a routine. The computer and the phone both show this pick (`review_routines`).
 pub fn routine_named<'a>(card: &Card, asker_id: &str, routines: &'a [Schedule]) -> Option<&'a Schedule> {
     let words = card_words(card);
     routines
         .iter()
-        .filter(|s| !s.review && !s.label.trim().is_empty() && words.contains(&s.label.trim().to_lowercase()))
+        .filter(|s| !s.review && !s.office && !s.label.trim().is_empty() && words.contains(&s.label.trim().to_lowercase()))
         .max_by_key(|s| (s.employee_id == asker_id, s.label.trim().chars().count(), std::cmp::Reverse(s.id.as_str())))
 }
 
@@ -597,6 +597,7 @@ mod tests {
             model: None,
             effort: None,
             review: false,
+            office: false,
             active_hours: false,
             condition: None,
             set_by_manager: false,
@@ -608,7 +609,7 @@ mod tests {
 
     /// `employee`'s weekly review asking `question`.
     fn review_asking(employee: &str, question: &str) -> Run {
-        let kind = RunKind::Scheduled { schedule_id: "review".into(), slot: chrono::Utc::now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "review".into(), slot: chrono::Utc::now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut r = Run::new(employee, kind, "Your weekly review.".into(), chrono::Utc::now());
         r.cards = vec![Card::new(question, None, None, CardAsk::Choices { choices: vec!["Stop it".into(), "Keep it".into()], recommended: 0, details: vec![] })];
         r
@@ -616,12 +617,14 @@ mod tests {
 
     #[test]
     fn a_review_card_names_the_longest_routine_it_says_the_askers_own_first() {
-        let routines = [routine("e2", "Payouts"), routine("e2", "Reconcile payouts"), routine("e1", "Payouts"), Schedule { review: true, ..routine("e1", "Weekly review") }];
+        let routines = [routine("e2", "Payouts"), routine("e2", "Reconcile payouts"), routine("e1", "Payouts"), Schedule { review: true, ..routine("e1", "Weekly review") }, Schedule { office: true, ..routine("e1", "Office review") }];
         let asks = Thread::new(review_asking("e3", "Stop Reconcile payouts until the bank feed is back? It's my weekly review call."), vec![]);
         let named = review_routines(std::slice::from_ref(&asks), &routines);
-        assert_eq!(named, vec![CardRoutine { run_id: asks.root.id.clone(), card: 0, label: "Reconcile payouts".into(), owner_id: "e2".into() }], "the longest name wins and a review is never the routine");
+        assert_eq!(named, vec![CardRoutine { run_id: asks.root.id.clone(), card: 0, label: "Reconcile payouts".into(), owner_id: "e2".into() }], "the longest name wins and neither review is ever the routine");
         let own = Thread::new(review_asking("e1", "Pause payouts for a week?"), vec![]);
         assert_eq!(review_routines(&[own], &routines)[0].owner_id, "e1", "the asker's own routine before a teammate's of the same name");
+        let cited = Thread::new(review_asking("e1", "Pause payouts for a week? The office review found them idle."), vec![]);
+        assert_eq!(review_routines(&[cited], &routines)[0].label, "Payouts", "the office review it cites is not the routine");
     }
 
     #[test]
@@ -707,7 +710,7 @@ mod tests {
     #[test]
     fn a_schedules_failures_still_merge() {
         let failed = |schedule: &str| {
-            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new("e1", kind, "go".into(), chrono::Utc::now());
             r.state = RunState::Failed;
             r
@@ -723,7 +726,7 @@ mod tests {
     #[test]
     fn a_routine_needs_you_once_it_fails_three_times_in_a_row() {
         let failed = |limited: bool| {
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: chrono::Utc::now(), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
             let mut r = Run::new("e1", kind, "go".into(), chrono::Utc::now());
             r.state = RunState::Failed;
             r.limited = limited;
@@ -795,7 +798,7 @@ mod tests {
     #[test]
     fn a_check_that_worked_for_long_is_not_quiet() {
         let at = chrono::Utc::now();
-        let scheduled = |schedule: &str| RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false };
+        let scheduled = |schedule: &str| RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut check = Run::new("e1", scheduled(&format!("{CHECK_PREFIX}c1")), "go".into(), at);
         check.state = RunState::Succeeded;
         check.duration_ms = Some(CHECK_QUIET_MS);
@@ -810,7 +813,7 @@ mod tests {
     #[test]
     fn a_run_you_wrote_into_reaches_you_and_waits_until_you_mark_it_done() {
         let at = chrono::Utc::now();
-        let routine = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let routine = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let handed = RunKind::Asked { parent_run_id: "r1".into(), asked_by: "e2".into(), task: true };
         for kind in [routine, handed] {
             let mut r = Run::new("e1", kind, "go".into(), at);
@@ -835,7 +838,7 @@ mod tests {
     fn a_review_reaches_you_whoever_its_employee_reports_to() {
         // Wednesday noon UTC falls in the same ISO week in every time zone.
         let slot = "2026-10-14T12:00:00Z".parse::<Ts>().unwrap();
-        let kind = |review: bool| RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review };
+        let kind = |review: bool| RunKind::Scheduled { schedule_id: "s1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review, office: false };
         let mut review = Run::new("e2", kind(true), "go".into(), slot);
         review.state = RunState::Succeeded;
         assert!(reaches_you(&review, false, false), "a second-level employee's review");

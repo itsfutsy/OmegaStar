@@ -691,7 +691,7 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
     const added: RoutineRow[] = mine.filter((l) => l.enabled && l.createdAt && Date.parse(l.createdAt) >= Date.parse(starts[6]) && !ran.some((r) => r.scheduleId === l.scheduleId))
       .map((l) => ({ scheduleId: l.scheduleId, label: l.label, runs: 0, costUsd: 0, line: l }));
     const routines = [...ran.sort((a, b) => b.costUsd - a.costUsd), ...added];
-    // What the routines leave of the week's runs: chats, hand-offs, due checks and one-off runs.
+    // What the routines leave of the week's runs: chats, hand-offs, due checks, the office review and one-off runs.
     const w = week?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
     const other = { runs: w.runs - ran.reduce((n, r) => n + r.runs, 0), costUsd: Math.max(0, w.costUsd - ran.reduce((n, r) => n + r.costUsd, 0)) };
     return { e, x, routines, other, review: latest.get(e.id) };

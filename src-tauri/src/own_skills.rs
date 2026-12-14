@@ -74,7 +74,8 @@ fn yaml_quote(s: &str) -> String {
     format!("\"{}\"", one_line(s).replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
+/// The role skill a hire starts with, as `scaffold_role_skill` writes it.
+pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
     let objective = if e.objective.trim().is_empty() { "Not set yet. Ask the person you work for." } else { e.objective.trim() };
     let about = e.description.trim();
     let granted_list = if granted.is_empty() {

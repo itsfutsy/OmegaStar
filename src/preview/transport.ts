@@ -713,7 +713,7 @@ export function previewTransport(): Transport {
           const rs = done.filter((r) => r.employeeId === e.id);
           return rs.length ? [{ employeeId: e.id, runs: rs.length, decisions: rs.reduce((s, r) => s + r.cards.length, 0), handoffs: rs.reduce((s, r) => s + handedOn(r), 0), failed: rs.filter(broke).length, costUsd: cost(rs) }] : [];
         }),
-        routines: w.schedules.filter((s) => !s.review).flatMap((s) => {
+        routines: w.schedules.filter((s) => !s.review && !s.office).flatMap((s) => {
           const rs = done.filter((r) => r.kind.type === "scheduled" && r.kind.scheduleId === s.id);
           const useful = rs.filter((r) => r.cards.length || r.denials.length || r.skillChanges.length || broke(r) || handedOn(r));
           return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, skillChanged: rs.filter((r) => r.skillChanges.length).length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
@@ -721,7 +721,7 @@ export function previewTransport(): Transport {
       };
     },
     // Each routine's counts since it began: its record before the runs kept here, else counted from those runs.
-    routine_lines: ({ employeeId }) => w.schedules.filter((s) => !employeeId || s.employeeId === employeeId).flatMap((s) => {
+    routine_lines: ({ employeeId }) => w.schedules.filter((s) => !s.office && (!employeeId || s.employeeId === employeeId)).flatMap((s) => {
       const e = w.employees.find((x) => x.id === s.employeeId);
       if (!e) return [];
       const rs = w.runs.filter((r) => r.endedAt && r.kind.type === "scheduled" && r.kind.scheduleId === s.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

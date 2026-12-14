@@ -702,7 +702,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
 
     let at = |mins: i64| Utc::now() - chrono::Duration::minutes(mins);
     let scheduled = |id: &str, mins: i64, ask: CardAsk, answered: bool| {
-        let kind = RunKind::Scheduled { schedule_id: id.into(), slot: at(mins), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false };
+        let kind = RunKind::Scheduled { schedule_id: id.into(), slot: at(mins), label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let mut r = run(&ada, kind, RunState::Succeeded);
         r.created_at = at(mins);
         insert(with_card(r, ask, answered))
@@ -801,7 +801,7 @@ fn a_due_check_is_run_once() {
     let to_run = |db: &Store| db.checks_to_run(now).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
     assert_eq!(to_run(&db), vec![due.id.clone()]);
 
-    let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false };
+    let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false, office: false };
     let first = Run::new(&ada.id, kind.clone(), "go".into(), now);
     assert!(db.insert_run(&first, &first.id).unwrap());
     assert!(to_run(&db).is_empty());
@@ -820,11 +820,11 @@ fn every_kind(i: usize) -> Vec<RunKind> {
     vec![
         RunKind::Manual,
         RunKind::Chat,
-        RunKind::Scheduled { schedule_id: format!("loud-{i}"), slot, label: "Sweep".into(), quiet: false, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("quiet-{i}"), slot, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("review-{i}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true },
-        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}short-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false },
-        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}long-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false },
+        RunKind::Scheduled { schedule_id: format!("loud-{i}"), slot, label: "Sweep".into(), quiet: false, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("quiet-{i}"), slot, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("review-{i}"), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false },
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}short-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false },
+        RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}long-{i}"), slot, label: "Check: Did it ship".into(), quiet: true, model: None, effort: None, review: false, office: false },
         RunKind::Delegated { parent_run_id: format!("parent-{i}") },
         RunKind::Asked { parent_run_id: format!("parent-{i}"), asked_by: "e0".into(), task: false },
         RunKind::Answered { asked_run_id: format!("asked-{i}"), from: "e0".into(), task: false, chat: false, thread: None },
@@ -934,6 +934,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
         set_by_manager,
         unattended: false,
         next_fire: None,
+        office: id == "monthly",
     };
     let schedules = [
         schedule("sweep", &ada, "Sweep", true, false, false),
@@ -942,6 +943,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
         schedule("off", &ada, "Fresh", false, false, false),
         schedule("triage", &bo, "Zoë's triage", false, false, true),
         schedule("cy", &cy, "Digest", false, false, true),
+        schedule("monthly", &ada, "Office review", false, false, false),
     ];
     for s in &schedules {
         db.save_schedule(s, t).unwrap();
@@ -949,7 +951,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     let mut finished: Vec<Run> = vec![];
     let mut insert = |e: &Employee, s: &Schedule, state: RunState, hours: i64, edit: &dyn Fn(&mut Run)| {
         let at = t - chrono::Duration::hours(hours);
-        let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review };
+        let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review, office: s.office };
         let mut r = run(e, kind, state);
         r.created_at = at;
         r.cost_usd = Some(0.25);
@@ -965,7 +967,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
         r.needs_you = vec!["Send it?".into()];
     };
     let news = |r: &mut Run| r.cards = vec![Card::new("Sent.", None, None, CardAsk::News)];
-    let [sweep, post, review, _, triage, digest] = &schedules;
+    let [sweep, post, review, _, triage, digest, monthly] = &schedules;
 
     // Ada's quiet sweep: once flagged, once blocked on a tool, once written into, three quiet passes, an older
     // failure, a stopped run and its newest run lost. One more is still running and not counted.
@@ -1002,9 +1004,11 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     insert(&ada, post, RunState::Failed, 0, &|r| r.limited = true);
     insert(&ada, review, RunState::Succeeded, 1, &|_| {});
     // A due check is no routine's run.
-    let mut check = run(&ada, RunKind::Scheduled { schedule_id: "check:c1".into(), slot: t, label: "Check".into(), quiet: true, model: None, effort: None, review: false }, RunState::Succeeded);
+    let mut check = run(&ada, RunKind::Scheduled { schedule_id: "check:c1".into(), slot: t, label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false }, RunState::Succeeded);
     check.created_at = t;
     assert!(db.insert_run(&check, &check.id).unwrap());
+    // Nor is the office review, which looks across the whole office.
+    insert(&ada, monthly, RunState::Succeeded, 1, &|_| {});
     // Bo's routine, set by Ada, reaches you only when it flags something.
     insert(&bo, triage, RunState::Succeeded, 3, &decide);
     insert(&bo, triage, RunState::Succeeded, 2, &|r| r.needs_you = vec!["Zoë asked for a refund.".into()]);
@@ -1027,7 +1031,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
             ("triage", [4, 2, 0, 0, 1], false, Some("Ada")),
             ("cy", [2, 1, 0, 0, 0], false, None),
         ],
-        "every routine in the order it was set up, the one with no runs too; a person who is no agent sets nothing"
+        "every routine in the order it was set up, the one with no runs too, and never the office review; a person who is no agent sets nothing"
     );
     let triage_line = lines.iter().find(|l| l.schedule_id == "triage").unwrap();
     assert_eq!((triage_line.label.as_str(), triage_line.employee_id.as_str()), ("Zoë's triage", bo.id.as_str()), "a name with an accent reads back whole");
@@ -1089,6 +1093,7 @@ fn the_weekly_review_counts() {
         model: None,
         effort: None,
         review,
+        office: false,
     };
     insert(&ada, scheduled("s1", "Sweep", true, false, 1), RunState::Succeeded, 1);
     let mut notified = run(&ada, scheduled("s1", "Sweep", true, false, 2), RunState::Succeeded);
@@ -1213,7 +1218,7 @@ fn a_conversation_with_you_is_found_while_it_runs() {
 
 
 fn sweep(id: &str, label: &str, quiet: bool, review: bool, slot: Ts) -> RunKind {
-    RunKind::Scheduled { schedule_id: id.into(), slot, label: label.into(), quiet, model: None, effort: None, review }
+    RunKind::Scheduled { schedule_id: id.into(), slot, label: label.into(), quiet, model: None, effort: None, review, office: false }
 }
 
 #[test]
@@ -1335,6 +1340,7 @@ fn the_latest_number_and_report_are_found() {
         condition: None,
         set_by_manager: false,
         unattended: false,
+        office: false,
         next_fire: None,
         condition_log: None,
     };
@@ -1745,6 +1751,7 @@ fn condition_results_racing_on_separate_connections_all_count() {
         condition: Some("./new-orders.sh".into()),
         set_by_manager: false,
         unattended: false,
+        office: false,
         next_fire: None,
         condition_log: None,
     };
@@ -1796,8 +1803,9 @@ fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
     insert(sweep("gone", "Café orders", true, false, slot(2)), 2);
     insert(sweep("old-review", "Weekly review", false, true, slot(2)), 2);
     insert(sweep(&format!("{CHECK_PREFIX}c1"), "Check", true, false, slot(2)), 2);
+    insert(RunKind::Scheduled { schedule_id: "old-office".into(), slot: slot(2), label: "Office review".into(), quiet: false, model: None, effort: None, review: false, office: true }, 2);
     let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
-    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, a review and a check are not");
+    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, either review and a check are not");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

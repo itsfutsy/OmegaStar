@@ -310,7 +310,7 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
     db.save_employee(&bo).unwrap();
     let ada_review = f.office.run(&f.review).unwrap();
     let RunKind::Scheduled { slot, .. } = ada_review.kind else { panic!("Ada's review is scheduled") };
-    let bo_kind = RunKind::Scheduled { schedule_id: "review-bo".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+    let bo_kind = RunKind::Scheduled { schedule_id: "review-bo".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
     let mut bo_review = Run::new(&bo.id, bo_kind, "Your weekly review.".into(), ada_review.created_at - chrono::Duration::minutes(1));
     bo_review.state = RunState::Succeeded;
     bo_review.ended_at = Some(bo_review.created_at);
@@ -362,7 +362,7 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     let f = Fixture::new("remote-stop-line").await;
     let db = Store::open(&f.dir.join("office.db")).unwrap();
     let ada = db.employee(&f.ada).unwrap().unwrap();
-    let last_night = RunKind::Scheduled { schedule_id: "stock-count-ada".into(), slot: chrono::Utc::now() - chrono::Duration::hours(8), label: "Nightly stock count".into(), quiet: true, model: None, effort: None, review: false };
+    let last_night = RunKind::Scheduled { schedule_id: "stock-count-ada".into(), slot: chrono::Utc::now() - chrono::Duration::hours(8), label: "Nightly stock count".into(), quiet: true, model: None, effort: None, review: false, office: false };
     saved_run(&db, &ada, last_night, "Count the stock.", RunState::Succeeded, 480, None);
     let inbox = f.office.inbox().unwrap();
     let runs = || inbox.threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));

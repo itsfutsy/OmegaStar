@@ -82,7 +82,7 @@ pub fn person() -> Person {
 
 /// A slot of the "Inbox sweep" schedule `id`, due now.
 pub fn scheduled(id: &str, quiet: bool) -> RunKind {
-    RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Inbox sweep".into(), quiet, model: None, effort: None, review: false }
+    RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Inbox sweep".into(), quiet, model: None, effort: None, review: false, office: false }
 }
 
 /// Pat's company, Acme.
