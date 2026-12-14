@@ -784,6 +784,47 @@ pub struct RoutineUsage {
     pub cost_usd: f64,
 }
 
+/// One routine and what its runs did since it began, for the sentence under it on the Work tab and in Activity's
+/// Numbers. A routine that has not run yet has every count at 0. Weekly reviews are here too, due checks never are.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineLine {
+    pub schedule_id: String,
+    pub employee_id: String,
+    pub label: String,
+    pub quiet: bool,
+    pub enabled: bool,
+    pub review: bool,
+    /// When the routine was set up; unknown for one saved before schedules kept it.
+    pub created_at: Option<Ts>,
+    /// It checks a condition first and starts no run when there is nothing to do.
+    pub checks_first: bool,
+    /// Finished runs, stopped ones included.
+    pub runs: u32,
+    /// Runs that reached your Inbox, as `threads::reaches_you` decides it for the employee's place in the team.
+    pub reached_you: u32,
+    /// Runs that handed work to a colleague (a delegation or a task, not a question), counted once each.
+    pub handed_on: u32,
+    /// Runs that failed or were lost, leaving out those the usage limit stopped (nothing anyone could do).
+    pub failed: u32,
+    /// Its newest finished run failed or was lost, and not for the usage limit.
+    pub last_failed: bool,
+    /// Runs that asked you to decide something: a card with choices or a list to approve.
+    pub asked: u32,
+    /// Set only for a routine that asked you every run, two or more: how many of its newest runs in a row you
+    /// approved as recommended. Its sentence then says how your answers went instead of how often it reached you.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_in_a_row: Option<u32>,
+    pub cost_usd: f64,
+    /// The manager who set the routine, when they set it and are an agent in the office.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    /// What its condition came to since it was last set (`Schedule::condition_log`); absent without one, or before
+    /// it first ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition_log: Option<ConditionLog>,
+}
+
 /// One finished run of a routine, as the weekly review reads a routine's recent history: when it started, whether it
 /// reached someone (notified you or handed work to a colleague, as `RoutineUsage::reached` counts), and its cards.
 #[derive(Debug, Clone, PartialEq)]

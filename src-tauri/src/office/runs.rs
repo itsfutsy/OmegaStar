@@ -124,6 +124,19 @@ impl Office {
         Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
     }
 
+    /// Each routine of `employee_id` (with `None`, everyone's) and what its runs did since it began, for the one
+    /// sentence under it on the Work tab and in Activity's Numbers.
+    pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
+        let db = self.db();
+        let ceo = ceo_of(&db)?;
+        let mut lines = db.routine_lines(employee_id)?;
+        // Only a routine that asks you every time says how your answers went, so only its cards are read.
+        for l in lines.iter_mut().filter(|l| l.runs >= 2 && l.asked == l.runs) {
+            l.approved_in_a_row = Some(approved_in_a_row(&db.newest_schedule_runs(&l.schedule_id, APPROVALS_READ)?, &ceo));
+        }
+        Ok(lines)
+    }
+
     /// How the team grew and what it got done, day by day, for the Analytics page.
     pub fn team_stats(&self) -> Result<TeamStats> {
         self.db().team_stats()
@@ -1432,6 +1445,27 @@ pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.work = stored.work.clone().or(run.work.take());
 }
 
+/// The newest runs of a routine read for how your answers to it went: far more than a streak worth saying needs.
+const APPROVALS_READ: u32 = 50;
+
+/// How many of `runs` (newest first) in a row you approved as recommended. A run counts when each decision of yours
+/// on it went as recommended; one with no decision of yours to count (not answered yet, put off, settled without
+/// you) is passed over; the first where you chose otherwise ends the streak. Pure.
+fn approved_in_a_row(runs: &[Run], ceo: &str) -> u32 {
+    let mut n = 0;
+    for r in runs {
+        let verdicts: Vec<bool> = r.cards.iter().filter_map(|c| cards::as_recommended(c, ceo)).collect();
+        if verdicts.is_empty() {
+            continue;
+        }
+        if verdicts.contains(&false) {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
 /// A colleague's answer coming back, and a colleague's question (not a task): short runs that never wait behind
 /// their employee's other background work, though they still keep to the cap and to their session. Pure.
 fn fast_lane(kind: &RunKind) -> bool {
@@ -1861,6 +1895,83 @@ pub(super) fn stderr_tail(stderr: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
+
+    #[test]
+    fn a_streak_of_approvals_ends_at_the_first_run_you_chose_otherwise() {
+        let e = employee_named("theo");
+        // A run of the routine whose one card you answered by tapping `choice`, or left waiting with None.
+        let run = |choice: Option<&str>| {
+            let mut r = Run::new(&e.id, fixtures::scheduled("s1", false), "Draft the newsletter.".into(), now());
+            let mut c = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Hold it".into(), "Send it".into()], recommended: 1, details: vec![] });
+            c.answer = choice.map(|t| CardAnswer { at: now(), how: AnswerHow::Tapped, text: format!("Chose: {t}."), held: true });
+            r.cards = vec![c];
+            r
+        };
+        let newest_first = [run(None), run(Some("Send it")), run(Some("Send it")), run(Some("Hold it")), run(Some("Send it"))];
+        assert_eq!(approved_in_a_row(&newest_first, "Pat"), 2, "the waiting card is passed over, the held draft ends it");
+        assert_eq!(approved_in_a_row(&newest_first[..3], "Pat"), 2);
+        assert_eq!(approved_in_a_row(&[run(Some("Hold it")), run(Some("Send it"))], "Pat"), 0);
+        assert_eq!(approved_in_a_row(&[], "Pat"), 0);
+    }
+
+    #[tokio::test]
+    async fn routine_lines_say_how_your_answers_went_only_for_a_routine_that_asks_every_time() {
+        let dir = temp_dir("routine-lines");
+        let office = open_office(&dir).await;
+        let theo = employee_named("théo");
+        {
+            let db = office.db();
+            db.set_company(&acme()).unwrap();
+            db.save_employee(&theo).unwrap();
+            for (id, label) in [("s1", "Newsletter draft"), ("s2", "Inbox sweep")] {
+                let s = Schedule {
+                    id: id.into(),
+                    employee_id: theo.id.clone(),
+                    label: label.into(),
+                    cron: "0 9 * * 1".into(),
+                    instruction: "Go.".into(),
+                    enabled: true,
+                    created_at: None,
+                    misfire: Misfire::CatchUp,
+                    quiet: false,
+                    model: None,
+                    effort: None,
+                    review: false,
+                    active_hours: false,
+                    condition: None,
+                    condition_log: None,
+                    set_by_manager: false,
+                    unattended: false,
+                    next_fire: None,
+                };
+                db.save_schedule(&s, now()).unwrap();
+            }
+            let answered = |schedule: &str, ago: i64, chose: Option<&str>| {
+                let at = now() - chrono::Duration::hours(ago);
+                let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "x".into(), quiet: false, model: None, effort: None, review: false };
+                let mut r = Run::new(&theo.id, kind, "Go.".into(), at);
+                r.state = RunState::Succeeded;
+                let mut c = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Hold it".into(), "Send it".into()], recommended: 1, details: vec![] });
+                c.answer = chose.map(|t| CardAnswer { at: now(), how: AnswerHow::Tapped, text: format!("Chose: {t}."), held: true });
+                r.cards = vec![c];
+                r.needs_you = vec!["Send the draft?".into()];
+                assert!(db.insert_run(&r, &r.id).unwrap());
+            };
+            answered("s1", 4, Some("Hold it"));
+            answered("s1", 3, Some("Send it"));
+            answered("s1", 2, Some("Send it"));
+            answered("s1", 1, Some("Send it"));
+            // The sweep asked once in two runs, so it is not a routine that asks every time.
+            answered("s2", 2, Some("Send it"));
+            let mut plain = Run::new(&theo.id, fixtures::scheduled("s2", false), "Go.".into(), now() - chrono::Duration::hours(1));
+            plain.state = RunState::Succeeded;
+            assert!(db.insert_run(&plain, &plain.id).unwrap());
+        }
+        let lines = office.routine_lines(Some(&theo.id)).unwrap();
+        let seen: Vec<(&str, u32, u32, Option<u32>)> = lines.iter().filter(|l| !l.review).map(|l| (l.label.as_str(), l.runs, l.asked, l.approved_in_a_row)).collect();
+        assert_eq!(seen, vec![("Newsletter draft", 4, 4, Some(3)), ("Inbox sweep", 2, 1, None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
         Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false }

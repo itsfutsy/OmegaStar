@@ -3,7 +3,7 @@
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
   AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
-  OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
+  OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RoutineLine, RunKind, Schedule, Score, SetupStatus, SkillHealth, SkillInfo,
   SkillRevision, StagedImport, Thread, UsageLimits, Watch, WorkPartState, WorkPiece,
 } from "../api/types";
 import { blocked, blockedNow, broken, flags, lastReply, latestFinished, proposalWaits } from "../lib/threads";
@@ -87,6 +87,9 @@ export type World = {
   usage: UsageLimits;
   backup: BackupStatus;
   update: string | null;
+  /** What each routine did before the runs kept here, by schedule id: its counts since it began, as `routine_lines`
+   *  answers them. A routine without one is counted from its runs. */
+  routineSince?: Record<string, Partial<RoutineLine>>;
   /** The routine each card on a weekly review names, as the computer picks it (`threads::review_routines`). */
   cardRoutines?: CardRoutine[];
 };
@@ -293,7 +296,7 @@ export function fullOffice(): World {
     employee("otto", "Otto Lindqvist", "Cloud Engineer", { project: "Booking app",
       description: "Runs the servers, the database and the deploys.",
       objective: "Keep Fernbrook up, fast and cheap to run, and say so before anything expires.",
-      managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high",
+      managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high", clearance: "autonomous",
       allowRules: ["Bash(kubectl get:*)", "Bash(terraform plan:*)", "Read(~/Fernbrook/infra/**)"], workspaces: ["~/Fernbrook/infra"], hiredAt: onDay(-51, 9),
     }),
     employee("rafi", "Rafi Mendel", "QA Engineer", {
@@ -325,15 +328,33 @@ export function fullOffice(): World {
   // ---- schedules
   const S = {
     monday: schedule("j-monday", "juniper", "Monday report", "0 8 * * 1", "Write the Monday report: one status line, then what moved, what's stuck and what needs Maren.", nextDow(1, 8)),
-    certs: schedule("o-certs", "otto", "Certificate and uptime check", "0 7 * * *", "Check every certificate and domain expiry date, and the last 24 hours of uptime.", nextAt(7), { quiet: true }),
-    backups: schedule("o-backups", "otto", "Nightly backup check", "30 2 * * *", "Restore last night's database backup on the test server and check it.", nextAt(2, 30), { quiet: true }),
-    regress: schedule("r-regress", "rafi", "Nightly regression sweep", "0 1 * * *", "Run the full test suite against staging and sort failures into real and flaky.", nextAt(1), { quiet: true }),
-    triage: schedule("m-triage", "mae", "Morning ticket triage", "0 9 * * 1-5", "Read the overnight tickets, answer what you can and pass bugs to Rafi.", nextAt(9), { activeHours: true }),
+    certs: schedule("o-certs", "otto", "Certificate and uptime check", "0 7 * * *", "Check every certificate and domain expiry date, and the last 24 hours of uptime.", nextAt(7), { quiet: true, condition: "./expiring-soon.sh", conditionLog: { lastAt: lastAt(7), lastOutcome: "nothing", lastFailure: null, saved: 23, failures: 0 } }),
+    backups: schedule("o-backups", "otto", "Nightly backup check", "30 2 * * *", "Restore last night's database backup on the test server and check it.", nextAt(2, 30), { quiet: true, condition: "./newer-backup.sh", conditionLog: { lastAt: lastAt(2, 30), lastOutcome: "failed", lastFailure: "it stopped with exit code 3", saved: 9, failures: 1 } }),
+    regress: schedule("r-regress", "rafi", "Nightly regression sweep", "0 1 * * *", "Run the full test suite against staging and sort failures into real and flaky.", nextAt(1), { quiet: true, condition: "./new-release.sh" }),
+    triage: schedule("m-triage", "mae", "Morning ticket triage", "0 9 * * 1-5", "Read the overnight tickets, answer what you can and pass bugs to Rafi.", nextAt(9), { activeHours: true, setByManager: true }),
     summary: schedule("m-summary", "mae", "Weekly support summary", "0 15 * * 5", "Summarise the week's tickets: volume, first-reply time, and what studios kept asking.", nextDow(5, 15)),
     news: schedule("t-news", "theo", "Newsletter draft", "0 10 * * 2", "Draft this month's newsletter and the two questions Maren needs to answer about it.", nextDow(2, 10)),
     ideas: schedule("t-ideas", "theo", "Blog ideas", "0 11 1 * *", "Five blog ideas from last month's tickets and searches.", null, { enabled: false }),
     recon: schedule("i-recon", "ines", "Reconcile payouts", "0 6 * * *", "Match yesterday's card payouts against the bank export and flag anything that doesn't match.", nextAt(6)),
     close: schedule("i-close", "ines", "Month-end close", "0 9 2 * *", "Close last month: reconcile, chase missing receipts, and send Lena the pack.", onDay(27, 9)),
+    booking: schedule("j-booking", "juniper", "Check each studio's booking page loads and the deposit link still takes payment", "30 7 * * *", "Open each studio's booking page, book a test class and pay the deposit, then refund it.", nextAt(7, 30), { quiet: true, condition: "./studio-changes.sh" }),
+    invoices: schedule("j-invoices", "juniper", "Supplier invoice check", "0 11 * * 5", "Check this week's supplier invoices against the orders and pass them to Ines.", nextDow(5, 11)),
+  };
+  // Each routine's record since it began: longer than the runs kept here, so the Work tab's sentences read as an office
+  // a few months in. Juniper added the supplier invoice check this morning.
+  w.routineSince = {
+    "j-monday": { runs: 9, reachedYou: 8, costUsd: 6.8 },
+    "j-booking": { runs: 22, reachedYou: 2, handedOn: 5, costUsd: 11.4 },
+    "j-invoices": { runs: 0, costUsd: 0, createdAt: iso(Math.max(Date.parse(onDay(0, 0, 1)), NOW - 95 * MIN)) },
+    "o-certs": { runs: 133, reachedYou: 1, costUsd: 1.37 },
+    "o-backups": { runs: 64, reachedYou: 0, handedOn: 2, costUsd: 38.6 },
+    "r-regress": { runs: 30, reachedYou: 4, failed: 2, costUsd: 97.4 },
+    "m-triage": { runs: 84, reachedYou: 3, handedOn: 19, costUsd: 58.9 },
+    "m-summary": { runs: 12, reachedYou: 12, costUsd: 14.6 },
+    "t-news": { runs: 14, reachedYou: 14, asked: 14, approvedInARow: 5, costUsd: 33.1 },
+    "t-ideas": { runs: 6, reachedYou: 6, costUsd: 5.4 },
+    "i-recon": { runs: 47, reachedYou: 2, failed: 1, lastFailed: true, costUsd: 22.1 },
+    "i-close": { runs: 3, reachedYou: 3, costUsd: 12.9 },
   };
   w.schedules = [...Object.values(S), ...w.employees.map((e) => review(e.id))];
 
@@ -448,7 +469,7 @@ export function fullOffice(): World {
   ];
 
   // ---- Otto: queued, a card from a quiet routine, a conversation he answered, quiet nights
-  add(mk("certs-now", "otto", sched(S.certs, lastAt(7)), S.certs.instruction, { state: "queued", end: ago(6) }));
+  add(mk("costs-now", "otto", sched(costs, lastAt(7, 30)), costs.instruction, { state: "queued", end: ago(6) }));
   const pgSummary = "Backups ran and restored cleanly on the test server (3.1 GB, 4 minutes).\n\nOne thing for you: staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.";
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,
@@ -484,6 +505,10 @@ export function fullOffice(): World {
   const slow = add(mk("slow-1", "otto", { type: "task", label: "Why was the site slow on Tuesday?", from: null, context: "" },
     "The booking page felt slow on Tuesday evening. What happened?", { end: ago(118), mins: 9, title: "Slow booking page on Tuesday evening, between six and seven, while studios opened next week's classes", summary: slowAnswer }));
   w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...tool("s1", "Bash", "kubectl logs deploy/web --since=48h | grep slow", "212 slow requests"), ...tool("s2", "Bash", "psql -f explain-bookings.sql", "Seq scan on bookings"), ...tool("s3", "Edit", "infra/migrations/0142_bookings_starts_at.sql", "Added"), said(slowAnswer), done(slow)];
+  // Juniper's booking page check, most mornings this week: quiet, each one fine.
+  for (let d = 0; d <= 6; d++) {
+    if (Date.parse(onDay(-d, 7, 34)) < NOW) add(mk(`booking-${d}`, "juniper", sched(S.booking, onDay(-d, 7, 30)), S.booking.instruction, { end: onDay(-d, 7, 34), mins: 4, costUsd: 0.3, summary: "Every studio's booking page loads and each deposit went through and was refunded." }));
+  }
   for (let d = 1; d <= 4; d++) {
     add(mk(`backups-${d}`, "otto", sched(S.backups, onDay(-d, 2, 30)), S.backups.instruction, { end: onDay(-d, 2, 39), mins: 9, summary: "Backups restored cleanly. Nothing to report." }));
   }
