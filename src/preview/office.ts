@@ -469,7 +469,7 @@ export function fullOffice(): World {
   ];
 
   // ---- Otto: queued, a card from a quiet routine, a conversation he answered, quiet nights
-  add(mk("certs-now", "otto", sched(S.certs, lastAt(7)), S.certs.instruction, { state: "queued", end: ago(6) }));
+  add(mk("costs-now", "otto", sched(costs, lastAt(7, 30)), costs.instruction, { state: "queued", end: ago(6) }));
   const pgSummary = "Backups ran and restored cleanly on the test server (3.1 GB, 4 minutes).\n\nOne thing for you: staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.";
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,

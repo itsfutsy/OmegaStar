@@ -32,7 +32,8 @@ export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: strin
   const duties = scheduleDuties(e.responsibilities);
   const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
   const mark = useRef<HTMLDivElement>(null);
-  const loaded = q.data !== undefined;
+  // Scroll once the sentences are in too: they make the rows above taller.
+  const loaded = q.data !== undefined && (lines.data !== undefined || lines.error !== null);
   useEffect(() => { if (loaded) mark.current?.scrollIntoView({ block: "nearest" }); }, [focused, loaded]);
 
   const toggle = async (s: Schedule, enabled: boolean) => {
