@@ -289,7 +289,7 @@ export function fullOffice(): World {
     employee("rafi", "Rafi Mendel", "QA Engineer", {
       description: "Tests every release and keeps the test suite honest.",
       objective: "Catch booking bugs before a studio does.",
-      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160, clearance: "autonomous",
+      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160,
       allowRules: ["Bash(npm test:*)", "Bash(npx playwright test:*)"], workspaces: ["~/Fernbrook/web"], hiredAt: onDay(-30, 9),
     }),
     employee("mae", "Mae Okonkwo", "Support Lead", {
@@ -315,9 +315,9 @@ export function fullOffice(): World {
   // ---- schedules
   const S = {
     monday: schedule("j-monday", "juniper", "Monday report", "0 8 * * 1", "Write the Monday report: one status line, then what moved, what's stuck and what needs Maren.", nextDow(1, 8)),
-    certs: schedule("o-certs", "otto", "Certificate and uptime check", "0 7 * * *", "Check every certificate and domain expiry date, and the last 24 hours of uptime.", nextAt(7), { quiet: true }),
-    backups: schedule("o-backups", "otto", "Nightly backup check", "30 2 * * *", "Restore last night's database backup on the test server and check it.", nextAt(2, 30), { quiet: true, condition: "./newer-backup.sh", conditionLog: { lastAt: lastAt(2, 30), lastOutcome: "nothing", lastFailure: null, saved: 23, failures: 0 } }),
-    regress: schedule("r-regress", "rafi", "Nightly regression sweep", "0 1 * * *", "Run the full test suite against staging and sort failures into real and flaky.", nextAt(1), { quiet: true, condition: "./new-release.sh", conditionLog: { lastAt: lastAt(1), lastOutcome: "failed", lastFailure: "it stopped with exit code 3", saved: 9, failures: 1 } }),
+    certs: schedule("o-certs", "otto", "Certificate and uptime check", "0 7 * * *", "Check every certificate and domain expiry date, and the last 24 hours of uptime.", nextAt(7), { quiet: true, condition: "./expiring-soon.sh", conditionLog: { lastAt: lastAt(7), lastOutcome: "nothing", lastFailure: null, saved: 23, failures: 0 } }),
+    backups: schedule("o-backups", "otto", "Nightly backup check", "30 2 * * *", "Restore last night's database backup on the test server and check it.", nextAt(2, 30), { quiet: true, condition: "./newer-backup.sh", conditionLog: { lastAt: lastAt(2, 30), lastOutcome: "failed", lastFailure: "it stopped with exit code 3", saved: 9, failures: 1 } }),
+    regress: schedule("r-regress", "rafi", "Nightly regression sweep", "0 1 * * *", "Run the full test suite against staging and sort failures into real and flaky.", nextAt(1), { quiet: true, condition: "./new-release.sh" }),
     triage: schedule("m-triage", "mae", "Morning ticket triage", "0 9 * * 1-5", "Read the overnight tickets, answer what you can and pass bugs to Rafi.", nextAt(9), { activeHours: true, setByManager: true }),
     summary: schedule("m-summary", "mae", "Weekly support summary", "0 15 * * 5", "Summarise the week's tickets: volume, first-reply time, and what studios kept asking.", nextDow(5, 15)),
     news: schedule("t-news", "theo", "Newsletter draft", "0 10 * * 2", "Draft this month's newsletter and the two questions Maren needs to answer about it.", nextDow(2, 10)),
