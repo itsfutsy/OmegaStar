@@ -1,16 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { call } from "../api/client";
-import type { EmployeeUsage, EmployeeView, PersonView, RoutineUsage, Run, RunUsage, SkillRevision, WorkPiece } from "../api/types";
-import { changeWords, dayHeading, firstName, listNames, MOD, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
+import type { EmployeeUsage, EmployeeView, PersonView, RoutineLine, Run, RunUsage, SkillRevision, WorkPiece } from "../api/types";
+import { changeWords, dayHeading, dollars, firstName, listNames, MOD, officeClock, plural, runKindLabel, shortAge, timeOrDay } from "../lib/format";
 import { refreshOrg, useNow, useOrg, useQuery, useRunDetail, type Query } from "../lib/hooks";
 import { curve, ms, reducedMotion } from "../lib/motion";
 import { navigate, openChat, openMember, openRun, type ActivityView } from "../lib/router";
 import { useScrollFade } from "../lib/scrollFade";
 import { blocked, isLive, threadFocus } from "../lib/threads";
+import { joinCounts, routineCounts, routineTags } from "../lib/routineLine";
 import { workLabel } from "../lib/workTitle";
 import { useShell } from "../Shell";
 import { Age, RunRow } from "../components/RunRow";
 import { RequestCard } from "../components/RequestCard";
+import { RoutineTags, RoutineWords } from "../components/RoutineLine";
 import { AskRow } from "../components/ColleagueAsks";
 import { groupByDay } from "../components/panel/WorkTab";
 import { lineStats } from "../components/Diff";
@@ -628,20 +630,12 @@ function dayStart(now: number, daysBack = 0): string {
   return d.toISOString();
 }
 
-/** Usage in US dollars at API list price, without its sign: "12.40", "<0.01", or "0" when no run recorded a cost. */
-const dollars = (n: number) => (n <= 0 ? "0" : n < 0.01 ? "<0.01" : n.toFixed(2));
-
-/** What a routine's runs did, as a sentence: "1 of 5 runs did something". One run's count is beside it already. */
-function routineWords(r: RoutineUsage): string {
-  if (r.runs === 1) return r.useful ? "It did something" : "It did nothing";
-  if (r.useful === r.runs) return `All ${r.runs} runs did something`;
-  if (r.useful === 0) return `None of ${r.runs} runs did anything`;
-  return `${r.useful} of ${r.runs} runs did something`;
-}
-
 type Span = "today" | "week";
 
-type NumbersData = { starts: string[]; usage: Query<RunUsage[]>; reviews: Query<Run[]>; now: number };
+type NumbersData = { starts: string[]; usage: Query<RunUsage[]>; reviews: Query<Run[]>; lines: Query<RoutineLine[]>; now: number; zone?: string };
+
+/** One routine's line under its person in Numbers: its counts since it began beside what it ran and used this week. */
+type RoutineRow = { scheduleId: string; label: string; runs: number; costUsd: number; line?: RoutineLine };
 
 /** What Numbers shows, loaded with the page: what was used since each of the last seven midnights (today's numbers are
  *  the first, the week's the last), and the weekly reviews. */
@@ -651,7 +645,9 @@ function useNumbersData(): NumbersData {
   const starts = useMemo(() => Array.from({ length: 7 }, (_, i) => dayStart(Date.parse(today), i)), [today]);
   const usage = useQuery(() => Promise.all(starts.map((since) => call("run_usage", { since }))), [starts], ["run:updated"]);
   const reviews = useQuery(() => call("week_reviews"), [], ["run:updated"]);
-  return { starts, usage, reviews, now };
+  const lines = useQuery(() => call("routine_lines", {}), [], ["run:updated", "org:changed"]);
+  const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  return { starts, usage, reviews, lines, now, zone: officeClock(settings.data?.timeZone)?.zone };
 }
 
 const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, decisions: 0, handoffs: 0, failed: 0, costUsd: 0 });
@@ -663,7 +659,7 @@ const NO_USAGE = (employeeId: string): EmployeeUsage => ({ employeeId, runs: 0, 
  * table ends on a line that says what it covered.
  */
 function Numbers({ data, who, employees }: { data: NumbersData; who: string | null; employees: EmployeeView[] }) {
-  const { starts, usage, reviews, now } = data;
+  const { starts, usage, reviews, lines, now, zone } = data;
   const [span, setSpanNow] = useState<Span>("today");
   // The notes change with the span; they fade into place once it has changed, never on the first paint.
   const [moved, setMoved] = useState(false);
@@ -680,8 +676,25 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
   }
   const rows = employees.filter((e) => (who === null || e.id === who) && week?.employees.some((y) => y.employeeId === e.id)).map((e) => {
     const x = shown?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
-    const routines = (week?.routines ?? []).filter((r) => r.employeeId === e.id).sort((a, b) => b.costUsd - a.costUsd);
-    return { e, x, routines, review: latest.get(e.id) };
+    const mine = (lines.data ?? []).filter((l) => l.employeeId === e.id);
+    const ran: RoutineRow[] = (week?.routines ?? []).filter((r) => r.employeeId === e.id)
+      .map((r) => ({ scheduleId: r.scheduleId, label: r.label, runs: r.runs, costUsd: r.costUsd, line: mine.find((l) => l.scheduleId === r.scheduleId) }));
+    // The weekly review is a routine too, with its own row: the week's usage counts it apart from the others.
+    for (const r of reviews.data ?? []) {
+      if (r.employeeId !== e.id || r.kind.type !== "scheduled" || !r.kind.review || isLive(r) || Date.parse(r.createdAt) < Date.parse(starts[6])) continue;
+      const { scheduleId, label } = r.kind;
+      const row = ran.find((x) => x.scheduleId === scheduleId);
+      if (row) { row.runs += 1; row.costUsd += r.costUsd ?? 0; }
+      else ran.push({ scheduleId, label, runs: 1, costUsd: r.costUsd ?? 0, line: mine.find((l) => l.scheduleId === scheduleId) });
+    }
+    // A routine added this week that has not run yet still has its line, at nothing used.
+    const added: RoutineRow[] = mine.filter((l) => l.enabled && l.createdAt && Date.parse(l.createdAt) >= Date.parse(starts[6]) && !ran.some((r) => r.scheduleId === l.scheduleId))
+      .map((l) => ({ scheduleId: l.scheduleId, label: l.label, runs: 0, costUsd: 0, line: l }));
+    const routines = [...ran.sort((a, b) => b.costUsd - a.costUsd), ...added];
+    // What the routines leave of the week's runs: chats, hand-offs, due checks and one-off runs.
+    const w = week?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
+    const other = { runs: w.runs - ran.reduce((n, r) => n + r.runs, 0), costUsd: Math.max(0, w.costUsd - ran.reduce((n, r) => n + r.costUsd, 0)) };
+    return { e, x, routines, other, review: latest.get(e.id) };
   });
   const total = rows.reduce((s, r) => s + r.x.costUsd, 0);
   const runsTotal = rows.reduce((s, r) => s + r.x.runs, 0);
@@ -699,18 +712,15 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
     list = (
       <>
         <div className="num-list">
-          {rows.map(({ e, x, routines, review }) => {
+          {/* Which span the runs and costs are for. */}
+          <div className="num-cols" aria-hidden>
+            <span className="num-cols-span"><Roll value={span === "today" ? "Today" : "This week"} /></span>
+          </div>
+          {rows.map(({ e, x, routines, other, review }) => {
             const open = span === "week" && routines.length > 0 && !closed.has(e.id);
             return (
               <div key={e.id} className="num-group" data-open={open}>
                 <div className="num-row">
-                  <button className="num-main" onClick={() => (span === "week" && review ? openChat(e.id, threadFocus(review.id)) : openMember(e.id, "work"))}>
-                    <Avatar name={e.name} hue={e.hue} image={e.image} size={20} />
-                    <b className="num-who">{firstName(e.name)}</b>
-                    <span className="num-what"><span key={span} className={`num-what-in ${moved ? "enter-fade" : ""}`}>{span === "today" ? <TodayWhat u={x} /> : <WeekWhat review={review} />}</span></span>
-                    <span className="num-runs num"><Roll value={x.runs} /> {x.runs === 1 ? "run" : "runs"}</span>
-                    <span className="num-cost num">$<Roll value={dollars(x.costUsd)} /></span>
-                  </button>
                   {/* The chevron's slot is held in both spans, so a row is one height whichever is shown. */}
                   <span className="num-fold-slot">
                     {span === "week" && routines.length ? (
@@ -719,6 +729,13 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
                       </button>
                     ) : null}
                   </span>
+                  <button className="num-main" onClick={() => (span === "week" && review ? openChat(e.id, threadFocus(review.id)) : openMember(e.id, "work"))}>
+                    <Avatar name={e.name} hue={e.hue} image={e.image} size={20} />
+                    <b className="num-who">{firstName(e.name)}</b>
+                    <span className="num-what"><span key={span} className={`num-what-in ${moved ? "enter-fade" : ""}`}>{span === "today" ? <TodayWhat u={x} /> : <WeekWhat review={review} />}</span></span>
+                    <span className="num-runs num"><Roll value={x.runs} /> {x.runs === 1 ? "run" : "runs"}</span>
+                    <span className="num-cost num">$<Roll value={dollars(x.costUsd)} /></span>
+                  </button>
                 </div>
                 {routines.length ? (
                   <div className="collapse" data-open={open} inert={!open}>
@@ -726,12 +743,21 @@ function Numbers({ data, who, employees }: { data: NumbersData; who: string | nu
                       <div className="num-subs">
                         {routines.map((r) => (
                           <button key={r.scheduleId} className="num-sub" onClick={() => openMember(e.id, "work")}>
-                            <span className="num-sub-name">{r.label}</span>
-                            <span className="num-sub-what" data-tip="A run did something when it raised a card, handed work to a colleague, changed a skill or failed.">{routineWords(r)}</span>
+                            <span className="num-sub-main">
+                              <span className="num-sub-name"><span className="num-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
+                              {r.line ? <RoutineWords className="num-sub-what" parts={joinCounts(routineCounts(r.line, now, zone))} /> : null}
+                            </span>
                             <span className="num-runs num">{plural(r.runs, "run")}</span>
                             <span className="num-cost num">${dollars(r.costUsd)}</span>
                           </button>
                         ))}
+                        {other.runs > 0 ? (
+                          <div className="num-sub num-sub-other">
+                            <span className="num-sub-main"><span className="num-sub-name">Other runs</span></span>
+                            <span className="num-runs num">{plural(other.runs, "run")}</span>
+                            <span className="num-cost num">${dollars(other.costUsd)}</span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>

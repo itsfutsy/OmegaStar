@@ -265,6 +265,12 @@ pub async fn run_usage(office: O<'_>, since: Ts) -> Result<RunUsage> {
     office.run_usage(since)
 }
 
+/// Each routine of one employee, or with no id everyone's, with what its runs did since it began.
+#[tauri::command]
+pub async fn routine_lines(office: O<'_>, employee_id: Option<String>) -> Result<Vec<RoutineLine>> {
+    office.routine_lines(employee_id.as_deref())
+}
+
 #[tauri::command]
 pub async fn team_stats(office: O<'_>) -> Result<TeamStats> {
     office.team_stats()

@@ -1,0 +1,5 @@
+/* A routine's failure, in the colour every failure in the app uses. */
+.routine-bad { color: var(--err-text); }
+/* A short tag by a routine's name: quiet text, never a pill. */
+.routine-tag { flex: none; font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
+.routine-tag.routine-bad { color: var(--err-text); }

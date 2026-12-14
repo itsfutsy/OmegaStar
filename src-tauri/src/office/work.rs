@@ -598,7 +598,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         assert!(office.work_done_tool(&bo, &id, "Done.", false).is_err(), "only its owner closes it");
         let closed = office.work_done_tool(&ada, &id, "The listing is live.", false).unwrap();
         assert_eq!(closed, json!({ "closed": "done", "note": "Closed. Hand-offs, checks and waits still open in it carry on." }));
-        let next = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Running, 0, None);
+        let next = saved_run(&o.db, &ada, standup("s1-next"), "Stand-up.", RunState::Running, 0, None);
         assert!(!note_for(&o.db, &ada, &employees, &next).contains("Work in hand"));
         assert!(in_hand(&o.db, &cy.id).unwrap().is_empty(), "closed for everyone");
         assert_eq!(text(&office.my_work_tool(&next.id, &ada, "").unwrap(), "work"), "You have no work in hand. Start a piece with track_work(title).");
@@ -1230,7 +1230,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let note = caught_up_note(&o.db, &bo, &employees, &first);
         assert_eq!(note.matches(&news).count(), 1, "{note}");
         assert!(note.contains("News from colleagues. It needs no reply:\n- Ada, "), "{note}");
-        let next = saved_run(&o.db, &bo, standup("s2"), "Stand-up.", RunState::Running, 0, None);
+        let next = saved_run(&o.db, &bo, standup("s2-next"), "Stand-up.", RunState::Running, 0, None);
         assert!(!caught_up_note(&o.db, &bo, &employees, &next).contains(&news), "told once");
         let shown = text(&office.my_work_tool(&later.id, &ada, &id).unwrap(), "work");
         assert!(shown.contains("- Bo: the launch checks passing (told "), "{shown}");

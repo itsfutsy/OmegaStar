@@ -902,6 +902,175 @@ fn the_inbox_query_matches_reaches_you() {
 }
 
 #[test]
+fn a_routine_line_counts_what_its_runs_did_since_it_began() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    // Ada reports to you, Bo to Ada, and Cy to a person in the team who is no agent.
+    // Ada is autonomous, so her routine's condition runs.
+    let mut ada = employee("Ada", None);
+    ada.clearance = Clearance::Autonomous;
+    let bo = employee("Bo", Some(&ada.id));
+    let cy = employee("Cy", Some("person-lena"));
+    for e in [&ada, &bo, &cy] {
+        db.save_employee(e).unwrap();
+    }
+    let t = Utc::now();
+    let schedule = |id: &str, e: &Employee, label: &str, quiet: bool, review: bool, set_by_manager: bool| Schedule {
+        id: id.into(),
+        employee_id: e.id.clone(),
+        label: label.into(),
+        cron: "0 9 * * *".into(),
+        instruction: "Go.".into(),
+        enabled: id != "off",
+        created_at: Some(t),
+        misfire: Misfire::CatchUp,
+        quiet,
+        model: None,
+        effort: None,
+        review,
+        active_hours: false,
+        condition: (id == "post").then(|| "test -s new.txt".into()),
+        condition_log: None,
+        set_by_manager,
+        unattended: false,
+        next_fire: None,
+        office: id == "monthly",
+    };
+    let schedules = [
+        schedule("sweep", &ada, "Sweep", true, false, false),
+        schedule("post", &ada, "Post", false, false, false),
+        schedule("review", &ada, "Weekly review", false, true, false),
+        schedule("off", &ada, "Fresh", false, false, false),
+        schedule("triage", &bo, "Zoë's triage", false, false, true),
+        schedule("cy", &cy, "Digest", false, false, true),
+        schedule("monthly", &ada, "Office review", false, false, false),
+    ];
+    for s in &schedules {
+        db.save_schedule(s, t).unwrap();
+    }
+    let mut finished: Vec<Run> = vec![];
+    let mut insert = |e: &Employee, s: &Schedule, state: RunState, hours: i64, edit: &dyn Fn(&mut Run)| {
+        let at = t - chrono::Duration::hours(hours);
+        let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: at, label: s.label.clone(), quiet: s.quiet, model: None, effort: None, review: s.review, office: s.office };
+        let mut r = run(e, kind, state);
+        r.created_at = at;
+        r.cost_usd = Some(0.25);
+        edit(&mut r);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        if state.is_finished() {
+            finished.push(r.clone());
+        }
+        r
+    };
+    let decide = |r: &mut Run| {
+        r.cards = vec![Card::new("Send it?", None, Some("ask:send".into()), CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] })];
+        r.needs_you = vec!["Send it?".into()];
+    };
+    let news = |r: &mut Run| r.cards = vec![Card::new("Sent.", None, None, CardAsk::News)];
+    let [sweep, post, review, _, triage, digest, monthly] = &schedules;
+
+    // Ada's quiet sweep: once flagged, once blocked on a tool, once written into, three quiet passes, an older
+    // failure, a stopped run and its newest run lost. One more is still running and not counted.
+    insert(&ada, sweep, RunState::Succeeded, 9, &|r| r.needs_you = vec!["Look at this.".into()]);
+    insert(&ada, sweep, RunState::Succeeded, 8, &|r| r.denials = vec![Denial { tool: "Bash".into(), brief: "rm".into(), suggested_rule: "Bash(rm:*)".into() }]);
+    insert(&ada, sweep, RunState::Succeeded, 7, &|r| r.steered = true);
+    let delegator = insert(&ada, sweep, RunState::Succeeded, 6, &news);
+    let asker = insert(&ada, sweep, RunState::Succeeded, 5, &|_| {});
+    let tasker = insert(&ada, sweep, RunState::Succeeded, 4, &|_| {});
+    insert(&ada, sweep, RunState::Failed, 3, &|_| {});
+    insert(&ada, sweep, RunState::Cancelled, 2, &|_| {});
+    insert(&ada, sweep, RunState::Lost, 1, &|_| {});
+    // The usage limit stopped one: it ran, but it is no failure.
+    insert(&ada, sweep, RunState::Failed, 10, &|r| r.limited = true);
+    insert(&ada, sweep, RunState::Running, 0, &|_| {});
+    // Its hand-offs: work delegated and a task handed over count, a question to a colleague does not.
+    insert(&bo, triage, RunState::Succeeded, 30, &|_| {});
+    for (parent, kind) in [
+        (&delegator, RunKind::Delegated { parent_run_id: delegator.id.clone() }),
+        (&asker, RunKind::Asked { parent_run_id: asker.id.clone(), asked_by: ada.id.clone(), task: false }),
+        (&tasker, RunKind::Asked { parent_run_id: tasker.id.clone(), asked_by: ada.id.clone(), task: true }),
+        (&tasker, RunKind::Asked { parent_run_id: tasker.id.clone(), asked_by: ada.id.clone(), task: true }),
+    ] {
+        let mut h = run(&bo, kind, RunState::Succeeded);
+        h.created_at = parent.created_at;
+        assert!(db.insert_run(&h, &h.id).unwrap());
+    }
+    // Ada's post reports to you every run; it asked you to decide twice (a question is no decision) and failed
+    // once, not last: the usage limit stopped its newest run.
+    insert(&ada, post, RunState::Succeeded, 4, &|r| r.cards = vec![Card::new("Which studio?", None, None, CardAsk::Question)]);
+    insert(&ada, post, RunState::Succeeded, 3, &decide);
+    insert(&ada, post, RunState::Failed, 2, &|_| {});
+    insert(&ada, post, RunState::Succeeded, 1, &decide);
+    insert(&ada, post, RunState::Failed, 0, &|r| r.limited = true);
+    insert(&ada, review, RunState::Succeeded, 1, &|_| {});
+    // A due check is no routine's run.
+    let mut check = run(&ada, RunKind::Scheduled { schedule_id: "check:c1".into(), slot: t, label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false }, RunState::Succeeded);
+    check.created_at = t;
+    // Nor is the office review, which looks across the whole office.
+    insert(&ada, monthly, RunState::Succeeded, 1, &|_| {});
+    assert!(db.insert_run(&check, &check.id).unwrap());
+    // Bo's routine, set by Ada, reaches you only when it flags something.
+    insert(&bo, triage, RunState::Succeeded, 3, &decide);
+    insert(&bo, triage, RunState::Succeeded, 2, &|r| r.needs_you = vec!["Zoë asked for a refund.".into()]);
+    insert(&bo, triage, RunState::Succeeded, 1, &|_| {});
+    // Cy's routine reports to the person Cy reports to, so it reaches you only when it flags something.
+    insert(&cy, digest, RunState::Succeeded, 2, &|r| r.needs_you = vec!["The digest is late.".into()]);
+    insert(&cy, digest, RunState::Succeeded, 1, &|_| {});
+
+    let lines = db.routine_lines(None).unwrap();
+    // Runs, reached you, handed on, failed, asked; whether the last failed; who set it.
+    let seen: Vec<(&str, [u32; 5], bool, Option<&str>)> =
+        lines.iter().map(|l| (l.schedule_id.as_str(), [l.runs, l.reached_you, l.handed_on, l.failed, l.asked], l.last_failed, l.set_by.as_deref())).collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("sweep", [10, 7, 2, 2, 0], true, None),
+            ("post", [5, 5, 0, 1, 2], false, None),
+            ("review", [1, 1, 0, 0, 0], false, None),
+            ("off", [0, 0, 0, 0, 0], false, None),
+            ("triage", [4, 2, 0, 0, 1], false, Some("Ada")),
+            ("cy", [2, 1, 0, 0, 0], false, None),
+        ],
+        "every routine in the order it was set up, the one with no runs too, and never the office review; a person who is no agent sets nothing"
+    );
+    let triage_line = lines.iter().find(|l| l.schedule_id == "triage").unwrap();
+    assert_eq!((triage_line.label.as_str(), triage_line.employee_id.as_str()), ("Zoë's triage", bo.id.as_str()), "a name with an accent reads back whole");
+    let sweep_line = lines.iter().find(|l| l.schedule_id == "sweep").unwrap();
+    assert!((sweep_line.cost_usd - 10.0 * 0.25).abs() < 1e-9, "{}", sweep_line.cost_usd);
+    let off = lines.iter().find(|l| l.schedule_id == "off").unwrap();
+    assert!(!off.enabled && off.created_at.is_some() && off.cost_usd == 0.0);
+    let post_line = lines.iter().find(|l| l.schedule_id == "post").unwrap();
+    assert!(post_line.checks_first);
+    assert_eq!(post_line.condition_log, None, "a condition that has not run yet has nothing to say");
+    assert!(lines.iter().filter(|l| l.schedule_id != "post").all(|l| !l.checks_first && l.condition_log.is_none()));
+    assert_eq!(db.routine_lines(Some(&bo.id)).unwrap().len(), 1);
+    // Once it runs, the line carries what the routine's current condition came to, as the routine itself shows it.
+    assert!(db.record_condition("post", "test -s new.txt", t, ConditionOutcome::Nothing, None).unwrap());
+    assert!(db.record_condition("post", "test -s new.txt", t, ConditionOutcome::Failed, Some("it stopped with exit code 2")).unwrap());
+    let logged = db.routine_lines(Some(&ada.id)).unwrap().into_iter().find(|l| l.schedule_id == "post").unwrap().condition_log;
+    assert_eq!(logged, db.condition_log("post", "test -s new.txt").unwrap());
+    let logged = logged.unwrap();
+    assert_eq!((logged.saved, logged.failures, logged.last_outcome, logged.last_failure.as_deref()), (1, 1, ConditionOutcome::Failed, Some("it stopped with exit code 2")));
+    // Supervised, her routine runs every slot without its check, so the line says nothing of one.
+    db.save_employee(&Employee { clearance: Clearance::Supervised, ..ada.clone() }).unwrap();
+    let post_line = db.routine_lines(Some(&ada.id)).unwrap().into_iter().find(|l| l.schedule_id == "post").unwrap();
+    assert!(!post_line.checks_first && post_line.condition_log.is_none(), "a supervised employee's routine never checks first");
+
+    // Reached you agrees with the Inbox's own rule, run by run, and with its own idea of who reports to you.
+    let top_ids = crate::office::Office::top_ids(&[ada.clone(), bo.clone(), cy.clone()]);
+    assert_eq!(top_ids.len(), 1);
+    for l in &lines {
+        let top = top_ids.contains(&l.employee_id);
+        let inbox = finished
+            .iter()
+            .filter(|r| matches!(&r.kind, RunKind::Scheduled { schedule_id, .. } if *schedule_id == l.schedule_id) && threads::reaches_you(r, false, top)).count();
+        assert_eq!(l.reached_you as usize, inbox, "{}", l.label);
+    }
+    let newest: Vec<RunState> = db.newest_schedule_runs("sweep", 2).unwrap().into_iter().map(|r| r.state).collect();
+    assert_eq!(newest, vec![RunState::Lost, RunState::Cancelled], "finished runs only, newest first");
+}
+
+#[test]
 fn the_weekly_review_counts() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();

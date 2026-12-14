@@ -25,6 +25,12 @@ export const listNames = (names: string[]) => (names.length < 2 ? names.join("")
 /** A count and its noun: "1 run", "3 runs", "2 people". */
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** Usage in US dollars at API list price, without its sign: "12.40", "<0.01" under a cent, or "0" when none. */
+export const dollars = (n: number) => (n <= 0 ? "0" : n < 0.01 ? "<0.01" : n.toFixed(2));
+
+/** Usage in US dollars with its sign: "$12.40", "$<0.01", "$0". */
+export const usd = (n: number) => `$${dollars(n)}`;
+
 /** The text with its first letter a capital: "due today" reads "Due today". */
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -77,6 +83,11 @@ function onClockOf(d: Date, zone?: string): Date {
 export function officeClock(zone: string | null | undefined): { zone: string; city: string } | null {
   if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return null;
   return { zone, city: zone.slice(zone.lastIndexOf("/") + 1).replace(/_/g, " ") };
+}
+
+/** Whether `isoStr` falls on the same day as `now`, on the clock of `zone` when one is given. */
+export function sameDay(isoStr: string, now = new Date(), zone?: string): boolean {
+  return startOfDay(onClockOf(new Date(isoStr), zone)) === startOfDay(onClockOf(now, zone));
 }
 
 /** "Mon 9:00 am", "Today 2:30 pm", "Tomorrow 8:00 am"; on the clock of `zone` when one is given. */

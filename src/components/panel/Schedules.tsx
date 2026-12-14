@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { CronPreview, EmployeeView, Schedule, ScheduleDraft } from "../../api/types";
+import type { CronPreview, EmployeeView, RoutineLine, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
 import { firstName, officeClock, whenInline, whenShort } from "../../lib/format";
 import { refreshOrg, useDebounced, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
+import { routineSentence } from "../../lib/routineLine";
 import { scheduleDuties } from "../../lib/responsibilities";
 import { useScrollFade } from "../../lib/scrollFade";
 import { Icon } from "../Icon";
+import { RoutineWords } from "../RoutineLine";
 import { ConfirmButton, ErrorNote, Section, Skeleton, Switch } from "../ui";
 import "./Schedules.css";
 
@@ -22,12 +24,16 @@ const runsOn = (s: { model: string | null; effort: string | null }) => [s.model,
 export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: string | null; onEdit: (d: ScheduleDraft) => void }) {
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
+  // What each routine's runs did since it began: one sentence under its times, kept fresh as runs finish.
+  const lines = useQuery(() => call("routine_lines", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const lineOf = new Map<string, RoutineLine>((lines.data ?? []).map((l) => [l.scheduleId, l]));
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
   const duties = scheduleDuties(e.responsibilities);
   const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
   const mark = useRef<HTMLDivElement>(null);
-  const loaded = q.data !== undefined;
+  // Scroll once the sentences are in too: they make the rows above taller.
+  const loaded = q.data !== undefined && (lines.data !== undefined || lines.error !== null);
   useEffect(() => { if (loaded) mark.current?.scrollIntoView({ block: "nearest" }); }, [focused, loaded]);
 
   const toggle = async (s: Schedule, enabled: boolean) => {
@@ -70,8 +76,9 @@ export function Schedules({ e, focus, onEdit }: { e: EmployeeView; focus?: strin
                   {s.quiet ? <> · reports only when needed</> : null}
                   {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
                   {duties.has(s.id) ? <> · for {duties.get(s.id)}</> : null}
+                  {s.enabled ? <span className="num"> · {s.nextFire ? <>next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : "paused"}</span> : null}
                 </span>
-                <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
+                {lineOf.has(s.id) ? <RoutineWords className="sched-line" parts={routineSentence(lineOf.get(s.id)!, Date.now(), office?.zone)} /> : null}
               </button>
               <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
             </div>
