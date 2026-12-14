@@ -410,12 +410,9 @@ impl Office {
         Ok(hire_ask_outcome(&run, proposals))
     }
 
-    /// Who looks after the company as a whole: the longest-serving employee who reports to you, or the longest-serving
-    /// one when nobody does. None when nobody is on the team.
+    /// Who looks after the company as a whole (`tidying::steward`). None when nobody is on the team.
     pub(super) fn steward(&self) -> Result<Option<Employee>> {
-        let everyone = self.db().employees()?;
-        let first = everyone.iter().position(|x| x.manager_id.is_none()).unwrap_or(0);
-        Ok(everyone.into_iter().nth(first))
+        Ok(super::tidying::steward(&self.db().employees()?).cloned())
     }
 
     pub fn decline_proposal(&self, proposal_id: &str, note: Option<String>) -> Result<HireProposal> {

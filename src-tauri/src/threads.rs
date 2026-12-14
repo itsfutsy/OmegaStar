@@ -597,6 +597,7 @@ mod tests {
             model: None,
             effort: None,
             review: false,
+            office: false,
             active_hours: false,
             condition: None,
             set_by_manager: false,
@@ -608,7 +609,7 @@ mod tests {
 
     /// `employee`'s weekly review asking `question`.
     fn review_asking(employee: &str, question: &str) -> Run {
-        let kind = RunKind::Scheduled { schedule_id: "review".into(), slot: chrono::Utc::now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let kind = RunKind::Scheduled { schedule_id: "review".into(), slot: chrono::Utc::now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut r = Run::new(employee, kind, "Your weekly review.".into(), chrono::Utc::now());
         r.cards = vec![Card::new(question, None, None, CardAsk::Choices { choices: vec!["Stop it".into(), "Keep it".into()], recommended: 0, details: vec![] })];
         r

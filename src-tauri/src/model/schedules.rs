@@ -153,6 +153,7 @@ impl Schedule {
             model: None,
             effort: None,
             review: false,
+            office: false,
             active_hours: false,
             condition: None,
             set_by_manager: false,

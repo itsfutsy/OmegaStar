@@ -177,7 +177,7 @@ impl Fixture {
         let done = finished(&ada, RunKind::Manual, "Water the plants.", RunState::Succeeded);
         let answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
 
-        let reviewed = RunKind::Scheduled { schedule_id: "review-ada".into(), slot: chrono::Utc::now() - chrono::Duration::minutes(30), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let reviewed = RunKind::Scheduled { schedule_id: "review-ada".into(), slot: chrono::Utc::now() - chrono::Duration::minutes(30), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut review = finished(&ada, reviewed, "Your weekly review.", RunState::Succeeded);
         review.score = Some(Score {
             metric: "Orders sent on time".into(),
@@ -206,6 +206,7 @@ impl Fixture {
             model: None,
             effort: None,
             review: false,
+            office: false,
             active_hours: false,
             condition: None,
             set_by_manager: false,
