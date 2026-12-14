@@ -189,9 +189,9 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule,
-    /// busiest first. Reviews, the office review and due checks are not routines. A run reached someone when it notified you or handed
-    /// work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
+    /// Finished routine runs since `since`, of one employee or with `None` everyone's, one count per schedule, busiest
+    /// first. Reviews, the office review and due checks are not routines. A run reached someone when it notified you or
+    /// handed work to a colleague. `useful` counts the runs that reached someone, changed a skill or failed.
     pub fn routine_counts(&self, employee_id: Option<&str>, since: Ts) -> Result<Vec<RoutineUsage>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT schedule_id, MAX(employee_id), MAX(json_extract(data, '$.kind.label')), MAX(COALESCE(json_extract(data, '$.kind.quiet'), 0)), COUNT(*),
@@ -222,11 +222,12 @@ impl Store {
     }
 
     /// Every routine of `employee_id` (with `None`, of everyone still here) and what its finished runs did since it
-    /// began, in the order the routines were set up. The office review is no routine, so it has no line. Who a run reached mirrors `threads::reaches_you`: an employee
-    /// with no manager at all (`Office::top_ids`) reports to you, so every run of theirs that is not quiet reaches
-    /// you; anyone with a manager reaches you only when a run flags something, or with a weekly review.
-    /// `approved_in_a_row` is left `None` for `Office::routine_lines` to read from the cards. A routine's condition log
-    /// is its current condition's, as `condition_log` reads it, and only an autonomous employee's routine checks first.
+    /// began, in the order the routines were set up. The office review is no routine, so it has no line. Who a run
+    /// reached mirrors `threads::reaches_you`: an employee with no manager at all (`Office::top_ids`) reports to you,
+    /// so every run of theirs that is not quiet reaches you; anyone with a manager reaches you only when a run flags
+    /// something, or with a weekly review. `approved_in_a_row` is left `None` for `Office::routine_lines` to read from
+    /// the cards. A routine's condition log is its current condition's, as `condition_log` reads it, and only an
+    /// autonomous employee's routine checks first.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
@@ -303,9 +304,9 @@ impl Store {
         )
     }
 
-    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review, the
-    /// office review or a due check is no routine, and a run reached someone when it notified you or handed work to a colleague), or
-    /// None before its first. Counted in the database, so only the three numbers are read.
+    /// `employee_id`'s routine `schedule_id` since it began, as `routine_counts` counts its finished runs (a review,
+    /// the office review or a due check is no routine, and a run reached someone when it notified you or handed work to
+    /// a colleague), or None before its first. Counted in the database, so only the three numbers are read.
     pub fn routine_total(&self, employee_id: &str, schedule_id: &str) -> Result<Option<RoutineTotal>> {
         // `+` keeps the employee test off runs_by_employee: the (schedule_id, slot) index reads only this routine's runs.
         let (runs, reached, began): (u32, u32, Option<i64>) = self.conn.query_row(

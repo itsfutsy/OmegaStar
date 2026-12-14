@@ -1006,9 +1006,9 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     // A due check is no routine's run.
     let mut check = run(&ada, RunKind::Scheduled { schedule_id: "check:c1".into(), slot: t, label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false }, RunState::Succeeded);
     check.created_at = t;
+    assert!(db.insert_run(&check, &check.id).unwrap());
     // Nor is the office review, which looks across the whole office.
     insert(&ada, monthly, RunState::Succeeded, 1, &|_| {});
-    assert!(db.insert_run(&check, &check.id).unwrap());
     // Bo's routine, set by Ada, reaches you only when it flags something.
     insert(&bo, triage, RunState::Succeeded, 3, &decide);
     insert(&bo, triage, RunState::Succeeded, 2, &|r| r.needs_you = vec!["Zoë asked for a refund.".into()]);

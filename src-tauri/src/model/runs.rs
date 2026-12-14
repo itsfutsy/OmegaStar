@@ -810,7 +810,8 @@ pub struct EmployeeTime {
 }
 
 /// One routine and what its runs did since it began, for the sentence under it on the Work tab and in Activity's
-/// Numbers. A routine that has not run yet has every count at 0. Weekly reviews are here too; due checks and the office review never are.
+/// Numbers. A routine that has not run yet has every count at 0. Weekly reviews are here too; due checks and the office
+/// review never are.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineLine {
