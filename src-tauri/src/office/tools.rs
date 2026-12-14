@@ -811,15 +811,35 @@ exactly that when they tap Use it. A later call for this responsibility changes 
 
     /// Refuses any of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
     fn check_skills(&self, e: &Employee, skills: &[String]) -> Result<()> {
-        let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
-        let mut granted: Option<Vec<SkillInfo>> = None;
-        for k in skills.iter().filter(|k| !own.contains(*k)) {
-            let granted = granted.get_or_insert_with(|| self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).collect());
-            if !granted.iter().any(|g| &g.name == k || g.skills.iter().flatten().any(|s| s == k)) {
-                return Err(AppError::invalid(format!("`{k}` is not one of your skills: name them as your skills folder and Granted skills list them.")));
+        match self.unknown_skill(e, skills) {
+            Some(k) => Err(AppError::invalid(format!("`{k}` is not one of your skills: name them as your skills folder and Granted skills list them."))),
+            None => Ok(()),
+        }
+    }
+
+    /// Every skill name `e` may be given work under: their own skills, then the catalog skills granted to them, each
+    /// once, in order.
+    pub(super) fn skill_names(&self, e: &Employee) -> Vec<String> {
+        let mut own: Vec<String> = own_skills::own_skill_names(&self.skills_dir(&e.id)).into_iter().collect();
+        own.sort();
+        let granted = self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).map(|g| g.name);
+        let mut names: Vec<String> = Vec::new();
+        for n in own.into_iter().chain(granted) {
+            if !names.contains(&n) {
+                names.push(n);
             }
         }
-        Ok(())
+        names
+    }
+
+    /// The first of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
+    fn unknown_skill<'a>(&self, e: &Employee, skills: &'a [String]) -> Option<&'a String> {
+        let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
+        let mut granted: Option<Vec<SkillInfo>> = None;
+        skills.iter().filter(|k| !own.contains(*k)).find(|k| {
+            let granted = granted.get_or_insert_with(|| self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).collect());
+            !granted.iter().any(|g| &g.name == *k || g.skills.iter().flatten().any(|s| s == *k))
+        })
     }
 
     /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
@@ -864,6 +884,34 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         let mut out: Vec<Card> = self.db().open_topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
         out.extend(lock(&self.0.active).values().filter(|a| a.employee_id == caller.id).flat_map(|a| a.cards.iter().filter(|c| about(c)).cloned()));
         Ok(out)
+    }
+
+    /// `employee_id`'s responsibility cards still waiting on you (`Card::waiting`), newest run first, for their
+    /// Profile: on runs that finished, so a card put off with Later or parked stays, its run archived or not. A run
+    /// still working, or sent back to the queue by the usage limit, holds its cards until it ends, and only then are
+    /// they in the Inbox for Review to open, so they show from then on: its end sends `run:updated`, which the Profile
+    /// listens to.
+    pub fn waiting_duties(&self, employee_id: &str) -> Result<Vec<WaitingDuty>> {
+        let mut runs = self.db().open_duty_runs(employee_id)?;
+        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(runs
+            .iter()
+            .flat_map(|r| {
+                r.cards.iter().enumerate().filter(|(_, c)| c.waiting()).filter_map(move |(index, c)| {
+                    let Some(Proposal::Responsibility { before, after }) = &c.proposal else { return None };
+                    let wait = if c.parked { DutyWait::Parked } else if c.answer.is_some() { DutyWait::Later } else { DutyWait::Open };
+                    Some(WaitingDuty {
+                        run_id: r.id.clone(),
+                        thread_id: r.reply_to().unwrap_or(&r.id).to_string(),
+                        index,
+                        before: before.clone(),
+                        after: after.clone(),
+                        wait,
+                        back_at: c.back_at,
+                    })
+                })
+            })
+            .collect())
     }
 
     /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
@@ -1037,10 +1085,25 @@ exactly that when they tap Use it. A later call for this responsibility changes 
         if !review {
             return Err(AppError::invalid("report_number is for your weekly review."));
         }
+        let score = Score { last_change: self.last_change(caller_run)?, ..score };
         let mut active = lock(&self.0.active);
         let a = active.get_mut(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
         a.score = Some(score);
         Ok(json!({ "recorded": true }))
+    }
+
+    /// The change the employee of `review_run` proposed in their review the week before, as the Inbox shows it as
+    /// "Last week": empty when they proposed none, or when their newest number is older than ten days, so an old
+    /// proposal never passes for last week's.
+    fn last_change(&self, review_run: &str) -> Result<String> {
+        let db = self.db();
+        let Some(run) = db.run(review_run)?.map(|r| r.run) else { return Ok(String::new()) };
+        let RunKind::Scheduled { slot: this, .. } = run.kind else { return Ok(String::new()) };
+        // An earlier attempt of this same review may have stored its number already: only an earlier week's counts.
+        Ok(match db.score_before(&run.employee_id, this)? {
+            Some((slot, last)) if this - slot <= chrono::Duration::days(10) => last.next_change,
+            _ => String::new(),
+        })
     }
 
     /// Your Claude Code skill catalog, for choosing the skills a proposed hire needs.
@@ -1081,6 +1144,10 @@ exactly that when they tap Use it. A later call for this responsibility changes 
                 None => missing.push(n.clone()),
             }
         }
+        let extend = match args.get("extend").filter(|v| !v.is_null()) {
+            Some(v) => Some(self.hire_extend(v)?),
+            None => None,
+        };
         let (proposal, lane, ceo) = {
             let db = self.db();
             let to = s("reportsTo");
@@ -1128,6 +1195,7 @@ exactly that when they tap Use it. A later call for this responsibility changes 
                 hired_id: None,
                 created_at: now(),
                 resolved_at: None,
+                extend,
             };
             db.save_proposal(&p)?;
             let lane = db.run(caller_run)?.map(|r| r.run.kind.lane());
@@ -1149,7 +1217,77 @@ you as a new run. Never create the hire any other way."
                 proposal.missing_skills.join(", ")
             );
         }
+        if let Some(x) = &proposal.extend {
+            let pick = match x.pick {
+                HireWay::Extend => "extending their role",
+                HireWay::Hire => "the hire",
+            };
+            note += &format!(
+                " {ceo} sees both ways, with {pick} marked as your pick. If they extend the role, OmegaStar adds \"{}\" exactly as proposed and nobody is hired.",
+                x.after.name
+            );
+        }
         Ok(json!({ "proposal": proposal, "note": note }))
+    }
+
+    /// The other way a `propose_hire` call offers in `extend`: the responsibility someone already on the team would take
+    /// on, checked as `responsibility` checks one for its own employee. A new one needs a name and an outcome; with `id`
+    /// it widens one they have. Routines stay out, since only the person who takes it on knows their own. It may name
+    /// the proposer, since in a one-person office they are the only one to extend.
+    fn hire_extend(&self, v: &Value) -> Result<HireExtend> {
+        let line = |k: &str| v.get(k).and_then(Value::as_str).map(claude::one_line).unwrap_or_default();
+        let (who, why, hire_why) = (line("employee"), line("why"), line("hireWhy"));
+        for (k, text) in [("extend.why", &why), ("extend.hireWhy", &hire_why)] {
+            if text.is_empty() || text.chars().count() > cards::WHY_CHARS {
+                return Err(AppError::invalid(format!("{k} is one line of at most {} characters.", cards::WHY_CHARS)));
+            }
+        }
+        let pick = match v.get("pick").and_then(Value::as_str).map(str::trim) {
+            Some("extend") => HireWay::Extend,
+            Some("hire") => HireWay::Hire,
+            _ => return Err(AppError::invalid("extend.pick is \"extend\" or \"hire\": the way you recommend.")),
+        };
+        let duty = v.get("responsibility").filter(|r| r.is_object()).ok_or_else(|| AppError::invalid("extend.responsibility is required: what they would take on."))?;
+        let change = cards::duty_change(duty)?;
+        if change.routines.is_some() {
+            return Err(AppError::invalid("Leave routines out of extend.responsibility: they add their own once it is theirs."));
+        }
+        let everyone = self.db().employees()?;
+        let e = find_employee(&everyone, &who)
+            .ok_or_else(|| AppError::invalid(format!("Nobody on the team is called \"{who}\": name them as `colleagues` lists them.")))?
+            .clone();
+        if let Some(k) = change.skills.as_deref().and_then(|s| self.unknown_skill(&e, s)) {
+            let theirs = self.skill_names(&e);
+            return Err(AppError::invalid(if theirs.is_empty() {
+                format!("`{k}` is not one of {}'s skills, and they have none yet: leave skills out.", e.name)
+            } else {
+                format!("`{k}` is not one of {}'s skills. Name only theirs: {}.", e.name, theirs.join(", "))
+            }));
+        }
+        let before = match &change.id {
+            Some(id) => Some(e.responsibilities.iter().find(|r| &r.id == id).cloned().ok_or_else(|| {
+                let theirs: Vec<String> = e.responsibilities.iter().map(|r| format!("`{}` ({})", r.id, r.name)).collect();
+                AppError::invalid(if theirs.is_empty() {
+                    format!("{} has no responsibilities yet. Leave id out to give them a new one.", e.name)
+                } else {
+                    format!("{} has no responsibility with id `{id}`. Theirs are {}. Leave id out to give them a new one.", e.name, theirs.join(", "))
+                })
+            })?),
+            None if e.responsibilities.len() >= cards::DUTIES_MAX => {
+                return Err(AppError::invalid(format!("{} already has {} responsibilities, the most one employee has.", e.name, cards::DUTIES_MAX)))
+            }
+            None => None,
+        };
+        let mut after = before.clone().unwrap_or_else(|| Responsibility { id: uuid::Uuid::new_v4().to_string(), since: now(), ..Default::default() });
+        change.apply(&mut after);
+        if let Some(r) = e.responsibilities.iter().find(|r| before.as_ref().is_none_or(|b| b.id != r.id) && cards::same_duty(&r.name, &after.name)) {
+            return Err(AppError::invalid(format!("{} already has a responsibility named \"{}\" (id `{}`): pass its id to widen it.", e.name, r.name, r.id)));
+        }
+        if before.as_ref() == Some(&after) {
+            return Err(AppError::invalid("That is how this responsibility reads now, so there is nothing to extend."));
+        }
+        let close = v.get("close").and_then(Value::as_bool).unwrap_or(false);
+        Ok(HireExtend { employee_id: e.id, before, after, why, hire_why, pick, close, applied: false })
     }
 
     pub fn my_proposals(&self, caller: &Employee) -> Result<Value> {
@@ -1377,6 +1515,9 @@ pub(super) fn score_from(args: &Value) -> Result<Score> {
         note: text("note", 100)?,
         next_change: text("nextChange", 200)?,
         stop: text("stop", 200)?,
+        worked: text("worked", 200)?,
+        didnt_work: text("didntWork", 200)?,
+        last_change: String::new(),
     };
     if score.metric.is_empty() || score.value.is_empty() {
         return Err(AppError::invalid("Give the metric and its value, e.g. metric 'Open support tickets', value '0'."));
@@ -1760,6 +1901,72 @@ mod tests {
         let (_, card) = waiting_on(&o, &alone.id, "responsibility:ada:invoices").remove(0);
         assert_eq!((v["updated"].clone(), card.why.as_deref()), (json!(false), Some("Changes what they ask first.")));
         assert_eq!(duties(&o, &ada), before);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_profile_shows_each_change_still_waiting_open_put_off_or_parked_but_not_one_you_answered() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let (office, _told) = told_office(&o).await;
+        let raise = |name: &str, ago: i64| {
+            let run = saved_run(&o.db, &ada, standup(name), "Review your week.", RunState::Succeeded, ago, None);
+            let v = office.responsibility_tool(&run.id, &ada, &json!({ "name": name, "outcome": "Done on time." })).unwrap();
+            assert_eq!(v["notified"], true, "{v}");
+            run
+        };
+        let (open, later, parked, answered) = (raise("Payroll", 40), raise("Receipts", 30), raise("Invoices", 20), raise("Refunds", 10));
+        let bos = saved_run(&o.db, &bo, standup("bo"), "Review your week.", RunState::Succeeded, 5, None);
+        office.responsibility_tool(&bos.id, &bo, &json!({ "name": "Hiring", "outcome": "Roles filled." })).unwrap();
+
+        let until = now() + chrono::Duration::days(2);
+        office.answer_card(&later.id, 0, CardReply::Later { until }).unwrap();
+        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
+        // It came back by itself, and you put it off again: it waits in your Later list.
+        let mut r = saved(&o.db, &parked.id);
+        (r.cards[0].answer, r.cards[0].back_at, r.cards[0].times_back) = (None, None, 1);
+        o.db.save_run(&r).unwrap();
+        office.answer_card(&parked.id, 0, CardReply::Later { until }).unwrap();
+        office.answer_card(&answered.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        // However the Inbox filed them, archiving their runs hides none of them.
+        for id in [&later.id, &parked.id] {
+            let mut r = saved(&o.db, id);
+            r.archived_at = Some(now());
+            o.db.save_run(&r).unwrap();
+        }
+
+        // A run the usage limit sent back to the queue keeps the card it raised, but the Inbox shows it only once it ends.
+        let requeued = raise("Bonuses", 3);
+        let mut r = saved(&o.db, &requeued.id);
+        r.state = RunState::Queued;
+        o.db.save_run(&r).unwrap();
+
+        // A run still working, a reply to a card in another run's thread, holds its card until it ends.
+        let tapped = RunKind::Reply { to_run_id: open.id.clone(), label: "Stand-up".into(), task: false, card: true };
+        let working = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Running, 2, None);
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        office.responsibility_tool(&working.id, &ada, &json!({ "name": "Payslips", "outcome": "Sent by Friday." })).unwrap();
+        assert!(saved(&o.db, &working.id).cards.is_empty(), "the card is not stored until the run ends");
+
+        let got = || -> Vec<_> {
+            office.waiting_duties(&ada.id).unwrap().into_iter().map(|w| (w.run_id, w.thread_id, w.after.map(|a| a.name), w.wait, w.back_at)).collect()
+        };
+        let want = |r: &Run, thread: &Run, name: &str, wait, back_at| (r.id.clone(), thread.id.clone(), Some(name.to_string()), wait, back_at);
+        let settled = vec![
+            want(&parked, &parked, "Invoices", DutyWait::Parked, None),
+            want(&later, &later, "Receipts", DutyWait::Later, Some(until)),
+            want(&open, &open, "Payroll", DutyWait::Open, None),
+        ];
+        assert_eq!(got(), settled, "newest first, Refunds, answered, is gone, and the queued and working runs' cards wait until they are in the Inbox");
+
+        // The run ends: its card is stored, so it is in the Inbox, and the Profile shows it in the thread it replies in.
+        let cards = lock(&office.0.active).remove(&working.id).unwrap().cards;
+        let mut ended = saved(&o.db, &working.id);
+        (ended.cards, ended.state) = (cards, RunState::Succeeded);
+        o.db.save_run(&ended).unwrap();
+        assert_eq!(got(), [vec![want(&working, &open, "Payslips", DutyWait::Open, None)], settled].concat());
+        assert_eq!(office.waiting_duties(&bo.id).unwrap().len(), 1, "only their own");
         drop(office);
     }
 
@@ -2312,6 +2519,139 @@ mod tests {
         drop(office);
     }
 
+    /// The arguments of a `propose_hire` that also offers giving `duty` to `who`.
+    fn hire_or_extend(who: &str, duty: Value) -> Value {
+        json!({
+            "name": "Noor", "title": "Billing Support", "objective": "Every billing question answered within a day.", "reason": "Billing questions wait days.",
+            "extend": { "employee": who, "responsibility": duty, "why": "Mae already answers support and has the refunds skill.", "hireWhy": "A second person on the same inbox as Mae.", "pick": "extend" }
+        })
+    }
+
+    #[tokio::test]
+    async fn extending_a_role_is_offered_beside_the_hire_and_stores_exactly_the_words_on_the_card() {
+        let o = office();
+        let juniper = employee(&o.db, "Juniper", None);
+        let mae = employee(&o.db, "Mae", Some(&juniper.id));
+        let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should answer billing questions?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        fs::create_dir_all(office.skills_dir(&mae.id).join("refunds")).unwrap();
+        let duty = json!({ "name": "Factures à l'étranger", "outcome": "Every billing question gets an answer within a day.", "skills": ["refunds"], "decides": "Refunds up to $50.", "asksFirst": "Any chargeback." });
+        let said = office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", duty)).unwrap();
+        let note = said["note"].as_str().unwrap();
+        assert!(note.ends_with(" sees both ways, with extending their role marked as your pick. If they extend the role, OmegaStar adds \"Factures à l'étranger\" exactly as proposed and nobody is hired."), "{note}");
+
+        // The Inbox card: both ways, each with its line, the pick, and what Mae takes on with decides alone and asks first.
+        let card = office.proposals().unwrap().remove(0);
+        assert_eq!((card.draft.name.as_str(), card.state), ("Noor", ProposalState::Open));
+        let x = card.extend.clone().unwrap();
+        assert_eq!((x.employee_id.as_str(), x.pick, x.before.as_ref(), x.applied), (mae.id.as_str(), HireWay::Extend, None, false));
+        assert_eq!((x.why.as_str(), x.hire_why.as_str()), ("Mae already answers support and has the refunds skill.", "A second person on the same inbox as Mae."));
+        assert_eq!((x.after.name.as_str(), x.after.skills.as_slice()), ("Factures à l'étranger", ["refunds".to_string()].as_slice()));
+        assert_eq!((x.after.decides.as_deref(), x.after.asks_first.as_deref()), (Some("Refunds up to $50."), Some("Any chargeback.")));
+        let shown = serde_json::to_value(&card).unwrap();
+        assert_eq!((shown["extend"]["pick"].as_str(), shown["extend"]["hireWhy"].as_str().is_some()), (Some("extend"), true), "{shown}");
+
+        let extended = office.extend_proposal(&card.id, Some("Thanks, Mae.".into())).unwrap();
+        assert_eq!(extended.id, mae.id);
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()], "stored exactly as the card shows it");
+        assert_eq!(o.db.employees().unwrap().len(), 2, "nobody was hired");
+        let stored = office.proposals().unwrap().remove(0);
+        assert_eq!((stored.state, stored.hired_id.as_ref(), stored.note.as_deref()), (ProposalState::Approved, None, Some("Thanks, Mae.")));
+        assert!(stored.extend.unwrap().applied);
+        let told = o.db.active_runs_of(&juniper.id).unwrap().into_iter().find(|r| matches!(r.kind, RunKind::HireDecided { approved: true, .. })).unwrap();
+        assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: Mae takes on \"Factures à l'étranger\", and nobody was hired.\n\nPat's note:\nThanks, Mae."), "{}", told.prompt);
+        // The sheet and the Inbox answer the same proposal: once one has, the other's answer is refused and changes nothing.
+        let again = office.extend_proposal(&card.id, None).unwrap_err();
+        assert_eq!(again.message, "this proposal is already approved");
+        assert_eq!(office.decline_proposal(&card.id, None).unwrap_err().message, "this proposal is already approved");
+        assert_eq!(office.approve_proposal(&card.id, card.draft.clone(), vec![], None).unwrap_err().message, "this proposal is already approved");
+        assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn in_a_one_person_office_the_one_asked_can_offer_to_take_it_on_themselves() {
+        let o = office();
+        let support = Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() };
+        let mae = Employee { responsibilities: vec![support], ..employee(&o.db, "Mae", None) };
+        o.db.save_employee(&mae).unwrap();
+        let r = saved_run(&o.db, &mae, RunKind::Manual, "Who should answer refund emails?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
+        // An id she does not have is still refused, with her real ones named.
+        let wrong = office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", json!({ "id": "refunds", "outcome": "More." }))).unwrap_err().message;
+        assert_eq!(wrong, "Mae has no responsibility with id `refunds`. Theirs are `support` (Support). Leave id out to give them a new one.");
+
+        let widen = json!({ "id": "support", "outcome": "Answered, refund emails included.", "skills": ["remboursements-été"] });
+        office.propose_hire_tool(&r.id, &mae, &hire_or_extend("Mae", widen)).unwrap();
+        let card = office.proposals().unwrap().remove(0);
+        let x = card.extend.clone().unwrap();
+        assert_eq!((card.employee_id.as_str(), x.employee_id.as_str()), (mae.id.as_str(), mae.id.as_str()), "she proposed taking it on herself");
+        office.extend_proposal(&card.id, None).unwrap();
+        assert_eq!(duties(&o, &mae), vec![x.after.clone()]);
+        assert_eq!((x.after.outcome.as_str(), x.after.skills.as_slice()), ("Answered, refund emails included.", ["remboursements-été".to_string()].as_slice()));
+        assert_eq!(o.db.employees().unwrap().len(), 1, "nobody was hired");
+        // She hears it as hers, not as someone to hand context to.
+        let told = o.db.active_runs_of(&mae.id).unwrap().into_iter().find(|r| matches!(r.kind, RunKind::HireDecided { approved: true, .. })).unwrap();
+        assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: you take on \"Support\", and nobody was hired."), "{}", told.prompt);
+        assert!(told.prompt.ends_with("It is under What you own from your next run. Finish with a short report on how you will cover it."), "{}", told.prompt);
+        assert!(!told.prompt.contains("ask_colleague"), "{}", told.prompt);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn an_extend_naming_someone_or_something_unknown_is_refused_and_a_plain_hire_stays_as_it_was() {
+        let o = office();
+        let juniper = employee(&o.db, "Juniper", None);
+        let mae = Employee { responsibilities: vec![Responsibility { id: "support".into(), name: "Support".into(), outcome: "Answered.".into(), ..Default::default() }], ..employee(&o.db, "Mae", None) };
+        o.db.save_employee(&mae).unwrap();
+        let r = saved_run(&o.db, &juniper, RunKind::Manual, "Who should do refunds?", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let refused = |who: &str, duty: Value| office.propose_hire_tool(&r.id, &juniper, &hire_or_extend(who, duty)).unwrap_err().message;
+        let new = json!({ "name": "Refunds", "outcome": "Refunds within a day." });
+        assert_eq!(refused("Zed", new.clone()), "Nobody on the team is called \"Zed\": name them as `colleagues` lists them.");
+        employee(&o.db, "Theo", None);
+        assert_eq!(refused("Theo", json!({ "id": "nope", "outcome": "More." })), "Theo has no responsibilities yet. Leave id out to give them a new one.");
+        assert_eq!(refused("Theo", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["refunds"] })), "`refunds` is not one of Theo's skills, and they have none yet: leave skills out.");
+        // The refusal names what is valid, since `colleagues` shows neither ids nor skills.
+        assert_eq!(refused("Mae", json!({ "id": "nope", "outcome": "More." })), "Mae has no responsibility with id `nope`. Theirs are `support` (Support). Leave id out to give them a new one.");
+        fs::create_dir_all(office.skills_dir(&mae.id).join("remboursements-été")).unwrap();
+        fs::create_dir_all(office.skills_dir(&mae.id).join("help-centre")).unwrap();
+        assert_eq!(
+            refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "skills": ["made-up"] })),
+            "`made-up` is not one of Mae's skills. Name only theirs: help-centre, remboursements-été."
+        );
+        assert_eq!(refused("Mae", json!({ "name": "support!", "outcome": "Done." })), "Mae already has a responsibility named \"Support\" (id `support`): pass its id to widen it.");
+        assert!(refused("Mae", json!({ "name": "Refunds", "outcome": "Done.", "routines": ["s1"] })).starts_with("Leave routines out"));
+        assert!(office.my_proposals(&juniper).unwrap()["proposals"].as_array().unwrap().is_empty(), "nothing is proposed when it is refused");
+
+        // Widening one Mae has: approving it after her support changed meanwhile changes nothing and keeps it open.
+        office.propose_hire_tool(&r.id, &juniper, &hire_or_extend("Mae", json!({ "id": "support", "asksFirst": "Any refund." }))).unwrap();
+        let p = office.proposals().unwrap().remove(0);
+        assert_eq!(p.extend.as_ref().unwrap().before.as_ref().map(|b| b.name.as_str()), Some("Support"));
+        let changed = Responsibility { outcome: "Answered within an hour.".into(), ..mae.responsibilities[0].clone() };
+        Office::put_responsibility(&o.db, &mae.id, Some(&mae.responsibilities[0]), Some(&changed)).unwrap();
+        let err = office.extend_proposal(&p.id, None).unwrap_err().message;
+        assert_eq!(err, "Their responsibilities changed since this was proposed, so nothing was changed.");
+        assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
+        assert_eq!(duties(&o, &mae), vec![changed]);
+        // Mae leaves before it is answered: a plain message, and it stays open to hire or decline.
+        office.let_go(&mae.id).unwrap();
+        assert_eq!(office.extend_proposal(&p.id, None).unwrap_err().message, "They have left the team, so their role can't be extended. Nothing was changed.");
+        assert_eq!(office.proposals().unwrap()[0].state, ProposalState::Open);
+
+        // Without extend, the proposal and its answer are today's.
+        office.withdraw_proposal_tool(&juniper, &p.id).unwrap();
+        let plain = office.propose_hire_tool(&r.id, &juniper, &json!({ "name": "Bo", "title": "Designer", "reason": "Design work piles up." })).unwrap();
+        assert!(plain["proposal"].get("extend").is_none(), "{plain}");
+        assert!(!plain["note"].as_str().unwrap().contains("both ways"));
+        let bo = plain["proposal"]["id"].as_str().unwrap();
+        assert_eq!(office.extend_proposal(bo, None).unwrap_err().message, "This proposal only offers a hire.");
+        drop(office);
+    }
+
     #[tokio::test]
     async fn a_card_read_back_after_a_restart_shows_its_file_only_if_notify_would_have() {
         let o = office();
@@ -2678,6 +3018,48 @@ mod tests {
         office.report_number_tool(&review.id, &without).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("", ""), "both are optional");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_review_records_what_worked_and_what_didnt_beside_the_change_it_proposed_last_week() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let at = now();
+        let review = Schedule {
+            id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+        };
+        o.db.save_schedule(&review, at).unwrap();
+        let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let mut before = saved_run(&o.db, &ada, week(at - chrono::Duration::days(7)), "Your weekly review.", RunState::Succeeded, 60 * 24 * 7, None);
+        before.score = Some(Score { metric: "Signups".into(), value: "39".into(), next_change: "Send Zoë's digest at 9 am".into(), ..Default::default() });
+        o.db.save_run(&before).unwrap();
+        let this = saved_run(&o.db, &ada, week(at), "Your weekly review.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&office.0.active).insert(this.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+
+        let args = json!({ "metric": "Signups", "value": "42", "change": "+3", "worked": " The café newsletter \n", "didntWork": "Zoë's ads ran dry", "lastChange": "made up" });
+        office.report_number_tool(&this.id, &args).unwrap();
+        let score = lock(&office.0.active)[&this.id].score.clone().unwrap();
+        assert_eq!((score.worked.as_str(), score.didnt_work.as_str()), ("The café newsletter", "Zoë's ads ran dry"));
+        assert_eq!(score.last_change, "Send Zoë's digest at 9 am", "what last week's review proposed, as OmegaStar found it");
+        let longer = json!({ "metric": "Signups", "value": "42", "change": "+3", "didntWork": "é".repeat(201) });
+        assert_eq!(office.report_number_tool(&this.id, &longer).unwrap_err().message, "didntWork is at most 200 characters.");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_first_review_has_no_change_from_last_week() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let kind = RunKind::Scheduled { schedule_id: "r1".into(), slot: now(), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true };
+        let review = saved_run(&o.db, &ada, kind, "Your weekly review.", RunState::Running, 5, None);
+        let office = held_office(&o).await;
+        lock(&office.0.active).insert(review.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), ..Default::default() });
+        office.report_number_tool(&review.id, &json!({ "metric": "Signups", "value": "42", "change": "first count" })).unwrap();
+        let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
+        assert_eq!((score.worked.as_str(), score.didnt_work.as_str(), score.last_change.as_str()), ("", "", ""));
         drop(office);
     }
 

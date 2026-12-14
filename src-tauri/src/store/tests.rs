@@ -253,6 +253,8 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(plan(&db, &checks_sql, 2).contains("USING INDEX checks_by_work"), "{}", plan(&db, &checks_sql, 2));
     let turns_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_CLAUSE);
     assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
+    let many_sql = format!("SELECT data FROM runs {}", work::TURNS_OF_MANY_CLAUSE);
+    assert!(plan(&db, &many_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &many_sql, 1));
     let started_sql = work::open_work_started_sql(2);
     assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
     let w = vec!["w1".to_string(), "w2".to_string()];
@@ -1771,6 +1773,31 @@ fn condition_results_racing_on_separate_connections_all_count() {
     db.save_schedule(&s, Utc::now()).unwrap();
     assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None, "its record went with it");
 
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let t = Utc::now();
+    let insert = |kind: RunKind, h: i64| {
+        let mut r = run(&ada, kind, RunState::Succeeded);
+        r.created_at = t - chrono::Duration::hours(h);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+    };
+    db.save_schedule(&Schedule::former("live".into(), ada.id.clone(), "Sweep".into()), t).unwrap();
+    let slot = |h: i64| t - chrono::Duration::hours(h);
+    insert(sweep("live", "Sweep", true, false, slot(1)), 1);
+    insert(sweep("gone", "Cafe orders", true, false, slot(3)), 3);
+    insert(sweep("gone", "Café orders", true, false, slot(2)), 2);
+    insert(sweep("old-review", "Weekly review", false, true, slot(2)), 2);
+    insert(sweep(&format!("{CHECK_PREFIX}c1"), "Check", true, false, slot(2)), 2);
+    let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
+    assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, a review and a check are not");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

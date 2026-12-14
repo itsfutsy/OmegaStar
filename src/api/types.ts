@@ -44,9 +44,10 @@ export type EmployeeView = Employee & {
   lastWorkedAt: string | null;        // when they last finished anything, in either lane
   status: EmployeeStatus;
 };
-/** How an employee is doing at a glance: number is their latest weekly review's, as "metric value (change)";
- *  lastReport is the first line of their last finished report; next is their next schedule slot or soonest open check. */
-export type EmployeeStatus = { number: string | null; lastReport: Dated | null; next: Dated | null };
+/** How an employee is doing at a glance: number is their latest weekly review's, as "metric value (change)", and score
+ *  that number as recorded; lastReport is the first line of their last finished report; next is their next schedule
+ *  slot or soonest open check. */
+export type EmployeeStatus = { number: string | null; score: Score | null; lastReport: Dated | null; next: Dated | null };
 /** A line of text and the time it is about. */
 export type Dated = { text: string; at: string };
 
@@ -117,6 +118,21 @@ export type HireProposal = {
   note: string | null;         // your note to the proposer when you decided
   hiredId: string | null;      // the employee hired when approved
   createdAt: string; resolvedAt: string | null;
+  extend?: HireExtend;         // the other way: give the work to someone already on the team. Absent for a plain hire
+};
+export type HireWay = "extend" | "hire";
+/** Where a Hire sheet ask stands: its run still working, the proposal it made, the run's last line when it ended
+ *  without one (someone already covers it), or failed when the run errored or was stopped. */
+export type HireAsk =
+  | { at: "working" }
+  | { at: "proposed"; proposal: HireProposal }
+  | { at: "answered"; line: string | null }
+  | { at: "failed" };
+/** Adding a responsibility to someone on the team, offered beside a hire. `extend_proposal` stores `after` exactly, in place
+ *  of `before` when it widens one they have. why / hireWhy: one line for each way. close: either way works about as well. applied: you chose it, so nobody was hired. */
+export type HireExtend = {
+  employeeId: string; before?: Responsibility; after: Responsibility;
+  why: string; hireWhy: string; pick: HireWay; close: boolean; applied: boolean;
 };
 
 /** `asks`: the sidebar's one-time asks that are due (after enough messages of your own, until you answer), in the order
@@ -241,13 +257,26 @@ export type Card = {
   brief: BriefRow[];
   edited: boolean;
 };
+/** A change to one of an employee's responsibilities still waiting on its card, for their Profile: card `index` of run
+ *  `runId`, in the thread `threadId` starts, from `before` (null: a new one) to `after` (null: dropped). wait: open in
+ *  the Inbox, put off with Later (back at `backAt`), or parked in the Later list. */
+export type WaitingDuty = {
+  runId: string; threadId: string; index: number;
+  before: Responsibility | null; after: Responsibility | null;
+  wait: "open" | "later" | "parked"; backAt: string | null;
+};
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
-/** A weekly review's one number, for Activity's week in numbers. */
-export type Score = { metric: string; value: string; change: string; note: string; nextChange?: string; stop?: string };
+/** A weekly review's one number, for Activity's week in numbers and the Inbox's team week, with the review's lines:
+ *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
+ *  (lastChange, which OmegaStar found). Each line is absent when the review gave none. */
+export type Score = {
+  metric: string; value: string; change: string; note: string;
+  nextChange?: string; stop?: string; worked?: string; didntWork?: string; lastChange?: string;
+};
 /** Your answer on a card. */
 export type ItemPick = { id: string; tick: boolean; note?: string | null };
 /** text: your own words, answering this card only. ask: a question that goes now and leaves the card open. later: it
@@ -298,7 +327,14 @@ export type Thread = { root: Run; replies: Run[]; related: Thread[] };
 export type Conversations = {
   threads: Thread[];           // open threads of every employee, one per root, most recently active first
   inbox: string[];             // root ids of the threads that lead an Inbox row: what needs you
+  routines?: CardRoutine[];    // the routine each open card on a weekly review names; left out when none does
 };
+/** The routine an open card on a weekly review names: the card (`runId`, `card` index), the routine's name and whose
+ *  it is. The computer picks it once for both apps. */
+export type CardRoutine = { runId: string; card: number; label: string; ownerId: string };
+/** The Archive: its threads, newest first, and the routine each card you answered on a weekly review named, so a
+ *  filed week can say which routine you said yes to stop. */
+export type Archive = { threads: Thread[]; routines?: CardRoutine[] };
 export type OwnSkill = {
   name: string; description: string; role: boolean; managed: boolean;
   files: string[]; updatedAt: string;
@@ -320,6 +356,18 @@ export type Check = {
   /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
+};
+/** A piece of work as the Activity page lists it: open, or closed in the last week. */
+export type WorkStands = "blocked" | "asks" | "working" | "failed" | "waits" | "checks" | "idle" | "done" | "dropped";
+export type WorkPartState = "queued" | "working" | "reported" | "blocked" | "failed" | "cancelled"; // queued too when the usage limit stopped it, as OmegaStar retries it
+export type WorkPiece = {
+  id: string; title: string; owner: string; state: "open" | "done" | "dropped"; createdAt: string; runId: string;
+  closedAt: string | null; result: string | null;
+  stands: WorkStands;  // where it stands: the first of these that holds, top down. Blocked and asks hold for a closed piece too
+  since?: string;      // since when: the stopping run ended, the wait was set, the check is due, or it closed
+  waitsOn?: string;    // what its open wait is for, when it stands "waits"
+  parts: { employeeId: string; runId: string; state: WorkPartState }[]; // everyone but its owner with a run in it, by their newest run there
+  runs: number;        // how many runs it has had
 };
 /** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
@@ -518,7 +566,10 @@ export type Commands = {
   open_report_path: { args: { path: string }; ret: null };
   /** The text of a notes file (.md or .txt) a path in a report names, to read beside the conversation. */
   report_file: { args: { path: string }; ret: string };
-  runs: { args: { employeeId: string | null; limit: number }; ret: Run[] };
+  /** The newest runs, of one employee or everyone; with `work`, the runs in that piece of work, whoever ran them. */
+  runs: { args: { employeeId: string | null; work?: string | null; limit: number }; ret: Run[] };
+  /** The open pieces of work and those closed in the last week: what needs you first, then the newest. */
+  work_list: { args: Record<string, never>; ret: WorkPiece[] };
   /** The newest runs whose instruction, report or a card's question contains `query`, ignoring case. */
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
   /** What each employee's runs and each routine did and used since `since`. */
@@ -528,8 +579,8 @@ export type Commands = {
   team_stats: { args: Record<string, never>; ret: TeamStats };
   run_detail: { args: { runId: string }; ret: RunDetail };
   /** Every row that reached you and needs nothing from you now, what you archived, and the conversations you marked
-   *  done, newest first. */
-  archived: { args: Record<string, never>; ret: Thread[] };
+   *  done, newest first, with the routine each card you answered on a weekly review named. */
+  archived: { args: Record<string, never>; ret: Archive };
   /** Every open thread, and which of them lead an Inbox row. */
   conversations: { args: Record<string, never>; ret: Conversations };
   /** The thread any of its runs belongs to. */
@@ -568,6 +619,7 @@ export type Commands = {
   /** Weekly reviews from the last eight days, oldest first. */
   week_reviews: { args: Record<string, never>; ret: Run[] };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
+  waiting_duties: { args: { employeeId: string }; ret: WaitingDuty[] };
   skill_health: { args: { employeeId: string }; ret: SkillHealth };
   checks: { args: { employeeId: string }; ret: Check[] };
   drop_check: { args: { checkId: string }; ret: Check };
@@ -598,6 +650,10 @@ export type Commands = {
   proposals: { args: Record<string, never>; ret: HireProposal[] };
   approve_proposal: { args: { proposalId: string; draft: EmployeeDraft; imports: string[]; note: string | null }; ret: Employee };
   decline_proposal: { args: { proposalId: string; note: string | null }; ret: HireProposal };
+  extend_proposal: { args: { proposalId: string; note: string | null }; ret: Employee };
+  /** The Hire sheet's question: starts the steward's run, which answers with a proposal. null when nobody is on the team. */
+  ask_hire: { args: { want: string }; ret: Run | null };
+  hire_ask: { args: { runId: string }; ret: HireAsk };
   settings: { args: Record<string, never>; ret: AppSettings };
   save_settings: { args: { settings: AppSettings }; ret: AppSettings };
   open_data_dir: { args: Record<string, never>; ret: null };

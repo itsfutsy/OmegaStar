@@ -38,7 +38,9 @@ impl Office {
             open.push(Thread::new(root, replies));
         }
         open.sort_by_key(|t| Reverse(threads::activity_at(&t.root, &t.replies)));
-        Ok(Conversations { threads: open, inbox })
+        let schedules: Vec<Schedule> = db.all_schedules()?.into_iter().map(|(s, _)| s).collect();
+        let routines = threads::review_routines(&open, &schedules);
+        Ok(Conversations { threads: open, inbox, routines })
     }
 
     /// A queued or running run that will be a report of its own once it finishes, under the same root

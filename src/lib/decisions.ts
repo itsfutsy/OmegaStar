@@ -28,7 +28,7 @@ const FAILURES_WITHIN_MS = 2 * 3_600_000;
 const scheduled = (x: Thread): boolean => x.root.kind.type === "scheduled";
 
 /** A run's cards its employee has yet to hear about: open, or answered and held back until the rest are. */
-const unsent = (run: Run): OpenCard[] =>
+export const unsent = (run: Run): OpenCard[] =>
   run.cards.flatMap((card, index) => (!card.answer || card.answer.held ? [{ run, index, card }] : []));
 
 /** What a row waits on you for, newest first. Mirrors Rust `threads::needs_you`: cards anywhere, and what each
@@ -176,4 +176,22 @@ export function inboxLists<T>(ds: Decision<T>[]): { decisions: (Decision<T> | Gr
     }
   }
   return { decisions: out, replies };
+}
+
+/** A row with the parts of its `Status` that say which view it sits in. */
+type Placed = { thread: Thread; status: { inbox: boolean; state: string; snoozedUntil: string | null } };
+
+/** The Inbox view's decisions: those of the rows in the Inbox, in its order. */
+export const inInbox = <T extends Placed>(items: T[]): Decision<T>[] => decisions(items.filter((i) => i.status.inbox));
+
+/** The Later view's decisions: those of the rows put away until a time (snoozed), soonest back first. Cards you
+ *  parked are listed apart, by run. */
+export const inLater = <T extends Placed>(items: T[]): Decision<T>[] =>
+  decisions(items.filter((i) => i.status.state === "snoozed").sort((a, b) => a.status.snoozedUntil!.localeCompare(b.status.snoozedUntil!)));
+
+/** The id of the entry in `ds` that holds the open cards of run `runId`: its own, or the one its question joined.
+ *  Null when none does. */
+export function cardEntry<T>(ds: Decision<T>[], runId: string): string | null {
+  const d = ds.find((x) => x.type === "card" && (x.run.id === runId || x.also.some((r) => r.id === runId) || x.differ.some((c) => c.run.id === runId)));
+  return d?.id ?? null;
 }

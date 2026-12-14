@@ -99,7 +99,10 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
  *  every other, a line for your own words or a question (on news, a follow-up). An answer shows as on its way, with
  *  Undo, until it goes; once answered, one line on what you did. `index`: its place in run `runId`'s cards.
  *  `working`: the run is still working, so the card takes no answer until it finishes. */
-export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, later: withLater = true, compact = false, under }: {
+export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, later: withLater = true, compact = false, under, inBar = false }: {
+  /** With `actionsSlot`, a choice is answered in the bar alone: the pick first, the other choices beside it, and no
+   *  rows to choose from on the page. */
+  inBar?: boolean;
   /** The card's own Later (off in a thread, whose header has one). */
   later?: boolean;
   /** A to-do on one line beside its question: Open and I've done it, no steps. */
@@ -203,6 +206,30 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     switch (ask.type) {
       case "choices": if (actionsSlot) {
         const chosen = pick < ask.choices.length ? pick : ask.recommended;
+        // The other choices carry no number key, so a key press never answers what you have not read. What each choice
+        // means shows on the card above the bar, so you read it before you press.
+        if (inBar) {
+          const notes = ask.choices.flatMap((c, i) => (ask.details[i] ? [{ i, c, detail: ask.details[i] }] : []));
+          return (
+          <>
+            {notes.length ? (
+              <dl className="card-choice-notes">
+                {notes.map((n) => <div key={n.i}><dt>{n.c}</dt><dd>{n.detail}</dd></div>)}
+              </dl>
+            ) : null}
+            {toSlot(<div className="card-choices">
+              <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: ask.recommended })}>
+                {ask.choices[ask.recommended]}<span className="kc">↵</span>
+              </button>
+              {ask.choices.map((c, i) => (i === ask.recommended ? null : (
+                <button key={i} type="button" className="btn btn-sm" disabled={busy} onClick={() => void send({ type: "choice", index: i })}>{c}</button>
+              )))}
+              {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
+              {inWords}
+            </div>)}
+          </>
+          );
+        }
         return (
         <>
           <ChoiceRows

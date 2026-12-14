@@ -241,6 +241,44 @@
     "runId": "null",
     "state": "string"
   },
+  "extend_proposal": {
+    "allowRules": [],
+    "autoTidy": "boolean",
+    "browser": "boolean",
+    "chatSession": "string",
+    "clearance": "string",
+    "description": "string",
+    "effort": "null",
+    "hiredAt": "string",
+    "hue": "number",
+    "id": "string",
+    "image": "string",
+    "managerId": "null",
+    "model": "null",
+    "name": "string",
+    "objective": "string",
+    "project": "null",
+    "responsibilities": [
+      {
+        "asksFirst": "string",
+        "decides": "string",
+        "id": "string",
+        "measure": "string",
+        "name": "string",
+        "outcome": "string",
+        "routines": [],
+        "since": "string",
+        "skills": []
+      }
+    ],
+    "skills": {
+      "builtins": "boolean",
+      "keys": []
+    },
+    "slug": "string",
+    "title": "string",
+    "workspaces": []
+  },
   "inbox": {
     "alerts": [
       {
@@ -248,6 +286,14 @@
         "kind": "string",
         "lastAt": "string",
         "since": "string"
+      }
+    ],
+    "routines": [
+      {
+        "card": "number",
+        "label": "string",
+        "ownerId": "string",
+        "runId": "string"
       }
     ],
     "threads": [
@@ -282,7 +328,7 @@
                 }
               ],
               "edited": "boolean",
-              "file": "string",
+              "file": "null|string",
               "files": [],
               "images": [
                 "string"
@@ -317,11 +363,17 @@
           "key": "null",
           "kind": {
             "context": "string",
+            "effort": "null",
             "from": "null",
             "label": "string",
+            "model": "null",
             "plan": "null",
+            "quiet": "boolean",
             "reason": "string",
+            "review": "boolean",
+            "scheduleId": "string",
             "signature": [],
+            "slot": "string",
             "type": "string"
           },
           "limitRetries": "number",
@@ -341,7 +393,17 @@
           "reports": [],
           "restarted": "boolean",
           "restarts": "number",
-          "score": "null",
+          "score": {
+            "change": "string",
+            "didntWork": "string",
+            "lastChange": "string",
+            "metric": "string",
+            "nextChange": "string",
+            "note": "string",
+            "stop": "string",
+            "value": "string",
+            "worked": "string"
+          },
           "skillChanges": [],
           "startedAt": "null",
           "state": "string",
@@ -381,6 +443,33 @@
         "workspaces": []
       },
       "employeeId": "string",
+      "extend": {
+        "after": {
+          "asksFirst": "string",
+          "decides": "string",
+          "id": "string",
+          "measure": "string",
+          "name": "string",
+          "outcome": "string",
+          "routines": [],
+          "since": "string",
+          "skills": []
+        },
+        "applied": "boolean",
+        "before": {
+          "id": "string",
+          "name": "string",
+          "outcome": "string",
+          "routines": [],
+          "since": "string",
+          "skills": []
+        },
+        "close": "boolean",
+        "employeeId": "string",
+        "hireWhy": "string",
+        "pick": "string",
+        "why": "string"
+      },
       "hiredId": "null",
       "id": "string",
       "missingSkills": [],

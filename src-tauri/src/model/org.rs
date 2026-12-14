@@ -300,6 +300,8 @@ pub struct EmployeeView {
 pub struct EmployeeStatus {
     /// Their latest weekly review's number, as "metric value (change)".
     pub number: Option<String>,
+    /// That number as the review recorded it, so a responsibility's measure matches its metric exactly. Desktop only.
+    pub score: Option<Score>,
     /// The first line of their last finished report, and when it finished.
     pub last_report: Option<Dated>,
     /// What they do next: their next schedule slot's label or their soonest open check, and when.
@@ -493,6 +495,59 @@ pub struct HireProposal {
     pub hired_id: Option<String>,
     pub created_at: Ts,
     pub resolved_at: Option<Ts>,
+    /// The other way the proposer offers: give the work to someone already on the team instead of hiring. None for a plain hire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extend: Option<HireExtend>,
+}
+
+/// Where a question asked from the Hire sheet stands. `Proposed` is the proposal its run made, whatever its state, so
+/// an answer given in the Inbox shows in the sheet too. `Answered` is a run that ended well without proposing anything:
+/// its last line says why, for example that someone already covers it. `Failed` is a run that errored or was stopped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "at", rename_all = "camelCase")]
+pub enum HireAsk {
+    Working,
+    Proposed { proposal: Box<HireProposal> },
+    Answered { line: Option<String> },
+    Failed,
+}
+
+/// One of the two ways a hire proposal offers.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HireWay {
+    #[default]
+    Extend,
+    Hire,
+}
+
+/// Adding a responsibility to someone already on the team, offered beside a hire. Approving it (`extend_proposal`)
+/// stores `after` on `employee_id` exactly as the card shows it, in place of `before` when it changes one they have.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HireExtend {
+    /// Whose role grows.
+    pub employee_id: String,
+    /// The responsibility as it is now, when the change widens one they already have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Responsibility>,
+    /// The responsibility as proposed: what they take on.
+    pub after: Responsibility,
+    /// One line on why this person.
+    #[serde(default)]
+    pub why: String,
+    /// One line on the hire way, said beside this one.
+    #[serde(default)]
+    pub hire_why: String,
+    /// The way the proposer recommends.
+    #[serde(default)]
+    pub pick: HireWay,
+    /// Either way works about as well, so the pick is a close call.
+    #[serde(default)]
+    pub close: bool,
+    /// You chose this way: the responsibility is stored and nobody was hired.
+    #[serde(default)]
+    pub applied: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

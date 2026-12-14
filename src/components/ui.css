@@ -66,6 +66,8 @@
 .toasts { --toasts-left: 0px; position: fixed; left: calc(var(--toasts-left) + (100vw - var(--toasts-left)) / 2); bottom: var(--toasts-bottom, 24px); translate: -50% 0; display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 80; pointer-events: none; }
 :root[data-shell="side"] .toasts { --toasts-left: var(--side-w); }
 :root[data-shell="rail"] .toasts { --toasts-left: var(--rail-w); }
+/* An open slide-over: centred in it, above its footer. */
+:root:has(.slideover-on) .toasts { --toasts-left: calc(100vw - min(var(--sheet-w, 760px), 100vw - 120px)); --toasts-bottom: 80px; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 10px; min-height: 40px; max-width: min(560px, calc(100vw - var(--toasts-left) - 48px));
   padding: 9px 14px; border-radius: var(--r-card); background: var(--sel); color: var(--sel-ink);

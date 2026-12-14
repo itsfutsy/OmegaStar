@@ -60,7 +60,8 @@ function useWakeClock(marks: Marks): number {
 }
 
 /** Every open thread as an item (null while loading), the context a status is read in, for a conversation the
- *  snapshot does not have, and `reload` for Try again. */
+ *  snapshot does not have, `routines`, the routine each open card on a weekly review names, and `reload` for Try
+ *  again. */
 export function useStatuses() {
   const { data, error } = useConversations();
   const { snap } = useOrg();
@@ -74,7 +75,8 @@ export function useStatuses() {
     const items = data.threads.flatMap((t) => toItem(t, snap, filed.has(t.root.id), ctx) ?? []);
     return { items, filed };
   }, [data, snap, ctx]);
-  return { items: read?.items ?? null, filed: read?.filed ?? null, ctx, error, reload: refreshConversations };
+  const routines = useMemo(() => data?.routines ?? [], [data]);
+  return { items: read?.items ?? null, filed: read?.filed ?? null, ctx, routines, error, reload: refreshConversations };
 }
 
 /** Forgets the marks of conversations that are no longer open. The shell runs this once. */

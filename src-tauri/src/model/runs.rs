@@ -257,6 +257,16 @@ pub struct Score {
     /// The work the review proposes to stop, or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stop: String,
+    /// What worked this week, in a line, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worked: String,
+    /// What didn't work this week, in a line, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub didnt_work: String,
+    /// The change the employee's review the week before proposed, as OmegaStar found it when this one recorded its
+    /// number, so the Inbox can show it beside this week's; empty when there was none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_change: String,
 }
 
 /// A follow-up report a hand-off owes its asker: the run that carried the work on after the first report, which ended
@@ -572,6 +582,23 @@ pub struct Conversations {
     pub threads: Vec<Thread>,
     /// The root ids of the threads in `threads` that lead an Inbox row: reports that reached you.
     pub inbox: Vec<String>,
+    /// The routine each open card on a weekly review in `threads` names (`threads::review_routines`), so the Inbox says
+    /// whose routine a yes is about. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::threads::CardRoutine>,
+}
+
+/// The Archive, for its list and its filed weeks, in one read.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Archive {
+    /// Every row that reached you and needs nothing from you now, the rows you archived, and the conversations you
+    /// started and marked done, newest first.
+    pub threads: Vec<Thread>,
+    /// The routine each card you answered on a weekly review in `threads` names (`threads::answered_review_routines`),
+    /// so a filed week says what you said yes to stopping. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::threads::CardRoutine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

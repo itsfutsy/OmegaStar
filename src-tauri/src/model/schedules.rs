@@ -133,6 +133,31 @@ pub struct ConditionLog {
 }
 
 impl Schedule {
+    /// A routine deleted since, kept only as a name a card can say: its id, who ran it and what it was called. It never
+    /// fires and is never saved.
+    pub fn former(id: String, employee_id: String, label: String) -> Schedule {
+        Schedule {
+            id,
+            employee_id,
+            label,
+            cron: String::new(),
+            instruction: String::new(),
+            enabled: false,
+            created_at: None,
+            misfire: Misfire::CatchUp,
+            quiet: false,
+            model: None,
+            effort: None,
+            review: false,
+            active_hours: false,
+            condition: None,
+            set_by_manager: false,
+            unattended: false,
+            condition_log: None,
+            next_fire: None,
+        }
+    }
+
     pub fn draft(&self) -> ScheduleDraft {
         ScheduleDraft {
             id: Some(self.id.clone()),

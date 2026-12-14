@@ -22,6 +22,11 @@
 /* The employee's pick: outlined and labelled, never filled, so no option looks chosen before you choose. */
 :is(.cv-card, .cv-slot) .card-pick { box-shadow: inset 0 0 0 1.5px var(--ink); }
 :is(.cv-card, .cv-slot) .card-choices .btn[aria-pressed="true"] { background: var(--sunken); color: var(--ink); }
+/* What each choice means, when the choices are answered in the bar: read on the card, never only in a tip. */
+.card-choice-notes { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13.5px; line-height: 1.45; }
+.card-choice-notes > div { display: contents; }
+.card-choice-notes dt { font-weight: 600; color: var(--ink); }
+.card-choice-notes dd { margin: 0; color: var(--muted); text-wrap: pretty; }
 :is(.cv-card, .cv-slot) .card-wait { margin: 0; font-size: var(--t-sm); color: var(--muted); }
 
 /* Answered: one line, a tick and what you did. On its way: the answer and Undo, in the buttons' place. */
