@@ -64,11 +64,25 @@ impl Effort {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillGrant {
     pub builtins: bool,
     pub keys: Vec<String>,
+}
+
+/// Claude Code's bundled skills are available to new hires. Personal skills and plugins stay separate.
+impl Default for SkillGrant {
+    fn default() -> Self {
+        Self { builtins: true, keys: vec![] }
+    }
+}
+
+/// Only present when the person editing Details also changed the employee's responsibilities.
+#[derive(Debug, Deserialize)]
+pub struct OwnEdit {
+    pub base: Option<String>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -79,6 +93,7 @@ pub struct EmployeeDraft {
     pub description: String,
     pub objective: String,
     pub manager_id: Option<String>,
+    #[serde(default)]
     pub skills: SkillGrant,
     pub clearance: Clearance,
     pub allow_rules: Vec<String>,
@@ -90,6 +105,8 @@ pub struct EmployeeDraft {
     /// Tidies their skills and notes on their own when the health check finds something. On unless you turn it off.
     #[serde(default = "tidy_on")]
     pub auto_tidy: bool,
+    /// Extra directories granted in earlier versions.
+    #[serde(default)]
     pub workspaces: Vec<String>,
     pub hue: u16,
     /// Their display image (see `check_image`).
@@ -120,6 +137,7 @@ pub struct Employee {
     pub description: String,
     pub objective: String,
     pub manager_id: Option<String>,
+    #[serde(default)]
     pub skills: SkillGrant,
     pub clearance: Clearance,
     pub allow_rules: Vec<String>,
@@ -130,6 +148,8 @@ pub struct Employee {
     /// On unless you turn it off.
     #[serde(default = "tidy_on")]
     pub auto_tidy: bool,
+    /// Extra directories granted in earlier versions.
+    #[serde(default)]
     pub workspaces: Vec<String>,
     pub hue: u16,
     /// Their display image, shown in place of their initials (see `check_image`). None: their initials on their colour.

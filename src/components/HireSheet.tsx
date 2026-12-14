@@ -1,14 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage, subscribe } from "../api/client";
-import type { EmployeeDraft, HireAsk, HireProposal, HireWay, SkillInfo } from "../api/types";
-import { refreshOrg, useCatalog, useOrg, useProposals } from "../lib/hooks";
+import type { EmployeeDraft, HireAsk, HireProposal, HireWay } from "../api/types";
+import { refreshOrg, useOrg, useProposals } from "../lib/hooks";
 import { toast } from "../lib/toasts";
 import { setDraft } from "../lib/drafts";
 import { openChat } from "../lib/router";
 import { firstName, hueFromName, MOD } from "../lib/format";
 import { AdvancedFields, ClearancePicker, EmployeeManagerSelect } from "./EmployeeFields";
 import { Markdown } from "./Markdown";
-import { SkillPicker } from "./SkillPicker";
 import { ImageField } from "./ImageField";
 import { Icon } from "./Icon";
 import { Avatar, ErrorNote, SheetHead, SlideOver } from "./ui";
@@ -17,56 +16,48 @@ import { ChoiceRows } from "./conversation/CardView";
 import { extendeeName, pickedWay, stewardOf, TakesOn, wayOptions } from "./HireWays";
 import "./Sheet.css";
 
-type Template = { id: string; title: string; description: string; objective: string; skills: string[]; firstLesson: string };
+type Template = { id: string; title: string; description: string; objective: string; firstLesson: string };
 
 export const TEMPLATES: Template[] = [
   {
     id: "cloud", title: "Cloud Engineer",
     description: "Looks after the cloud estate: patching, backups, cost and certificates.",
     objective: "Keep infrastructure patched, backed up and within budget, and prove it with a weekly report.",
-    skills: ["recurring-weekly", "aws-cost-review", "aws-toolkit", "incident-postmortem"],
-    firstLesson: "Let's start with your weekly checks. Every Monday morning I want to know that patching ran, backups exist and cost is on track. Interview me until you can write it down as a skill.",
+    firstLesson: "Let's start with your weekly checks. Every Monday morning, check that patching ran, backups exist and costs are on track. Ask me for any missing details, then set up the weekly report.",
   },
   {
     id: "ea", title: "Executive Assistant",
     description: "Runs your inbox and calendar so nothing important waits and nothing trivial interrupts.",
     objective: "Every morning, I see only what needs me, with a draft reply ready.",
-    skills: ["inbox-triage", "workspace", "docx", "meeting-notes"],
-    firstLesson: "Let's start with the morning inbox pass. I'll tell you who matters and what I never want to see. Ask me questions until you can write it down as a skill.",
+    firstLesson: "Each weekday morning, show me the emails that need my attention and draft replies for review. Let's start with who matters and what can wait.",
   },
   {
     id: "cos", title: "Chief of Staff",
     description: "Coordinates the team: hands out work, chases it, and reports up with one clear picture.",
     objective: "One honest weekly picture of the whole company, with an owner for every open action.",
-    skills: ["recurring-weekly", "docx", "meeting-notes"],
-    firstLesson: "You'll run our weekly rhythm. Let's define the Monday report together: what goes in, who you collect it from, and what counts as a red flag. Ask me until you can write it as a skill.",
+    firstLesson: "Please put together a report every Monday. Let's agree on who to check with, what to include and which problems to flag.",
   },
-  { id: "blank", title: "Blank", description: "", objective: "", skills: [], firstLesson: "" },
+  { id: "blank", title: "Blank", description: "", objective: "", firstLesson: "" },
 ];
 
 const emptyDraft = (): EmployeeDraft => ({
   name: "", title: "", description: "", objective: "", managerId: null,
-  skills: { builtins: false, keys: [] }, clearance: "supervised", allowRules: [],
+  skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [],
   model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 250,
 });
 
-function keysFor(t: Template, catalog: SkillInfo[] | undefined): string[] {
-  if (!catalog) return [];
-  return t.skills.map((n) => catalog.find((c) => c.name === n)?.id).filter((x): x is string => !!x);
-}
-
-const withTemplate = (d: EmployeeDraft, t: Template, catalog: SkillInfo[] | undefined): EmployeeDraft => ({
+const withTemplate = (d: EmployeeDraft, t: Template): EmployeeDraft => ({
   ...d,
   title: t.id === "blank" ? "" : t.title,
   description: t.description,
   objective: t.objective,
-  skills: { ...d.skills, keys: keysFor(t, catalog) },
 });
 
-function initialDraft(template: string | null, proposal: HireProposal | null, catalog: SkillInfo[] | undefined): EmployeeDraft {
-  if (proposal) return { ...proposal.draft, skills: { ...proposal.draft.skills, keys: [...proposal.draft.skills.keys] } };
+function initialDraft(template: string | null, proposal: HireProposal | null): EmployeeDraft {
+  // An old proposal may include catalog or directory access that the hire form no longer offers.
+  if (proposal) return { ...proposal.draft, skills: { builtins: true, keys: [] }, workspaces: [] };
   const t = TEMPLATES.find((x) => x.id === template);
-  return t ? withTemplate(emptyDraft(), t, catalog) : emptyDraft();
+  return t ? withTemplate(emptyDraft(), t) : emptyDraft();
 }
 
 /** Where the sheet is when it opens on "What do you want done?": asking, waiting for the answer, the proposal that
@@ -95,14 +86,12 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   returnFocus?: HTMLElement | null;
 }) {
   const { snap } = useOrg();
-  const catalog = useCatalog();
-  const [draft, setD] = useState(() => initialDraft(template, proposal, catalog.data));
+  const [draft, setD] = useState(() => initialDraft(template, proposal));
   const [tpl, setTpl] = useState(proposal ? null : template);
   const [hueTouched, setHueTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
-  const [imports, setImports] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [phase, setPhase] = useState<Phase>(proposal || template ? { at: "form" } : { at: "ask" });
   const [want, setWant] = useState("");
@@ -171,7 +160,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   if (answer && filled !== answer.id) {
     setFilled(answer.id);
     setWay(pickedWay(answer));
-    setD(initialDraft(null, answer, catalog.data));
+    setD(initialDraft(null, answer));
   }
   // The same proposal waits in the Inbox: answered there (or on the phone), it is settled here too.
   const live = target ? all?.find((p) => p.id === target.id) : undefined;
@@ -180,16 +169,8 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
   const applyTemplate = (id: string | null) => {
     setTpl(id);
     const t = TEMPLATES.find((x) => x.id === id);
-    if (t) setD((d) => withTemplate(d, t, catalog.data));
+    if (t) setD((d) => withTemplate(d, t));
   };
-
-  // Template skill keys need the catalog; fill them in when a scan lands.
-  const [scanned, setScanned] = useState(catalog.data);
-  if (scanned !== catalog.data) {
-    setScanned(catalog.data);
-    const t = TEMPLATES.find((x) => x.id === tpl);
-    if (t && catalog.data && draft.skills.keys.length === 0 && t.skills.length > 0) setD({ ...draft, skills: { ...draft.skills, keys: keysFor(t, catalog.data) } });
-  }
 
   const hue = hueTouched ? draft.hue : hueFromName(draft.name);
   const set = <K extends keyof EmployeeDraft>(k: K, v: EmployeeDraft[K]) => setD((d) => ({ ...d, [k]: v }));
@@ -199,9 +180,6 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     if (!draft.managerId) return snap?.company.ceoName ?? "You";
     return snap?.employees.find((e) => e.id === draft.managerId)?.name ?? snap?.people.find((p) => p.id === draft.managerId)?.name ?? "";
   }, [draft.managerId, snap]);
-  const grantedNames = draft.skills.keys.map((k) => catalog.data?.find((c) => c.id === k)?.name).filter((x): x is string => !!x);
-  const missing = target?.missingSkills ?? [];
-
   const ask = async () => {
     const text = want.trim();
     if (!text || busy) return;
@@ -251,20 +229,18 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
     setBusy(true);
     setError(null);
     try {
-      const toImport = imports.filter((k) => draft.skills.keys.includes(k));
-      const skills = { ...draft.skills, keys: draft.skills.keys.filter((k) => !toImport.includes(k)) };
-      const final = { ...draft, skills, name: draft.name.trim(), title: draft.title.trim(), hue, workspaces: draft.workspaces.filter((w) => w.trim()) };
+      const final = { ...draft, name: draft.name.trim(), title: draft.title.trim(), hue };
       if (target) {
-        const e = await call("approve_proposal", { proposalId: target.id, draft: final, imports: toImport, note: note.trim() || null });
+        const e = await call("approve_proposal", { proposalId: target.id, draft: final, note: note.trim() || null });
         refreshOrg();
         onClose();
         const briefs = e.managerId === target.employeeId ? ` ${proposerName} will brief them.` : "";
         toast(`${firstName(e.name)} joined ${snap?.company.name ?? "the company"}.${briefs}`, "ok", { label: "Open", run: () => openChat(e.id) });
         return;
       }
-      const e = await call("hire", { draft: final, imports: toImport });
+      const e = await call("hire", { draft: final });
       const t = TEMPLATES.find((x) => x.id === tpl);
-      const lesson = t?.firstLesson || `Welcome aboard, ${firstName(e.name)}. Let's start with the most important thing you'll do for me. Ask me questions until you can write it down as a skill.`;
+      const lesson = t?.firstLesson || `Welcome aboard, ${firstName(e.name)}. Let's start with the most important thing you'll do for me. Ask what you need to get started, then take me through the first result.`;
       // A new conversation opens with it written, ready to send.
       setDraft(newConversationDraft(e.id), lesson);
       refreshOrg();
@@ -359,9 +335,6 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <div className="sheet-reason">
               <span className="field-label"><Icon name="userPlus" size={12} /> Why {proposerName} proposes it</span>
               <Markdown text={proposal.reason} />
-              {proposal.missingSkills.length ? (
-                <span className="muted">Also asked for, not in your Claude Code skills: <span className="mono">{proposal.missingSkills.join(", ")}</span>. Install them and grant them later.</span>
-              ) : null}
             </div>
           ) : answer ? null : (
           <div className="field">
@@ -400,20 +373,16 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <textarea className="textarea" rows={2} value={draft.description} onChange={(e) => set("description", e.target.value)} placeholder="What they look after, in a sentence or two." />
           </label>
           <label className="field">
-            <span className="field-label">What they own</span>
+            <span className="field-label">Responsibilities</span>
             <textarea className="textarea" rows={4} value={draft.objective} onChange={(e) => set("objective", e.target.value)} placeholder="What they look after and what good looks like. Add what they decide alone and what they ask you first, if you know." />
-            <span className="field-help">This starts their job description, the one page they read before every run. You can edit it on their page any time.</span>
+            <span className="field-help">They read this before each task. You can update it in Details or in conversation.</span>
           </label>
-          <div className="field">
-            <span className="field-label">Claude Code skills they can use <span className="hint">yours, as they are</span></span>
-            <SkillPicker catalog={catalog.data} keys={draft.skills.keys} builtins={draft.skills.builtins} onChange={(s) => set("skills", s)} imports={imports} onImportsChange={setImports} />
-          </div>
           <div className="field">
             <span className="field-label">Clearance</span>
             <ClearancePicker value={draft.clearance} onChange={(v) => set("clearance", v)} />
           </div>
           <AdvancedFields
-            value={{ model: draft.model, effort: draft.effort, browser: draft.browser, autoTidy: draft.autoTidy, workspaces: draft.workspaces }}
+            value={{ model: draft.model, effort: draft.effort, browser: draft.browser, autoTidy: draft.autoTidy }}
             onChange={(a) => setD((d) => ({ ...d, ...a }))}
           />
           {proposal ? (
@@ -459,22 +428,11 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
               <span>{draft.clearance === "supervised" ? <><Icon name="shield" size={12} /> Supervised</> : <><Icon name="bolt" size={12} /> Autonomous</>}</span>
             </div>
             {draft.objective.trim() ? <p className="preview-objective">{draft.objective}</p> : null}
-            <div className="preview-skills">
-              <span className="preview-skill preview-skill-role mono">{(draft.name.trim().split(/\s+/)[0] || "role").toLowerCase()}</span>
-              {grantedNames.slice(0, 6).map((n) => <span key={n} className="preview-skill mono" title={n}><span className="hire-skill-name">{n}</span></span>)}
-              {grantedNames.length > 6 ? <span className="preview-skill">+{grantedNames.length - 6}</span> : null}
-              {missing.map((s) => (
-                <span key={s} className="preview-skill preview-skill-missing mono" title={`${s}: not in your Claude Code skills, so it can't be given to them yet`}>
-                  <Icon name="alert" size={11} /><span className="hire-skill-name">{s}</span><span className="hire-skill-tail">, not installed</span>
-                </span>
-              ))}
-            </div>
           </div>
           <ol className="preview-steps">
-            <li><b>OmegaStar sets up their page and role skill</b> from what they own, listing the skills they may use.</li>
-            {imports.some((k) => draft.skills.keys.includes(k)) ? <li><b>They organize what you import</b> into their own skill family, first thing. Your originals stay as they are.</li> : null}
-            <li><b>You teach them in conversation.</b> Every procedure you explain becomes one of their own skills.</li>
-            <li><b>Give them a schedule</b> and they run on their own, refining their skills after each run.</li>
+            <li><b>Start with a real task.</b> Explain the result you want and any limits.</li>
+            <li><b>They learn as you work.</b> They save repeatable steps as skills and refine them when you give feedback.</li>
+            <li><b>They manage recurring work.</b> Tell them what needs to happen regularly and they handle the schedule.</li>
           </ol>
         </aside>
         ) : null}

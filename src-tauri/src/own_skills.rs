@@ -78,9 +78,10 @@ fn yaml_quote(s: &str) -> String {
 pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
     let about = e.description.trim();
     let granted_list = if granted.is_empty() {
-        "None granted yet.".to_string()
+        String::new()
     } else {
-        granted.iter().map(granted_line).collect::<Vec<_>>().join("\n")
+        let list = granted.iter().map(granted_line).collect::<Vec<_>>().join("\n");
+        format!("## Granted skills\n\nCatalog skills you compose by name. Never copy their content.\n\n{list}\n\n")
     };
     format!(
         "---\nname: {slug}\ndescription: {desc}\n---\n\n# {name}, {title}\n\n{about}\n\n\
@@ -88,12 +89,11 @@ pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
 ask first. Your handbook shows it at the start of every run. Work from it.\n\n\
 ## Procedures\n\nYour own procedures are sibling skills named `{slug}-<task>`. List each here with one line on when to\n\
 use it. None yet: when you learn a repeatable task, write it as a leaf per `omega-skill-craft` and link it here.\n\n\
-## Granted skills\n\nCatalog skills you compose by name. Never copy their content.\n\n{granted_list}\n\n\
-## Standing preferences\n\nPreferences and corrections you were taught that apply everywhere, one bullet each, ending `(taught YYYY-MM-DD)`. \
+{granted_list}## Standing preferences\n\nPreferences and corrections you were taught that apply everywhere, one bullet each, ending `(taught YYYY-MM-DD)`. \
 Never remove or reword one without the say-so of the person who taught it.\n",
         slug = e.slug,
         desc = yaml_quote(&format!(
-            "Role skill for {}, {}. Use at the start of every task to recall what you own, standing preferences, and which procedure or granted skill to reach for.",
+            "Role skill for {}, {}. Use at the start of every task to recall what you own, standing preferences, and which procedure to use.",
             e.name, e.title
         )),
         name = one_line(&e.name),

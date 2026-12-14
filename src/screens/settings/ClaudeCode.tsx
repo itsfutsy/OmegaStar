@@ -1,28 +1,12 @@
 import { useState } from "react";
 import type { ProxySettings, SetupStatus } from "../../api/types";
-import { rescanSkills, type SkillScan } from "../../lib/hooks";
-import { plural } from "../../lib/format";
 import { SHELL, signInCommand } from "../../lib/claudeCode";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Icon } from "../../components/Icon";
-import { Row, SaveButton, States, Swap, dots, sentence, useRowSave, type Change, type Saves } from "./rows";
+import { Row, SaveButton, Swap, dots, useRowSave, type Change, type Saves } from "./rows";
 import { ProxyRows } from "./Proxy";
 
 const INSTALL = "Installation";
-
-/** Where the skills are, and any that couldn't be read. */
-function SkillsDesc({ scan }: { scan: SkillScan }) {
-  const src = scan.sources;
-  if (!src) return scan.error ? <span className="set-err">{sentence(scan.error)}</span> : <>Looking for your Claude Code skills…</>;
-  const note = src.unreadable > 0 ? `${plural(src.unreadable, "skill")} couldn't be read.` : null;
-  return (
-    <>
-      <span className="mono">{src.skillsDir}</span>
-      {note ? <span className="set-note">{note}</span> : null}
-      {src.error && (src.found === 0 || src.unreadable > 0) ? <span className="set-note mono">{src.error}</span> : null}
-    </>
-  );
-}
 
 /** The Claude Code group's line: its version (or that it is missing), then whose account runs use. */
 export function claudeSummary(st: SetupStatus, proxyOn: boolean): string {
@@ -87,8 +71,8 @@ function InstallRow({ st, confirmed, onEdit, onSave }: {
   );
 }
 
-/** The Claude Code group's rows: Installation, Account (with the CLI proxy it can open), and Skills. */
-export function ClaudeCodeRows({ st, path, proxy, proxyOn, scan, change, saves, onStatus }: {
+/** The Claude Code group's rows: Installation and Account (with the CLI proxy it can open). */
+export function ClaudeCodeRows({ st, path, proxy, proxyOn, change, saves, onStatus }: {
   /** What setup_status last found. */
   st: SetupStatus;
   /** The saved path override, empty when Claude Code is found automatically. */
@@ -97,8 +81,6 @@ export function ClaudeCodeRows({ st, path, proxy, proxyOn, scan, change, saves, 
   proxy: ProxySettings;
   /** Whether runs go through the CLI proxy, saves still on their way included. */
   proxyOn: boolean;
-  /** The skills scan the Skills row shows. */
-  scan: SkillScan;
   /** Saves a change to the settings, row by row. */
   change: Change;
   /** How each row's save went. */
@@ -136,12 +118,6 @@ export function ClaudeCodeRows({ st, path, proxy, proxyOn, scan, change, saves, 
         onEdit={() => saves.clear("CLI proxy")}
         onSave={(next, then) => change("CLI proxy", (x) => ({ ...x, proxy: next }), () => { onStatus(); then(); })}
       />
-      <Row title="Skills" desc={<SkillsDesc scan={scan} />}>
-        {scan.sources ? <span className={`set-count num ${scan.sources.found === 0 ? "set-count-warn" : ""}`}>{plural(scan.sources.found, "skill")}</span> : null}
-        <button className="btn" onClick={rescanSkills} disabled={scan.scanning}>
-          <States at={scan.scanning ? 1 : 0} labels={[<><Icon name="refresh" size={13} />Rescan</>, "Scanning…"]} />
-        </button>
-      </Row>
     </>
   );
 }

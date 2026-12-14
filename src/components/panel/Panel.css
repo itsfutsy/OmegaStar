@@ -80,19 +80,24 @@ button.section-note:hover:not(:disabled) { color: var(--ink); text-decoration: n
 .you-effect { display: inline-flex; align-items: flex-start; gap: 6px; color: var(--ink-2); }
 .you-effect svg { flex: none; margin-top: 2px; color: var(--muted); }
 
-/* A run that needs a look leads the page, above the schedules. */
-.tab-scroll > .needs-look + .psec { margin-top: 28px; }
-/* What they will check again belongs to the schedules above it. */
-.tab-scroll > .checks { margin-top: 8px; }
-.tab-scroll > .checks + .psec { margin-top: 32px; }
-/* Where a link to a part of the page lands: no room of its own. */
-.emp-anchor { height: 0; scroll-margin-top: 20px; }
-.tab-scroll > .emp-anchor + .psec, .tab-scroll > .emp-anchor + .emp-groups { margin-top: 32px; }
-/* What is set once and rarely touched: one line per group, as in Settings, each opening its fields in place. */
+/* Read the role and the most recent skills first. Long responsibilities expand in place. */
+.emp-page .emp-description { font-size: var(--t-md); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.emp-meta { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+.emp-remit { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.emp-remit > .row { width: 100%; }
+.emp-remit .md { width: 100%; font-size: var(--t-base); }
+.emp-result { display: flex; align-items: baseline; gap: 12px; font-size: var(--t-base); overflow-wrap: anywhere; }
+.emp-part { margin-top: 24px; scroll-margin-top: 16px; }
+.emp-part .set-group-head { grid-template-columns: minmax(164px, auto) minmax(0, 1fr) 16px; }
 .emp-set { display: flex; flex-direction: column; gap: 16px; padding-bottom: var(--sp-4); }
 .emp-set .advanced-body { padding-top: 0; animation: none; }
 .emp-set .danger { margin-top: 0; }
-.owns-editor { min-height: 260px; font-size: var(--t-sm); line-height: 1.6; background: var(--raised); }
+.emp-set .rule { max-width: 100%; height: auto; min-height: 24px; overflow-wrap: anywhere; }
+.emp-set .rule button { flex: none; }
+.owns-editor { line-height: 1.55; }
+@container (max-width: 540px) {
+  .emp-set .clearance, .tab-form .form-2 { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* A request on a person's page: its menu sits beside its Answer button, not across the page. (RequestCard is shared with
    the Inbox; this keeps the change to this page.) */

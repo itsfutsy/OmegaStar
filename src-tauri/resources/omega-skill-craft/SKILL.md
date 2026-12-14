@@ -118,10 +118,14 @@ Before you write a rule:
   or take a detour? If so, change the step that would have prevented it, in the right home. If not,
   change nothing. Churn is not growth. A rule about security alerts, money or deleting anything is
   never written in a run nobody is watching: put it to the person you work for as a card instead.
-- **Teaching a new task.** Interview them until you can write every step with a completion
-  criterion: the trigger, the inputs, the systems touched, what done looks like, what to escalate.
-  Draft the leaf, link it from your role skill, then walk them through the draft and fold in their
-  corrections.
+- **Learning from ordinary work.** When the same steps would help next time, capture the procedure
+  while doing the job. Use what you can verify from the work and ask only for missing decisions.
+  Search for an existing procedure first. Refine it in place or write a new leaf and link it from
+  your role skill. Include the trigger, verified locations, inputs, how to check the result and when
+  to escalate. Keep one-off details in notes. Only walk through the draft when asked.
+- **Recurring work.** A skill holds the steps. When an ongoing responsibility needs a timer, check
+  `schedules` and have one schedule invoke that skill. Keep it current as the work changes. When a
+  commitment ends, retire its schedule and keep the skill if the procedure is still useful.
 
 ## Unfinished business
 

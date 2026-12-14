@@ -210,7 +210,7 @@ export const review = (employeeId: string): Schedule =>
 function employee(id: string, name: string, title: string, o: Partial<Employee>): Employee {
   return {
     id, slug: name.toLowerCase().replace(/[^a-z]+/g, "-"), name, title, description: "", objective: "", managerId: null,
-    skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [], model: null, effort: null, browser: false,
+    skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [], model: null, effort: null, browser: true,
     autoTidy: true, workspaces: [], hue: 210, chatSession: "", hiredAt: onDay(-40, 10), ...o,
   };
 }
@@ -843,12 +843,12 @@ export function fullOffice(): World {
     name: "Noor Haddad", title: "Content Writer",
     description: "Writes the blog, help articles and the newsletter's longer pieces.",
     objective: "Publish one useful post a week that studios find through search.",
-    managerId: "theo", skills: { builtins: true, keys: ["user:brand-voice"] }, clearance: "supervised" as const, allowRules: [],
-    model: null, effort: null, browser: true, autoTidy: true, workspaces: ["~/Fernbrook/marketing/blog"], hue: 24,
+    managerId: "theo", skills: { builtins: true, keys: [] }, clearance: "supervised" as const, allowRules: [],
+    model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 24,
   };
   w.proposals = [
     {
-      id: "prop-noor", employeeId: "theo", runId: "news-1", draft: noorDraft, missingSkills: ["seo-briefs"], state: "open", note: null, hiredId: null,
+      id: "prop-noor", employeeId: "theo", runId: "news-1", draft: noorDraft, missingSkills: [], state: "open", note: null, hiredId: null,
       reason: "Most of my runs go on writing help articles and blog posts, so the newsletter and the signup work wait. A writer would take the posts and I'd keep the numbers.",
       extend: {
         employeeId: "mae", pick: "hire", close: false, applied: false,

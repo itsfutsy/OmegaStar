@@ -107,7 +107,6 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
         "report_number" => office.report_number_tool(&run_id, args),
-        "catalog" => office.catalog_tool(),
         "propose_hire" => office.propose_hire_tool(&run_id, &me, args),
         "my_proposals" => office.my_proposals(&me),
         "withdraw_proposal" => office.withdraw_proposal_tool(&me, s("id")),
@@ -342,7 +341,7 @@ fn tools() -> Value {
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails.",
+            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails.",
             "inputSchema": obj(schedule_props, &[]),
         },
         {
@@ -506,11 +505,6 @@ fn tools() -> Value {
             "inputSchema": obj(json!({ "runIds": { "type": "array", "items": { "type": "string" } } }), &["runIds"]),
         },
         {
-            "name": "catalog",
-            "description": "List every skill in the company catalog (name, description, source) that a new hire could be given. Use it to choose the skills for propose_hire.",
-            "inputSchema": obj(json!({}), &[]),
-        },
-        {
             "name": "propose_hire",
             "description": "Propose a new agent for your area. The person you work for reviews it in their Inbox, may change it, and approves (which hires them) or declines. Their decision comes back to you as a new run. Only when they ask what hires you need, or a recurring gap in your area needs a dedicated role; never for a single task. Returns the proposal.",
             "inputSchema": obj(json!({
@@ -519,7 +513,6 @@ fn tools() -> Value {
                 "description": { "type": "string", "description": "What they look after, in a sentence or two." },
                 "owns": { "type": "string", "description": "What they would own: what they look after and what good looks like, in a sentence or two. It starts their what-you-own page." },
                 "reason": { "type": "string", "description": "Why the company needs this role now: the gap and what it costs today. The person you work for decides on this." },
-                "skills": { "type": "array", "items": { "type": "string" }, "description": "Names of catalog skills they need (see catalog). Skills not in the catalog are listed as missing." },
                 "reportsTo": { "type": "string", "description": "Omit to have them report to you, or name one of your direct reports." },
                 "extend": extend_schema()
             }), &["name", "title", "owns", "reason"]),
@@ -661,7 +654,7 @@ mod tests {
             assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
             assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
         }
-        assert!(description("schedule").ends_with("A frequent watch gets a condition: a command OmegaStar runs first, and the run starts only when it prints something or fails."));
+        assert!(description("schedule").ends_with("Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails."));
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
         assert!(description("colleagues").contains("Who owns what is in each colleague's owns."));
         assert!(description("update_profile").contains("What you look after, decide alone and ask first is in what-you-own.md instead."));

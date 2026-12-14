@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, OriginalSkill, Run } from "../../api/types";
 import { firstName } from "../../lib/format";
-import { refreshOrg, useCatalog } from "../../lib/hooks";
+import { refreshOrg } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { Icon } from "../Icon";
 import { SkillPicker } from "../SkillPicker";
@@ -11,12 +11,10 @@ import { ErrorNote, SheetHead, Skeleton, SlideOver } from "../ui";
 export type OrganizeRun = Run & { kind: Extract<Run["kind"], { type: "organize" }> };
 export const isOrganize = (r: Run): r is OrganizeRun => r.kind.type === "organize";
 
-export function ImportSheet({ e, preselect, onClose }: { e: EmployeeView; preselect: string[] | null; onClose: () => void }) {
-  const catalog = useCatalog();
-  const [keys, setKeys] = useState(preselect ?? []);
+export function ImportSheet({ e, open, onClose }: { e: EmployeeView; open: boolean; onClose: () => void }) {
+  const [keys, setKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const open = preselect !== null;
   const name = firstName(e.name);
   const submit = async () => {
     setBusy(true);
@@ -32,20 +30,16 @@ export function ImportSheet({ e, preselect, onClose }: { e: EmployeeView; presel
     }
   };
   return (
-    <SlideOver open={open} onClose={onClose} width={620} label={`Import skills into ${name}'s family`}>
+    <SlideOver open={open} onClose={onClose} width={620} label={`Import skills for ${name}`}>
       <SheetHead
         title="Import skills"
-        lede={<>{name} gets their own copy of each skill, then organizes them into one family: grouped, merged where they overlap, and written the way {name} writes skills.</>}
+        lede={<>{name} gets a copy of each skill and works it into their own procedures.</>}
         onClose={onClose}
       />
       <div className="sheet-body import-body">
         <div className="stack" style={{ gap: 12 }}>
-          <SkillPicker mode="import" catalog={catalog.data} keys={keys} builtins={false} onChange={(v) => setKeys(v.keys)} />
-          <ul className="import-notes">
-            <li>Your originals in Claude Code aren't touched. Afterwards {name}'s copies change and improve on their own, not connected to yours.</li>
-            <li>Anything imported that was granted to {name} as a tool stops being granted, so {name} never loads two versions.</li>
-            <li>The whole reorganization is one entry under Changes, and you can undo it.</li>
-          </ul>
+          {open ? <SkillPicker keys={keys} onChange={setKeys} /> : null}
+          <p className="field-help">Your originals stay in Claude Code. You can undo the changes to {name}'s copies.</p>
         </div>
       </div>
       <footer className="sheet-foot">

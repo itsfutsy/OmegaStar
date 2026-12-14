@@ -1,6 +1,6 @@
 //! The skill catalog of the user's Claude Code install.
 
-use crate::model::{SkillInfo, SkillSource, SkillSources};
+use crate::model::{SkillInfo, SkillSource, ImportableSkills};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -59,18 +59,33 @@ impl ScanReport {
 
 /// Catalog in display order: user, synced, plugins; each sorted by name.
 pub fn scan(config: &Path) -> Vec<SkillInfo> {
-    scan_with_report(config, &claude_json_path()).0
+    scan_with_report(config, &claude_json_path(), Scan::Full).0
 }
 
-fn scan_with_report(config: &Path, claude_json: &Path) -> (Vec<SkillInfo>, ScanReport) {
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    Full,
+    Names,
+    Imports,
+}
+
+/// A run with no personal grants needs the names to turn off, never the contents. Take a fresh
+/// inventory so newly installed skills and plugins are hidden on the very next run.
+pub fn names(config: &Path) -> Vec<SkillInfo> {
+    scan_with_report(config, &claude_json_path(), Scan::Names).0
+}
+
+fn scan_with_report(config: &Path, claude_json: &Path, mode: Scan) -> (Vec<SkillInfo>, ScanReport) {
     let mut r = ScanReport::default();
     let root = config.join("skills");
-    let mut out = user_skills(&root, &mut r);
+    let mut out = user_skills(&root, &mut r, mode);
     let user_names: HashSet<String> = out.iter().map(|s| s.name.clone()).collect();
     if let Some(bucket) = active_bucket(claude_json) {
-        out.extend(synced_skills(&root.join("synced").join(bucket), &mut r).into_iter().filter(|s| !user_names.contains(&s.name)));
+        out.extend(synced_skills(&root.join("synced").join(bucket), &mut r, mode).into_iter().filter(|s| !user_names.contains(&s.name)));
     }
-    out.extend(plugins(&config.join("plugins").join("installed_plugins.json"), &mut r));
+    if mode != Scan::Imports {
+        out.extend(plugins(&config.join("plugins").join("installed_plugins.json"), &mut r, mode));
+    }
     (out, r)
 }
 
@@ -85,11 +100,11 @@ fn active_bucket(claude_json: &Path) -> Option<String> {
 }
 
 /// Where the catalog comes from and how the last scan went.
-pub fn sources(config: &Path) -> SkillSources {
-    let (catalog, r) = scan_with_report(config, &claude_json_path());
-    SkillSources {
+pub fn importable(config: &Path) -> ImportableSkills {
+    let (catalog, r) = scan_with_report(config, &claude_json_path(), Scan::Imports);
+    ImportableSkills {
         skills_dir: config.join("skills").to_string_lossy().into_owned(),
-        found: catalog.len(),
+        catalog,
         unreadable: r.unreadable,
         error: r.error,
     }
@@ -154,12 +169,20 @@ fn read_skill_reported(dir: &Path, r: &mut ScanReport) -> Option<(String, String
     Some((name, fm.get("description").cloned().unwrap_or_default()))
 }
 
-fn user_skills(root: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
+/// Both user and synced skills take their name from the folder, regardless of the frontmatter.
+fn description(dir: &Path, r: &mut ScanReport, mode: Scan) -> Option<String> {
+    if mode == Scan::Names {
+        return dir.join("SKILL.md").is_file().then(String::new);
+    }
+    read_skill_reported(dir, r).map(|(_, desc)| desc)
+}
+
+fn user_skills(root: &Path, r: &mut ScanReport, mode: Scan) -> Vec<SkillInfo> {
     subdirs(root, true, r)
         .into_iter()
         .filter(|d| dir_name(d) != "synced")
         // Claude Code names a user skill by its folder, whatever its frontmatter says (verified).
-        .filter_map(|d| read_skill_reported(&d, r).map(|(_, desc)| (dir_name(&d), desc)))
+        .filter_map(|d| description(&d, r, mode).map(|desc| (dir_name(&d), desc)))
         .map(|(name, description)| SkillInfo {
             id: format!("user:{name}"),
             name,
@@ -171,9 +194,10 @@ fn user_skills(root: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
 }
 
 /// The skills in one synced bucket folder.
-fn synced_skills(bucket: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
-    let manifest: BTreeMap<String, String> = r
-        .read_optional(&bucket.join("manifest.json"))
+fn synced_skills(bucket: &Path, r: &mut ScanReport, mode: Scan) -> Vec<SkillInfo> {
+    let manifest: BTreeMap<String, String> = (mode != Scan::Names)
+        .then(|| r.read_optional(&bucket.join("manifest.json")))
+        .flatten()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.get("skills").and_then(|s| s.as_array()).cloned())
         .unwrap_or_default()
@@ -182,7 +206,7 @@ fn synced_skills(bucket: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
         .collect();
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     for d in subdirs(bucket, false, r) {
-        if let Some((_, desc)) = read_skill_reported(&d, r) {
+        if let Some(desc) = description(&d, r, mode) {
             let name = dir_name(&d);
             let desc = manifest.get(&name).filter(|m| !m.is_empty()).cloned().unwrap_or(desc);
             by_name.insert(name, desc);
@@ -202,7 +226,7 @@ fn synced_skills(bucket: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
 
 /// `installed_plugins.json` has had several shapes; accept `{plugins: {key: [{installPath}] | {installPath}}}`
 /// (v1/v2) and a bare `{key: ...}` map.
-fn plugins(manifest: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
+fn plugins(manifest: &Path, r: &mut ScanReport, mode: Scan) -> Vec<SkillInfo> {
     let Some(v) = r.read_optional(manifest).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
         return vec![];
     };
@@ -221,20 +245,24 @@ fn plugins(manifest: &Path, r: &mut ScanReport) -> Vec<SkillInfo> {
             _ => None,
         };
         let Some(install) = install.map(PathBuf::from) else { continue };
-        let skill_list: Vec<(String, String)> = subdirs(&install.join("skills"), false, r).iter().filter_map(|d| read_skill_reported(d, r)).collect();
-        let description = r
-            .read_optional(&install.join(".claude-plugin").join("plugin.json"))
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|p| p.get("description").and_then(|d| d.as_str()).map(String::from))
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| skill_list.first().map(|s| s.1.clone()).unwrap_or_default());
-        out.push(SkillInfo {
+        let mut plugin = SkillInfo {
             id: format!("plugin:{key}"),
             name: key.split('@').next().unwrap_or(&key).to_string(),
-            description,
+            description: String::new(),
             source: SkillSource::Plugin,
-            skills: Some(skill_list.into_iter().map(|s| s.0).collect()),
-        });
+            skills: None,
+        };
+        if mode == Scan::Full {
+            let skill_list: Vec<(String, String)> = subdirs(&install.join("skills"), false, r).iter().filter_map(|d| read_skill_reported(d, r)).collect();
+            plugin.description = r
+                .read_optional(&install.join(".claude-plugin").join("plugin.json"))
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|p| p.get("description").and_then(|d| d.as_str()).map(String::from))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| skill_list.first().map(|s| s.1.clone()).unwrap_or_default());
+            plugin.skills = Some(skill_list.into_iter().map(|s| s.0).collect());
+        }
+        out.push(plugin);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -328,6 +356,32 @@ mod tests {
     }
 
     #[test]
+    fn a_run_can_hide_personal_skills_without_loading_their_contents() {
+        let dir = crate::fixtures::temp_path("skill-scan");
+        let root = dir.join("skills");
+        let bucket = root.join("synced/a_x");
+        skill(&root, "mine");
+        skill(&bucket, "mine");
+        skill(&bucket, "synced");
+        skill(&root.join("synced/b_y"), "unrelated");
+        skill(&dir.join("plugin/skills"), "plugin-tool");
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::create_dir_all(dir.join("plugins")).unwrap();
+        let json = dir.join(".claude.json");
+        fs::write(&json, r#"{"oauthAccount":{"organizationUuid":"a","accountUuid":"x"}}"#).unwrap();
+        let manifest = serde_json::json!({"plugins": {"tool@org": [{"installPath": dir.join("plugin")}] }});
+        fs::write(dir.join("plugins/installed_plugins.json"), manifest.to_string()).unwrap();
+        let scan = |mode| scan_with_report(&dir, &json, mode).0;
+        let (full, names, imports) = (scan(Scan::Full), scan(Scan::Names), scan(Scan::Imports));
+        assert_eq!(names.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["user:mine", "synced:synced", "plugin:tool@org"]);
+        assert!(names.iter().all(|s| s.description.is_empty() && s.skills.is_none()));
+        assert_eq!(imports, full[..2]);
+        let settings = |skills| crate::claude::render_settings(&Default::default(), skills, &HashSet::new(), &[], &dir);
+        assert_eq!(settings(&full), settings(&names));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn synced_skills_come_from_the_signed_in_bucket_only() {
         let dir = std::env::temp_dir().join(format!("omegastar-catalog-{}", uuid::Uuid::new_v4()));
         let config = dir.join("config");
@@ -335,7 +389,7 @@ mod tests {
         skill(&synced.join("a_x"), "old-org-skill");
         skill(&synced.join("b_y"), "current-skill");
         let claude_json = dir.join(".claude.json");
-        let names = |claude_json: &Path| scan_with_report(&config, claude_json).0.into_iter().map(|s| s.name).collect::<Vec<_>>();
+        let names = |claude_json: &Path| scan_with_report(&config, claude_json, Scan::Full).0.into_iter().map(|s| s.name).collect::<Vec<_>>();
 
         fs::write(&claude_json, r#"{"oauthAccount":{"organizationUuid":"B","accountUuid":"Y"}}"#).unwrap();
         assert_eq!(names(&claude_json), ["current-skill"]);

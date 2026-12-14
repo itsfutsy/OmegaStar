@@ -1,7 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
-import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
+import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, Thread } from "../api/types";
 import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
 import { saveEdit, savingEdit } from "../lib/cardEdits";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
@@ -288,7 +288,6 @@ export function RowSkeleton({ w }: { w: number }) {
 /** What the open item needs from the screen. */
 export type DetailContext = RowContext & {
   snap: OrgSnapshot | null;
-  catalog: SkillInfo[] | undefined;
   actionsFor: (d: Decision<Item>) => ItemActions;
   /** Answer a parked card. */
   answerParked: (run: Run, index: number, reply: CardReply) => Promise<void>;
@@ -479,7 +478,7 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
           <ChoiceRows label={hireTitle(p)} options={ways} pick={pick} onPick={(k) => setWay(ways[k]?.way ?? "hire")} disabled={false} />
         </div>
       ) : null}
-      <ProposalRecord p={p} proposer={proposer} snap={ctx.snap} catalog={ctx.catalog} extending={x && way === "extend" ? x : null} />
+      <ProposalRecord p={p} proposer={proposer} snap={ctx.snap} extending={x && way === "extend" ? x : null} />
       {also.length ? (
         <section className="d-sec d-also" aria-label={`Also waiting from ${who}`}>
           <h3 className="d-sec-h">Also waiting from {who} <span className="d-sec-n num">{also.length}</span></h3>

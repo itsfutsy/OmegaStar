@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, errorMessage, subscribe } from "../api/client";
-import type { Conversations, EventName, HireProposal, ModelOption, OrgSnapshot, Run, SkillInfo, SkillSources, UsageLimits } from "../api/types";
+import type { Conversations, EventName, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
 import { applyChild, applyEvents, applyRun, emptyLiveRun, isChildOf, liveRunOf, type LiveRun } from "./runs";
 import { toast } from "./toasts";
@@ -123,33 +123,6 @@ function wireConversations() {
 export function useConversations(): ConversationsState {
   useEffect(wireConversations, []);
   return useStore(conversations);
-}
-
-// ---------------------------------------------------------------- skill catalog + sources (shared)
-
-export type SkillScan = { catalog: SkillInfo[] | null; sources: SkillSources | null; error: string | null; scanning: boolean };
-const skillScan = createStore<SkillScan>({ catalog: null, sources: null, error: null, scanning: false });
-let skillSeq = 0;
-
-const patchScan = (next: Partial<SkillScan>) => skillScan.set({ ...skillScan.get(), ...next });
-
-/** Rescans the user's Claude Code skills. Every picker and the Settings row update together. */
-export function rescanSkills() {
-  const n = ++skillSeq;
-  patchScan({ scanning: true });
-  Promise.all([call("skill_catalog"), call("skill_sources")]).then(
-    ([catalog, sources]) => { if (n === skillSeq) patchScan({ catalog, sources, error: null, scanning: false }); },
-    (e) => { if (n === skillSeq) patchScan({ error: errorMessage(e), scanning: false }); },
-  );
-}
-/** The last scan, without starting one. */
-export const useSkillScan = () => useStore(skillScan);
-
-/** The catalog, rescanned on mount (you may have added skills since), showing the last scan meanwhile. */
-export function useCatalog(): Query<SkillInfo[]> {
-  useEffect(rescanSkills, []);
-  const s = useSkillScan();
-  return { data: s.catalog ?? undefined, error: s.error, loading: s.scanning, reload: rescanSkills, set: (catalog) => patchScan({ catalog }) };
 }
 
 // ---------------------------------------------------------------- hire proposals (shared)
@@ -295,13 +268,4 @@ export function useNow(intervalMs = 1000, enabled = true): number {
     return () => window.clearInterval(h);
   }, [intervalMs, enabled]);
   return now;
-}
-
-export function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const h = window.setTimeout(() => setV(value), ms);
-    return () => window.clearTimeout(h);
-  }, [value, ms]);
-  return v;
 }

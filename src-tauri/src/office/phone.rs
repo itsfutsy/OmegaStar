@@ -188,6 +188,6 @@ impl Office {
     /// Hires from proposal `proposal_id` exactly as proposed, as the hire sheet does when you change nothing.
     pub fn approve_proposal_as_proposed(&self, proposal_id: &str, note: Option<String>) -> Result<Employee> {
         let p = self.db().proposal(proposal_id)?.ok_or_else(|| AppError::not_found("proposal not found"))?;
-        self.approve_proposal(proposal_id, p.draft, vec![], note)
+        self.approve_proposal(proposal_id, p.draft, note)
     }
 }

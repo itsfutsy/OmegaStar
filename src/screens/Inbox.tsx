@@ -5,7 +5,7 @@ import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UND
 import { saveEdit } from "../lib/cardEdits";
 import { inboxLists, inInbox, inLater, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
-import { refreshConversations, useOrg, useProposals, useQuery, useSkillScan } from "../lib/hooks";
+import { refreshConversations, useOrg, useProposals, useQuery } from "../lib/hooks";
 import { setMark } from "../lib/marks";
 import { grouped, NO_PROJECT, projectOf, type Grouping } from "../lib/projects";
 import { storageGet, storageSet } from "../lib/storage";
@@ -125,7 +125,6 @@ export function InboxScreen() {
   const { snap } = useOrg();
   const { items, ctx, routines, error } = useStatuses();
   const allProposals = useProposals();
-  const catalog = useSkillScan().catalog ?? undefined;
   const pending = usePending();
   const shell = useShell();
   const archive = useQuery(() => (view === "archive" ? call("archived") : Promise.resolve(undefined)), [view], ["run:updated"]);
@@ -423,7 +422,7 @@ export function InboxScreen() {
   };
 
   const detailCtx: DetailContext = {
-    ...rowCtx, snap, catalog, actionsFor,
+    ...rowCtx, snap, actionsFor,
     answerParked: async (run, index, reply) => { await answerCard(run, index, reply, firstName(employees.find((x) => x.id === run.employeeId)?.name ?? "them")); },
     settle: (ids, go) => settle(ids, go),
     alsoFrom: (employeeId, except) => (inboxRows ?? []).filter((r) => r.id !== except && r.kind === "decision" && r.d.run.employeeId === employeeId).map((r) => {
@@ -599,7 +598,7 @@ export function InboxScreen() {
     } else if (whoEmployee) {
       card = (
         <EmptyCard title={`Nothing from ${firstName(whoEmployee.name)} in the Archive`}>
-          <p>Their conversations land here once they need nothing more from you. Schedules that report only when needed keep their runs on {firstName(whoEmployee.name)}'s page.</p>
+          <p>Their conversations land here once they need nothing more from you. Find quiet runs under Routines &amp; follow-ups on {firstName(whoEmployee.name)}'s page.</p>
           <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={() => pickWho(null)}>Show everyone's</button></div>
         </EmptyCard>
       );

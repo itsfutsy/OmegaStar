@@ -1,35 +1,79 @@
 import { useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { EmployeeView, OwnSkill, Run, StagedImport } from "../../api/types";
-import { firstName, relTime } from "../../lib/format";
+import type { EmployeeView, OwnSkill } from "../../api/types";
+import { getDraft, setDraft } from "../../lib/drafts";
+import { capitalize, firstName, relTime } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { openChat, openRun } from "../../lib/router";
-import { isLive } from "../../lib/threads";
+import { newConversationDraft, TEACH_PREFIX } from "../conversation/NewConversation";
 import { Icon } from "../Icon";
 import { ErrorNote, Section, Skeleton } from "../ui";
 import { ImportSheet, isOrganize, OriginalsSheet, type OrganizeRun } from "./SkillImport";
 
-/**
- * What an employee knows, as one plain list: each skill's name, the line that says when they use it, and when it last
- * changed. Their role comes first, then the rest by name, so skills that share a start sit together. A skill opens its
- * own page, which has its other files and every change made to it. One notice above the list, and only for imports:
- * something in flight, or waiting on you.
- */
-export function SkillsList({ e, skills, error, onRetry, runs, staged, onOpenFile }: {
-  e: EmployeeView; skills: OwnSkill[] | undefined; error: string | null; onRetry: () => void; runs: Run[]; staged: StagedImport[];
-  onOpenFile: (skill: string, file: string) => void;
+type OpenFile = (skill: string, file: string) => void;
+
+/** The profile shows the last few procedures that changed. The complete list keeps the role, imports
+ *  and other files within reach without loading their histories for every visit to the chart. */
+export function SkillsList({ e, expanded, onToggle, onOpenFile }: {
+  e: EmployeeView; expanded: boolean; onToggle: () => void; onOpenFile: OpenFile;
 }) {
+  const skills = useQuery(() => call("employee_skills", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const name = firstName(e.name);
+  const learned = skills.data?.filter((s) => !s.managed && !s.role)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.name.localeCompare(b.name));
+  const role = skills.data?.find((s) => s.role);
+  const teach = () => {
+    const draft = newConversationDraft(e.id);
+    if (!getDraft(draft)) setDraft(draft, TEACH_PREFIX);
+    openChat(e.id);
+  };
+  return (
+    <Section title="Skills" count={learned?.length} action={
+      <button className="btn btn-sm" onClick={teach}><Icon name="teach" size={12} /> Teach a task</button>
+    }>
+      {skills.error ? <ErrorNote text={skills.error} onRetry={skills.reload} /> : null}
+      {!learned && !skills.error ? <Skeleton h={64} /> : null}
+      {learned?.length ? (
+        <>
+          <span className="field-help">Open a skill to review or undo a change.</span>
+          <div className="skill-list">
+            {(expanded ? learned : learned.slice(0, 3)).map((s) => (
+              <SkillRow key={s.name} s={s} slug={e.slug} onOpen={() => onOpenFile(s.name, "SKILL.md")} />
+            ))}
+          </div>
+        </>
+      ) : learned ? <p className="field-help">Give {name} a task in a conversation. As they learn how you work, they save repeatable steps here.</p> : null}
+      <div className="row skill-actions">
+        <button className="section-note linkish" aria-expanded={expanded} onClick={onToggle}>
+          {expanded ? "Show less" : learned && learned.length <= 3 ? "More options" : "All skills"} <Icon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+        </button>
+        {expanded && role ? <button className="section-note linkish" onClick={() => onOpenFile(role.name, "SKILL.md")}>Role guide</button> : null}
+        {expanded ? <ImportAction e={e} /> : null}
+      </div>
+      {expanded ? <><ImportStatus e={e} /><OtherFiles e={e} onOpenFile={onOpenFile} /></> : null}
+    </Section>
+  );
+}
+
+function ImportAction({ e }: { e: EmployeeView }) {
   const [importing, setImporting] = useState(false);
-  // Each opening remounts the import sheet, so it starts with nothing picked.
   const [importKey, setImportKey] = useState(0);
+  return (
+    <>
+      <button className="section-note linkish" onClick={() => { setImporting(true); setImportKey((k) => k + 1); }}>Import skills</button>
+      <ImportSheet key={importKey} e={e} open={importing} onClose={() => setImporting(false)} />
+    </>
+  );
+}
+
+function ImportStatus({ e }: { e: EmployeeView }) {
   const [originalsOf, setOriginalsOf] = useState<OrganizeRun | null>(null);
   const name = firstName(e.name);
-  const organizeRuns = runs.filter(isOrganize);
-  const organizing = organizeRuns.find(isLive);
-  const unsettled = organizeRuns.find((r) => r.state === "succeeded" && !r.kind.settled);
-  const list = skills ? [...skills].sort((a, b) => Number(b.role) - Number(a.role) || Number(a.managed) - Number(b.managed) || a.name.localeCompare(b.name)) : [];
-  const own = list.filter((s) => !s.managed);
+  const staged = useQuery(() => call("staged_imports", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
+  const runs = useQuery(() => call("runs", { employeeId: e.id, limit: 300 }), [e.id], ["run:updated"]);
+  const organizing = e.live.find(isOrganize);
+  const unsettled = runs.data?.filter(isOrganize).find((r) => r.state === "succeeded" && !r.kind.settled);
   const organizeNow = async () => {
     try {
       await call("organize", { employeeId: e.id });
@@ -47,11 +91,11 @@ export function SkillsList({ e, skills, error, onRetry, runs, staged, onOpenFile
       </span>
       <button className="btn btn-sm" onClick={() => openRun(organizing.id)}>{organizing.state === "queued" ? "Queued" : "Watch"} <Icon name="arrowUpRight" size={11} /></button>
     </div>
-  ) : staged.length > 0 ? (
+  ) : staged.data?.length ? (
     <div className="skills-notice">
       <span className="grow">
-        <b>{staged.length} imported {staged.length === 1 ? "skill is" : "skills are"} waiting to be organized</b>
-        <span className="mono">{staged.map((x) => x.name).join("  ")}</span>
+        <b>{staged.data.length} imported {staged.data.length === 1 ? "skill is" : "skills are"} waiting to be organized</b>
+        <span className="mono">{staged.data.map((x) => x.name).join("  ")}</span>
       </span>
       <button className="btn btn-sm btn-primary" onClick={() => void organizeNow()}>Organize now</button>
     </div>
@@ -65,42 +109,16 @@ export function SkillsList({ e, skills, error, onRetry, runs, staged, onOpenFile
     </div>
   ) : null;
 
-  return (
-    <Section title="Skills" action={<button className="section-note linkish" onClick={() => { setImporting(true); setImportKey((k) => k + 1); }}><Icon name="plus" size={11} /> Import skills</button>}>
-      {notice}
-      {error ? <ErrorNote text={error} onRetry={onRetry} /> : null}
-      {!skills && !error ? <div className="stack" style={{ gap: 8 }}><Skeleton h={40} r={10} /><Skeleton h={40} r={10} /><Skeleton h={40} r={10} /></div> : null}
-      {skills ? (
-        <div className="skill-list">
-          {list.map((s) => <SkillRow key={s.name} s={s} name={name} onOpen={() => onOpenFile(s.name, "SKILL.md")} />)}
-        </div>
-      ) : null}
-      {skills && own.filter((s) => !s.role).length === 0 ? (
-        <div className="skill-empty">
-          <span>{own.length ? `Only their role so far.` : "Nothing yet."} Teach {name} a task in a conversation and it becomes a skill here.</span>
-          <button className="btn btn-sm" onClick={() => openChat(e.id)}><Icon name="teach" size={12} /> Teach a task</button>
-        </div>
-      ) : null}
-      <OtherFiles e={e} onOpenFile={onOpenFile} />
-      <ImportSheet key={importKey} e={e} preselect={importing ? [] : null} onClose={() => setImporting(false)} />
-      <OriginalsSheet e={e} run={originalsOf} onClose={() => setOriginalsOf(null)} />
-    </Section>
-  );
+  return <>{notice}<OriginalsSheet e={e} run={originalsOf} onClose={() => setOriginalsOf(null)} /></>;
 }
 
-/** One skill: its name, what its description says, and on the right how many other files it has and when it last
- *  changed. The skill OmegaStar keeps for them says so instead of a description. */
-function SkillRow({ s, name, onOpen }: { s: OwnSkill; name: string; onOpen: () => void }) {
-  const extra = s.files.filter((f) => f !== "SKILL.md").length;
+function SkillRow({ s, slug, onOpen }: { s: OwnSkill; slug: string; onOpen: () => void }) {
+  const short = s.name.startsWith(`${slug}-`) ? s.name.slice(slug.length + 1) : s.name;
   return (
-    <button className="skill-row" onClick={onOpen}>
-      <span className="skill-row-top">
-        <span className="skill-row-name mono">{s.name}</span>
-        {s.role ? <span className="pill pill-accent skill-row-pill">Role</span> : null}
-        {s.managed ? <span className="pill skill-row-pill"><Icon name="lock" size={11} /> Managed</span> : null}
-      </span>
-      <span className="skill-row-desc">{s.managed ? `How ${name} writes skills. OmegaStar rewrites it before every run.` : s.description}</span>
-      <span className="skill-row-meta num">{extra ? `${extra + 1} files · ` : ""}{s.updatedAt ? relTime(s.updatedAt) : ""}</span>
+    <button className="skill-row" onClick={onOpen} title={s.name}>
+      <span className="skill-row-name">{capitalize(short.replace(/[-_]+/g, " "))}</span>
+      <span className="skill-row-desc">{s.description}</span>
+      <span className="skill-row-meta num">{s.updatedAt ? relTime(s.updatedAt) : ""}</span>
     </button>
   );
 }

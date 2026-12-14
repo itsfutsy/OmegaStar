@@ -683,6 +683,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     pub(super) fn skill_names(&self, e: &Employee) -> Vec<String> {
         let mut own: Vec<String> = own_skills::own_skill_names(&self.skills_dir(&e.id)).into_iter().collect();
         own.sort();
+        if e.skills.keys.is_empty() {
+            return own;
+        }
         let granted = self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).map(|g| g.name);
         let mut names: Vec<String> = Vec::new();
         for n in own.into_iter().chain(granted) {
@@ -696,6 +699,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// The first of `skills` that is neither one of `e`'s own skills nor a catalog skill granted to them.
     fn unknown_skill<'a>(&self, e: &Employee, skills: &'a [String]) -> Option<&'a String> {
         let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
+        if e.skills.keys.is_empty() {
+            return skills.iter().find(|k| !own.contains(*k));
+        }
         let mut granted: Option<Vec<SkillInfo>> = None;
         skills.iter().filter(|k| !own.contains(*k)).find(|k| {
             let granted = granted.get_or_insert_with(|| self.skill_catalog().into_iter().filter(|g| e.skills.keys.contains(&g.id)).collect());
@@ -939,18 +945,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         })
     }
 
-    /// Your Claude Code skill catalog, for choosing the skills a proposed hire needs.
-    pub fn catalog_tool(&self) -> Result<Value> {
-        let skills: Vec<Value> = self
-            .skill_catalog()
-            .iter()
-            .map(|s| json!({ "name": s.name, "description": claude::clip(&s.description, 300), "source": s.source, "skills": s.skills }))
-            .collect();
-        Ok(json!({ "skills": skills }))
-    }
-
-    /// Records a hire the caller proposes. The hire reports to the caller unless they name one of
-    /// their direct reports; skills are matched against your catalog by name.
+    /// A proposed hire starts with their own role and learns their procedures on the job.
     pub fn propose_hire_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
         let (name, title, reason) = (s("name"), s("title"), s("reason"));
@@ -962,20 +957,6 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         }
         if reason.is_empty() {
             return Err(AppError::invalid("reason is required: the gap this hire fills and what they would own"));
-        }
-        let asked: Vec<String> = args
-            .get("skills")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
-            .unwrap_or_default();
-        let catalog = self.skill_catalog();
-        let (mut keys, mut missing) = (vec![], vec![]);
-        for n in &asked {
-            match catalog.iter().find(|c| c.name.eq_ignore_ascii_case(n) || c.id.eq_ignore_ascii_case(n)) {
-                Some(c) if !keys.contains(&c.id) => keys.push(c.id.clone()),
-                Some(_) => {}
-                None => missing.push(n.clone()),
-            }
         }
         let extend = match args.get("extend").filter(|v| !v.is_null()) {
             Some(v) => Some(self.hire_extend(v)?),
@@ -1011,7 +992,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                     // What they would own, which starts their page once hired. `objective` is the name older skills pass.
                     objective: Some(s("owns")).filter(|o| !o.is_empty()).unwrap_or_else(|| s("objective")),
                     manager_id: Some(manager_id),
-                    skills: SkillGrant { builtins: false, keys },
+                    skills: SkillGrant::default(),
                     clearance: Clearance::Supervised,
                     allow_rules: vec![],
                     model: None,
@@ -1023,7 +1004,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                     image: None,
                     project: None,
                 },
-                missing_skills: missing,
+                missing_skills: vec![],
                 state: ProposalState::Open,
                 note: None,
                 hired_id: None,
@@ -1045,12 +1026,6 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             "Recorded. {ceo} reviews it in their Inbox, may change it, and approves or declines it. Their decision comes back to \
 you as a new run. Never create the hire any other way."
         );
-        if !proposal.missing_skills.is_empty() {
-            note += &format!(
-                " Not in the catalog, so not granted: {}. Say what the hire needs them for; {ceo} can install them.",
-                proposal.missing_skills.join(", ")
-            );
-        }
         if let Some(x) = &proposal.extend {
             let pick = match x.pick {
                 HireWay::Extend => "extending their role",
@@ -1906,7 +1881,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proposed_hire_can_drive_chrome() {
+    async fn proposed_hires_start_with_their_own_skills_browser_and_tidy() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
         let r = saved_run(&o.db, &ada, standup("s1"), "Sweep the inbox.", RunState::Succeeded, 5, None);
@@ -1914,7 +1889,12 @@ mod tests {
         let args = json!({ "name": "Bo", "title": "Designer", "reason": "Design work piles up." });
         office.propose_hire_tool(&r.id, &ada, &args).unwrap();
         let proposed = office.my_proposals(&ada).unwrap();
-        assert_eq!(proposed["proposals"][0]["draft"]["browser"], true, "{proposed}");
+        let draft = &proposed["proposals"][0]["draft"];
+        assert_eq!(draft["browser"], true);
+        assert_eq!(draft["autoTidy"], true);
+        assert_eq!(draft["clearance"], "supervised");
+        assert_eq!(draft["skills"], json!({ "builtins": true, "keys": [] }));
+        assert_eq!(draft["workspaces"], json!([]));
         drop(office);
     }
 
@@ -1974,7 +1954,7 @@ mod tests {
         let again = office.extend_proposal(&card.id, None).unwrap_err();
         assert_eq!(again.message, "this proposal is already approved");
         assert_eq!(office.decline_proposal(&card.id, None).unwrap_err().message, "this proposal is already approved");
-        assert_eq!(office.approve_proposal(&card.id, card.draft.clone(), vec![], None).unwrap_err().message, "this proposal is already approved");
+        assert_eq!(office.approve_proposal(&card.id, card.draft.clone(), None).unwrap_err().message, "this proposal is already approved");
         assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
         assert_eq!(office.own_page(&mae.id).as_deref(), Some(page));
         assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
@@ -2151,6 +2131,24 @@ mod tests {
 
     fn drafts(cron: &str) -> Value {
         json!({ "for": "bo", "label": "Supplier drafts", "cron": cron, "instruction": "Find supplier emails and draft replies with supplier-mail." })
+    }
+
+    #[tokio::test]
+    async fn a_retried_schedule_does_not_duplicate_or_restart_the_routine() {
+        let (o, [ada, bo, ..]) = managers_office();
+        let office = held_office(&o).await;
+        let make = json!({ "label": "Invoices", "cron": "0 9 * * 1", "instruction": "Process invoices." });
+        let id = office.schedule_tool("r0", &bo, &make).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
+        let again = json!({ "label": " invoices ", "cron": "0  9 * * 1", "instruction": "Process invoices. " });
+        assert!(office.schedule_tool("r0", &bo, &again).unwrap_err().message.contains(&id));
+        office.schedule_tool("r0", &bo, &json!({ "id": id, "enabled": false })).unwrap();
+        assert!(office.schedule_tool("r0", &bo, &make).unwrap_err().message.contains("off"));
+        let mine = routines(&office, &bo);
+        assert_eq!(mine.len(), 1);
+        assert!(!mine[0].enabled);
+        office.schedule_tool("r0", &ada, &make).unwrap();
+        office.schedule_tool("r0", &bo, &json!({ "id": id, "cron": "0 10 * * 1" })).unwrap();
+        assert_eq!(routines(&office, &bo)[0].cron, "0 10 * * 1");
     }
 
     #[tokio::test]

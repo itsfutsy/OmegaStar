@@ -132,7 +132,7 @@ impl Office {
         } else {
             let text = claude::clip(&claude::one_line(now.map(String::as_str).unwrap_or_default()), 500);
             if put_back {
-                vec![format!("{name} proposes what they own: \"{text}\" It was put back until you agree. To use it, edit What {name} owns on their profile, or tell them in a conversation.")]
+                vec![format!("{name} proposes what they own: \"{text}\" It was put back until you agree. To use it, edit Responsibilities in their Details, or tell them in a conversation.")]
             } else {
                 vec![format!("{name} changed what they own in a run nobody was watching while you were also changing it, so it was not put back: \"{text}\" Check it on their profile.")]
             }
