@@ -25,10 +25,9 @@ pub struct SkillInfo {
 /// Where the skill catalog is read from, and what the scan could not read.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct SkillSources {
+pub struct ImportableSkills {
     pub skills_dir: String,
-    /// Catalog entries.
-    pub found: usize,
+    pub catalog: Vec<SkillInfo>,
     pub unreadable: usize,
     /// The first I/O error, with its path.
     pub error: Option<String>,

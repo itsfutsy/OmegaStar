@@ -22,7 +22,7 @@ const isImage = (name: string) => /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(name)
 
 /** A name in a conversation that opens that employee's page, where their conversations lead. */
 export function WhoName({ e }: { e: EmployeeView }) {
-  return <button type="button" className="who-name" onClick={() => openMember(e.id, "work")} data-tip={`Open ${firstName(e.name)}'s page`}>{firstName(e.name)}</button>;
+  return <button type="button" className="who-name" onClick={() => openMember(e.id)} data-tip={`Open ${firstName(e.name)}'s page`}>{firstName(e.name)}</button>;
 }
 
 /** Who a reply is from and when it finished, or "up next". While it runs, its work line says so, not this. `from`: the

@@ -114,7 +114,7 @@ export type HireProposal = {
   id: string; employeeId: string; runId: string | null;   // employeeId: who proposed it
   reason: string;              // the gap the hire fills, in the proposer's words
   draft: EmployeeDraft;        // supervised, reporting to the proposer or one of their reports
-  missingSkills: string[];     // skills they asked for that are not in your catalog
+  missingSkills: string[];     // legacy proposals only
   state: ProposalState;
   note: string | null;         // your note to the proposer when you decided
   hiredId: string | null;      // the employee hired when approved
@@ -148,9 +148,9 @@ export type SkillInfo = {
   source: SkillSource; skills?: string[];
 };
 /** Where the catalog is read from, and what the last scan could not read. */
-export type SkillSources = {
+export type ImportableSkills = {
   skillsDir: string;
-  found: number;              // catalog entries
+  catalog: SkillInfo[];
   unreadable: number;         // skill folders that exist but could not be read
   error: string | null;       // the first I/O error, with its path
 };
@@ -179,8 +179,6 @@ export type ConditionLog = {
   saved: number;              // slots it printed nothing at, so no run started
   failures: number;           // slots it failed at
 };
-export type ScheduleDraft = Omit<Schedule, "id" | "nextFire" | "review" | "conditionLog" | "setByManager" | "unattended" | "office"> & { id?: string };
-export type CronPreview = { ok: true; description: string; next: string[] } | { ok: false; error: string };
 
 export type RunKind =
   | { type: "manual" }
@@ -528,15 +526,11 @@ export type Commands = {
   org: { args: Record<string, never>; ret: OrgSnapshot };
   /** You took the sidebar's ask up or said no thanks: it never comes back. */
   answer_ask: { args: { ask: SidebarAsk }; ret: null };
-  skill_catalog: { args: Record<string, never>; ret: SkillInfo[] };
-  skill_sources: { args: Record<string, never>; ret: SkillSources };
-  hire: { args: { draft: EmployeeDraft; imports: string[] }; ret: Employee };
-  update_employee: { args: { employee: Employee }; ret: Employee };
+  importable_skills: { args: Record<string, never>; ret: ImportableSkills };
+  hire: { args: { draft: EmployeeDraft }; ret: Employee };
+  update_employee: { args: { employeeId: string; before: EmployeeDraft; draft: EmployeeDraft; owns: { base: string | null; text: string } | null }; ret: Employee };
   let_go: { args: { employeeId: string }; ret: null };
   schedules: { args: { employeeId: string }; ret: Schedule[] };
-  save_schedule: { args: { draft: ScheduleDraft }; ret: Schedule };
-  delete_schedule: { args: { scheduleId: string }; ret: null };
-  cron_preview: { args: { cron: string }; ret: CronPreview };
   run_now: { args: { employeeId: string; instruction: string | null }; ret: Run };
   cancel_run: { args: { runId: string }; ret: null };
   /** A new conversation (a task under the hood), run at the same time as everything else. Every next message is `reply_to_run`. */
@@ -623,7 +617,7 @@ export type Commands = {
   resolve_request: { args: { requestId: string; state: Exclude<RequestState, "open">; response: string | null }; ret: HumanRequest };
   watch_request: { args: { requestId: string; action: WatchAction }; ret: HumanRequest };
   proposals: { args: Record<string, never>; ret: HireProposal[] };
-  approve_proposal: { args: { proposalId: string; draft: EmployeeDraft; imports: string[]; note: string | null }; ret: Employee };
+  approve_proposal: { args: { proposalId: string; draft: EmployeeDraft; note: string | null }; ret: Employee };
   decline_proposal: { args: { proposalId: string; note: string | null }; ret: HireProposal };
   extend_proposal: { args: { proposalId: string; note: string | null }; ret: Employee };
   /** The Hire sheet's question: starts the steward's run, which answers with a proposal. null when nobody is on the team. */

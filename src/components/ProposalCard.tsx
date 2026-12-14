@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { call, errorMessage } from "../api/client";
-import type { EmployeeView, HireExtend, HireProposal, HireWay, OrgSnapshot, SkillInfo } from "../api/types";
+import type { EmployeeView, HireExtend, HireProposal, HireWay, OrgSnapshot } from "../api/types";
 import { firstName } from "../lib/format";
 import { toast } from "../lib/toasts";
 import { openRun } from "../lib/router";
@@ -24,23 +24,12 @@ export function hireTitle(p: HireProposal): string {
   return `Hire ${p.draft.name} as ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role}?`;
 }
 
-/** A skill's name from its catalog id, "user:brand-voice" as "brand-voice". */
-const skillName = (key: string, catalog: SkillInfo[] | undefined) => catalog?.find((c) => c.id === key)?.name ?? key.replace(/^[a-z]+:/, "");
-
-/**
- * A hire an employee proposed, as the record of the person they would hire: who, the role and who they report to,
- * what they would own, what they do, their skills (a skill not installed is flagged), and how they start. With
- * `extending`, the person whose role would grow and what they take on, in its place. Under it the reason in the
- * proposer's own words, with the way to the conversation that asked.
- */
-export function ProposalRecord({ p, proposer, snap, catalog, extending = null }: {
-  p: HireProposal; proposer: EmployeeView | undefined; snap: OrgSnapshot | null; catalog: SkillInfo[] | undefined;
-  extending?: HireExtend | null;
+/** Who the hire is, what they would own and why. An extension shows the change to an existing role instead. */
+export function ProposalRecord({ p, proposer, snap, extending = null }: {
+  p: HireProposal; proposer: EmployeeView | undefined; snap: OrgSnapshot | null; extending?: HireExtend | null;
 }) {
   const who = proposer ? firstName(proposer.name) : "An employee";
   const d = p.draft;
-  const skills = d.skills.keys.map((k) => skillName(k, catalog));
-  const folder = d.workspaces[0] ?? null;
   const grows = extending ? extendee(extending, snap) : undefined;
   return (
     <>
@@ -62,24 +51,8 @@ export function ProposalRecord({ p, proposer, snap, catalog, extending = null }:
           <dl className="hire-dl">
             {d.objective ? <><dt>Owns</dt><dd>{d.objective}</dd></> : null}
             {d.description ? <><dt>Does</dt><dd>{d.description}</dd></> : null}
-            {skills.length || p.missingSkills.length ? (
-              <>
-                <dt>Skills</dt>
-                <dd className="hire-skills">
-                  {skills.map((s) => <span key={s} className="hire-skill mono" title={s}><span className="hire-skill-name">{s}</span></span>)}
-                  {p.missingSkills.map((s) => (
-                    <span key={s} className="hire-skill hire-skill-missing mono" title={`${s}: not in your Claude Code skills, so it can't be given to them yet`}>
-                      <Icon name="alert" size={12} /><span className="hire-skill-name">{s}</span><span className="hire-skill-tail">, not installed</span>
-                    </span>
-                  ))}
-                </dd>
-              </>
-            ) : null}
             <dt>Starts as</dt>
-            <dd>
-              {d.clearance === "supervised" ? "Supervised" : "Autonomous"}
-              {folder ? <>, in <span className="mono">{folder}</span></> : ", in their own folder"}
-            </dd>
+            <dd>{d.clearance === "supervised" ? "Supervised" : "Autonomous"}</dd>
           </dl>
         </div>
       </section>

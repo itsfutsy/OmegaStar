@@ -116,11 +116,13 @@ impl Office {
         Ok(())
     }
 
-    pub fn hire(&self, mut draft: EmployeeDraft, imports: Vec<String>) -> Result<Employee> {
+    pub fn hire(&self, mut draft: EmployeeDraft) -> Result<Employee> {
         draft.validate()?;
-        let catalog = self.skill_catalog();
-        let picked = Self::resolve_imports(&catalog, &imports)?;
-        draft.skills.keys.retain(|k| !imports.contains(k));
+        // Older proposals could name personal grants. A new employee always starts in their own folder
+        // with bundled skills, whether the hire came from the chart, Inbox or phone.
+        draft.skills = SkillGrant::default();
+        draft.workspaces.clear();
+        let catalog = catalog::names(&catalog::config_dir());
         let e = {
             let db = self.db();
             let mut taken: HashSet<String> = db.slugs()?.into_iter().collect();
@@ -133,10 +135,9 @@ impl Office {
             })?;
             let dir = self.employee_dir(&e.id);
             fs::create_dir_all(dir.join("workspace"))?;
-            let granted: Vec<SkillInfo> = catalog.iter().filter(|s| e.skills.keys.contains(&s.id)).cloned().collect();
             own_skills::ensure_skill_link(&dir)?;
             let skills_dir = own_skills::skills_dir(&dir);
-            own_skills::scaffold_role_skill(&skills_dir, &e, &granted)?;
+            own_skills::scaffold_role_skill(&skills_dir, &e, &[])?;
             own_skills::install_craft(&skills_dir)?;
             Self::save_org(&db, &before, &after)?;
             Self::seed_review(&db, &e, &ceo_of(&db)?, db.employees()?.len().saturating_sub(1))?;
@@ -144,11 +145,16 @@ impl Office {
             self.fold_own(&db, &e.id)?;
             db.employee(&e.id)?.unwrap_or(e)
         };
-        if !picked.is_empty() {
-            self.stage_and_organize(&e, &picked)?;
-        }
         self.sink().org_changed();
         Ok(e)
+    }
+
+    pub(super) fn save_member(db: &Store, e: &Employee) -> Result<()> {
+        Self::edit_org(db, |org| {
+            let row = org.employees.iter_mut().find(|x| x.id == e.id).ok_or_else(|| AppError::not_found("employee not found"))?;
+            *row = e.clone();
+            Ok(())
+        })
     }
 
     pub fn update_employee(&self, employee: Employee) -> Result<Employee> {
@@ -158,11 +164,7 @@ impl Office {
             let db = self.db();
             let old = db.employee(&employee.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
             let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities);
-            Self::edit_org(&db, |org| {
-                org.employees.retain(|x| x.id != e.id);
-                org.employees.push(e.clone());
-                Ok(())
-            })?;
+            Self::save_member(&db, &e)?;
             // An objective sent by a build that still has one goes onto their page.
             self.fold_own(&db, &e.id)?;
             db.employee(&e.id)?.unwrap_or(e)
@@ -333,9 +335,9 @@ impl Office {
     }
 
     /// Hires from a proposal, with your changes in `draft`, and tells the proposer.
-    pub fn approve_proposal(&self, proposal_id: &str, draft: EmployeeDraft, imports: Vec<String>, note: Option<String>) -> Result<Employee> {
+    pub fn approve_proposal(&self, proposal_id: &str, draft: EmployeeDraft, note: Option<String>) -> Result<Employee> {
         let mut p = self.claim_proposal(proposal_id, ProposalState::Approved, note)?;
-        let e = match self.hire(draft, imports) {
+        let e = match self.hire(draft) {
             Ok(e) => e,
             Err(err) => {
                 p.state = ProposalState::Open;

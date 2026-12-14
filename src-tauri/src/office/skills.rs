@@ -129,7 +129,7 @@ impl Office {
         for id in ids {
             let s = catalog.iter().find(|s| &s.id == id).ok_or_else(|| AppError::not_found(format!("no skill '{id}' in your Claude Code skills")))?;
             if s.source == SkillSource::Plugin {
-                return Err(AppError::invalid(format!("'{}' is a plugin: grant it instead of importing it", s.name)));
+                return Err(AppError::invalid(format!("'{}' is a plugin and cannot be imported", s.name)));
             }
             let dir = catalog::source_dir(&config, s).ok_or_else(|| AppError::not_found(format!("could not find the folder of '{}'", s.name)))?;
             if !out.iter().any(|(x, _)| x.name == s.name) {
@@ -517,7 +517,7 @@ fn undone(r: &SkillRevision, now: Option<&str>) -> Option<Option<String>> {
 /// The text with both `ours` and `theirs` changes from `base` (`None` is no file), or `None` when they are in the
 /// same word or touch, where keeping one could undo or garble the other. Each side's change is the stretch from its
 /// first to its last difference from `base`. Pure.
-fn merge(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<Option<String>> {
+pub(super) fn merge(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<Option<String>> {
     if ours == base || ours == theirs {
         return Some(theirs.map(String::from));
     }

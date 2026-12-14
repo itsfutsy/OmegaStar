@@ -4,7 +4,7 @@ import type { EmployeeView, OwnSkill, Run, SkillRevision } from "../../api/types
 import { capitalize, dateLong, firstName, recordedName, relTime, runKindLabel } from "../../lib/format";
 import { refreshOrg, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
-import { openRun } from "../../lib/router";
+import { openMember, openRun } from "../../lib/router";
 import { Diff, lineStats } from "../Diff";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
@@ -92,7 +92,7 @@ export function FileView({ e, skill, file, history, runById, onBack, onOpenFile,
   const promote = async () => {
     try {
       const info = await call("promote_skill", { employeeId: e.id, skill: name });
-      toast(`${info.name} is now a company skill anyone can be given`, "ok");
+      toast(`${info.name} is now available for other employees to import`, "ok");
     } catch (x) {
       toast(errorMessage(x), "err");
     }
@@ -102,7 +102,7 @@ export function FileView({ e, skill, file, history, runById, onBack, onOpenFile,
   const isMd = file.endsWith(".md");
   const pseudo = !!pseudoFolder(name);
   // What they own is named as their page names it; the other files recorded like skills, by what they are.
-  const shown = name === "@own" ? `What ${firstName(e.name)} owns` : pseudo ? capitalize(recordedName(name)) : name;
+  const shown = name === "@own" ? "Responsibilities" : pseudo ? capitalize(recordedName(name)) : name;
   const files = skill?.files ?? [];
   return (
     <div className="fileview">
@@ -128,7 +128,9 @@ export function FileView({ e, skill, file, history, runById, onBack, onOpenFile,
           {!skill?.managed && !editing ? (
             <div className="row" style={{ gap: 4 }}>
               {skill && !skill.role && !pseudoFolder(name) ? <ConfirmButton label="Make a company skill" icon="promote" className="btn btn-ghost" size="btn-sm" question="Copy it into your Claude Code skills?" confirmLabel="Copy it" onConfirm={promote} /> : null}
-              <button className="btn btn-sm" onClick={startEdit} disabled={q.data === undefined}><Icon name="edit" size={12} /> Edit</button>
+              {name === "@own" ? (
+                <button className="btn btn-sm" onClick={() => openMember(e.id, "profile")}><Icon name="edit" size={12} /> Edit details</button>
+              ) : <button className="btn btn-sm" onClick={startEdit} disabled={q.data === undefined}><Icon name="edit" size={12} /> Edit</button>}
             </div>
           ) : null}
         </div>
@@ -189,7 +191,7 @@ export function RevisionView({ e, rev, run, onBack, onOpenFile, onChanged }: {
     <div className="tab-scroll">
       <nav className="crumbs" aria-label="Breadcrumb">
         <button onClick={onBack}>{pseudoFolder(rev.skill) ? firstName(e.name) : "Skills"}</button><Icon name="chevronRight" size={11} />
-        <button onClick={() => onOpenFile(rev.skill, rev.file)} className={pseudoFolder(rev.skill) ? "" : "mono"}>{rev.skill === "@own" ? `What ${firstName(e.name)} owns` : capitalize(recordedName(rev.skill))}</button><Icon name="chevronRight" size={11} />
+        <button onClick={() => onOpenFile(rev.skill, rev.file)} className={pseudoFolder(rev.skill) ? "" : "mono"}>{rev.skill === "@own" ? "Responsibilities" : capitalize(recordedName(rev.skill))}</button><Icon name="chevronRight" size={11} />
         <span className="crumb-here">{verb}</span>
       </nav>
       <div className="rev-head">

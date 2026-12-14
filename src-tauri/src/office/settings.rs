@@ -598,8 +598,8 @@ impl Office {
         catalog::scan(&catalog::config_dir())
     }
 
-    pub fn skill_sources(&self) -> SkillSources {
-        catalog::sources(&catalog::config_dir())
+    pub fn importable_skills(&self) -> ImportableSkills {
+        catalog::importable(&catalog::config_dir())
     }
 }
 

@@ -498,7 +498,7 @@ impl Office {
         let source = chain.map(|c| handoffs::source_text(&c, &self.0.data_dir.join("runs")));
         let owns = fs::read_to_string(employee_dir.join(own_skills::OWN_FILE)).map(|t| t.trim().to_string()).unwrap_or_default();
         let tidy = self.tidy_brief(run, &e)?;
-        let catalog = self.skill_catalog();
+        let catalog = if e.skills.keys.is_empty() { catalog::names(&catalog::config_dir()) } else { self.skill_catalog() };
         let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
         let granted = catalog.iter().filter(|s| e.skills.keys.contains(&s.id)).cloned().collect();
         Ok(claude::Snapshot {

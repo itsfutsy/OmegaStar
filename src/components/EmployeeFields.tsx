@@ -70,16 +70,16 @@ export function ClearancePicker({ value, onChange }: { value: Clearance; onChang
         <span className="clearance-icon"><Icon name="shield" size={15} /></span>
         <span className="stack">
           <span className="clearance-title">Supervised <span className="pill pill-outline" style={{ height: 18, fontSize: 11 }}>Recommended</span></span>
-          <span className="clearance-desc">Edits files in their own workspace and uses the tools you've allowed. Anything else is blocked and shown to you with an "Allow" button.</span>
+          <span className="clearance-desc">Manages routines and skills independently. You review blocked actions in the Inbox.</span>
         </span>
       </button>
       <button type="button" role="radio" aria-checked={value === "autonomous"} className="clearance-opt" onClick={() => onChange("autonomous")}>
         <span className="clearance-icon"><Icon name="bolt" size={15} /></span>
         <span className="stack">
           <span className="clearance-title">Autonomous</span>
-          <span className="clearance-desc">Runs any command without asking.</span>
+          <span className="clearance-desc">Can run commands across your computer without asking.</span>
           {value === "autonomous" ? (
-            <span className="clearance-warn"><Icon name="alert" size={12} /> Nothing is blocked, including deleting files or spending money. Choose this only for work you'd let a trusted colleague do unwatched.</span>
+            <span className="clearance-warn"><Icon name="alert" size={12} /> This includes commands that can delete files or spend money.</span>
           ) : null}
         </span>
       </button>
@@ -100,7 +100,7 @@ const EFFORTS: { value: Effort | null; label: string }[] = [
   { value: "high", label: "High" }, { value: "xhigh", label: "Extra" }, { value: "max", label: "Max" },
 ];
 
-type Advanced = { model: string | null; effort: Effort | null; browser: boolean; autoTidy: boolean; workspaces: string[] };
+type Advanced = { model: string | null; effort: Effort | null; browser: boolean; autoTidy: boolean };
 
 /** Claude Code's models by family ("Opus 5.5" is an Opus), families and models in the order it lists them. */
 function byFamily(models: ModelOption[]): [string, ModelOption[]][] {
@@ -158,8 +158,7 @@ function ModelField({ value, onChange }: { value: string | null; onChange: (mode
   );
 }
 
-/** The settings few roles need: the model and effort they run on, browser control, tidying on their own, and the
- *  folders they may work in. */
+/** The settings few roles need: the model and effort they run on, browser control, and automatic tidying. */
 export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
   return (
     <div className="advanced-body">
@@ -168,7 +167,7 @@ export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (
         <div className="field">
           <span className="field-label">Browser control</span>
           <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-            <span className="field-help" style={{ margin: 0 }}>Lets them drive your Chrome, signed in as you, through the Claude in Chrome extension.</span>
+            <span className="field-help" style={{ margin: 0 }}>Uses your signed-in Chrome through the Claude in Chrome extension.</span>
             <Switch checked={value.browser} onChange={(v) => onChange({ ...value, browser: v })} label="Browser control" />
           </span>
         </div>
@@ -176,7 +175,7 @@ export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (
       <div className="field">
         <span className="field-label">Tidy on its own</span>
         <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-          <span className="field-help" style={{ margin: 0 }}>Now and then, when OmegaStar finds something worth it, they follow up what they promised to check, make sure what you taught them is written down, and clean up their skills. Bigger changes wait for your OK.</span>
+          <span className="field-help" style={{ margin: 0 }}>Checks for missed lessons, cleans up skills and follows up on loose ends. You approve bigger changes.</span>
           <Switch checked={value.autoTidy} onChange={(v) => onChange({ ...value, autoTidy: v })} label="Tidy on its own" />
         </span>
       </div>
@@ -188,26 +187,6 @@ export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (
           ))}
         </div>
         <span className="field-help">More effort thinks longer and uses more of your limits. Default suits most roles.</span>
-      </div>
-      <div className="field">
-        <span className="field-label">Workspace folders <span className="hint">they can read and edit these</span></span>
-        <div className="stack" style={{ gap: 6 }}>
-          {value.workspaces.map((w, i) => (
-            <div key={i} className="row">
-              <span className="input-affix grow">
-                <span className="affix"><Icon name="folder" size={13} /></span>
-                <input className="input mono" value={w} placeholder="C:\\work\\project" style={{ paddingLeft: 30 }}
-                  onChange={(e) => onChange({ ...value, workspaces: value.workspaces.map((x, j) => (j === i ? e.target.value : x)) })} />
-              </span>
-              <button type="button" className="btn btn-ghost btn-icon" aria-label="Remove folder" onClick={() => onChange({ ...value, workspaces: value.workspaces.filter((_, j) => j !== i) })}>
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-          ))}
-          <button type="button" className="btn btn-sm btn-ghost" style={{ alignSelf: "flex-start" }} onClick={() => onChange({ ...value, workspaces: [...value.workspaces, ""] })}>
-            <Icon name="plus" size={12} /> Add folder
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -221,7 +200,7 @@ export function AdvancedFields({ value, onChange }: { value: Advanced; onChange:
       <button type="button" className="advanced-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Icon name="chevronRight" size={13} className="advanced-chev" />
         Advanced
-        <span className="advanced-summary">Model, effort, browser, tidying, folders</span>
+        <span className="advanced-summary">Model, effort, browser, tidying</span>
       </button>
       {open ? <AdvancedBody value={value} onChange={onChange} /> : null}
     </div>

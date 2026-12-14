@@ -494,10 +494,8 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     };
     args.extend(["--permission-mode".into(), mode.into(), "--permission-prompts".into(), "none".into()]);
     args.extend(["--mcp-config".into(), path_arg(&mcp_path)]);
-    // `claude -p` leaves Claude in Chrome off unless asked, so only employees you allowed it get it.
-    if e.browser {
-        args.push("--chrome".into());
-    }
+    // Honour the employee’s choice even when the local Claude Code default differs.
+    args.push(if e.browser { "--chrome" } else { "--no-chrome" }.into());
     args.extend(["--disallowedTools".into(), SESSION_ONLY_TOOLS.join(",")]);
     args.extend(model_args(&run.kind, e));
     for w in workspace_dirs(&e.workspaces, &s.employee_dir) {
@@ -767,6 +765,22 @@ mod tests {
         assert!(inv.stdin.ends_with(&format!("</omega-star>\n\n{RESTART_NOTE}")), "the latest cause, the restart: {}", inv.stdin);
         let inv = prepare(&snapshot(None, false), &restarted);
         assert!(inv.stdin.ends_with("Archive it."), "a session that never started hears the message itself");
+    }
+
+    #[test]
+    fn default_capabilities_reach_claude_without_directory_or_personal_skill_grants() {
+        let mut s = snap();
+        let mut saved = serde_json::to_value(&s.employee).unwrap();
+        for field in ["browser", "autoTidy", "skills", "workspaces"] {
+            saved.as_object_mut().unwrap().remove(field);
+        }
+        s.employee = serde_json::from_value(saved).unwrap();
+        assert!(s.employee.auto_tidy && s.employee.skills.builtins && s.employee.skills.keys.is_empty());
+        let inv = prepare(&s, &run(RunKind::Manual));
+        assert!(inv.args.iter().any(|a| a == "--chrome"));
+        assert!(!inv.args.iter().any(|a| a == "--add-dir" || a == "bypassPermissions"));
+        s.employee.browser = false;
+        assert!(prepare(&s, &run(RunKind::Manual)).args.iter().any(|a| a == "--no-chrome"));
     }
 
     #[cfg(unix)]

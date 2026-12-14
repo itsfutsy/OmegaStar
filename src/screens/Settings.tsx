@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
-import { rescanSkills, useQuery, useSkillScan } from "../lib/hooks";
+import { useQuery } from "../lib/hooks";
 import { capitalize } from "../lib/format";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { useUpdateCheck } from "../lib/update";
@@ -39,8 +39,6 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
   const backup = useQuery(() => call("backup_status"), [], ["backup:updated"]);
   const update = useUpdateCheck();
   const theme = useTheme();
-  const scan = useSkillScan();
-  useEffect(() => { rescanSkills(); }, []);
   const saves = useRowSaves();
   const { view: s, change } = useSettingsSaves(settings, saves);
   const [open, setOpen] = useState<string | null>(group);
@@ -83,7 +81,7 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
       ...(paired && remote.data ? [{ id: "phone" as const, title: "Phone", summary: phoneSummary(remote.data), rows: <PhoneRows status={remote} saves={saves} /> }] : []),
       {
         id: "claude", title: "Claude Code", summary: claudeSummary(st, proxyOn), warn: claudeNeedsYou(st, proxyOn),
-        rows: <ClaudeCodeRows st={st} path={settings.data.claudePath ?? ""} proxy={settings.data.proxy} proxyOn={proxyOn} scan={scan} change={change} saves={saves} onStatus={status.reload} />,
+        rows: <ClaudeCodeRows st={st} path={settings.data.claudePath ?? ""} proxy={settings.data.proxy} proxyOn={proxyOn} change={change} saves={saves} onStatus={status.reload} />,
       },
       {
         id: "general", title: "General",

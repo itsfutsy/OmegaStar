@@ -263,8 +263,7 @@ function EmptyOrg({ company, onHire, onAddPerson }: { company: Company; onHire: 
       <div className="org-empty-slot">
         <h2 className="org-empty-title">Hire your first employee</h2>
         <p className="org-empty-text">
-          Give them a role and the skills they may use, then teach them how you like things done. Everything you teach
-          becomes a skill, so they get better every week.
+          Pick a role and give them a real task. They learn your process as you work together and manage recurring work for you.
         </p>
         <div className="org-empty-templates" role="group" aria-label="Start from a role">
           {TEMPLATES.filter((t) => t.id !== "blank").map((t) => <button key={t.id} className="chip" onClick={(e) => onHire(t.id, e.currentTarget)}>{t.title}</button>)}

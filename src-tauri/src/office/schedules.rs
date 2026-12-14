@@ -64,6 +64,20 @@ impl Office {
                 next_fire: None,
                 condition_log: None,
             };
+            // Two conversations can both see an empty schedules() result. Check again under the write lock.
+            // A retry must never create a second copy or start a paused routine behind its owner's back.
+            if existing.is_none() {
+                if let Some(other) = db.schedules(&s.employee_id)?.into_iter().find(|other| {
+                    other.cron.split_whitespace().eq(s.cron.split_whitespace())
+                        && other.label.trim().eq_ignore_ascii_case(&s.label)
+                        && other.instruction.trim() == s.instruction.trim()
+                }) {
+                    return Err(AppError::conflict(format!(
+                        "This routine already exists (id '{}', {}). Check schedules() and use that id for any changes.",
+                        other.id, if other.enabled { "enabled" } else { "off" }
+                    )));
+                }
+            }
             // A new, re-timed or re-enabled schedule starts counting from now: it never fires for
             // slots that passed before the edit.
             // A new, changed or removed condition counts from nothing.
@@ -105,6 +119,7 @@ impl Office {
                 review_instruction_before_cheaper(&ceo),
                 review_instruction_before_fields(&ceo),
                 review_instruction_before_page(&ceo),
+                review_instruction_before_upkeep(&ceo),
             ];
             let new = review_instruction(&ceo);
             return db.tx(|| {
@@ -158,10 +173,6 @@ impl Office {
             condition_log: None,
         };
         db.save_schedule(&s, now())
-    }
-
-    pub fn cron_preview(&self, cron: &str) -> CronPreview {
-        schedule::preview(cron, now(), &self.settings().map(|s| s.zone()).unwrap_or_default())
     }
 
     /// One scheduler pass at `now`: cards you said Later to whose day has come (paused or not: no run starts for
@@ -852,11 +863,20 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
 /// measures the number, says what worked and what didn't, makes each schedule cheaper, keeps what they own current,
 /// and ends on the one change to make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
+    review_with_upkeep(ceo, "Compare `schedules` with your standing commitments. Set up missing recurring work, merge duplicates and retire obsolete schedules you control. Respect pauses, manager ownership and review schedules. Keep useful quiet watches. For frequent checks, use a read-only condition where your clearance allows it. Otherwise check first and finish early.")
+}
+
+/// The previous step 3, recognized only when the rest of the seeded review is untouched too.
+fn review_instruction_before_upkeep(ceo: &str) -> String {
+    review_with_upkeep(ceo, "For each schedule, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each one cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs.")
+}
+
+fn review_with_upkeep(ceo: &str, upkeep: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows what you own going well. Where what you own gives a measure, say how it moved.
 2. Say what worked this week and what didn't. If OmegaStar lists what you said last week, say whether you made that change and stopped that work, and what came of it.
-3. For each schedule, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each one cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. Once {ceo} has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: write it into what-you-own.md where it belongs (step 8), and {ceo} sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, vendors or credentials, and never for what the page says you ask first.
+3. {upkeep} Once {ceo} has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: write it into what-you-own.md where it belongs (step 8), and {ceo} sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, vendors or credentials, and never for what the page says you ask first.
 4. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
 5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
 6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
@@ -1428,8 +1448,8 @@ looks like, the number you answer for, your limits, what you decide alone and wh
     fn the_review_asks_to_make_each_schedule_cheaper() {
         let text = review_instruction("Pat");
         assert!(text.contains(
-            "\n3. For each schedule, decide to keep it, reshape it or stop it, and change your own schedules to match. \
-Make each one cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs. \
+            "\n3. Compare `schedules` with your standing commitments. Set up missing recurring work, merge duplicates and retire obsolete schedules you control. \
+Respect pauses, manager ownership and review schedules. Keep useful quiet watches. For frequent checks, use a read-only condition where your clearance allows it. Otherwise check first and finish early. \
 Once Pat has approved its cards as recommended 5 times in a row, propose that decision as one you make alone: write it into what-you-own.md where it \
 belongs (step 8), and Pat sees the exact words on a card. Never for spending, public posts, customer messages, deleting data, \
 vendors or credentials, and never for what the page says you ask first.\n4. "
@@ -2061,6 +2081,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         // As builds stored it before report_number took what worked and what didn't.
         let unfielded = Schedule { id: "s8".into(), instruction: review_instruction_before_fields("Pat"), ..seeded.clone() };
         assert!(unfielded.instruction.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange"));
+        let previous = Schedule { id: "s12".into(), instruction: review_instruction_before_upkeep("Pat"), ..seeded.clone() };
         // As builds stored it while responsibilities were kept beside what an employee owns.
         let beside = Schedule { id: "s11".into(), instruction: review_instruction_before_page("Pat"), ..seeded.clone() };
         assert!(beside.instruction.contains("call responsibility to add it to what the routine's responsibility decides alone"));
@@ -2068,18 +2089,18 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let costly = Schedule { id: "s9".into(), instruction: review_instruction_before_cheaper("Pat"), ..seeded.clone() };
         let costly_edited = Schedule { id: "s10".into(), instruction: costly.instruction.replace("Your report is five labelled lines", "Count Zoë's signups too. Your report is five labelled lines"), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &unfielded, &costly, &costly_edited, &beside] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &unfielded, &costly, &costly_edited, &beside, &previous] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved, &one_sentence, &unfielded, &costly, &beside] {
+        for s in [&first, &latest, &unmoved, &one_sentence, &unfielded, &costly, &beside, &previous] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
             assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
             assert!(stored.instruction.contains("\nYour report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop."));
             assert!(stored.instruction.contains("with what worked as worked, what didn't as didntWork,"));
-            assert!(stored.instruction.contains(" Make each one cheaper: give a condition to one that only looks"), "{}", stored.instruction);
+            assert!(stored.instruction.contains("use a read-only condition where your clearance allows it"), "{}", stored.instruction);
             assert!(stored.instruction.contains("write it into what-you-own.md where it belongs (step 8)"), "{}", stored.instruction);
         }
         for s in [&edited, &unmoved_edited, &one_sentence_edited, &costly_edited] {

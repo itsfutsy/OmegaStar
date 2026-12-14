@@ -7,7 +7,6 @@ import type {
   RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
-import { describeCron } from "../lib/cron";
 import { unmark } from "../lib/format";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
@@ -146,15 +145,6 @@ function weeklyNumbers(runs: Run[], employees: Employee[]): TeamStats["numbers"]
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }
 
-/** Whether `n` is in a cron field: `*`, a number, a range `1-5` or a list `1,3,5` (and lists of ranges). */
-function cronHas(field: string, n: number): boolean {
-  if (field === "*") return true;
-  return field.split(",").some((part) => {
-    const [a, b] = part.split("-").map(Number);
-    return b === undefined ? a === n : n >= a && n <= b;
-  });
-}
-
 /** `at`, set on this browser's clock like every preview time, moved to the same clock time in the office's zone
  *  `zone`, the clock the office's schedules keep to. */
 function onOfficeClock(at: string, zone: string | null): string {
@@ -165,29 +155,6 @@ function onOfficeClock(at: string, zone: string | null): string {
   const p = Object.fromEntries(parts.map((x) => [x.type, Number(x.value)]));
   const offset = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - wall;
   return new Date(wall - offset).toISOString();
-}
-
-/** The next three times a five-part schedule fires, from now: minute and hour as numbers (or every hour at a minute),
- *  day of the month and weekday as cron reads them (either matching when both are given). Anything fancier gets three
- *  hourly times, which is enough for a preview. */
-function nextFires([min, hour, dom, , dow]: string[]): string[] {
-  const m = Number(min);
-  if (!Number.isFinite(m)) return [ahead(60), ahead(120), ahead(180)];
-  const hours = hour === "*" ? Array.from({ length: 24 }, (_, h) => h) : [Number(hour)];
-  if (hours.some((h) => !Number.isFinite(h))) return [ahead(60), ahead(120), ahead(180)];
-  const out: string[] = [];
-  for (let d = 0; d < 400 && out.length < 3; d++) {
-    const day = new Date(onDay(d, 0));
-    const domOk = cronHas(dom, day.getDate());
-    const dowOk = cronHas(dow.replace(/\b7\b/g, "0"), day.getDay());
-    const matches = dom !== "*" && dow !== "*" ? domOk || dowOk : domOk && dowOk;
-    if (!matches) continue;
-    for (const h of hours) {
-      const at = onDay(d, h, m);
-      if (Date.parse(at) > Date.now() && out.length < 3) out.push(at);
-    }
-  }
-  return out;
 }
 
 /** The path at `slot` of a card (`file`, `files/<n>` or `item/<n>`), as Rust's `Card::file_at` finds it. */
@@ -553,7 +520,7 @@ export function previewTransport(): Transport {
   }
 
   /** What Juniper answers when you ask from the Hire sheet, picked by a word in the ask: "bill" extends Mae, "ad"
-   *  hires Wes (with a skill that isn't installed), "invoice" extends Ines, "help" extends Mae as a close call,
+   *  hires Wes, "invoice" extends Ines, "help" extends Mae as a close call,
    *  "support" or "ticket" needs nobody new (see COVERED), and "payroll" fails. Anything else gets the billing answer. */
   const COVERED = "I read who owns what.\n\n**Mae** already answers studios' `support` tickets within a day, so nobody new is needed.";
   function hireAnswer(want: string, runId: string): HireProposal | null {
@@ -561,13 +528,13 @@ export function previewTransport(): Transport {
     const duty = (name: string, outcome: string, measure: string, skills: string[], decides: string, asksFirst: string): Responsibility =>
       ({ id: nextId("resp"), name, outcome, measure, skills, routines: [], decides, asksFirst, since: iso(Date.now()) });
     const base = { id: nextId("prop"), employeeId: "juniper", runId, state: "open" as const, note: null, hiredId: null, createdAt: iso(Date.now()), resolvedAt: null, missingSkills: [] as string[] };
-    const draft = (name: string, title: string, managerId: string, description: string, objective: string, keys: string[], hue: number) => ({
-      name, title, description, objective, managerId, skills: { builtins: true, keys }, clearance: "supervised" as const, allowRules: [],
+    const draft = (name: string, title: string, managerId: string, description: string, objective: string, hue: number) => ({
+      name, title, description, objective, managerId, skills: { builtins: true, keys: [] }, clearance: "supervised" as const, allowRules: [],
       model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue,
     });
     if (/\bads?\b|advert/i.test(want)) return {
-      ...base, missingSkills: ["ad-campaigns"],
-      draft: draft("Wes Hartley", "Paid Ads Lead", "theo", "Plans, writes and runs the paid ads for the March launch.", "Bring in trial signups from paid ads through the March launch, at a cost per signup you've agreed.", ["user:brand-voice"], 160),
+      ...base,
+      draft: draft("Wes Hartley", "Paid Ads Lead", "theo", "Plans, writes and runs the paid ads for the March launch.", "Bring in trial signups from paid ads through the March launch, at a cost per signup you've agreed.", 160),
       reason: "Nobody runs ads today, and Theo is at his limit with 7 things waiting on you.",
       extend: {
         employeeId: "theo", after: duty("Paid ads", "Trial signups from paid ads through the March launch.", "Trial signups from ads", ["brand-voice"], "Ad wording within the brand voice.", "Any spend, and every new ad before it runs."),
@@ -576,7 +543,7 @@ export function previewTransport(): Transport {
     };
     if (/invoice/i.test(want)) return {
       ...base,
-      draft: draft("Lena Brook", "Accounts Assistant", "ines", "Sends every studio its invoice on the 1st.", "Every studio invoiced on the 1st.", ["synced:spreadsheets"], 120),
+      draft: draft("Lena Brook", "Accounts Assistant", "ines", "Sends every studio its invoice on the 1st.", "Every studio invoiced on the 1st.", 120),
       reason: "Ines already does the month-end close and knows every studio's plan.",
       extend: {
         employeeId: "ines", after: duty("Invoices out", "Every studio invoiced on the 1st, with none missed.", "Invoices sent on the 1st", ["spreadsheets"], "Sending invoices at each studio's usual price.", "A new price, a discount or a write-off."),
@@ -585,7 +552,7 @@ export function previewTransport(): Transport {
     };
     if (/help/i.test(want)) return {
       ...base,
-      draft: draft("Cal Brennan", "Help Centre Writer", "mae", "Keeps the help centre in step with each release.", "Every help article matches the app within a week of a release.", [], 280),
+      draft: draft("Cal Brennan", "Help Centre Writer", "mae", "Keeps the help centre in step with each release.", "Every help article matches the app within a week of a release.", 280),
       reason: "Mae answers the questions these articles cover, so she knows which ones matter.",
       extend: {
         employeeId: "mae", after: duty("Help centre", "Every help article matches the app within a week of a release.", "Articles updated within a week of a release", ["help-centre", "ticket-triage"], "Rewording an article and replacing its screenshots.", "Removing an article or adding a new one."),
@@ -594,7 +561,7 @@ export function previewTransport(): Transport {
     };
     return {
       ...base,
-      draft: draft("Sol Arden", "Billing Support", "mae", "Answers studio owners' billing questions.", "Every billing question answered within a day.", [], 200),
+      draft: draft("Sol Arden", "Billing Support", "mae", "Answers studio owners' billing questions.", "Every billing question answered within a day.", 200),
       reason: "Mae already answers support and has the refunds skill.",
       extend: {
         employeeId: "mae", after: duty("Billing questions", "Every studio owner's billing question gets an answer within a day.", "Billing questions answered within a day", ["ticket-triage", "refunds"], "Refunds up to $50, and explaining any charge on an invoice.", "Anything about a chargeback, or changing a studio's plan."),
@@ -643,11 +610,17 @@ export function previewTransport(): Transport {
       { id: "claude-opus-5-5", name: "Opus 5.5" }, { id: "claude-fable-5-2", name: "Fable 5.2" }, { id: "claude-sonnet-5-5", name: "Sonnet 5.5" },
       { id: "claude-haiku-5-5", name: "Haiku 5.5" }, { id: "claude-fable-5-1", name: "Fable 5.1" }, { id: "claude-opus-5", name: "Opus 5" },
     ],
-    skill_catalog: () => w.catalog,
-    skill_sources: () => ({ skillsDir: `${HOME}/.claude/skills`, found: w.catalog.length, unreadable: 0, error: null }),
+    importable_skills: () => ({ skillsDir: `${HOME}/.claude/skills`, catalog: w.catalog.filter((s) => s.source !== "plugin"), unreadable: 0, error: null }),
     hire: ({ draft }) => hire(draft),
-    update_employee: ({ employee }) => {
-      w.employees = w.employees.map((e) => (e.id === employee.id ? employee : e));
+    update_employee: async ({ employeeId, before, draft, owns }) => {
+      const current = w.employees.find((e) => e.id === employeeId);
+      if (!current) throw notFound("Employee not found.");
+      if ((Object.keys(before) as (keyof typeof before)[]).some((k) => JSON.stringify(before[k]) !== JSON.stringify(current[k]))) {
+        throw { code: "conflict", message: "Reopen Details to see the latest version." };
+      }
+      if (owns) await h.save_skill_file({ employeeId, skill: "@own", file: "what-you-own.md", ...owns });
+      const employee = { ...current, ...draft };
+      w.employees = w.employees.map((e) => (e.id === employeeId ? employee : e));
       changed();
       return employee;
     },
@@ -658,23 +631,6 @@ export function previewTransport(): Transport {
       return null;
     },
     schedules: ({ employeeId }) => w.schedules.filter((s) => s.employeeId === employeeId).map((s) => ({ ...s, nextFire: s.nextFire && onOfficeClock(s.nextFire, w.settings.timeZone) })),
-    save_schedule: ({ draft }) => {
-      const old = w.schedules.find((s) => s.id === draft.id);
-      const s = { ...old, ...draft, id: draft.id ?? nextId("schedule"), nextFire: draft.enabled ? onDay(1, 9) : null };
-      w.schedules = old ? w.schedules.map((x) => (x.id === s.id ? s : x)) : [...w.schedules, s];
-      changed();
-      return s;
-    },
-    delete_schedule: ({ scheduleId }) => {
-      w.schedules = w.schedules.filter((s) => s.id !== scheduleId);
-      changed();
-      return null;
-    },
-    cron_preview: ({ cron }) => {
-      const p = cron.trim().split(/\s+/);
-      if (p.length !== 5) return { ok: false, error: "A schedule has five parts: minute, hour, day of the month, month and weekday." };
-      return { ok: true, description: describeCron(cron) ?? "A custom schedule", next: nextFires(p).map((at) => onOfficeClock(at, w.settings.timeZone)) };
-    },
     run_now: ({ employeeId, instruction }) => respond(newRun(employeeId, { type: "manual" }, instruction ?? DEFAULT_PROMPT), "Done. Nothing urgent turned up; the details are in my notes."),
     cancel_run: ({ runId }) => {
       const r = need(runId);

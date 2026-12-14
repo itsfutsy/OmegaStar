@@ -15,6 +15,58 @@ impl Office {
         fs::read_to_string(self.employee_dir(employee_id).join(own_skills::OWN_FILE)).ok()
     }
 
+    /// One save for Details. A live run may have changed the profile or written to the page while the editor
+    /// was open. Keep unrelated page edits, and validate the whole org before writing the file and its history.
+    pub fn save_profile(&self, id: &str, before: EmployeeDraft, draft: EmployeeDraft, owns: Option<OwnEdit>) -> Result<Employee> {
+        let saved = {
+            let db = self.db();
+            let old = db.employee(id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+            let changed = draft != before;
+            let e = if !changed {
+                old
+            } else {
+                if old.draft() != before {
+                    return Err(AppError::conflict("These details changed while you were editing. Copy your changes and reopen Details to see the latest version."));
+                }
+                if draft.objective != before.objective {
+                    return Err(AppError::invalid("Edit responsibilities on the employee's page."));
+                }
+                draft.validate()?;
+                draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities)
+            };
+            let path = self.employee_dir(id).join(own_skills::OWN_FILE);
+            let mut restore = None;
+            let result = db.tx(|| {
+                if changed {
+                    Self::save_member(&db, &e)?;
+                }
+                if let Some(edit) = owns {
+                    let current = match fs::read_to_string(&path) {
+                        Ok(text) => Some(text),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(err) => return Err(err.into()),
+                    };
+                    let merged = skills::merge(edit.base.as_deref(), current.as_deref(), Some(&edit.text))
+                        .ok_or_else(|| AppError::conflict("Responsibilities changed in the same place. Copy your changes and reopen Details to see the latest version."))?;
+                    if merged != current {
+                        restore = Some(current);
+                        self.write_own(&db, id, merged.as_deref().unwrap_or_default())?;
+                    }
+                }
+                Ok(e)
+            });
+            // The page lives outside SQLite. Undo its write too if recording the revision or committing failed.
+            if result.is_err() {
+                if let Some(prior) = restore {
+                    own_skills::write_recorded(&path, own_skills::OWN, prior.as_deref())?;
+                }
+            }
+            result?
+        };
+        self.sink().org_changed();
+        Ok(saved)
+    }
+
     /// The names of the sections of `employee_id`'s page: what they look after, as `team` and `colleagues` list it.
     pub(super) fn owns_names(&self, employee_id: &str) -> Vec<String> {
         self.own_page(employee_id).map(|page| own_page::section_names(&page)).unwrap_or_default()
@@ -155,6 +207,77 @@ mod tests {
     /// The (skill, file, before, after) of each change kept for `id`, newest first.
     fn kept(o: &Office0, id: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
         o.db.revisions(id).unwrap().into_iter().map(|r| (r.change.skill, r.change.file, r.before, r.after)).collect()
+    }
+
+    #[tokio::test]
+    async fn details_and_responsibilities_save_together_and_the_page_keeps_its_history() {
+        let o = office();
+        let office = held_office(&o).await;
+        let ada = employee(&o.db, "Ada", None);
+        let draft = EmployeeDraft { title: "Operations".into(), ..ada.draft() };
+        let edit = OwnEdit { base: None, text: FOLDED.into() };
+        let saved = office.save_profile(&ada.id, ada.draft(), draft.clone(), Some(edit)).unwrap();
+        assert_eq!(saved.draft(), draft);
+        assert_eq!(o.db.employee(&ada.id).unwrap(), Some(saved));
+        assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
+        let rev = &o.db.revisions(&ada.id).unwrap()[0];
+        assert_eq!(rev.run_id, None);
+        office.revert_revision(&rev.id).unwrap();
+        assert_eq!(office.own_page(&ada.id), None);
+        assert_eq!(o.db.employee(&ada.id).unwrap().unwrap().title, "Operations");
+    }
+
+    #[tokio::test]
+    async fn a_conflict_or_invalid_manager_saves_neither_half_of_details() {
+        let o = office();
+        let office = held_office(&o).await;
+        let ada = employee(&o.db, "Ada", None);
+        let edit = || Some(OwnEdit { base: None, text: "Look after payroll.".into() });
+        let cycle = EmployeeDraft { manager_id: Some(ada.id.clone()), ..ada.draft() };
+        assert!(office.save_profile(&ada.id, ada.draft(), cycle, edit()).is_err());
+        let stale = EmployeeDraft { title: "Previous title".into(), ..ada.draft() };
+        assert!(office.save_profile(&ada.id, stale, ada.draft(), edit()).is_err());
+        assert!(kept(&o, &ada.id).is_empty());
+        assert_eq!(office.own_page(&ada.id), None);
+
+        office.write_own(&o.db, &ada.id, FOLDED).unwrap();
+        let draft = EmployeeDraft { title: "Manager".into(), ..ada.draft() };
+        assert!(office.save_profile(&ada.id, ada.draft(), draft, edit()).is_err());
+        assert_eq!(o.db.employee(&ada.id).unwrap().as_ref(), Some(&ada));
+        assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
+        assert_eq!(kept(&o, &ada.id).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_revision_rolls_back_both_the_profile_and_the_file() {
+        let o = office();
+        let office = held_office(&o).await;
+        let ada = employee(&o.db, "Ada", None);
+        office.write_own(&o.db, &ada.id, FOLDED).unwrap();
+        rusqlite::Connection::open(o.dir.join("office.db")).unwrap().execute_batch(
+            "CREATE TRIGGER fail_record BEFORE INSERT ON skill_revisions BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;"
+        ).unwrap();
+        let draft = EmployeeDraft { title: "Manager".into(), ..ada.draft() };
+        let edit = OwnEdit { base: Some(FOLDED.into()), text: "New duties".into() };
+        let err = office.save_profile(&ada.id, ada.draft(), draft, Some(edit)).unwrap_err();
+        assert!(err.message.contains("history unavailable"), "{err}");
+        assert_eq!(o.db.employee(&ada.id).unwrap().as_ref(), Some(&ada));
+        assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
+        assert_eq!(kept(&o, &ada.id).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn editing_responsibilities_keeps_an_unrelated_conversation_edit() {
+        let o = office();
+        let office = held_office(&o).await;
+        let ada = employee(&o.db, "Ada", None);
+        let latest = FOLDED.replace("Filed weekly", "Filed daily");
+        office.write_own(&o.db, &ada.id, &latest).unwrap();
+        let change = |t: &str| t.replace("40 hours", "35 hours");
+        let edit = OwnEdit { base: Some(FOLDED.into()), text: change(FOLDED) };
+        office.save_profile(&ada.id, ada.draft(), ada.draft(), Some(edit)).unwrap();
+        assert_eq!(office.own_page(&ada.id), Some(change(&latest)));
+        assert_eq!(kept(&o, &ada.id)[0].2.as_ref(), Some(&latest));
     }
 
     #[tokio::test]
@@ -320,16 +443,22 @@ mod tests {
         let o = office();
         let office = held_office(&o).await;
         let draft = EmployeeDraft { objective: "Every invoice out within a day.".into(), ..employee(&o.db, "Bo", None).draft() };
-        let noor = office.hire(EmployeeDraft { name: "Noor".into(), ..draft.clone() }, vec![]).unwrap();
+        let noor = office.hire(EmployeeDraft {
+            name: "Noor".into(),
+            skills: SkillGrant { builtins: false, keys: vec!["user:private".into()] },
+            workspaces: vec!["old-project".into()],
+            ..draft.clone()
+        }).unwrap();
+        assert!(noor.skills.builtins && noor.skills.keys.is_empty() && noor.workspaces.is_empty());
         assert_eq!(noor.objective, "", "the page is the one place that says it");
         assert_eq!(office.own_page(&noor.id).as_deref(), Some("# What Noor owns\n\nEvery invoice out within a day.\n"));
         let role = fs::read_to_string(office.skills_dir(&noor.id).join(&noor.slug).join("SKILL.md")).unwrap();
-        assert!(role.contains("## What you own\n\n`what-you-own.md` in your folder") && !role.contains("## Objective"), "{role}");
+        assert!(role.contains("## What you own\n\n`what-you-own.md` in your folder") && !role.contains("## Objective") && !role.contains("## Granted skills"), "{role}");
         // An older build's save still carries an objective: it goes onto the page, and nothing is said twice.
         let saved = office.update_employee(Employee { objective: "Every invoice out within a day.".into(), title: "Billing lead".into(), ..noor.clone() }).unwrap();
         assert_eq!((saved.title.as_str(), saved.objective.as_str()), ("Billing lead", ""));
         assert_eq!(o.db.revisions(&noor.id).unwrap().len(), 1);
-        let plain = office.hire(EmployeeDraft { name: "Cy".into(), objective: String::new(), ..draft }, vec![]).unwrap();
+        let plain = office.hire(EmployeeDraft { name: "Cy".into(), objective: String::new(), ..draft }).unwrap();
         assert_eq!(office.own_page(&plain.id), None, "nothing written for them yet: their first review proposes it");
         drop(office);
     }

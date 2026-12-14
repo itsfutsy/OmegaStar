@@ -80,8 +80,8 @@ The app's own hash routes (`src/lib/router.ts`), with these ids:
 
 - Employees: `juniper` (Chief of Staff), `otto` (Cloud Engineer, reports to Juniper), `rafi` (QA, reports to Otto),
   `mae` (Support Lead), `theo` (Growth Marketer), `ines` (Bookkeeper). People: `harriet`, `kofi`, `lena`. You: `you`.
-- An employee's page: `#/org/<id>`, one page with their schedules, what they own, their skills and their settings.
-  `/skills` lands on the skills and `/profile` on the settings. A schedule's past runs: `#/org/otto/work/sched~o-backups`.
+- An employee's page: `#/org/<id>`, with Details, responsibilities and recent skills.
+  `/skills` opens the full list, `/profile` edits Details and `/work` opens routines and follow-ups. See a routine at `#/org/otto/work/sched~o-backups`.
   A skill's file and one change to it: `#/org/juniper/skills/file~price-changes~SKILL.md`, `#/org/juniper/skills/rev~rev-weekly`.
   The history of what someone owns: `#/org/mae/skills/file~@own~what-you-own.md`.
 - Conversations: `#/chat/<employee>/thread~<root run>`, or `#/chat/<employee>` for a new one. A run's

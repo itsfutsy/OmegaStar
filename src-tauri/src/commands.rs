@@ -65,23 +65,18 @@ pub async fn answer_ask(office: O<'_>, ask: SidebarAsk) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn skill_catalog(office: O<'_>) -> Result<Vec<SkillInfo>> {
-    Ok(office.skill_catalog())
+pub async fn importable_skills(office: O<'_>) -> Result<ImportableSkills> {
+    Ok(office.importable_skills())
 }
 
 #[tauri::command]
-pub async fn skill_sources(office: O<'_>) -> Result<SkillSources> {
-    Ok(office.skill_sources())
+pub async fn hire(office: O<'_>, draft: EmployeeDraft) -> Result<Employee> {
+    office.hire(draft)
 }
 
 #[tauri::command]
-pub async fn hire(office: O<'_>, draft: EmployeeDraft, imports: Vec<String>) -> Result<Employee> {
-    office.hire(draft, imports)
-}
-
-#[tauri::command]
-pub async fn update_employee(office: O<'_>, employee: Employee) -> Result<Employee> {
-    office.update_employee(employee)
+pub async fn update_employee(office: O<'_>, employee_id: String, before: EmployeeDraft, draft: EmployeeDraft, owns: Option<OwnEdit>) -> Result<Employee> {
+    office.save_profile(&employee_id, before, draft, owns)
 }
 
 #[tauri::command]
@@ -92,21 +87,6 @@ pub async fn let_go(office: O<'_>, employee_id: String) -> Result<()> {
 #[tauri::command]
 pub async fn schedules(office: O<'_>, employee_id: String) -> Result<Vec<Schedule>> {
     office.schedules(&employee_id)
-}
-
-#[tauri::command]
-pub async fn save_schedule(office: O<'_>, draft: ScheduleDraft) -> Result<Schedule> {
-    office.save_schedule(draft)
-}
-
-#[tauri::command]
-pub async fn delete_schedule(office: O<'_>, schedule_id: String) -> Result<()> {
-    office.delete_schedule(&schedule_id)
-}
-
-#[tauri::command]
-pub async fn cron_preview(office: O<'_>, cron: String) -> Result<CronPreview> {
-    Ok(office.cron_preview(&cron))
 }
 
 #[tauri::command]
@@ -488,10 +468,9 @@ pub async fn approve_proposal(
     office: O<'_>,
     proposal_id: String,
     draft: EmployeeDraft,
-    imports: Vec<String>,
     note: Option<String>,
 ) -> Result<Employee> {
-    office.approve_proposal(&proposal_id, draft, imports, note)
+    office.approve_proposal(&proposal_id, draft, note)
 }
 
 #[tauri::command]

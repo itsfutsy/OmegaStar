@@ -62,8 +62,7 @@ pub fn system_prompt(s: &Snapshot, run: &Run) -> String {
     let who = format!(
         "You are {}, {} at {}. Your handbook is CLAUDE.md and your role skill is `{}`.\n\n\
 Your skills are files under `{dir}`. The Skill tool reports them under `.claude{sep}skills`, which is read-only \
-(edits there are denied): to change a skill, edit the same relative path under `{dir}` instead, for example \
-`{dir}{sep}{}{sep}SKILL.md`.",
+(edits there are denied). Read them under `{dir}`, for example `{dir}{sep}{}{sep}SKILL.md`. Use `edit_skill` to add or change them.",
         e.name,
         e.title,
         s.company.name,
@@ -320,10 +319,11 @@ fn talk(s: &Snapshot, place: &str, card: bool) -> String {
     let mut t = format!(
         "Answer directly, as you would face to face: do what they ask or answer what they ask, say plainly what you could not do, and \
 keep your final message short. It is your next message in the {place}, not a report, and {ceo} reads it where they \
-wrote. What they teach you goes into its home now, before your reply ends. If this exchange exposed a gap or a \
-correction, change the step that would have prevented it; otherwise change nothing. Do the work now: only what must wait \
-for time to pass is a `check_later` with a date. Anything still waiting on {ceo} after this message is a card (`notify`): \
-they may close this {place} without reading on."
+wrote. What they teach you goes into its home now, before your reply ends. When ordinary work reveals a repeatable \
+procedure, refine the existing skill or create and link one with `edit_skill`. Apply corrections to the original step. \
+Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
+check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule. \
+Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without reading on."
     );
     if card {
         t += &format!(" This is {ceo}'s answer to your card. Carry on with the work that was waiting on it.");
@@ -403,7 +403,7 @@ name with the new one, and every path into an old folder (including `$HERMES_HOM
 absolute paths to a skill's own scripts) with the path under `{skills}`. Done when a search of `{skills}` for \
 each old name and each old path finds nothing.\n\
 5. **Link.** Your role skill lists every router and every leaf that is not behind a router, each with one line on \
-when to reach for it, and its Granted skills section matches your handbook. Done when every skill in your family \
+when to reach for it. Done when every skill in your family \
 can be reached from `{slug}`.\n\
 6. **Schedules.** If one of your schedules names an old skill, fix it with the `schedule` tool.\n\n\
 Finish with a report: the new family as an indented tree, what you merged or retired and why, skills yours \
@@ -718,6 +718,8 @@ mod tests {
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
         for text in [&task, &reply, &talk(&s, "conversation", false)] {
             assert!(!text.contains("which skill changed"), "{text}");
+            assert!(text.contains("refine the existing skill") && text.contains("Apply corrections to the original step"), "{text}");
+            assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
         assert!(reply.contains("This is Pat's answer to your card. Carry on"), "{reply}");
     }

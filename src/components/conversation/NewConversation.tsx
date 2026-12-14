@@ -10,11 +10,11 @@ import { ChatSurface, type ChatSurfaceHandle } from "./ChatSurface";
 import "./Chat.css";
 
 /** What "Teach a new task" puts in the composer, to finish in your own words. */
-export const TEACH_PREFIX = "I want to teach you a new task: ";
+export const TEACH_PREFIX = "Here’s how I’d like you to handle ";
 const SUGGESTIONS = [
-  "What do you own, in your own words?",
-  "When you're unsure, ask me before acting.",
-  "Here's how I like reports written: status line first, then evidence.",
+  "What are you working on, and where do you need me?",
+  "Every Friday, send me a short update on what changed and what needs a decision.",
+  "For future reports, lead with the decision and put the evidence underneath.",
 ];
 
 /** The draft key of an employee's new-conversation composer, so a message can wait in it, such as a hire's first lesson. */
@@ -57,7 +57,7 @@ export function NewConversation({ e }: { e: EmployeeView }) {
             </div>
           </div>
           <p className="chat-start-note">
-            Each conversation runs alongside {name}'s other work, and what you explain goes into {name}'s skills, so it holds for every run after.
+            Describe the result you want. {name} saves repeatable steps as skills and uses your feedback to improve them.
           </p>
           <div>
             <div className="chat-start-sec">Start with</div>

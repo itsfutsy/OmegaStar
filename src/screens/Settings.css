@@ -106,8 +106,6 @@
 .set-times { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .set-hours { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-2); }
 .set-version { font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); }
-.set-count { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
-.set-count-warn { color: var(--warn); }
 
 /* ------------------------------------------------ saving, row by row
    "Saving…" and "Saved" share one slot beside the title. "Saving…" waits 400 ms, so a quick save shows only "Saved";

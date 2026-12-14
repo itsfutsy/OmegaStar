@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { EmployeeView, ScheduleDraft } from "../../api/types";
+import type { EmployeeView } from "../../api/types";
 import { elapsedMs, firstName, relTime } from "../../lib/format";
-import { refreshOrg, useNow, useOrg, useQuery } from "../../lib/hooks";
-import { employeeState, type MemberState } from "../../lib/memberState";
+import { useNow, useOrg, useQuery } from "../../lib/hooks";
+import { employeeState } from "../../lib/memberState";
 import { toast } from "../../lib/toasts";
 import { openChat, openMember, openRun, openWork, type PanelTab } from "../../lib/router";
 import { shortTask } from "../../lib/workTitle";
@@ -11,7 +11,6 @@ import { conversationFor, useStatuses } from "../conversation/useStatuses";
 import { Icon } from "../Icon";
 import { Avatar, ErrorNote, Popover, Roll, Skeleton } from "../ui";
 import { EmployeePage } from "./EmployeePage";
-import { ScheduleEditor } from "./Schedules";
 import { FileView, pseudoFolder, RevisionView } from "./SkillFile";
 import "./Panel.css";
 import "./Skills.css";
@@ -34,13 +33,12 @@ function parseFocus(tab: PanelTab | null, focus: string | null): Opened | null {
 
 /**
  * An employee's page beside the outline: who they are and what they are doing now on one line, then one page that
- * scrolls (see `EmployeePage`). A schedule being edited, a skill's file or one change to it takes the page's place,
+ * scrolls (see `EmployeePage`). A skill file or one change to it takes the page's place,
  * with a way back. You talk to them in their conversation: Message opens it, on what matters now.
  */
 export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { employee: EmployeeView; tab: PanelTab | null; focus: string | null; short: boolean; onClose: () => void }) {
-  const [editing, setEditing] = useState<ScheduleDraft | null>(null);
   const opened = parseFocus(tab, focus);
-  const key = editing ? "schedule" : opened ? `${opened.kind}` : "page";
+  const key = opened?.kind ?? (tab === "profile" ? "editor" : "page");
   return (
     <section className={`mpage ${short ? "mpage-short" : ""}`} aria-label={`${e.name}, ${e.title}`}>
       <PageHead
@@ -49,13 +47,11 @@ export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { emp
         actions={<><Message e={e} /><RunNow e={e} /></>} onClose={onClose}
       />
       <div key={key} className="mpage-body enter-rise">
-        {editing ? (
-          <ScheduleEditor e={e} initial={editing} onDone={() => { setEditing(null); refreshOrg(); }} />
-        ) : opened ? (
+        {opened ? (
           <SkillView e={e} opened={opened} />
         ) : (
           <EmployeePage
-            e={e} part={tab} focus={focus} onEditSchedule={setEditing} onGone={onClose}
+            e={e} part={tab} focus={focus} onGone={onClose}
             onOpenFile={(skill, file) => openMember(e.id, "skills", `file~${skill}~${file}`)}
           />
         )}
@@ -129,13 +125,6 @@ export function PageHead({ av, name, role, actions, onClose }: {
   );
 }
 
-/** What is true of someone with nothing running and nothing needing you: when they next run, else when they last
- *  worked, else that they work when asked. */
-function quietLine(e: EmployeeView, s: MemberState, now = Date.now()): string {
-  if (s.word !== "Works when asked") return s.word;
-  return e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Works when asked";
-}
-
 /** What they are doing now, after their title on the header's one line: working on what and for how long (the task
  *  opens its conversation), up next, needing you, or what is true while they are quiet. Working is ultramarine and
  *  needing you is coral, each with its dot; the rest is quiet. */
@@ -145,7 +134,7 @@ function StateLine({ e }: { e: EmployeeView }) {
   const now = useNow(15_000, s.tone === "live");
   const run = s.run;
   const minutes = run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(run, now) ?? 0) / 60_000)) : null;
-  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{quietLine(e, s, now)}</span>;
+  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Ready to help"}</span>;
   return (
     <span className="mpage-state" data-tone={s.tone}>
       <span className="mpage-state-dot" aria-hidden />

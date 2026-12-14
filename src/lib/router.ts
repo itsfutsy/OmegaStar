@@ -3,9 +3,7 @@ import type { Run } from "../api/types";
 import { YOU_ID } from "./org";
 import { conversationOf, threadFocus } from "./threads";
 
-/** A part of an employee's page to land on: their schedules ("work"), their skills, or their details and settings
- *  ("profile"). It is one page; this only says where to scroll. People and you have a single page, so no part. You talk
- *  to an employee in the conversation, not on their page. */
+/** Routines ("work"), the full skills list or the Details editor. Without a part, show the employee overview. */
 export type PanelTab = "work" | "skills" | "profile";
 /** The Inbox's tabs. */
 export type InboxView = "inbox" | "snoozed" | "archive";

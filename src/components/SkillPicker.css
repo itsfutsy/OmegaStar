@@ -20,12 +20,8 @@
 .sp-row-on .sp-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .sp-row input:focus-visible + .sp-check { box-shadow: var(--focus); }
 .sp-name { font-size: var(--t-base); font-weight: 500; color: var(--ink); }
-.sp-sub { color: var(--muted); font-weight: 400; }
 .sp-desc { font-size: var(--t-sm); color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.sp-plugin-skills { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; word-spacing: 4px; }
 .sp-empty { padding: 20px; text-align: center; color: var(--muted); font-size: var(--t-sm); }
-.sp-builtins { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--raised); }
-.sp-foot { font-size: var(--t-sm); color: var(--muted); padding: 8px 14px 10px; border-top: 1px solid var(--line); background: var(--raised); }
 .sp-none { padding: 28px 24px; gap: 6px; }
 .sp-none p { max-width: 420px; font-size: var(--t-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .sp-none .btn { margin-top: 6px; }
@@ -35,5 +31,3 @@
 .sp-link { font-size: var(--t-sm); font-weight: 500; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
 .sp-link:hover:not(:disabled) { color: var(--ink); text-decoration-color: currentColor; }
 .sp-link:disabled { opacity: 0.5; }
-.sp-mode { flex: none; align-self: center; }
-.sp-mode button { height: 22px; padding: 0 8px; font-size: var(--t-xs); }
