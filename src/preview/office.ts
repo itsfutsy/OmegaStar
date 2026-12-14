@@ -283,13 +283,13 @@ export function fullOffice(): World {
     employee("otto", "Otto Lindqvist", "Cloud Engineer", { project: "Booking app",
       description: "Runs the servers, the database and the deploys.",
       objective: "Keep Fernbrook up, fast and cheap to run, and say so before anything expires.",
-      managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high",
+      managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high", clearance: "autonomous",
       allowRules: ["Bash(kubectl get:*)", "Bash(terraform plan:*)", "Read(~/Fernbrook/infra/**)"], workspaces: ["~/Fernbrook/infra"], hiredAt: onDay(-51, 9),
     }),
     employee("rafi", "Rafi Mendel", "QA Engineer", {
       description: "Tests every release and keeps the test suite honest.",
       objective: "Catch booking bugs before a studio does.",
-      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160,
+      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160, clearance: "autonomous",
       allowRules: ["Bash(npm test:*)", "Bash(npx playwright test:*)"], workspaces: ["~/Fernbrook/web"], hiredAt: onDay(-30, 9),
     }),
     employee("mae", "Mae Okonkwo", "Support Lead", {

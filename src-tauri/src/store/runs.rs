@@ -225,13 +225,14 @@ impl Store {
     /// with no manager at all (`Office::top_ids`) reports to you, so every run of theirs that is not quiet reaches
     /// you; anyone with a manager reaches you only when a run flags something, or with a weekly review.
     /// `approved_in_a_row` is left `None` for `Office::routine_lines` to read from the cards. A routine's condition log
-    /// is its current condition's, as `condition_log` reads it.
+    /// is its current condition's, as `condition_log` reads it, and only an autonomous employee's routine checks first.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
         let mut st = self.conn.prepare(concat!(
             "SELECT s.data, json_extract(m.data, '$.name'), COUNT(r.id),
                COALESCE(SUM(CASE WHEN json_extract(e.data, '$.managerId') IS NULL THEN r.reach_top ELSE r.reach_below END), 0),
                COALESCE(SUM(r.handed), 0),
-               COALESCE(SUM(r.failed), 0), COALESCE(SUM(r.newest AND r.failed), 0), COALESCE(SUM(r.asked), 0), TOTAL(r.cost)
+               COALESCE(SUM(r.failed), 0), COALESCE(SUM(r.newest AND r.failed), 0), COALESCE(SUM(r.asked), 0), TOTAL(r.cost),
+               COALESCE(json_extract(e.data, '$.clearance') = 'autonomous', 0)
              FROM schedules s
              JOIN employees e ON e.id = s.employee_id AND e.departed_at IS NULL
              LEFT JOIN employees m ON m.id = json_extract(e.data, '$.managerId') AND m.departed_at IS NULL
@@ -257,7 +258,9 @@ impl Store {
         let rows = st.query_map(params![employee_id], |r| {
             let s: Schedule = from_row(r, 0)?;
             let manager: Option<String> = r.get(1)?;
-            let condition = s.condition.filter(|c| !c.trim().is_empty());
+            // A condition runs only for an autonomous employee (`Office::tick`); anyone else's routine runs every slot.
+            let autonomous = r.get::<_, i64>(9)? != 0;
+            let condition = s.condition.filter(|c| autonomous && !c.trim().is_empty());
             let line = RoutineLine {
                 set_by: manager.filter(|_| s.set_by_manager),
                 schedule_id: s.id,

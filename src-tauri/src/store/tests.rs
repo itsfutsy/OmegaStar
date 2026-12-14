@@ -904,7 +904,9 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     // Ada reports to you, Bo to Ada, and Cy to a person in the team who is no agent.
-    let ada = employee("Ada", None);
+    // Ada is autonomous, so her routine's condition runs.
+    let mut ada = employee("Ada", None);
+    ada.clearance = Clearance::Autonomous;
     let bo = employee("Bo", Some(&ada.id));
     let cy = employee("Cy", Some("person-lena"));
     for e in [&ada, &bo, &cy] {
@@ -1043,6 +1045,10 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     assert_eq!(logged, db.condition_log("post", "test -s new.txt").unwrap());
     let logged = logged.unwrap();
     assert_eq!((logged.saved, logged.failures, logged.last_outcome, logged.last_failure.as_deref()), (1, 1, ConditionOutcome::Failed, Some("it stopped with exit code 2")));
+    // Supervised, her routine runs every slot without its check, so the line says nothing of one.
+    db.save_employee(&Employee { clearance: Clearance::Supervised, ..ada.clone() }).unwrap();
+    let post_line = db.routine_lines(Some(&ada.id)).unwrap().into_iter().find(|l| l.schedule_id == "post").unwrap();
+    assert!(!post_line.checks_first && post_line.condition_log.is_none(), "a supervised employee's routine never checks first");
 
     // Reached you agrees with the Inbox's own rule, run by run, and with its own idea of who reports to you.
     let top_ids = crate::office::Office::top_ids(&[ada.clone(), bo.clone(), cy.clone()]);

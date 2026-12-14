@@ -662,14 +662,14 @@ export function previewTransport(): Transport {
       const manager = s.setByManager ? w.employees.find((x) => x.id === e.managerId) : undefined;
       return [{
         scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, enabled: s.enabled, review: !!s.review,
-        createdAt: e.hiredAt, checksFirst: !!s.condition?.trim(),
+        createdAt: e.hiredAt, checksFirst: e.clearance === "autonomous" && !!s.condition?.trim(),
         runs: rs.length, reachedYou: rs.filter(reaches).length,
         handedOn: rs.filter((r) => w.runs.some((x) => x.kind.type === "delegated" && x.kind.parentRunId === r.id)).length,
         failed: rs.filter(broke).length, lastFailed: !!rs[0] && broke(rs[0]), asked,
         ...(rs.length >= 2 && asked === rs.length ? { approvedInARow: 0 } : {}),
         costUsd: Math.round(rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 100) / 100,
         ...(manager ? { setBy: manager.name } : {}),
-        ...(s.condition?.trim() && s.conditionLog ? { conditionLog: s.conditionLog } : {}),
+        ...(e.clearance === "autonomous" && s.conditionLog ? { conditionLog: s.conditionLog } : {}),
         // A record kept from before says every count it had: what it leaves out never happened.
         ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: undefined, ...w.routineSince[s.id] } : {}),
       }];

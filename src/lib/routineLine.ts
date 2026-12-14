@@ -12,21 +12,23 @@ const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times
 
 /**
  * What a routine's check does before each run, as words for the Work tab (a sentence after the counts) and for Numbers
- * (a tag by the name): the runs it saved and what its last check found. A failed check is said as a failure, since its
- * run started anyway. The check's time is read on the office's clock (`zone`).
+ * (a tag by the name): the runs it saved, how often it failed and what its last check found. A failed check is said as a
+ * failure, since its run started anyway. The check's time is read on the office's clock (`zone`).
  */
 function conditionWords(l: RoutineLine, now = Date.now(), zone?: string): { sentence: LinePart[] | null; tag: LineTag | null } {
   if (!l.checksFirst) return { sentence: null, tag: null };
   const log = l.conditionLog;
   const lead = log && log.saved > 0 ? `Checks first and has saved ${plural(log.saved, "run")}.` : "Checks first.";
-  if (!log) return { sentence: [{ text: `${lead} Its check hasn't run yet.` }], tag: { text: "checks first" } };
+  // No record says only that it checks: a condition set before records were kept may have run many times.
+  if (!log) return { sentence: [{ text: lead }], tag: { text: "checks first" } };
   const when = whenInline(log.lastAt, new Date(now), zone);
   if (log.lastOutcome === "failed") {
-    const why = log.lastFailure ? `: ${log.lastFailure}` : "";
-    return { sentence: [{ text: `${lead} ` }, { text: `Last check ${when} failed, so it ran anyway${why}.`, bad: true }], tag: { text: "check failed", bad: true } };
+    const why = log.lastFailure ? ` Why: ${log.lastFailure}.` : "";
+    return { sentence: [{ text: `${lead} ` }, { text: `Last check ${when} failed, so it ran anyway.${why}`, bad: true }], tag: { text: "check failed", bad: true } };
   }
-  const found = log.lastOutcome === "nothing" ? "found nothing new" : "found something, so it ran";
-  return { sentence: [{ text: `${lead} Last check ${when} ${found}.` }], tag: { text: "checks first" } };
+  const found = log.lastOutcome === "nothing" ? "found nothing new, so it didn't run" : "found something, so it ran";
+  const failed: LinePart[] = log.failures > 0 ? [{ text: " " }, { text: `Its check failed ${times(log.failures)}.`, bad: true }] : [];
+  return { sentence: [{ text: `${lead} Last check ${when} ${found}.` }, ...failed], tag: { text: "checks first" } };
 }
 
 /**
