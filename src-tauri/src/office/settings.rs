@@ -843,6 +843,39 @@ mod tests {
         Account { logged_in, email: email.map(String::from), org_name: None, plan: None }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_using_the_office_proxy_reports_its_own_windows() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("codex-proxy");
+        let office = open_office(&dir).await;
+        let url = proxy::fake_proxy().await;
+        let program = dir.join("codex");
+        let script = r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r limits
+echo '{"id":2,"error":{"message":"account authentication required"}}'
+read -r config
+echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"router":{"base_url":"PROXY/v1/"}}}}}'
+"#;
+        fs::write(&program, script.replace("PROXY", &url)).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = office.settings().unwrap();
+        settings.harness = Harness::Codex;
+        settings.codex_path = Some(program.to_string_lossy().into_owned());
+        settings.proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
+        office.db().set_settings(&settings).unwrap();
+        let usage = office.refresh_usage().await;
+        let codex = usage.codex.unwrap();
+        assert_eq!(codex.five_hour.map(|w| w.percent), Some(34.0), "{:?}", codex.note);
+        assert_eq!(codex.seven_day.map(|w| w.percent), Some(51.0));
+        assert_eq!(usage.five_hour.unwrap().percent, 60.0);
+        assert_eq!(usage.accounts.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn turning_on_a_proxy_drops_the_old_hold_and_a_refused_key_stops_the_monitor() {
         let dir = temp_dir("proxy");

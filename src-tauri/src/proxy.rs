@@ -165,12 +165,21 @@ pub(crate) async fn fake_proxy() -> String {
         let files = json!([
             { "auth_index": "a", "provider": "claude", "email": "a@example.com", "label": "a label" },
             { "auth_index": "b", "provider": "claude", "disabled": true },
-            { "auth_index": "c", "provider": "codex" },
+            { "auth_index": "c", "provider": "codex", "id_token": { "chatgpt_account_id": "seat" } },
+            { "auth_index": "e", "provider": "codex", "disabled": true },
             { "auth_index": "d", "provider": "claude", "email": "", "label": "d label" },
         ]);
         (StatusCode::OK, Json(json!({ "files": files })))
     };
     let call = |Json(c): Json<Value>| async move {
+        if c["url"] == "https://chatgpt.com/backend-api/wham/usage" && c["auth_index"] == "c"
+            && c["header"]["Chatgpt-Account-Id"] == "seat" && c["header"]["Authorization"] == "Bearer $TOKEN$" {
+            let body = json!({ "rate_limit": {
+                "primary_window": { "used_percent": 34, "limit_window_seconds": 18000, "reset_at": 2000000000 },
+                "secondary_window": { "used_percent": 51, "limit_window_seconds": 604800, "reset_at": 2000100000 }
+            } });
+            return Json(json!({ "status_code": 200, "body": body.to_string() }));
+        }
         if c["url"] != USAGE_URL || c["header"]["Authorization"] != "Bearer $TOKEN$" {
             return Json(json!({ "status_code": 400, "body": "" }));
         }
