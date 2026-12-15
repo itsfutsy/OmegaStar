@@ -212,17 +212,18 @@ export function UsageCard() {
     row.kind !== "model" && row.remaining !== null ? [{ provider, label: row.label, left: row.remaining }] : []))
     .sort((a, b) => a.left - b.left)[0];
   const tip = providers.map(p => summary(p, now)).join(" · ");
-  const rail = top ? `Least left (${top.provider.name} ${top.label}) · ${tip}` : tip;
+  const nearest = top ? `Least left (${top.provider.name} ${top.label})` : null;
+  const rail = nearest ? `${nearest} · ${tip}` : tip;
   const left = top?.left ?? null;
   return (
     <>
       <div className="usage">
-        <button className="usage-open" onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={tip} aria-label={`${tip}. Show details`}>
+        <button className="usage-open" onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={open ? undefined : "Show usage details"} aria-label={`${tip}. Show details`}>
           {providers.map(p => <SidebarMeters key={p.name} provider={p} />)}
         </button>
         {usage && providers.some(p => p.name === "Claude") && <ClaudeIssues usage={usage} now={now} />}
       </div>
-      <button className={`usage-mini ${level(left)}`} onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={rail} aria-label={`${rail}. Show details`}>
+      <button className={`usage-mini ${level(left)}`} onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={open ? undefined : nearest ?? title} aria-label={`${rail}. Show details`}>
         <span className="usage-mini-n num">{top ? remainingLabel(top.left) : "—"}</span>
         {left !== null && <span className="usage-mini-bar"><span style={{ transform: `scaleX(${left / 100})` }} /></span>}
       </button>
