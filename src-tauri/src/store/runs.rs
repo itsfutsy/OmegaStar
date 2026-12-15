@@ -561,23 +561,8 @@ impl Store {
         self.runs_where("WHERE id IN (SELECT value FROM json_each(?))", &[&ids])
     }
 
-    /// A conversation with you is working: one you started, a reply, or a turn of an older build's chat, of
-    /// one employee or of anyone. An answer coming back into a conversation is not one: nobody may be watching.
-    pub fn ceo_conversation_running(&self, employee_id: Option<&str>) -> Result<bool> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT 1 FROM runs WHERE state = 'running' AND json_valid(data) AND json_extract(data, '$.kind.type') IN ('chat', 'task', 'reply')
-                   AND (?1 IS NULL OR employee_id = ?1) LIMIT 1",
-                [employee_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    }
-
-    /// You are watching a conversation that is working (`ceo_conversation_running`), of one employee or of anyone:
-    /// not the turn a tap on a card starts, nor a due check brought back into a conversation, as `ceo_watching` holds.
+    /// A conversation you are watching is working, for one employee or anyone. Mirrors `ceo_watching`:
+    /// a colleague's answer, a card follow-up and a due check in a conversation all run unattended.
     pub fn ceo_watching_running(&self, employee_id: Option<&str>) -> Result<bool> {
         Ok(self
             .conn

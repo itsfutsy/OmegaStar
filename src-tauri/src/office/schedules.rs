@@ -120,6 +120,7 @@ impl Office {
                 review_instruction_before_fields(&ceo),
                 review_instruction_before_page(&ceo),
                 review_instruction_before_upkeep(&ceo),
+                review_instruction_before_results(&ceo),
             ];
             let new = review_instruction(&ceo);
             return db.tx(|| {
@@ -859,19 +860,27 @@ can decide. If it cannot be settled yet, move it to the day it can with check_la
     )
 }
 
+const REVIEW_UPKEEP: &str = "Compare `schedules` with your standing commitments. Set up missing recurring work, merge duplicates and retire obsolete schedules you control. Respect pauses, manager ownership and review schedules. Keep useful quiet watches. For frequent checks, use a read-only condition where your clearance allows it. Otherwise check first and finish early.";
+const PREVIOUS_REMIT: &str = "If it is empty or out of date, write the version you propose there: what you look after and what good looks like, the number you answer for, your limits, what you decide alone and what you ask first.";
+
 /// The instruction of the weekly review OmegaStar seeds for every employee: a performance conversation that
 /// measures the number, says what worked and what didn't, makes each schedule cheaper, keeps what they own current,
 /// and ends on the one change to make and the work to stop.
 fn review_instruction(ceo: &str) -> String {
-    review_with_upkeep(ceo, "Compare `schedules` with your standing commitments. Set up missing recurring work, merge duplicates and retire obsolete schedules you control. Respect pauses, manager ownership and review schedules. Keep useful quiet watches. For frequent checks, use a read-only condition where your clearance allows it. Otherwise check first and finish early.")
+    review_with_upkeep(ceo, REVIEW_UPKEEP, "If only the result changed, leave the page alone and report it in step 9. To set or change your role, write a proposal there covering what you look after, how you measure success, your limits, what you decide alone and what you ask first.")
+}
+
+/// The previous step 8 could prompt a rewrite each time a number moved.
+fn review_instruction_before_results(ceo: &str) -> String {
+    review_with_upkeep(ceo, REVIEW_UPKEEP, PREVIOUS_REMIT)
 }
 
 /// The previous step 3, recognized only when the rest of the seeded review is untouched too.
 fn review_instruction_before_upkeep(ceo: &str) -> String {
-    review_with_upkeep(ceo, "For each schedule, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each one cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs.")
+    review_with_upkeep(ceo, "For each schedule, decide to keep it, reshape it or stop it, and change your own schedules to match. Make each one cheaper: give a condition to one that only looks and mostly ends without reaching anyone, and stop one that does nothing on those runs.", PREVIOUS_REMIT)
 }
 
-fn review_with_upkeep(ceo: &str, upkeep: &str) -> String {
+fn review_with_upkeep(ceo: &str, upkeep: &str, remit: &str) -> String {
     format!(
         "Your weekly review. OmegaStar adds what it counted this week below.
 1. Measure your number with a command you can rerun, and compare it with last week. If you have no number yet, pick one that shows what you own going well. Where what you own gives a measure, say how it moved.
@@ -881,7 +890,7 @@ fn review_with_upkeep(ceo: &str, upkeep: &str) -> String {
 5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
 6. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
 7. Check your skills and routing rules against the current team. If OmegaStar lists rules your runs wrote with nobody watching, remove each one a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
-8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: what you look after and what good looks like, the number you answer for, your limits, what you decide alone and what you ask first. OmegaStar puts the file back and shows {ceo} your version: only they set it.
+8. Read what-you-own.md in your folder. {remit} OmegaStar puts the file back and shows {ceo} your version: only they set it.
 9. Record your number with report_number, with what worked as worked, what didn't as didntWork, the one change you propose for next week as nextChange and any work to stop as stop.
 Your report is five labelled lines: Number, What worked, What didn't, Change I propose, Work to stop. Your cards already reach {ceo}: do not repeat them."
     )
@@ -1427,10 +1436,9 @@ mod tests {
     fn the_review_keeps_what_you_own_on_its_one_page() {
         let text = review_instruction("Pat");
         assert!(text.contains("If you have no number yet, pick one that shows what you own going well. Where what you own gives a measure, say how it moved.\n2. "), "{text}");
-        assert!(text.contains(
-            "\n8. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: what you look after and what good \
-looks like, the number you answer for, your limits, what you decide alone and what you ask first. OmegaStar puts the file back and shows Pat your version: only they set it.\n9. "
-        ), "{text}");
+        assert!(text.contains("\n8. Read what-you-own.md in your folder. If only the result changed, leave the page alone and report it in step 9. To set or change your role, write a proposal there covering \
+what you look after, how you measure success, your limits, what you decide alone and what you ask first. \
+OmegaStar puts the file back and shows Pat your version: only they set it.\n9. "), "{text}");
         for gone in ["responsibilit", "objective", "routine"] {
             assert!(!text.contains(gone), "{gone:?} in {text}");
         }
@@ -2081,6 +2089,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         // As builds stored it before report_number took what worked and what didn't.
         let unfielded = Schedule { id: "s8".into(), instruction: review_instruction_before_fields("Pat"), ..seeded.clone() };
         assert!(unfielded.instruction.contains("\n9. Record your number with report_number, with the one change you propose for next week as nextChange"));
+        let results = Schedule { id: "s13".into(), instruction: review_instruction_before_results("Pat"), ..seeded.clone() };
         let previous = Schedule { id: "s12".into(), instruction: review_instruction_before_upkeep("Pat"), ..seeded.clone() };
         // As builds stored it while responsibilities were kept beside what an employee owns.
         let beside = Schedule { id: "s11".into(), instruction: review_instruction_before_page("Pat"), ..seeded.clone() };
@@ -2089,12 +2098,12 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let costly = Schedule { id: "s9".into(), instruction: review_instruction_before_cheaper("Pat"), ..seeded.clone() };
         let costly_edited = Schedule { id: "s10".into(), instruction: costly.instruction.replace("Your report is five labelled lines", "Count Zoë's signups too. Your report is five labelled lines"), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &unfielded, &costly, &costly_edited, &beside, &previous] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited, &one_sentence, &one_sentence_edited, &unfielded, &costly, &costly_edited, &beside, &previous, &results] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest, &unmoved, &one_sentence, &unfielded, &costly, &beside, &previous] {
+        for s in [&first, &latest, &unmoved, &one_sentence, &unfielded, &costly, &beside, &previous, &results] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
             assert!(stored.instruction.contains("\n5. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));

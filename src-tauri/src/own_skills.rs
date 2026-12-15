@@ -366,7 +366,7 @@ pub fn guarded_snapshot(employee_dir: &Path) -> Snapshot {
 }
 
 /// A guarded file's text. A link reads as missing, so its target is never quoted and a put-back replaces it with the file.
-fn read_guarded(path: &Path) -> Option<String> {
+pub(crate) fn read_guarded(path: &Path) -> Option<String> {
     fs::symlink_metadata(path).ok().filter(|m| m.is_file()).and_then(|_| fs::read_to_string(path).ok())
 }
 

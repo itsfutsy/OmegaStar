@@ -29,19 +29,21 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
     }
     let owns = if s.owns.trim().is_empty() {
         format!(
-            "Not set yet. Write it in `what-you-own.md` in this folder: what you look after and what good looks like, the \
-number you answer for, your limits, what you decide alone and what you ask {ceo} first. In a conversation with {ceo} it \
-stands; from any other run, OmegaStar shows {ceo} your version first."
+            "Not set yet. In `what-you-own.md` in this folder, describe what you look after, how you measure success, your \
+limits, what you decide alone and what you ask {ceo} first."
         )
     } else {
         format!(
-            "{}\n\nKeep this true. When {ceo} gives you something new to look after, a limit or a new number, or asks you to \
-change this, rewrite `what-you-own.md` in this folder in that conversation. From any other run, write the version you \
-propose there: OmegaStar shows {ceo} your version first.",
+            "{}\n\nChange `what-you-own.md` in this folder only when your role, limits, decisions or measure of success \
+change, or when {ceo} asks you to.",
             s.owns.trim()
         )
     };
-    h += &format!("## What you own\n\n{owns}\n\n");
+    h += &format!(
+        "## What you own\n\n{owns} In a conversation with {ceo}, your edit stands. From any other run, OmegaStar shows \
+{ceo} your version first. Keep the definition of your measure here. Put current values, dates and progress in your \
+`workspace/` notes and use `report_number` for the weekly result. Leave this page alone when only the result changes.\n\n"
+    );
 
     h += &format!(
         "## Your skills are you\n\n\
@@ -467,8 +469,8 @@ you chase it or drop it."), "{h}");
         s.owns = "# What Ada owns\n\nThe monthly close, on time.\n\n## Payroll\n\nEveryone paid on time.\n\nDecides alone: Pay a timesheet up to 40 hours.".into();
         assert!(handbook(&s).contains(
             "## What you own\n\n# What Ada owns\n\nThe monthly close, on time.\n\n## Payroll\n\nEveryone paid on time.\n\nDecides alone: Pay a timesheet up to 40 hours.\n\n\
-Keep this true. When Pat gives you something new to look after, a limit or a new number, or asks you to change this, rewrite `what-you-own.md` \
-in this folder in that conversation. From any other run, write the version you propose there: OmegaStar shows Pat your version first.\n\n## Your skills are you"
+Change `what-you-own.md` in this folder only when your role, limits, decisions or measure of success change, or when Pat asks you to. \
+In a conversation with Pat, your edit stands. From any other run, OmegaStar shows Pat your version first."
         ), "{}", handbook(&s));
         assert!(handbook(&s).contains(
             "When Pat gives you a new title or role, or something new to look after, or asks you to change one, change them in that conversation: \
@@ -478,10 +480,13 @@ From any other run, each goes to Pat first."
         let mut none = snap();
         none.owns = String::new();
         assert!(handbook(&none).contains(
-            "## What you own\n\nNot set yet. Write it in `what-you-own.md` in this folder: what you look after and what good looks like, the number you \
-answer for, your limits, what you decide alone and what you ask Pat first. In a conversation with Pat it stands; from any other run, OmegaStar \
-shows Pat your version first.\n\n## Your skills are you"
+            "## What you own\n\nNot set yet. In `what-you-own.md` in this folder, describe what you look after, how you measure success, your \
+limits, what you decide alone and what you ask Pat first. In a conversation with Pat, your edit stands. From any other run, OmegaStar shows Pat your version first."
         ));
+        for h in [handbook(&s), handbook(&none)] {
+            assert!(h.contains("Put current values, dates and progress in your `workspace/` notes and use `report_number` for the weekly result. \
+Leave this page alone when only the result changes."), "{h}");
+        }
         // One page says what they own: no objective beside it, and no tool that records a part of it.
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
