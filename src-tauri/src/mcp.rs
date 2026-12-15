@@ -40,7 +40,13 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => {
+            let mut list = tools();
+            if office.codex_caller(token) {
+                list.as_array_mut().unwrap().push(read_skill());
+            }
+            Ok(json!({ "tools": list }))
+        }
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -71,6 +77,19 @@ const QUIET_ARG: &str = "Optional. true when you only need to read the report, n
 fn handoff(args: &Value) -> Handoff<'_> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
     Handoff { key: s("key"), quiet: args.get("quiet").and_then(Value::as_bool).unwrap_or(false), work: s("work") }
+}
+
+fn read_skill() -> Value {
+    json!({
+        "name": "read_skill",
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
+        "description": "Read an employee procedure or a file it references. Start at offset 0. While next is a number, read again with that offset. Follow the complete file only once next is null. If version changes, restart at 0.",
+        "inputSchema":{"type":"object","properties":{
+            "skill":{"type":"string","description":"Skill folder name"},
+            "file":{"type":"string","description":"Path inside the skill. Defaults to SKILL.md"},
+            "offset":{"type":"integer","minimum":0}
+        },"required":["skill"]}
+    })
 }
 
 async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<Value, AppError> {
@@ -122,6 +141,10 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "look_result" => office.look_result_tool(&run_id, args),
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
+        "read_skill" => {
+            if !office.codex_caller(token) { return Err(AppError::invalid("read_skill is for Codex")); }
+            office.read_skill_page(&me, args)
+        }
         "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
         "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
@@ -687,7 +710,8 @@ mod tests {
 
     #[test]
     fn every_listed_tool_is_dispatched() {
-        let tools = tools();
+        let mut tools = tools();
+        tools.as_array_mut().unwrap().push(read_skill());
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         let listed: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(listed.len(), names.len(), "a tool is listed twice: {names:?}");

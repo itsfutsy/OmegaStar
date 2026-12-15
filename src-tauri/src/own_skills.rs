@@ -326,6 +326,17 @@ pub fn recorded_path(employee_dir: &Path, skill: &str, file: &str) -> Result<Pat
     resolve(&skills_dir(employee_dir), skill, file)
 }
 
+/// Only regular files inside the employee's own skill tree can be supplied
+/// to Codex. In particular, a link cannot turn the office into a file reader.
+pub(crate) fn instruction_path(employee: &Path, skill: &str, file: &str) -> Result<PathBuf> {
+    let root = skills_dir(employee);
+    let path = resolve(&root, skill, file)?;
+    if path.ancestors().take_while(|p| *p != employee).any(is_link) || !path.is_file() {
+        return Err(AppError::invalid(format!("Missing or linked skill file {skill}/{file}")));
+    }
+    Ok(fs::canonicalize(path)?)
+}
+
 /// Writes (`Some`) or deletes (`None`) a recorded file. Deleting a notes or guarded file never removes
 /// the folder it sits in. A link in a notes or guarded file's place, or in place of the references folder,
 /// is replaced, never written through: a run could have aimed it at any file.

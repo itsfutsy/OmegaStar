@@ -3,7 +3,11 @@
 //! `codex app-server` and speaks Claude Code's stream-json to the run loop (`translate`).
 
 mod bridge;
+mod children;
+mod skills;
 mod translate;
+
+pub use skills::loaded;
 
 pub use bridge::main as bridge_main;
 
@@ -20,6 +24,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// The flag that makes OmegaStar run as a Codex bridge instead of the app: `--codex-bridge <config>`.
 pub const BRIDGE_FLAG: &str = "--codex-bridge";
+/// Distinguish an intentional end of input from a broken pipe if the app crashes.
+pub const CLOSE: &str = "{\"type\":\"omega_close\"}\n";
 /// The bridge's settings, written in the run's folder.
 pub const BRIDGE_CONFIG: &str = "codex-bridge.json";
 /// The folder under the data dir that maps each OmegaStar session to its Codex thread, one small file each.
@@ -56,11 +62,38 @@ pub fn locate(override_path: Option<&str>) -> Option<PathBuf> {
     found.or_else(|| fallback_locations().into_iter().find(|p| p.is_file()))
 }
 
-/// `CODEX_HOME` as the login shell sets it: a GUI app does not inherit it, and Codex keeps its config, sign-in and
-/// threads there. `None` when the shell sets none (Codex then uses `~/.codex`).
+/// Resolve once in the office process, then pass the absolute directory through
+/// to the bridge. Finder and auto-start often have no shell environment at all.
+static HOME: OnceLock<Option<OsString>> = OnceLock::new();
+
 pub fn codex_home() -> Option<OsString> {
-    static HOME: OnceLock<Option<OsString>> = OnceLock::new();
     HOME.get_or_init(|| login_var("CODEX_HOME")).clone()
+}
+
+pub fn init_home(data: &Path) {
+    HOME.get_or_init(|| {
+        let configured = login_var("CODEX_HOME").map(PathBuf::from);
+        resolve_home(&data.join("codex-home"), configured).map(PathBuf::into_os_string)
+    });
+}
+
+/// A deliberate override wins. Otherwise remember the last configured home for
+/// this office, without guessing from other profiles or copying any credentials.
+fn resolve_home(marker: &Path, configured: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if path.is_dir() {
+            if let Some(text) = path.to_str() {
+                let tmp = marker.with_extension("tmp");
+                if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(tmp, marker)) {
+                    crate::log::log!("could not remember the Codex home: {e}");
+                }
+            }
+        }
+        return Some(path);
+    }
+    std::fs::read_to_string(marker).ok().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir())
+        .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
 }
 
 /// An environment variable as the app has it, else as the login shell sets it. `None` when neither sets it, or
@@ -316,6 +349,9 @@ pub async fn limits(program: &Path) -> CodexLimits {
 pub struct BridgeConfig {
     /// The `codex` program.
     pub codex: PathBuf,
+    /// The most recent run the resumed history must contain.
+    pub expected_run: Option<String>,
+    pub role: String,
     /// The OmegaStar session, which names the Codex thread in `threads`.
     pub session: String,
     /// `THREADS_DIR` under the data dir.
@@ -368,8 +404,14 @@ fn model_effort(kind: &RunKind, e: &Employee) -> (Option<String>, Option<Effort>
     }
 }
 
-/// The run's `Invocation`: OmegaStar itself as the bridge, with its settings and the handbook written first. Pure but
-/// for naming the running program.
+/// Render exactly one opening after the app-server has verified the history.
+pub fn opening_message(s: &mut Snapshot, run: &Run, resumed: bool) -> String {
+    s.resume = resumed;
+    claude::first_message(s, run)
+}
+
+/// The bridge receives the opening on stdin. Until the server confirms a
+/// resume, do not render the message or read old transcripts into it.
 pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let e = &s.employee;
     let config_path = s.run_dir.join(BRIDGE_CONFIG);
@@ -381,6 +423,14 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let autonomous = e.clearance == Clearance::Autonomous;
     let config = BridgeConfig {
         codex: s.program.clone(),
+        role: e.slug.clone(),
+        expected_run: if !s.resume {
+            None
+        } else if run.restarted || run.limit_retries > 0 {
+            Some(run.id.clone())
+        } else {
+            s.earlier.last().map(|r| r.id.clone())
+        },
         session: s.session.clone(),
         threads: s.data_dir.join(THREADS_DIR),
         cwd: s.employee_dir.clone(),
@@ -399,8 +449,8 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
         program,
         args: vec![BRIDGE_FLAG.into(), config_path.to_string_lossy().into_owned()],
         cwd: s.employee_dir.clone(),
-        env: vec![],
-        stdin: claude::first_message(s, run),
+        env: codex_home().and_then(|h| h.into_string().ok()).map(|h| ("CODEX_HOME".into(), h)).into_iter().collect(),
+        stdin: if s.resume { String::new() } else { claude::first_message(s, run) },
         files: vec![(handbook_path, claude::handbook(s)), (config_path, serde_json::to_string_pretty(&config).unwrap_or_default())],
     }
 }

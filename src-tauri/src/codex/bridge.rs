@@ -4,7 +4,7 @@
 
 use super::translate::*;
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::Write;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
@@ -111,88 +111,66 @@ fn instructions(c: &BridgeConfig) -> String {
     text
 }
 
-/// The names of the skills Codex found in the employee's skills folder.
-fn own_skills(list: &Value, root: &Path) -> Vec<String> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut names: Vec<String> = list["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|d| d["skills"].as_array().into_iter().flatten())
-        .filter(|s| s["path"].as_str().is_some_and(|p| Path::new(p).starts_with(&root)))
-        .filter_map(|s| s["name"].as_str().map(String::from))
-        .collect();
-    names.dedup();
-    names
-}
-
 /// A message waiting for its turn.
 struct Input {
     text: String,
     uuid: Option<String>,
 }
 
-/// What a request in flight was for.
+/// Only one input RPC at a time. A refused steer stays ahead of later messages,
+/// including when completion crossed its reply on the wire.
 enum Pending {
-    Start(Input),
-    Steer(Input),
-    Other,
+    Start { input: Input, early: Vec<Value> },
+    Steer { input: Input, turn: String },
 }
 
-#[derive(PartialEq)]
-enum Turn {
-    Idle,
-    Starting,
-    Running(String),
-}
-
-/// Everything the bridge does between Codex starting and the run ending.
 struct Bridge {
     server: Server,
     tr: Translator,
     thread: String,
     effort: Option<String>,
-    turn: Turn,
-    pending: HashMap<u64, Pending>,
+    pending: Option<(u64, Pending)>,
     queue: VecDeque<Input>,
     session: String,
+    role: Option<Value>,
+    wait_for_end: bool,
+    interrupt: bool,
+    deferred: Option<Value>,
+    threads: PathBuf,
 }
 
 impl Bridge {
-    async fn start_turn(&mut self, input: Input) {
-        let params = turn_params(&self.thread, &input.text, self.effort.as_deref());
-        match self.server.send("turn/start", params).await {
-            Ok(id) => {
-                self.pending.insert(id, Pending::Start(input));
-                self.turn = Turn::Starting;
+    async fn pump(&mut self) -> std::result::Result<(), String> {
+        if self.interrupt {
+            if let Some(t) = self.tr.active() {
+                self.server.send("turn/interrupt", json!({"threadId":self.thread,"turnId":t})).await.map_err(|e| e.to_string())?;
+                self.wait_for_end = true;
+                // Never retry a refused steer once cancellation has been requested.
+                if matches!(self.pending, Some((_, Pending::Steer { .. }))) {
+                    self.pending = None;
+                }
+                self.interrupt = false;
+            } else if self.pending.is_none() {
+                self.interrupt = false;
             }
-            Err(e) => emit(&self.tr.failure(&format!("Codex could not take the message: {e}"))),
+            return Ok(());
         }
-    }
-
-    async fn steer(&mut self, turn: String, input: Input) {
-        match self.server.send("turn/steer", steer_params(&self.thread, &turn, &input.text)).await {
-            Ok(id) => {
-                self.pending.insert(id, Pending::Steer(input));
+        if self.pending.is_some() || self.wait_for_end {
+            return Ok(());
+        }
+        let Some(input) = self.queue.pop_front() else { return Ok(()) };
+        self.pending = Some(if let Some(t) = self.tr.active() {
+            let id = self.server.send("turn/steer", steer_params(&self.thread, t, &input.text)).await.map_err(|e| e.to_string())?;
+            (id, Pending::Steer { input, turn: t.into() })
+        } else {
+            let mut params = turn_params(&self.thread, &input.text, self.effort.as_deref());
+            if let Some(role) = self.role.take() {
+                params["input"].as_array_mut().unwrap().push(role);
             }
-            Err(_) => self.queue.push_back(input),
-        }
-    }
-
-    /// A message from the run loop: a new turn when none runs, into the running one otherwise.
-    async fn take(&mut self, input: Input) {
-        match &self.turn {
-            Turn::Idle => self.start_turn(input).await,
-            Turn::Starting => self.queue.push_back(input),
-            Turn::Running(t) => self.steer(t.clone(), input).await,
-        }
-    }
-
-    /// Once a turn runs, what waited for it goes into it.
-    async fn flush_into(&mut self, turn: String) {
-        while let Some(input) = self.queue.pop_front() {
-            self.steer(turn.clone(), input).await;
-        }
+            let id = self.server.send("turn/start", params).await.map_err(|e| e.to_string())?;
+            (id, Pending::Start { input, early: vec![] })
+        });
+        Ok(())
     }
 
     fn echo(&self, input: &Input) {
@@ -201,88 +179,128 @@ impl Bridge {
         }
     }
 
-    /// Between turns: the next waiting message starts one.
-    async fn next(&mut self) {
-        if self.turn == Turn::Idle {
-            if let Some(input) = self.queue.pop_front() {
-                self.start_turn(input).await;
+    fn notify(&mut self, v: &Value) -> bool {
+        for out in self.tr.handle(v["method"].as_str().unwrap_or(""), &v["params"]) {
+            if out["type"] == "result" && out["is_error"] == false && matches!(self.pending, Some((_, Pending::Steer { .. }))) {
+                // Record the acknowledgment before the result. A refused steer
+                // remains unheard and starts another turn.
+                self.deferred = Some(out);
+                continue;
+            }
+            emit(&out);
+            if out["type"] == "result" {
+                self.wait_for_end = false;
+                // A failed or interrupted turn must not launch queued work on its own.
+                if out["is_error"] == true {
+                    return false;
+                }
             }
         }
+        true
     }
 
-    /// One line from the app-server.
-    async fn server_line(&mut self, line: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        match (v.get("id").cloned(), v["method"].as_str()) {
-            (Some(id), Some(_)) => self.server.decline(&id).await,
+    async fn server_line(&mut self, line: &str) -> std::result::Result<bool, String> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return Ok(true) };
+        match (v.get("id"), v["method"].as_str()) {
+            (Some(id), Some(_)) => self.server.decline(id).await,
             (Some(id), None) => {
-                let answer = v.get("error").map(|e| e["message"].as_str().unwrap_or("refused").to_string());
-                match (id.as_u64().and_then(|id| self.pending.remove(&id)), answer) {
-                    (Some(Pending::Start(input)), None) => {
-                        let t = v["result"]["turn"]["id"].as_str().unwrap_or("").to_string();
-                        if self.turn == Turn::Starting {
-                            self.turn = Turn::Running(t.clone());
+                if !self.pending.as_ref().is_some_and(|(n, _)| id.as_u64() == Some(*n)) {
+                    if let Some(error) = v["error"]["message"].as_str() {
+                        return Err(format!("Codex could not interrupt the turn: {error}"));
+                    }
+                    return Ok(true);
+                }
+                let (id, pending) = self.pending.take().unwrap();
+                let answer = response_to(&v, id).unwrap();
+                match pending {
+                    Pending::Start { input, early } => {
+                        let r = answer.map_err(|e| format!("Codex could not start the turn: {e}"))?;
+                        let t = r["turn"]["id"].as_str().filter(|s| !s.is_empty()).ok_or("Codex returned no turn id")?;
+                        if let Err(e) = keep_thread(&self.threads, &self.session, &self.thread) {
+                            eprintln!("codex bridge: could not keep the thread id: {e}");
                         }
+                        emit(&self.tr.begin(&self.thread, t));
                         self.echo(&input);
-                        if let Turn::Running(t) = &self.turn {
-                            self.flush_into(t.clone()).await;
+                        for event in early {
+                            if !self.notify(&event) {
+                                return Ok(false);
+                            }
                         }
                     }
-                    (Some(Pending::Start(_)), Some(e)) => {
-                        emit(&self.tr.failure(&format!("Codex could not start the turn: {e}")));
-                        self.turn = Turn::Idle;
-                        self.next().await;
-                    }
-                    (Some(Pending::Steer(input)), None) => self.echo(&input),
-                    (Some(Pending::Steer(input)), Some(e)) => {
-                        // The turn ended first: the message starts the next one.
-                        eprintln!("codex bridge: steer refused ({e}); it waits for the next turn");
-                        self.queue.push_back(input);
-                        self.next().await;
-                    }
-                    (Some(Pending::Other), Some(e)) => eprintln!("codex bridge: {e}"),
-                    _ => {}
+                    Pending::Steer { input, turn } => match answer {
+                        Ok(r) if r["turnId"] == turn => self.echo(&input),
+                        Ok(_) => return Err("Codex acknowledged a message on the wrong turn".into()),
+                        Err(e) => {
+                            eprintln!("codex bridge: steer refused ({e}); it waits for the next turn");
+                            self.wait_for_end = self.tr.active().is_some();
+                            self.queue.push_front(input);
+                        }
+                    },
+                }
+                if let Some(result) = self.deferred.take() {
+                    emit(&result);
                 }
             }
-            (None, Some(method)) => {
-                let params = &v["params"];
-                for out in self.tr.handle(method, params) {
-                    emit(&out);
-                }
-                match method {
-                    "turn/started" if self.turn == Turn::Starting => {
-                        let t = params["turn"]["id"].as_str().unwrap_or("").to_string();
-                        self.turn = Turn::Running(t.clone());
-                        self.flush_into(t).await;
-                    }
-                    "turn/completed" => {
-                        self.turn = Turn::Idle;
-                        self.next().await;
-                    }
-                    _ => {}
+            (None, Some(_)) => {
+                if let Some((_, Pending::Start { early, .. })) = &mut self.pending {
+                    early.push(v);
+                } else {
+                    return Ok(self.notify(&v));
                 }
             }
             _ => {}
         }
+        Ok(true)
     }
 }
 
-/// Opens the thread: the session's own when it has one, else a new one. Returns its id and model.
-async fn open_thread(server: &mut Server, c: &BridgeConfig, settings: &ThreadSettings<'_>, tr: &mut Translator) -> std::result::Result<(String, Option<String>), String> {
-    let id_of = |r: &Value| (r["thread"]["id"].as_str().unwrap_or("").to_string(), r["model"].as_str().map(String::from));
-    if let Some(thread) = thread_of(&c.threads, &c.session) {
+/// A mapping may outlive the rollout, point at an empty thread (a crash between
+/// thread/start and turn/start), or refer to an earlier turn of the same session.
+fn resumable(r: &Value, id: &str, cwd: &Path, expected: &str) -> bool {
+    let t = &r["thread"];
+    let Some(dir) = t["cwd"].as_str() else { return false };
+    if t["id"] != id || std::fs::canonicalize(dir).ok().is_none_or(|p| Some(p) != std::fs::canonicalize(cwd).ok()) {
+        return false;
+    }
+    let marker = format!("OmegaStar run {expected}");
+    t["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|t| t["items"].as_array().into_iter().flatten())
+        .filter(|i| i["type"] == "userMessage")
+        .flat_map(|i| i["content"].as_array().into_iter().flatten())
+        .filter_map(|part| part["text"].as_str())
+        .any(|text| text.starts_with("<omega-star>") && text.lines().take_while(|l| *l != "</omega-star>").any(|l| l == marker))
+}
+
+async fn open_thread(
+    server: &mut Server,
+    c: &BridgeConfig,
+    settings: &ThreadSettings<'_>,
+    tr: &mut Translator,
+) -> std::result::Result<(String, Option<String>, bool), String> {
+    let model = |r: &Value| r["model"].as_str().map(String::from);
+    if let (Some(expected), Some(thread)) = (&c.expected_run, thread_of(&c.threads, &c.session)) {
         match server.call("thread/resume", thread_params(settings, Some(&thread)), tr).await {
-            Ok(r) if !id_of(&r).0.is_empty() => return Ok(id_of(&r)),
-            Ok(_) => eprintln!("codex bridge: resume gave no thread; starting a new one"),
-            Err(e) => eprintln!("codex bridge: could not resume the thread ({e}); starting a new one"),
+            Ok(r) if resumable(&r, &thread, &c.cwd, expected) => return Ok((thread, model(&r), true)),
+            Ok(_) => eprintln!("codex bridge: incomplete or mismatched history, rebuilding from office records"),
+            Err(e) => eprintln!("codex bridge: could not resume ({e}), rebuilding from office records"),
         }
     }
     let r = server.call("thread/start", thread_params(settings, None), tr).await?;
-    let (id, model) = id_of(&r);
-    if id.is_empty() {
-        return Err("Codex started no thread".into());
+    let id = r["thread"]["id"].as_str().filter(|id| !id.is_empty()).ok_or("Codex started no thread")?;
+    Ok((id.into(), model(&r), false))
+}
+
+struct ServerTree(Option<u32>);
+
+impl Drop for ServerTree {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            claude::kill_tree(pid);
+        }
     }
-    Ok((id, model))
 }
 
 async fn run(c: BridgeConfig) -> i32 {
@@ -294,10 +312,14 @@ async fn run(c: BridgeConfig) -> i32 {
     let mut tr = Translator::new(TurnSetup { session: c.session.clone(), cwd: c.cwd.to_string_lossy().into_owned(), ..TurnSetup::default() });
     let mut cmd = command(&c.codex);
     cmd.arg("app-server").current_dir(&c.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return fail(&tr, format!("Codex could not start: {e}")),
     };
+    // Include processes that tools launched in their own process groups.
+    let _cleanup = ServerTree(child.id());
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return fail(&tr, "could not talk to Codex".into()) };
     let mut server = Server { stdin, lines: BufReader::new(stdout).lines(), next_id: 0 };
     let started = async {
@@ -307,11 +329,11 @@ async fn run(c: BridgeConfig) -> i32 {
         let entry = model_entry(&models, c.model.as_deref());
         let efforts = entry.map(efforts_of).unwrap_or_default();
         let effort = c.effort.as_deref().map(|e| clamp_effort(e, &efforts));
-        let mut skills = vec![];
-        if server.call("skills/extraRoots/set", json!({ "extraRoots": [c.skills_root] }), &mut tr).await.is_ok() {
-            let list = server.call("skills/list", json!({ "cwds": [c.cwd] }), &mut tr).await.unwrap_or(Value::Null);
-            skills = own_skills(&list, &c.skills_root);
-        }
+        let list = match server.call("skills/extraRoots/set", json!({ "extraRoots": [c.skills_root] }), &mut tr).await {
+            Ok(_) => server.call("skills/list", json!({ "cwds": [c.cwd] }), &mut tr).await.unwrap_or(Value::Null),
+            Err(_) => Value::Null,
+        };
+        let (skills, role) = skills::role_input(&c, &list)?;
         let text = instructions(&c);
         let cwd = c.cwd.to_string_lossy();
         let settings = ThreadSettings {
@@ -323,48 +345,65 @@ async fn run(c: BridgeConfig) -> i32 {
             mcp_url: &c.mcp_url,
             computer_use: c.computer_use.as_ref(),
         };
-        let (thread, model) = open_thread(&mut server, &c, &settings, &mut tr).await?;
-        if let Err(e) = keep_thread(&c.threads, &c.session, &thread) {
-            eprintln!("codex bridge: could not keep the thread id, so the next turn starts afresh: {e}");
-        }
+        let (thread, model, resumed) = open_thread(&mut server, &c, &settings, &mut tr).await?;
         let version = hello["userAgent"].as_str().and_then(|a| a.split('/').nth(1)).and_then(|v| v.split_whitespace().next()).map(String::from);
         let model = model.or(c.model.clone()).or_else(|| entry.and_then(|e| e["id"].as_str().map(String::from))).unwrap_or_default();
-        Ok::<_, String>((thread, effort, TurnSetup { session: c.session.clone(), cwd: cwd.into_owned(), model, version, skills }))
+        Ok::<_, String>((
+            thread,
+            effort,
+            resumed,
+            role,
+            TurnSetup { session: c.session.clone(), cwd: cwd.into_owned(), model, version, skills, role: Some(c.role.clone()) },
+        ))
     };
-    let (thread, effort, setup) = match started.await {
+    let (thread, effort, resumed, role, setup) = match started.await {
         Ok(s) => s,
         Err(e) => return fail(&tr, format!("Codex could not start the run: {e}")),
     };
     tr.set_setup(setup);
-    let mut b = Bridge { server, tr, thread, effort, turn: Turn::Idle, pending: HashMap::new(), queue: VecDeque::new(), session: c.session.clone() };
+    let mut b = Bridge {
+        server,
+        tr,
+        thread,
+        effort,
+        pending: None,
+        queue: VecDeque::new(),
+        session: c.session,
+        role: Some(role),
+        wait_for_end: false,
+        interrupt: false,
+        deferred: None,
+        threads: c.threads,
+    };
+    emit(&json!({"type":"codex_ready","resumed":resumed}));
     let mut input = read_stdin();
     let mut stdin_open = true;
     loop {
-        if !stdin_open && b.turn == Turn::Idle && b.queue.is_empty() && b.pending.is_empty() {
+        if let Err(e) = b.pump().await {
+            return fail(&b.tr, format!("Could not send the message to Codex: {e}"));
+        }
+        if !stdin_open && b.tr.active().is_none() && b.queue.is_empty() && b.pending.is_none() {
             return 0;
         }
         tokio::select! {
             line = b.server.lines.next_line() => match line {
-                Ok(Some(line)) => b.server_line(&line).await,
-                _ => {
-                    if b.turn == Turn::Idle && !stdin_open {
-                        return 0;
-                    }
-                    let _ = child.wait().await;
-                    return fail(&b.tr, "Codex stopped before the turn ended".into());
-                }
+                Ok(Some(line)) => match b.server_line(&line).await {
+                    Ok(true) => {}
+                    Ok(false) => return 1,
+                    Err(e) => return fail(&b.tr, e),
+                },
+                _ => return fail(&b.tr, "Codex stopped before the turn ended".into()),
             },
             line = input.recv(), if stdin_open => match line {
-                None => stdin_open = false,
+                // EOF without CLOSE means the office died. Stop the entire server
+                // tree before recovery can repeat the work.
+                None => return 1,
+                Some(line) if line == CLOSE.trim_end() => stdin_open = false,
                 Some(line) => match incoming(&line) {
-                    Incoming::User { text, uuid } => b.take(Input { text, uuid }).await,
+                    Incoming::User { text, uuid } => b.queue.push_back(Input { text, uuid }),
                     Incoming::Interrupt => {
-                        if let Turn::Running(t) = &b.turn {
-                            let params = json!({ "threadId": b.thread, "turnId": t });
-                            if let Ok(id) = b.server.send("turn/interrupt", params).await {
-                                b.pending.insert(id, Pending::Other);
-                            }
-                        }
+                        b.queue.clear();
+                        b.interrupt = b.tr.active().is_some() || matches!(b.pending, Some((_, Pending::Start { .. })));
                     }
                     Incoming::Other => {}
                 },
@@ -373,3 +412,68 @@ async fn run(c: BridgeConfig) -> i32 {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_id_alone_does_not_establish_history() {
+        let cwd = std::env::temp_dir();
+        let mut r = json!({"thread":{"id":"p","cwd":cwd,"turns":[]}});
+        assert!(!resumable(&r, "p", &cwd, "one"));
+        r["thread"]["turns"] =
+            json!([{"items":[{"type":"userMessage","content":[{"type":"text","text":"<omega-star>\nSystem note\n\nOmegaStar run one\n</omega-star>\nGo"}]}]}]);
+        assert!(!resumable(&r, "q", &cwd, "one"));
+        assert!(!resumable(&r, "p", &cwd, "two"));
+        assert!(resumable(&r, "p", &cwd, "one"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn early_notifications_cannot_redirect_steering_or_cancel_another_turn() {
+        let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
+        let threads = crate::fixtures::temp_dir("bridge");
+        let input = |text: &str| Input { text: text.into(), uuid: None };
+        let mut b = Bridge {
+            server,
+            tr: Translator::default(),
+            thread: "p".into(),
+            effort: None,
+            pending: None,
+            queue: VecDeque::from([input("go"), input("extra")]),
+            session: "s".into(),
+            role: None,
+            wait_for_end: false,
+            interrupt: false,
+            deferred: None,
+            threads,
+        };
+        b.pump().await.unwrap();
+        b.server.lines.next_line().await.unwrap();
+        for id in ["previous", "child"] {
+            for m in ["turn/started", "turn/completed"] {
+                b.server_line(&json!({"method":m,"params":{"threadId":id,"turn":{"id":id}}}).to_string()).await.unwrap();
+            }
+        }
+        b.server_line(r#"{"id":1,"result":{"turn":{"id":"current"}}}"#).await.unwrap();
+        b.pump().await.unwrap();
+        let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(request["params"]["expectedTurnId"], "current");
+        b.server_line(r#"{"method":"turn/completed","params":{"threadId":"p","turn":{"id":"current","status":"completed","items":[{"type":"agentMessage","text":"first"}]}}}"#).await.unwrap();
+        assert!(b.deferred.is_some());
+        b.server_line(r#"{"id":2,"error":{"message":"turn ended"}}"#).await.unwrap();
+        assert!(b.deferred.is_none());
+        b.pump().await.unwrap();
+        let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(request["method"], "turn/start");
+        assert_eq!(request["params"]["input"][0]["text"], "extra");
+        b.interrupt = true;
+        b.server_line(r#"{"id":3,"result":{"turn":{"id":"next"}}}"#).await.unwrap();
+        b.pump().await.unwrap();
+        let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(request["method"], "turn/interrupt");
+        assert_eq!(request["params"], json!({"threadId":"p","turnId":"next"}));
+        std::fs::remove_dir_all(b.threads).unwrap();
+    }
+}
