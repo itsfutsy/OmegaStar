@@ -30,8 +30,9 @@ use visuals::read_file;
 
 use crate::backup;
 use crate::catalog;
-use crate::claude::{self, Limit, Outcome};
+use crate::claude;
 use crate::codex;
+use crate::harness::{self, Limit, Outcome};
 use crate::health;
 use crate::log::log;
 use crate::model::*;
@@ -660,7 +661,10 @@ impl Office {
             let home = self.employee_dir(&r.employee_id);
             let path = run_dir.join(TRANSCRIPT);
             let transcript = fs::read_to_string(&path).unwrap_or_default();
-            let employee = db.employee(&r.employee_id)?;
+            let mut employee = db.employee(&r.employee_id)?;
+            if let (Some(employee), Some(config)) = (&mut employee, db.execution(&r.id)?) {
+                config.apply(employee);
+            }
             let supervised = employee.as_ref().is_some_and(|e| e.clearance == Clearance::Supervised);
             let before_path = run_dir.join(BEFORE_SNAPSHOT);
             let skills = own_skills::load_snapshot(&before_path).map(|before| {
@@ -736,8 +740,17 @@ struct Leftover<'a> {
 /// ended. Returns the skill edits it saw, its own being those its calls wrote. Pure.
 fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
     let attempt = left.transcript.get(run.attempt_from as usize..).unwrap_or(left.transcript);
-    let pending = claude::has_codex_init(attempt) && !claude::unheard(left.transcript).is_empty();
-    match claude::transcript_outcome(attempt, left.home).filter(|o| !(o.ok && pending)) {
+    let pending = !harness::unheard(left.transcript).is_empty();
+    // Only this attempt's completed segments are new. Earlier costs and tokens
+    // were saved when the run went back in the queue.
+    let recovered = harness::recover_attempt(attempt, left.home);
+    add_tokens(&mut run.tokens, &recovered.tokens);
+    run.context_tokens = recovered.context.or(run.context_tokens);
+    let prior = left.transcript.get(..run.attempt_from as usize).and_then(harness::last_total);
+    if let Some(cost) = harness::run_cost(&recovered.spent, prior) {
+        run.cost_usd = Some(run.cost_usd.unwrap_or_default() + cost);
+    }
+    match recovered.recovered_outcome().filter(|o| !(o.ok && pending)) {
         Some(o) => {
             let (state, error) = runs::state_of(&o, left.stderr_tail);
             let ended = left.modified.unwrap_or(left.now);
@@ -750,20 +763,15 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.denials = if left.supervised { o.denials.into_iter().map(|d| d.denial).collect() } else { vec![] };
             let text = |call: &Value, key: &str| call[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
             // The cards it raised, as `notify` took them: a later card about the same thing replaces an earlier one.
-            let mut cards: Vec<Card> = vec![];
-            for call in claude::office_calls(left.transcript, "mcp__omega__notify") {
-                let Ok(card) = crate::cards::card(&call) else { continue };
-                cards.retain(|c| c.topic().is_none() || c.topic() != card.topic());
-                cards.push(card);
-            }
-            run.needs_you = cards.iter().map(|c| c.message.clone()).collect();
+            let cards = harness::recovered_cards(left.transcript);
+            run.needs_you = cards.iter().filter(|c| c.pending()).map(|c| c.message.clone()).collect();
             run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
                 // Its last call the tool took: one it refused is not stored.
-                run.score = claude::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
+                run.score = harness::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
             }
             if matches!(run.kind, RunKind::Tidy { .. }) {
-                run.proposed = claude::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
+                run.proposed = harness::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
             }
         }
         None if run.restarts < RESTART_RETRIES => {
@@ -908,6 +916,20 @@ mod tests {
     }
 
     #[test]
+    fn restart_counts_each_completed_segment_once_even_if_a_later_turn_is_incomplete() {
+        let mut run = running();
+        let segment = json!({"type":"result","subtype":"success","result":"First","model_usage_since_last_result":{"test":{"inputTokens":10,"costUSD":0.25}}});
+        let log = format!("{segment}\n{}\n", assistant("Working on another message"));
+        settle(&mut run, left(&log, None), LOST);
+        assert_eq!(run.state, RunState::Queued);
+        assert_eq!(run.cost_usd, Some(0.25));
+        let log = format!("{log}{segment}\n");
+        settle(&mut run, left(&log, None), LOST);
+        assert_eq!(run.cost_usd, Some(0.5));
+        assert_eq!(run.tokens, [ModelTokens { model: "test".into(), tokens: 20 }]);
+    }
+
+    #[test]
     fn only_a_release_build_opens_the_real_office() {
         assert_eq!(data_folder(BuildChannel::Release), "OmegaStar");
         assert_eq!(data_folder(BuildChannel::Dogfood), "OmegaStar-dogfood");
@@ -960,13 +982,13 @@ mod tests {
     fn a_codex_result_cannot_settle_a_pending_steer_after_a_crash() {
         let transcript = [
             json!({"type":"system","subtype":"init","codex_version":"test"}).to_string(),
-            claude::omega_line(&RunEvent::User { text:"Stop after the draft.".into(), id:Some("extra".into()) }),
+            harness::omega_line(&RunEvent::User { text:"Stop after the draft.".into(), id:Some("extra".into()) }),
             result("First segment", 1),
         ].join("\n");
         let mut r = running();
         settle(&mut r, left(&transcript, None), LOST);
         assert_eq!(r.state, RunState::Queued);
-        assert_eq!(claude::unheard(&transcript).len(), 1);
+        assert_eq!(harness::unheard(&transcript).len(), 1);
     }
 
     #[test]

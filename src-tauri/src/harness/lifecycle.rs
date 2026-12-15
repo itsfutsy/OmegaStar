@@ -1,0 +1,155 @@
+//! The same parent turn boundaries govern live runs and crash recovery.
+use super::{Outcome, Update};
+use crate::model::*;
+use std::{collections::HashSet, path::Path};
+
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    Starting,
+    Working,
+    BetweenTurns,
+}
+
+#[derive(Default)]
+pub struct Attempt {
+    phase: Phase,
+    outcome: Option<Outcome>,
+    pub spent: Vec<super::Spend>,
+    pub tokens: Vec<ModelTokens>,
+    pub context: Option<u64>,
+    pub limited: Option<Ts>,
+    tasks: TaskWatch,
+}
+
+impl Attempt {
+    pub fn observe(&mut self, update: &mut Update) {
+        self.context = update.context.or(self.context);
+        self.limited = update.limited.or(self.limited);
+        self.spent.extend(update.spend);
+        add_tokens(&mut self.tokens, &update.tokens);
+        update.events.retain(|event| self.tasks.keep(event));
+        if update.active || update.replayed.is_some() || update.events.iter().any(|e| matches!(e, RunEvent::Heard { .. } | RunEvent::Attempt { .. })) {
+            self.phase = Phase::Working;
+        }
+        if let Some(next) = update.outcome.take() {
+            self.phase = Phase::BetweenTurns;
+            self.outcome = Some(match self.outcome.take() {
+                Some(prev) => merge_outcome(prev, next),
+                None => next,
+            });
+        }
+    }
+
+    pub fn between_turns(&self) -> bool {
+        self.phase == Phase::BetweenTurns
+    }
+
+    /// A restart cannot recover an exit code. Only a completed parent
+    /// segment with no later work is eligible for settlement.
+    pub fn recovered_outcome(self) -> Option<Outcome> {
+        self.outcome.filter(|_| self.phase == Phase::BetweenTurns)
+    }
+
+    pub fn finish(&mut self, exit: Option<i32>, pending: bool) -> Option<Outcome> {
+        let mut outcome = self.outcome.take()?;
+        if outcome.ok && (!self.between_turns() || pending || exit != Some(0)) {
+            outcome.ok = false;
+            outcome.text = "The employee stopped before finishing all messages.".into();
+        }
+        Some(outcome)
+    }
+}
+
+/// Sorts the task events `parse_line` cannot judge from one line: a task's progress and end name only
+/// its id, so whether it is a sub-agent is known from having seen it start.
+#[derive(Default)]
+pub struct TaskWatch {
+    agents: HashSet<String>,
+    ended: HashSet<String>,
+}
+
+impl TaskWatch {
+    pub fn keep(&mut self, ev: &RunEvent) -> bool {
+        match ev {
+            RunEvent::Attempt { .. } => {
+                self.agents.clear();
+                self.ended.clear();
+                true
+            }
+            RunEvent::TaskStarted { task_id, .. } => !self.ended.contains(task_id) && self.agents.insert(task_id.clone()),
+            RunEvent::TaskProgress { task_id, .. } => self.agents.contains(task_id),
+            RunEvent::TaskEnded { task_id, .. } => self.agents.remove(task_id) && self.ended.insert(task_id.clone()),
+            _ => true,
+        }
+    }
+}
+
+/// Keeps only the newest `TaskProgress` of each task: they arrive many times a second and each one
+/// replaces the last.
+pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
+    let mut seen = HashSet::new();
+    events.reverse();
+    events.retain(|ev| match ev {
+        RunEvent::Attempt { .. } => {
+            seen.clear();
+            true
+        }
+        RunEvent::TaskProgress { task_id, .. } => seen.insert(task_id.clone()),
+        _ => true,
+    });
+    events.reverse();
+}
+
+/// Replays a stored transcript into the events the UI shows.
+pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
+    let mut watch = TaskWatch::default();
+    let mut events: Vec<RunEvent> =
+        transcript.lines().flat_map(|l| super::read_record(l, home).events).filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)).collect();
+    coalesce_progress(&mut events);
+    events
+}
+
+/// One line of at most 200 characters.
+fn one_liner(text: &str) -> bool {
+    let t = text.trim();
+    !t.contains('\n') && t.chars().count() <= 200
+}
+
+/// Joins two result segments of one run: a message steered into a working turn ends it with a result
+/// of its own, and so does a background task's notice the run answers after its turn. A trailing one-liner
+/// is added to a real report instead of replacing it, and so is what answered a notice: the report that
+/// answered you stays first. A notice that failed after the report succeeded, a limit included, leaves the run
+/// as the report left it: its work was done.
+pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
+    let mut denials = prev.denials;
+    denials.extend(next.denials);
+    let turns = prev.turns + next.turns;
+    if next.notice && !next.ok && prev.ok {
+        return Outcome { turns, denials, limit: None, ..prev };
+    }
+    let text = if next.text.trim().is_empty() {
+        prev.text
+    } else if (next.notice && !prev.text.trim().is_empty()) || (one_liner(&next.text) && !one_liner(&prev.text)) {
+        format!("{}\n\n{}", prev.text, next.text)
+    } else {
+        next.text
+    };
+    Outcome { ok: next.ok, text, subtype: next.subtype, turns, duration_ms: next.duration_ms, denials, limit: next.limit, notice: next.notice }
+}
+
+/// Rebuild the current attempt from its journal slice. Completed segments
+/// still contribute usage when later work was interrupted.
+pub fn recover_attempt(transcript: &str, home: &Path) -> Attempt {
+    let mut attempt = Attempt::default();
+    for line in transcript.lines() {
+        let mut update = super::read_record(line, home);
+        attempt.observe(&mut update);
+    }
+    attempt
+}
+
+#[cfg(test)]
+pub fn transcript_outcome(transcript: &str, home: &Path) -> Option<Outcome> {
+    recover_attempt(transcript, home).recovered_outcome()
+}

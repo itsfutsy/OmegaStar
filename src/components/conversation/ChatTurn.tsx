@@ -1,6 +1,6 @@
 import { Fragment, useMemo, type ReactNode } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { EmployeeView, Run } from "../../api/types";
+import type { EmployeeView, Harness, Run } from "../../api/types";
 import { firstName, heldLabel, threadTitle, timeOrDay, dateLong } from "../../lib/format";
 import { useNow, useOrg, useProposals, useQuery, useUsage } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
@@ -10,12 +10,12 @@ import { didNotFinish, isLive } from "../../lib/threads";
 import { kindNames } from "../../lib/workTitle";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
-import { ProposedRow, RequestedRow, toItems, type TranscriptItem } from "../Transcript";
+import { ProposedRow, RequestedRow } from "../Transcript";
 import { Visual } from "../Visual";
 import { Avatar, ErrorNote } from "../ui";
 import { WhatIChanged } from "./WhatIChanged";
 import { WorkLine } from "./WorkLine";
-import { partsOf } from "./work";
+import { closingOf, partsOf, toItems, type TranscriptItem } from "../../lib/transcript";
 import "./Chat.css";
 
 const isImage = (name: string) => /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(name);
@@ -65,8 +65,9 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
   const running = isLive(turn.run);
   const queued = turn.run.state === "queued";
   const failed = didNotFinish(turn.run);
-  const report = turn.run.summary?.trim();
-  const showReport = !running && !!report && !items.some((i) => i.kind === "text" && i.text.trim() === report);
+  const { report, error, showResult } = closingOf(items, turn.run.summary, failed ? turn.run.error ?? "This reply didn't finish." : null);
+  const showReport = !running && !!report;
+  const attempt = turn.events.find((ev) => ev.type === "attempt");
   // A colleague's report or answer that came back, or a check that came due: OmegaStar wrote the prompt, so it is not
   // shown as yours.
   const came = turn.run.kind.type === "answered" ? turn.run.kind : null;
@@ -78,10 +79,11 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
   const me = (key: string) => `msg-me ${key === lastMine ? "msg-me-latest" : ""}`;
   const result = (it: TranscriptItem) => {
     switch (it.kind) {
+      case "text": return <Markdown key={it.key} text={it.text} />;
       case "requested": return <RequestedRow key={it.key} personId={it.personId} reqKind={it.reqKind} message={it.message} people={snap?.people ?? []} />;
       case "proposed": return <ProposedRow key={it.key} name={it.name} title={it.title} proposal={proposals?.find((p) => p.id === it.proposalId)} />;
       case "visual": return <Visual key={it.key} runId={turn.run.id} id={it.id} title={it.title} from={firstName(e.name)} />;
-      case "result": return !it.ok && it.text ? <ErrorNote key={it.key} text={it.text} /> : null;
+      case "result": return !it.ok && it.text && showResult(it.text) ? <ErrorNote key={it.key} text={it.text} /> : null;
       default: return null;
     }
   };
@@ -109,7 +111,6 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
       ) : turn.run.prompt ? <div className={me("prompt")}>{turn.run.prompt}</div> : null}
       {parts.map((part, i) => {
         const last = i === parts.length - 1;
-        const rest = part.items.filter((it) => it.kind === "requested" || it.kind === "proposed" || it.kind === "visual" || it.kind === "result");
         const empty = !part.items.length && !(last && (turn.live || showReport || running || failed || footer));
         return (
           <Fragment key={i}>
@@ -119,16 +120,14 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
                 <WhoLine e={e} run={turn.run} last={last} />
                 <div className="msg-body">
                   <WorkLine turn={turn} e={e} part={part} last={last} />
-                  {part.opener ? <Markdown text={part.opener.text} /> : null}
-                  {rest.map(result)}
-                  {part.answer.map((t) => <Markdown key={t.key} text={t.text} />)}
+                  {part.items.map(result)}
                   {last ? (
                     <>
                       {/* The caret sits against the last letter: a chunk's trailing space is not shown. */}
                       {turn.live.trim() ? <Markdown text={turn.live.replace(/\s+$/, "")} className="md-live" /> : null}
                       {showReport ? <Markdown text={report} /> : null}
-                      {queued ? <Waiting run={turn.run} e={e} /> : null}
-                      {failed ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{turn.run.error ?? "This reply didn't finish."}</span></p> : null}
+                      {queued ? <Waiting run={turn.run} e={e} pinned={attempt?.harness} /> : null}
+                      {error ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{error}</span></p> : null}
                       {footer}
                       <WhatIChanged run={turn.run} />
                     </>
@@ -152,17 +151,21 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
 
 /** A run that has not started: what it waits for (the usage limit, the runs ahead of it, a free slot), and what is ahead
  *  of it in its employee's line, each opening its run. */
-export function Waiting({ run, e }: { run: Run; e: EmployeeView }) {
+export function Waiting({ run, e, pinned }: { run: Run; e: EmployeeView; pinned?: Harness }) {
   const { usage } = useUsage();
   const { snap } = useOrg();
   const now = useNow(60_000);
-  const lanes = useQuery(() => call("settings"), []).data?.maxConcurrentRuns ?? 1; // also each employee's limit
+  const settings = useQuery(() => call("settings"), []).data;
+  const codex = (pinned ?? e.harness ?? settings?.harness) === "codex";
+  const lanes = settings?.maxConcurrentRuns ?? 1; // also each employee's limit
   const name = firstName(e.name);
   const others = e.live.filter((r) => r.id !== run.id);
   const working = others.filter((r) => r.state === "running");
   const ahead = others.filter((r) => r.state === "queued" && r.createdAt < run.createdAt);
-  const held = usage?.heldUntil && Date.parse(usage.heldUntil) > now ? usage.heldUntil : null;
-  const why = held ? `${heldLabel(held, !!usage?.heldForRateLimit, new Date(now))}.`
+  const resets = [usage?.codex?.fiveHour, usage?.codex?.sevenDay].flatMap((w) => w && w.percent >= 100 && w.resetsAt ? [w.resetsAt] : []);
+  const until = codex ? resets.sort().pop() : usage?.heldUntil;
+  const held = until && Date.parse(until) > now ? until : null;
+  const why = held ? `${heldLabel(held, !codex && !!usage?.heldForRateLimit, new Date(now))}.`
     : working.length >= lanes ? `${name} starts this once ${working.length === 1 ? "the run below" : "one of the runs below"} finishes.`
     : ahead.length ? `${name} starts this after ${ahead.length === 1 ? "the run" : `the ${ahead.length} runs`} ahead of it.`
     : `${name} starts this as soon as there's room.`;

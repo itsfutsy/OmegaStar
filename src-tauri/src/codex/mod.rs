@@ -1,17 +1,16 @@
 //! OpenAI's Codex as a second harness: finding it, its account, models and limits, preparing a run, and the
 //! one-shot reply judge. A Codex run is OmegaStar itself started with `--codex-bridge` (`bridge`), which drives
-//! `codex app-server` and speaks Claude Code's stream-json to the run loop (`translate`).
+//! `codex app-server` and delivers native OmegaStar frames (`translate`).
 
 mod bridge;
 mod children;
 mod skills;
-mod translate;
-
-pub use skills::loaded;
+pub(crate) mod translate;
 
 pub use bridge::main as bridge_main;
 
-use crate::claude::{self, Invocation, Snapshot};
+use crate::claude;
+use crate::harness::launch::{Invocation, Snapshot};
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -396,12 +395,7 @@ pub fn is_codex_model(model: &str) -> bool {
 /// The model and effort a run of `kind` asks Codex for. A reply check or a look takes Codex's default model at low
 /// effort. Pure.
 fn model_effort(kind: &RunKind, e: &Employee) -> (Option<String>, Option<Effort>) {
-    let codex = |m: &Option<String>| m.clone().filter(|m| !m.trim().is_empty() && !is_claude_model(m));
-    match kind {
-        RunKind::ReplyCheck { .. } | RunKind::WaitLook { .. } => (None, Some(Effort::Low)),
-        RunKind::Scheduled { model, effort, .. } => (codex(model).or_else(|| codex(&e.model)), effort.or(e.effort)),
-        _ => (codex(&e.model), e.effort),
-    }
+    crate::harness::selection(Harness::Codex, kind, e)
 }
 
 /// Render exactly one opening after the app-server has verified the history.
@@ -415,7 +409,9 @@ pub fn opening_message(s: &mut Snapshot, run: &Run, resumed: bool) -> String {
 pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let e = &s.employee;
     let config_path = s.run_dir.join(BRIDGE_CONFIG);
-    let handbook_path = s.employee_dir.join("CLAUDE.md");
+    // Claude discovers the employee handbook from its workspace. A concurrent
+    // Codex assignment must never overwrite that file with its own instructions.
+    let handbook_path = s.run_dir.join("CLAUDE.md");
     let mut instruction_files = vec![handbook_path.clone()];
     // The company page beside the employees' folders, which Claude Code finds by itself.
     instruction_files.extend(s.employee_dir.parent().map(|p| p.join("CLAUDE.md")));
@@ -445,6 +441,9 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
         computer_use: s.computer_use.clone().filter(|_| e.browser),
     };
     let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("omega-star"));
+    // The test runner cannot enter the desktop executable's bridge mode.
+    #[cfg(test)]
+    let program = std::env::var_os("OMEGASTAR_TEST_BRIDGE").map(PathBuf::from).unwrap_or(program);
     Invocation {
         program,
         args: vec![BRIDGE_FLAG.into(), config_path.to_string_lossy().into_owned()],

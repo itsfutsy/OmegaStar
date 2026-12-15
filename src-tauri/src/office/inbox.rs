@@ -309,7 +309,8 @@ impl Office {
             if let Some(q) = &queued {
                 db.save_run(q)?;
             }
-            let session = db.session_started(&rec.session)?.then_some(rec.session);
+            let pinned = db.execution(run_id)?.map(|c| c.harness);
+            let session = db.session_started_for(&rec.session, pinned)?.then_some(rec.session);
             (rec.run, session, !yours(&t) && !threads::asks_you(&t), queued, ceo_of(&db)?)
         };
         let again = match queued {
@@ -331,7 +332,7 @@ impl Office {
                 again.omega_wrote = run.omega_wrote;
                 again.work = run.work.clone();
                 let session = session.unwrap_or_else(|| again.id.clone());
-                self.enqueue(again, session)?
+                self.enqueue_retry(again, session, run_id)?
             }
         };
         // The new run reports on its own, so the one it replaces leaves the Inbox: a turn of a conversation stays in it.
@@ -452,19 +453,24 @@ impl Office {
         if let Some(topic) = topic {
             // Runs still working on the same thing hear it now, in the turn they are in, where it fits their card. Told
             // and marked under one lock, so a run ending meanwhile either keeps the answer or is found by the read below.
-            for a in lock(&self.0.active).values_mut() {
+            let mut submitted = vec![];
+            for (id, a) in lock(&self.0.active).iter_mut() {
                 let Some(i) = a.cards.iter().position(|c| c.waiting() && c.topic().as_deref() == Some(topic.as_str())) else { continue };
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
-                let told = answer.text.is_empty() || a.input.as_ref().is_some_and(|input| input.send(claude::user_line(&card_reply_text(&c, &answer, &ceo))).is_ok());
-                if told {
-                    // Answered, so it no longer needs you for it: the run ends unflagged unless something else does.
-                    // A question in your own words keeps its thread in the Inbox when it ends, as the note told it.
-                    a.needs_you.retain(|m| *m != c.message);
-                    a.asked |= asks_back(&answer);
-                    a.cards[i] = c;
+                if !answer.text.is_empty() {
+                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Some(&c)) else { continue };
+                    submitted.push((id.clone(), event));
                 }
+                // Answered, so it no longer needs you for it. A question in your
+                // own words keeps its thread in the Inbox for the reply.
+                a.needs_you.retain(|m| *m != c.message);
+                a.asked |= asks_back(&answer);
+                a.cards[i] = c;
+            }
+            for (id, event) in submitted {
+                self.sink().run_events(&id, &[event]);
             }
             // A run that finished while the answers above went out was in neither pass. One the first pass answered
             // may still wait (Later puts a card off), so it is left out.
@@ -692,7 +698,11 @@ Approval covers only what is listed, so if something else is blocked, stop and s
                 }
                 return Ok(latest);
             }
-            let (rec, resumes) = Self::next_turn(&db, &t)?;
+            let (rec, mut resumes) = Self::next_turn(&db, &t)?;
+            if by == ReplyBy::App {
+                let pinned = db.execution(run_id)?.map(|c| c.harness);
+                resumes = !rec.run.state.is_finished() || db.session_started_for(&rec.session, pinned)?;
+            }
             let (label, task) = threads::reply_label(&root);
             let (prompt, session) = if resumes {
                 (text.to_string(), rec.session)
@@ -727,7 +737,11 @@ Approval covers only what is listed, so if something else is blocked, stop and s
         for r in std::iter::once(&root).chain(&turns) {
             self.sink().run_updated(r);
         }
-        self.enqueue(reply, session)
+        if by == ReplyBy::App {
+            self.enqueue_retry(reply, session, run_id)
+        } else {
+            self.enqueue(reply, session)
+        }
     }
 }
 
@@ -1878,7 +1892,9 @@ mod tests {
         let stored = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run;
         let replies = office.answer_card(&asked.id, 0, CardReply::Text { text: " What did the last boost get us? ".into() }).unwrap();
         let note = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
-        assert!(heard.try_recv().unwrap().contains(note));
+        let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
+        assert!(message["message"]["content"].as_str().unwrap().contains(note));
+        assert_eq!(lock(&office.0.active)[&live.id].waiting, [message["uuid"].as_str().unwrap()]);
         assert!(lock(&office.0.active)[&live.id].asked);
         assert!(replies[0].prompt.ends_with(&format!("Your card: \"Boost the post?\"\nAnswered: \"What did the last boost get us?\"\n{note}")), "{}", replies[0].prompt);
         let s = stored(&asked);

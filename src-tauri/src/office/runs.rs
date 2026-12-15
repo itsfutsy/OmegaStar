@@ -11,9 +11,34 @@ const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 360
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
+impl Active {
+    /// The journal and pending list are updated under the same lock used to
+    /// accept an acknowledgement. A card answer is a steer with its decision
+    /// attached, so recovery can also keep the corresponding card closed.
+    pub(super) fn submit(&mut self, text: &str, card: Option<&Card>) -> Option<RunEvent> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.input.as_ref()?.send(self.harness.unwrap_or_default().message(text, Some(&id))).ok()?;
+        self.waiting.push(id.clone());
+        let event = RunEvent::User { text: text.into(), id: Some(id) };
+        if let Some(file) = &self.transcript {
+            let line = match card {
+                Some(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
+                None => harness::omega_line(&event),
+            };
+            append_line(file, &line);
+        }
+        Some(harness::display_event(event, card))
+    }
+}
+
 impl Office {
     pub(super) fn enqueue(&self, run: Run, session: String) -> Result<Run> {
         self.db().insert_run(&run, &session)?;
+        self.queued(run)
+    }
+
+    pub(super) fn enqueue_retry(&self, run: Run, session: String, original: &str) -> Result<Run> {
+        self.db().insert_retry(&run, &session, original)?;
         self.queued(run)
     }
 
@@ -141,7 +166,7 @@ impl Office {
         let run = self.run(run_id)?;
         let transcript = fs::read_to_string(self.transcript_path(run_id)).unwrap_or_default();
         let children = self.db().children(run_id)?;
-        let events = claude::replay(&transcript, &self.employee_dir(&run.employee_id));
+        let events = harness::replay(&transcript, &self.employee_dir(&run.employee_id));
         Ok(RunDetail { events, run, children })
     }
 
@@ -252,7 +277,7 @@ impl Office {
             let cap = cap(&db)?;
             // Each harness has its own hold, and only Claude Code needs its account set up.
             let settings = db.settings()?.unwrap_or_default();
-            let codex_employees: HashSet<String> = db.employees()?.iter().filter(|e| harness_for(e, &settings) == Harness::Codex).map(|e| e.id.clone()).collect();
+            let employees: HashMap<_, _> = db.employees()?.into_iter().map(|e| (e.id.clone(), e)).collect();
             let running = db.records_in_state(RunState::Running)?;
             let mut sessions: HashSet<String> = running.iter().map(|r| r.session.clone()).collect();
             // Background runs going per employee, each in one of their lanes.
@@ -285,11 +310,28 @@ impl Office {
                     dropped.push(r);
                     continue;
                 }
+                if sessions.contains(&session) {
+                    continue;
+                }
+                // A later reply on a different harness must still wait for this retry.
+                let pinned = db.execution(&r.id)?;
+                if pinned.is_some() {
+                    sessions.insert(session.clone());
+                }
                 // Not due yet: a paused hand-off, an answer queued again, or reports held for a manager.
                 if r.not_before.is_some_and(|t| t > at) {
                     continue;
                 }
-                let codex = codex_employees.contains(&r.employee_id);
+                let Some(employee) = employees.get(&r.employee_id) else {
+                    r.state = RunState::Cancelled;
+                    r.ended_at = Some(now());
+                    r.error = Some("This employee has left the company.".into());
+                    db.save_run(&r)?;
+                    dropped.push(r);
+                    continue;
+                };
+                let config = pinned.unwrap_or_else(|| harness::Execution::capture(employee, &settings, &r.kind));
+                let codex = config.harness == Harness::Codex;
                 let (held, account_ok) = if codex { (codex_held, true) } else { (held, account_ok) };
                 if holds(&r, held, account_ok, busy.contains(&r.employee_id), awake) {
                     continue;
@@ -297,7 +339,7 @@ impl Office {
                 let lane = takes_a_lane(&r.kind);
                 let free = working.get(&r.employee_id).copied().unwrap_or(0) < cap;
                 let routine = routine_of(&r.kind);
-                if sessions.contains(&session) || (lane && !free) || routine.as_ref().is_some_and(|s| routines.contains(s)) {
+                if (lane && !free) || routine.as_ref().is_some_and(|s| routines.contains(s)) {
                     continue;
                 }
                 let exempt = r.uncapped() || r.parent_run_id().map(|p| running_ids.contains(p)).unwrap_or(false);
@@ -309,6 +351,7 @@ impl Office {
                 r.state = RunState::Running;
                 r.started_at = Some(now());
                 r.build = Some(stamp.clone());
+                db.claim_execution(&r.id, &config)?;
                 db.save_run(&r)?;
                 sessions.insert(session);
                 if lane {
@@ -360,19 +403,7 @@ impl Office {
     /// takes a message typed while it works, and `RunEvent::Heard` marks when. `false` when the run no longer takes
     /// messages (its turn is over, or it has not started).
     pub(super) fn steer(&self, run_id: &str, text: &str) -> bool {
-        let id = uuid::Uuid::new_v4().to_string();
-        let ev = RunEvent::User { text: text.to_string(), id: Some(id.clone()) };
-        {
-            let mut active = lock(&self.0.active);
-            let Some(a) = active.get_mut(run_id) else { return false };
-            if !a.input.as_ref().is_some_and(|i| i.send(claude::steer_line(text, &id)).is_ok()) {
-                return false;
-            }
-            a.waiting.push(id);
-            if let Some(f) = &a.transcript {
-                append_line(f, &claude::omega_line(&ev));
-            }
-        }
+        let Some(ev) = lock(&self.0.active).get_mut(run_id).and_then(|a| a.submit(text, None)) else { return false };
         self.sink().run_events(run_id, &[ev]);
         true
     }
@@ -381,7 +412,7 @@ impl Office {
     /// such as Chrome dropping. `false` when the run no longer takes messages.
     pub(super) fn tell(&self, run_id: &str, text: &str) -> bool {
         let active = lock(&self.0.active);
-        active.get(run_id).and_then(|a| a.input.as_ref()).is_some_and(|i| i.send(claude::user_line(text)).is_ok())
+        active.get(run_id).is_some_and(|a| a.input.as_ref().is_some_and(|i| i.send(a.harness.unwrap_or_default().message(text, None)).is_ok()))
     }
 
     /// Chrome dropped in a run: you get the one Chrome chore card (or the run joins the open one), and the run
@@ -406,20 +437,26 @@ impl Office {
     pub(super) fn append_event(&self, run_id: &str, ev: RunEvent) {
         let file = lock(&self.0.active).get(run_id).and_then(|a| a.transcript.clone());
         if let Some(f) = file {
-            append_line(&f, &claude::omega_line(&ev));
+            append_line(&f, &harness::omega_line(&ev));
         }
         self.sink().run_events(run_id, &[ev]);
     }
 
-    pub(super) fn gather(&self, run: &Run, token: &str) -> Result<claude::Snapshot> {
-        let settings = self.db().settings()?;
-        let e = self.db().employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("This employee has left the company."))?;
-        let harness = harness_for(&e, &settings.clone().unwrap_or_default());
+    pub(super) fn gather(&self, run: &Run, token: &str) -> Result<harness::launch::Snapshot> {
+        let (settings, e, config) = {
+            let db = self.db();
+            let settings = db.settings()?.unwrap_or_default();
+            let mut e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("This employee has left the company."))?;
+            let config = db.execution(&run.id)?.unwrap_or_else(|| harness::Execution::capture(&e, &settings, &run.kind));
+            config.apply(&mut e);
+            (settings, e, config)
+        };
+        let harness = config.harness;
         // Locating the CLI can start a login shell, so it happens before the store is locked.
         let program = match harness {
-            Harness::Claude => claude::locate(settings.as_ref().and_then(|s| s.claude_path.as_deref()))
+            Harness::Claude => claude::locate(config.executable.as_deref())
                 .ok_or_else(|| AppError::invalid(format!("{NOT_FOUND}. Install it, or set its path in Settings.")))?,
-            Harness::Codex => codex::locate(settings.as_ref().and_then(|s| s.codex_path.as_deref()))
+            Harness::Codex => codex::locate(config.executable.as_deref())
                 .ok_or_else(|| AppError::invalid(format!("{CODEX_NOT_FOUND}. Install it, or set its path in Settings.")))?,
         };
         let computer_use = (harness == Harness::Codex && e.browser).then(codex::computer_use).flatten();
@@ -442,12 +479,12 @@ impl Office {
         let reports = employees
             .iter()
             .filter(|x| x.reports_to(&e.id))
-            .map(|x| claude::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), description: x.description.clone() })
+            .map(|x| harness::launch::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), description: x.description.clone() })
             .collect();
         let colleagues = employees
             .iter()
             .filter(|x| x.id != e.id && x.manager_id.as_deref() != Some(&e.id))
-            .map(|x| claude::Colleague {
+            .map(|x| harness::launch::Colleague {
                 name: x.name.clone(),
                 slug: x.slug.clone(),
                 title: x.title.clone(),
@@ -474,8 +511,8 @@ impl Office {
                 db.request(request_id)?.map(|request| {
                     let channels = people.iter().find(|p| &p.id == person_id).map(|p| p.channels.as_slice()).unwrap_or_default();
                     let channel = request.channel_id.as_ref().and_then(|c| channels.iter().find(|x| &x.id == c)).map(claude::channel_name);
-                    let days = settings.as_ref().map_or(WatchSettings::default(), |s| s.watch.clone()).give_up_after_days;
-                    claude::Watched { channel, days, request }
+                    let days = settings.watch.give_up_after_days;
+                    harness::launch::Watched { channel, days, request }
                 })
             }
             _ => None,
@@ -486,7 +523,7 @@ impl Office {
         };
         let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
         let held = harness_has(harness, &catalog::config_dir(), &self.0.data_dir.join(codex::THREADS_DIR), &session);
-        let resume = db.session_started(&session)? && held;
+        let resume = db.session_started_for(&session, Some(harness))? && held;
         // A local Codex id is a candidate only. Keep the fallback even when the
         // app-server is expected to resume. Replies may span several sessions.
         let earlier = if (resume && harness == Harness::Claude) || (run.reply_to().is_none() && !db.session_used(&session)?) {
@@ -528,7 +565,7 @@ impl Office {
         let catalog = if e.skills.keys.is_empty() { catalog::names(&catalog::config_dir()) } else { self.skill_catalog() };
         let own = own_skills::own_skill_names(&self.skills_dir(&e.id));
         let granted = catalog.iter().filter(|s| e.skills.keys.contains(&s.id)).cloned().collect();
-        Ok(claude::Snapshot {
+        Ok(harness::launch::Snapshot {
             granted,
             program,
             harness,
@@ -539,7 +576,7 @@ impl Office {
             run_dir: self.run_dir(&run.id),
             mcp_url: format!("http://127.0.0.1:{}/mcp/{token}", self.0.mcp_port),
             // The Claude proxy's settings never reach Codex.
-            proxy_env: if harness == Harness::Claude { settings.as_ref().map(|s| s.proxy.env()).unwrap_or_default() } else { vec![] },
+            proxy_env: if harness == Harness::Claude { settings.proxy.env() } else { vec![] },
             company,
             employee: e,
             manager,
@@ -561,7 +598,7 @@ impl Office {
             held,
             earlier,
             session,
-            zone: settings.as_ref().map(|s| s.zone()).unwrap_or_default(),
+            zone: settings.zone(),
         })
     }
 
@@ -777,7 +814,7 @@ impl Office {
                 record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, since, e.changes)?;
                 db.save_run(&run)?;
                 let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
-                db.session_started(&session)
+                db.session_started_for(&session, db.execution(&run.id)?.map(|c| c.harness))
             })
         };
         let attempt = if limit == Limit::Transient { run.transient_retries } else { run.limit_retries.saturating_sub(run.transient_retries) };
@@ -881,7 +918,7 @@ impl Office {
         Ok(())
     }
 
-    /// Prepares files, spawns claude, streams its output into the transcript and the UI, and diffs
+    /// Prepares files, launches the selected harness, streams its output into the transcript and the UI, and diffs
     /// the employee's skills afterwards. `Err` means the process never started.
     async fn drive(&self, run: &Run) -> Result<Ended> {
         let run_dir = self.run_dir(&run.id);
@@ -905,10 +942,9 @@ impl Office {
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.harness = Some(snap.harness);
         }
-        let inv = match snap.harness {
-            Harness::Claude => claude::prepare(&snap, run),
-            Harness::Codex => codex::prepare(&snap, run),
-        };
+        let number = self.db().attempt_number(&run.id)?;
+        self.append_event(&run.id, RunEvent::Attempt { number, harness: snap.harness, session: snap.session.clone() });
+        let inv = snap.harness.prepare(&snap, run)?;
         // Behind a CLI proxy a run reports only the pool account it used: the proxy reports the pool.
         let proxied = !snap.proxy_env.is_empty();
         let skills_dir = own_skills::skills_dir(&snap.employee_dir);
@@ -975,13 +1011,13 @@ impl Office {
         let mut first = if codex && snap.resume {
             Some(first)
         } else {
-            let _ = first.send(claude::user_line(&inv.stdin));
+            let _ = first.send(snap.harness.message(&inv.stdin, None));
             None
         };
         // Your messages an earlier attempt never took, as OmegaStar stopped before its next step, go in again now.
-        let unheard = if attempt_start > 0 { claude::unheard(&fs::read_to_string(&transcript_path).unwrap_or_default()) } else { vec![] };
+        let unheard = if attempt_start > 0 { harness::unheard(&fs::read_to_string(&transcript_path).unwrap_or_default()) } else { vec![] };
         for (id, text) in &unheard {
-            let _ = input.send(claude::steer_line(&steer_words(run, &snap.company.ceo_name, text), id));
+            let _ = input.send(snap.harness.message(text, Some(id)));
         }
         let cancelled_early = {
             let mut active = lock(&self.0.active);
@@ -1007,14 +1043,11 @@ impl Office {
 
         let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         let mut pending: Vec<RunEvent> = vec![];
-        let mut tasks = claude::TaskWatch::default();
+        let mut delivery = harness::skills::Delivery::default();
+        let mut attempt = harness::Attempt::default();
         let mut signals = claude::RunSignals::default();
-        let mut outcome: Option<Outcome> = None;
-        let mut spent: Vec<claude::Spend> = vec![];
-        let mut tokens: Vec<ModelTokens> = vec![];
-        let (mut limited, mut context, mut claude_version) = (None, None, None);
-        let mut between_turns = false;
-        let mut helpers: Vec<claude::Helper> = vec![];
+        let mut claude_version = None;
+        let mut helpers: Vec<harness::Helper> = vec![];
         let mut stop_at: Option<tokio::time::Instant> = None;
         let mut stopped_here: Vec<String> = vec![];
         let mut flush = tokio::time::interval(EVENT_BATCH);
@@ -1022,24 +1055,21 @@ impl Office {
             tokio::select! {
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { break };
-                    if codex && line.contains("\"codex_ready\"") {
-                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                            if v["type"] == "codex_ready" {
-                                if let Some(send) = first.take() {
-                                    let message = codex::opening_message(&mut snap, run, v["resumed"] == true);
-                                    let _ = send.send(claude::user_line(&message));
-                                }
-                                continue;
-                            }
+                    let (sanitized, mut loaded) = if codex { (None, vec![]) } else { delivery.claude_line(&line) };
+                    let line = sanitized.unwrap_or(line);
+                    let mut parsed = snap.harness.decode(&line, &snap.employee_dir);
+                    loaded.extend(delivery.observe(&parsed, &snap.employee.slug));
+                    if let Some(resumed) = parsed.ready {
+                        if let Some(send) = first.take() {
+                            let message = codex::opening_message(&mut snap, run, resumed);
+                            let _ = send.send(snap.harness.message(&message, None));
                         }
+                        continue;
                     }
-                    let parsed = claude::parse_line(&line, &snap.employee_dir);
                     signals.observe(&parsed);
                     if signals.chrome_down(&parsed.events, now()) {
                         self.chrome_down(run, &snap.employee);
                     }
-                    limited = parsed.limited.or(limited);
-                    context = parsed.context.or(context);
                     claude_version = parsed.claude_version.clone().or(claude_version);
                     // Its echo of a message it took from stdin is not kept: one of yours is marked heard where it went in.
                     if let Some(id) = &parsed.replayed {
@@ -1050,38 +1080,33 @@ impl Office {
                         });
                         if yours {
                             let ev = RunEvent::Heard { id: id.clone() };
-                            append_line(&transcript, &claude::omega_line(&ev));
+                            append_line(&transcript, &harness::omega_line(&ev));
                             pending.push(ev);
                         }
                     } else if !parsed.partial {
                         append_line(&transcript, &claude::without_images(&line));
                     }
+                    for event in &loaded {
+                        append_line(&transcript, &harness::omega_line(event));
+                    }
+                    parsed.events.extend(loaded);
                     let turn_started = parsed.events.iter().any(|e| matches!(e, RunEvent::Init { .. }));
                     if turn_started {
                         if let Err(e) = self.db().mark_inited(&run.id, snap.harness) {
                             log!("run {}: could not record that its session started, so the next turn may not resume it: {e}", run.id);
                         }
                     }
-                    spent.extend(parsed.spend);
-                    add_tokens(&mut tokens, &parsed.tokens);
-                    if let Some(mut o) = parsed.outcome {
-                        between_turns = true;
-                        o.limit = signals.limit(&o);
-                        outcome = Some(match outcome.take() {
-                            Some(prev) => claude::merge_outcome(prev, o),
-                            None => o,
-                        });
+                    if let Some(outcome) = parsed.outcome.as_mut() {
+                        outcome.limit = signals.limit(outcome);
                     }
+                    attempt.observe(&mut parsed);
                     match parsed.usage {
                         Some(u) if snap.harness == Harness::Codex => self.observe_codex_usage(u),
                         Some(u) if !proxied => self.observe_usage(u, false),
                         _ => {}
                     }
-                    if turn_started || parsed.context.is_some() || parsed.replayed.is_some() {
-                        between_turns = false;
-                    }
                     helpers = parsed.helpers.unwrap_or(helpers);
-                    if !between_turns {
+                    if !attempt.between_turns() {
                         stop_at = None;
                     } else if helpers.is_empty() {
                         // A message written before this point still runs, as one more turn of this run.
@@ -1091,7 +1116,7 @@ impl Office {
                     } else if stop_at.is_none() {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
                     }
-                    pending.extend(parsed.events.into_iter().filter(|e| tasks.keep(e)));
+                    pending.extend(parsed.events);
                 }
                 _ = until(stop_at) => {
                     stop_at = None;
@@ -1103,7 +1128,7 @@ impl Office {
                     }
                 }
                 _ = flush.tick() => {
-                    claude::coalesce_progress(&mut pending);
+                    harness::coalesce_progress(&mut pending);
                     if !pending.is_empty() {
                         self.sink().run_events(&run.id, &std::mem::take(&mut pending));
                     }
@@ -1112,14 +1137,9 @@ impl Office {
         }
         let exit = child.wait().await.ok().and_then(|s| s.code());
         let stderr = stderr_task.await.unwrap_or_default();
-        // A previous successful segment cannot finish a later, interrupted turn.
-        if codex && outcome.as_ref().is_some_and(|o| o.ok) &&
-            (!between_turns || exit != Some(0) || lock(&self.0.active).get(&run.id).is_some_and(|a| !a.waiting.is_empty())) {
-            if let Some(o) = outcome.as_mut() {
-                o.ok = false;
-                o.text = "Codex stopped before finishing all messages".into();
-            }
-        }
+        let waiting = lock(&self.0.active).get(&run.id).is_some_and(|a| !a.waiting.is_empty());
+        let outcome = attempt.finish(exit, waiting);
+        let harness::Attempt { spent, tokens, limited, context, .. } = attempt;
         // A resumed session's running total starts from its earlier turns, which only matters when a result
         // reports no cost of its own.
         let before_cost = match spent.first() {
@@ -1127,7 +1147,7 @@ impl Office {
             Some(s) if s.own.is_none() => self.session_total_before(run, &snap.session, &transcript_path, attempt_start),
             _ => None,
         };
-        let cost = claude::run_cost(&spent, before_cost);
+        let cost = harness::run_cost(&spent, before_cost);
 
         let mut after = own_skills::snapshot(&skills_dir);
         if is_tidy {
@@ -1216,9 +1236,8 @@ impl Office {
         );
         // Which of its skills it used, so a skill no run uses shows up (`health`). Looking after them is not using them.
         if !matches!(run.kind, RunKind::Tidy { .. } | RunKind::Organize { .. }) {
-            let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
             let own = own_skills::own_skill_names(&skills_dir);
-            let used = skills_used(text, &own);
+            let used = delivery.procedures(&own);
             if let Err(e) = self.db().record_skill_use(&run.employee_id, &used, now()) {
                 log!("run {}: could not record the skills it used: {e}", run.id);
             }
@@ -1226,15 +1245,16 @@ impl Office {
         let _ = fs::remove_file(&before_path);
         for c in own_changes(&changes) {
             let ev = RunEvent::SkillChanged { skill: c.skill, file: c.file, change: c.change };
-            append_line(&transcript, &claude::omega_line(&ev));
+            append_line(&transcript, &harness::omega_line(&ev));
             pending.push(ev);
         }
         if !stderr.trim().is_empty() {
-            let ev = RunEvent::Stderr { text: stderr.trim().to_string() };
-            append_line(&transcript, &claude::omega_line(&ev));
+            // Raw provider diagnostics stay in stderr.log, outside the conversation.
+            let ev = RunEvent::Stderr { text: String::new() };
+            append_line(&transcript, &harness::omega_line(&ev));
             pending.push(ev);
         }
-        claude::coalesce_progress(&mut pending);
+        harness::coalesce_progress(&mut pending);
         if !pending.is_empty() {
             self.sink().run_events(&run.id, &pending);
         }
@@ -1250,11 +1270,11 @@ impl Office {
     fn session_total_before(&self, run: &Run, session: &str, transcript: &Path, attempt_start: u64) -> Option<f64> {
         let earlier = fs::read(transcript).unwrap_or_default();
         let earlier = String::from_utf8_lossy(earlier.get(..attempt_start as usize).unwrap_or_default()).into_owned();
-        if let Some(total) = claude::last_total(&earlier) {
+        if let Some(total) = harness::last_total(&earlier) {
             return Some(total);
         }
         let turns = self.db().turns_of_session(session, &run.id).ok()?;
-        turns.iter().find_map(|r| claude::last_total(&fs::read_to_string(self.transcript_path(&r.id)).ok()?))
+        turns.iter().find_map(|r| harness::last_total(&fs::read_to_string(self.transcript_path(&r.id)).ok()?))
     }
 
     /// Takes the image data out of finished runs' transcripts, which older builds saved whole: one file at a time,
@@ -1335,52 +1355,9 @@ pub(super) struct Seen {
 
 /// The skills a run's own calls moved or retired with OmegaStar's tools, which write no file themselves.
 pub(super) fn moved_skills(transcript: &str) -> HashSet<String> {
-    let moves = claude::office_calls(transcript, "mcp__omega__move_skill").into_iter().flat_map(|c| [c["from"].clone(), c["to"].clone()]);
-    let retires = claude::office_calls(transcript, "mcp__omega__retire_skill").into_iter().map(|c| c["name"].clone());
+    let moves = harness::office_calls(transcript, "mcp__omega__move_skill").into_iter().flat_map(|c| [c["from"].clone(), c["to"].clone()]);
+    let retires = harness::office_calls(transcript, "mcp__omega__retire_skill").into_iter().map(|c| c["name"].clone());
     moves.chain(retires).filter_map(|n| n.as_str().map(String::from)).collect()
-}
-
-/// The skills of `own` a run used, its subagents included: invoked with the Skill tool, or its folder named as a path
-/// (`names_folder`) by a Read, Grep or Glob, or by a shell command that writes nothing (`skills::shell_writes`), so a
-/// run that only writes a skill is repairing it, not using it.
-fn skills_used(transcript: &str, own: &HashSet<String>) -> HashSet<String> {
-    // Codex emits explicit delivery receipts. Discovery, partial shell reads,
-    // discarded output and failed tools are never evidence of instruction loading.
-    if claude::has_codex_init(transcript) {
-        return codex::loaded(transcript, own);
-    }
-    let mut used = HashSet::new();
-    let lines = transcript.lines().filter(|l| l.contains("\"tool_use\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok());
-    for v in lines.filter(|v| v["type"] == "assistant") {
-        for call in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
-            let text = |key: &str| call["input"].get(key).and_then(Value::as_str);
-            let read: Vec<&str> = match call["name"].as_str() {
-                Some("Skill") => {
-                    used.extend(text("skill").filter(|s| own.contains(*s)).map(String::from));
-                    continue;
-                }
-                Some("Read") => text("file_path").into_iter().collect(),
-                Some("Grep") => text("path").into_iter().collect(),
-                Some("Glob") => [text("path"), text("pattern")].into_iter().flatten().collect(),
-                Some("Bash") => text("command").filter(|c| !skills::shell_writes(c)).into_iter().collect(),
-                _ => continue,
-            };
-            used.extend(own.iter().filter(|name| read.iter().any(|t| names_folder(t, name))).cloned());
-        }
-    }
-    used
-}
-
-/// `text` names the folder of the skill `name` as a path: the whole name, with a `/` (or the `\` of a Windows path)
-/// just before or after it. So `../notes/SKILL.md` and `cd skills/notes` name the skill `notes`, and
-/// `grep notes log.md` does not.
-fn names_folder(text: &str, name: &str) -> bool {
-    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_.".contains(c));
-    text.match_indices(name).any(|(i, _)| {
-        let (before, after) = (text[..i].chars().next_back(), text[i + name.len()..].chars().next());
-        let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
-        !part(before) && !part(after) && (slash(before) || slash(after))
-    })
 }
 
 /// The changes that are the run's own, as its report lists them.
@@ -1768,12 +1745,6 @@ fn attachment_names<'a>(raw: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     out
 }
 
-/// Your words an earlier attempt of `run` never took, as the employee hears them again: a conversation with you
-/// needs nobody named. Pure.
-fn steer_words(run: &Run, ceo: &str, text: &str) -> String {
-    if run.kind.is_conversation() { text.to_string() } else { format!("{ceo} is watching this run and says: {text}") }
-}
-
 /// The report says Claude in Chrome did not load: the employee may use Chrome, the run's first init line listed none
 /// of its tools, and the account could have loaded them. Claude Code loads Chrome only with a claude.ai sign-in,
 /// which a CLI proxy keeps and an API-key account (one with no subscription limits) does not have. Pure.
@@ -1817,7 +1788,7 @@ fn harness_has(harness: Harness, claude_config: &Path, threads: &Path, session: 
 /// What a run's opening note is made from, read under the store lock: `waiting_on`, `notes`, and what
 /// `handoffs::catch_up` adds are left for the caller. `None` unless `takes_opening`. A resumed conversation, and a
 /// quiet routine, get only what is new since their last turn.
-pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<claude::Opening>> {
+pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session: &str, resume: bool, now: Ts) -> Result<Option<harness::launch::Opening>> {
     if !takes_opening(&run.kind) {
         return Ok(None);
     }
@@ -1885,7 +1856,7 @@ pub(super) fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Ru
     let (attached, mut in_hand): (Vec<WorkView>, Vec<WorkView>) =
         super::work::views(db, employees, &e.id, &run.id, works)?.into_iter().partition(|v| Some(&v.work.id) == attached_id.as_ref());
     in_hand.sort_by_key(|v| std::cmp::Reverse(v.touched));
-    Ok(Some(claude::Opening {
+    Ok(Some(harness::launch::Opening {
         now,
         since,
         checks: db.checks(&e.id, Some(CheckState::Open))?,
@@ -1955,6 +1926,7 @@ pub(super) fn stderr_tail(stderr: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    mod parity;
     use super::*;
     use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
 
@@ -2072,7 +2044,7 @@ mod tests {
         r
     }
 
-    fn note(e: &Employee, o: claude::Opening, run: &Run) -> String {
+    fn note(e: &Employee, o: harness::launch::Opening, run: &Run) -> String {
         let company = acme();
         claude::first_message(&claude::test_snapshot(company, e.clone(), Some(o), false), run)
     }
@@ -2235,11 +2207,11 @@ mod tests {
         let mut heard = working(&office, &run, true);
         assert_eq!(office.reply_to_run(&run.id, "  Count the back room too. ", false, vec![]).unwrap().id, run.id);
         let transcript = fs::read_to_string(office.run_dir(&run.id).join("transcript.jsonl")).unwrap();
-        let [(id, text)] = &claude::unheard(&transcript)[..] else { panic!("one message waits: {transcript}") };
+        let [(id, text)] = &harness::unheard(&transcript)[..] else { panic!("one message waits: {transcript}") };
         assert_eq!(text, "Count the back room too.");
         assert_eq!(heard.try_recv().unwrap(), claude::steer_line("Count the back room too.", id));
         assert_eq!(lock(&office.0.active)[&run.id].waiting, vec![id.clone()]);
-        assert_eq!(claude::steered(&transcript), vec!["Count the back room too.".to_string()]);
+        assert_eq!(harness::steered(&transcript), vec!["Count the back room too.".to_string()]);
         assert!(office.run(&run.id).unwrap().steered, "its report waits for you");
 
         // Once its turn is over, your words start a reply in its thread, which resumes its session.
@@ -2326,6 +2298,9 @@ mod tests {
             db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
         }
         let office = open_office(dir).await;
+        for employee in employees {
+            own_skills::scaffold_role_skill(&office.skills_dir(&employee.id), employee, &[]).unwrap();
+        }
         lock(&office.0.usage).held_until = None;
         // Background work waits for the first account check.
         *lock(&office.0.account) = Some((now(), None));
@@ -2493,7 +2468,7 @@ mod tests {
         let now_text = fs::read_to_string(transcript(&done)).unwrap();
         assert!(!now_text.contains(&data) && now_text.ends_with('\n') && now_text.lines().count() == 3, "{now_text}");
         let home = office.employee_dir(&ada.id);
-        assert_eq!(claude::replay(&now_text, &home), claude::replay(&old, &home), "the app reads the same");
+        assert_eq!(harness::replay(&now_text, &home), harness::replay(&old, &home), "the app reads the same");
         assert_eq!(fs::read_to_string(transcript(&working)).unwrap(), old, "a run still working is left alone");
         assert_eq!(office.compact_transcripts(), 0, "safe to repeat");
         assert!(!office.run_dir(&done.id).join("transcript.jsonl.compacting").exists());
@@ -2520,54 +2495,24 @@ mod tests {
     }
 
     #[test]
-    fn regression_codex_discovery_and_discarded_reads_are_not_skill_usage() {
-        let mut transcript = json!({"type":"system","subtype":"init","codex_version":"0.177","skills":["ada"]}).to_string();
-        for command in ["cat skills/ada/SKILL.md >/dev/null", "head skills/ada/SKILL.md", "ls skills/ada/"] {
-            transcript.push_str(&format!("\n{}",json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}})));
+    fn only_completed_delivery_counts_for_health() {
+        for provider in [Harness::Claude, Harness::Codex] {
+            let mut delivery = harness::skills::Delivery::default();
+            for (tool, input) in [
+                ("Skill", json!({"skill":"ada-stock"})),
+                ("Read", json!({"file_path":"skills/ada-stock/SKILL.md","limit":10})),
+                ("Glob", json!({"pattern":"skills/ada-stock/*"})),
+                ("Grep", json!({"path":"skills/ada-stock"})),
+                ("Bash", json!({"command":"head skills/ada-stock/SKILL.md"})),
+                ("Bash", json!({"command":"cat skills/ada-stock/SKILL.md >/dev/null"})),
+            ] {
+                let line = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":tool,"input":input}]}}).to_string();
+                if provider == Harness::Claude { delivery.claude_line(&line); }
+                delivery.observe(&provider.decode(&line, Path::new(".")), "ada");
+            }
+            let own = HashSet::from(["ada-stock".to_string()]);
+            assert!(delivery.procedures(&own).is_empty());
         }
-        assert!(skills_used(&transcript, &HashSet::from(["ada".to_string()])).is_empty());
-    }
-
-    #[test]
-    fn a_run_uses_the_skills_it_invokes_or_reads() {
-        let call = |id: &str, tool: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": tool, "input": input }] } });
-        let transcript = [
-            call("t1", "Skill", json!({ "skill": "ada" })),
-            call("t2", "Read", json!({ "file_path": "/office/employees/e1/skills/ada-invoices/SKILL.md" })),
-            call("t3", "Read", json!({ "file_path": "/office/employees/e1/.claude/skills/ada-payroll/SKILL.md" })),
-            call("t4", "Read", json!({ "file_path": "/office/employees/e1/skills/ada-close/references/checklist.md" })),
-            call("t5", "Read", json!({ "file_path": "/office/employees/e1/workspace/SKILL.md" })),
-            json!({ "type": "assistant", "parent_tool_use_id": "t0", "message": { "content": [{ "type": "tool_use", "id": "t6", "name": "Read", "input": { "file_path": "/office/employees/e1/skills/ada-voice/SKILL.md" } }] } }),
-            call("t7", "Grep", json!({ "pattern": "deadline", "path": "/office/employees/e1/skills/ada-tax" })),
-            call("t8", "Glob", json!({ "pattern": "/office/employees/e1/skills/ada-menüs/**/*.md" })),
-            call("t9", "Skill", json!({ "skill": "pdf" })),
-        ]
-        .map(|l| l.to_string())
-        .join("\n");
-        let own = HashSet::from(["ada", "ada-invoices", "ada-payroll", "ada-close", "ada-voice", "ada-tax", "ada-menüs", "ada-unused"].map(String::from));
-        let used = skills_used(&transcript, &own);
-        assert_eq!(used, HashSet::from(["ada", "ada-invoices", "ada-payroll", "ada-close", "ada-voice", "ada-tax", "ada-menüs"].map(String::from)), "any file in its folder, a subagent's read too");
-    }
-
-    #[test]
-    fn a_run_uses_the_skills_its_shell_commands_read() {
-        let used = |commands: &[&str]| {
-            let calls: Vec<String> = commands.iter().enumerate().map(|(i, c)| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": c } }] } }).to_string()).collect();
-            let own = HashSet::from(["ada-stock", "ada-stock-orders", "ada-replies", "ada-menüs", "ada-notes"].map(String::from));
-            let mut names: Vec<String> = skills_used(&calls.join("\n"), &own).into_iter().collect();
-            names.sort();
-            names
-        };
-        assert_eq!(used(&["cat /office/employees/e1/skills/ada-stock-orders/SKILL.md"]), ["ada-stock-orders"], "never the shorter name inside it");
-        assert_eq!(used(&["cd \"/office/employees/e1/skills\" && sed -n 1,80p ada-stock-orders/SKILL.md"]), ["ada-stock-orders"]);
-        assert_eq!(used(&["cat ../ada-stock-orders/SKILL.md; head -40 policy.md"]), ["ada-stock-orders"], "a path from inside another skill");
-        assert_eq!(used(&["cd /office/employees/e1/skills/ada-replies; sed -n 140,364p policy.md"]), ["ada-replies"]);
-        assert_eq!(used(&["grep -n \"Café\" ../ada-stock-orders/*.md ../ada-replies/SKILL.md | head"]), ["ada-replies", "ada-stock-orders"], "two skills in one command");
-        assert_eq!(used(&["rg -n déjà /office/employees/e1/.claude/skills/ada-menüs/references/carte.md"]), ["ada-menüs"]);
-        assert!(used(&["sed -i '' 's/Fridays/Mondays/' /office/employees/e1/skills/ada-notes/SKILL.md"]).is_empty(), "a write only repairs it");
-        assert!(used(&["printf '%s\\n' '- Café → Mondays.' >> ../ada-notes/SKILL.md"]).is_empty());
-        assert!(used(&["grep -rn ada-stock-orders workspace/log.md", "ls ada-replies"]).is_empty(), "a name that is not a path to its folder");
-        assert_eq!(used(&["type C:\\office\\employees\\e1\\skills\\ada-replies\\SKILL.md"]), ["ada-replies"], "a Windows path");
     }
 
     #[test]
@@ -2982,6 +2927,7 @@ mod tests {
         let dir = temp_path("asked-as-it-worked");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
+        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         let claude = dir.join("claude");
         fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
@@ -3017,6 +2963,7 @@ mod tests {
         office.db().set_settings(&settings).unwrap();
         let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
         let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.text.clone());
+        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
             fs::write(&claude, format!("#!/bin/sh\n{end}")).unwrap();
@@ -4489,6 +4436,7 @@ mod tests {
         let told = Arc::new(fixtures::Told::default());
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         *lock(&office.0.account) = Some((now(), None));
+        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         let claude = dir.join("claude");
         fs::write(dir.join("stderr.txt"), stderr).unwrap();
@@ -4518,6 +4466,7 @@ mod tests {
         Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
         let office = Office::open(dir.clone(), Arc::new(fixtures::Told::default()), Build::new("0.0.0".into())).await.unwrap();
         *lock(&office.0.account) = Some((now(), None));
+        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let claude = dir.join("claude");
         fs::write(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}")).unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
@@ -4545,7 +4494,7 @@ mod tests {
     async fn your_next_message_goes_into_a_run_that_replied_while_its_helpers_still_work() {
         let tests = helpers_line(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "npm test" }]));
         let script = format!(
-            "read -r prompt\ncat <<'EOF'\n{tests}\n{}\nEOF\nread -r message\nprintf '%s\\n' \"$message\" > \"$d/heard.txt\"\ncat <<'EOF'\n{}\n{}\nEOF\ncat > /dev/null\n",
+            "read -r prompt\ncat <<'EOF'\n{tests}\n{}\nEOF\nread -r message\nprintf '%s\\n' \"$message\" > \"$d/heard.txt\"\nprintf '%s\\n' \"$message\" | sed 's/^{{/{{\"isReplay\":true,/'\ncat <<'EOF'\n{}\n{}\nEOF\ncat > /dev/null\n",
             result_line("Started the tests."),
             helpers_line(json!([])),
             result_line("The tests pass."),

@@ -55,11 +55,7 @@ impl Office {
         found
     }
 
-    /// Only Codex needs a paged replacement for Claude Code's Skill / Read tools.
-    pub fn codex_caller(&self, token: &str) -> bool {
-        lock(&self.0.active).values().any(|a| a.token == token && a.harness == Some(Harness::Codex))
-    }
-
+    /// The same read-only procedure and reference access for both adapters.
     pub fn read_skill_page(&self, me: &Employee, args: &Value) -> Result<Value> {
         let skill = args["skill"].as_str().unwrap_or("");
         let file = args["file"].as_str().unwrap_or("SKILL.md");
@@ -573,9 +569,10 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Include scoped subagent write evidence in file checks only. It must never
 /// become a parent tool call or be replayed as a decision after a crash.
 fn file_calls(transcript: &str) -> Vec<(String, Value)> {
-    let mut calls = claude::own_calls(transcript);
-    for v in transcript.lines().filter(|l| l.contains("\"codex_writes\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-        for b in v["codex_writes"].as_array().into_iter().flatten() {
+    let mut calls = harness::own_calls(transcript);
+    for v in transcript.lines().filter(|l| l.contains("\"codex_writes\"") || l.contains("\"writes\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let writes = if v["omega_frame"] == "task" { &v["writes"] } else { &v["codex_writes"] };
+        for b in writes.as_array().into_iter().flatten() {
             if let Some(name) = b["name"].as_str() {
                 calls.push((name.into(), b["input"].clone()));
             }
@@ -602,28 +599,6 @@ pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Pat
     let full = path.to_string_lossy();
     let named = calls.iter().any(|(tool, input)| tool == "Bash" && input["command"].as_str().is_some_and(|c| c.contains(full.as_ref()) || c.contains(&near)));
     named || edits_file(&calls, path, employee_dir)
-}
-
-/// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call to a write
-/// method (`.write`), or a command that edits, moves or removes files. Errs towards yes. Pure.
-pub(super) fn shell_writes(command: &str) -> bool {
-    let redirect = command.match_indices('>').any(|(i, _)| {
-        let arrow = command[..i].ends_with(['-', '=']);
-        let to = command[i + 1..].trim_start_matches('>').trim_start();
-        !arrow && !to.starts_with('&') && !to.starts_with("/dev/null")
-    });
-    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || ";|&()`\"'".contains(c)).filter(|w| !w.is_empty()).collect();
-    let in_place = |tool: &str| {
-        words.iter().enumerate().filter(|(_, w)| **w == tool).any(|(i, _)| {
-            words[i + 1..].iter().take_while(|w| w.starts_with('-')).any(|f| *f == "--in-place" || (!f.starts_with("--") && f.contains('i')))
-        })
-    };
-    redirect
-        || command.contains(".write")
-        || words.iter().any(|w| ["tee", "mv", "cp", "rm", "truncate", "patch"].contains(w))
-        || (words.contains(&"git") && words.iter().any(|w| ["checkout", "restore", "apply"].contains(w)))
-        || in_place("sed")
-        || in_place("perl")
 }
 
 /// One of `calls` is a Write, Edit or MultiEdit of the file at `path`.
@@ -981,30 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_command_that_only_reads_a_skill_did_not_write_it() {
-        let wrote = shell_writes;
-
-        assert!(!wrote("grep -n \"Delivery\" \"/office/employees/e1/skills/notes/SKILL.md\""));
-        assert!(!wrote("sed -n '1,40p' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"));
-        assert!(!wrote("cat /office/employees/e1/skills/notes/SKILL.md 2>&1 | head -5 > /dev/null"));
-        assert!(!wrote("diff /office/employees/e1/skills/notes/SKILL.md /tmp/old.md && echo same"));
-        assert!(!wrote("grep -c x /office/employees/e1/skills/notes/SKILL.md &>/dev/null || echo none >&2"));
-
-        assert!(wrote("cat > /office/employees/e1/skills/notes/SKILL.md <<'EOF'\n# Notes\nEOF"));
-        assert!(wrote("F=/office/employees/e1/skills/notes/SKILL.md; printf '%s\\n' '- A line.' >> \"$F\""));
-        assert!(wrote("sed -i '' 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("perl -pi -e 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"/office/employees/e1/skills/notes/SKILL.md\")\np.write_text(p.read_text() + \"x\")\nEOF"));
-        assert!(wrote("cp /tmp/new.md /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("echo '- A line.' | tee -a /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("rm /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("./check.sh 2> /office/employees/e1/skills/notes/SKILL.md"));
-        assert!(wrote("./check.sh &>/office/employees/e1/skills/notes/SKILL.md"));
-        assert!(!wrote("grep -n 'café → menu' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"), "a word in any script reads like any other");
-        assert!(!wrote("grep -n write /office/employees/e1/skills/ada-copywriter/SKILL.md"), "the word write alone, in a name or a search, writes nothing");
-        assert!(wrote("node -e \"require('fs').writeFileSync('/office/employees/e1/skills/notes/SKILL.md', 'x')\""));
-        assert!(wrote("echo '- Order the café menu → Fridays.' >> /office/employees/e1/skills/notes/SKILL.md"));
-
+    fn a_shell_read_of_a_guarded_file_is_still_a_possible_write() {
         let employee_dir = Path::new("/office/employees/e1");
         let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
         assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
@@ -1310,7 +1262,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn codex_pages_must_cover_one_complete_version_of_the_procedure() {
+    async fn skill_pages_must_cover_one_complete_version_of_the_procedure() {
         let o = office();
         let e = employee(&o.db, "Ada", None);
         let app = held_office(&o).await;
@@ -1325,8 +1277,9 @@ mod tests {
         assert!(two["next"].is_null());
         assert!(app.read_skill_page(&e, &json!({"skill":"ada-route","file":"../other/SKILL.md"})).is_err());
         let loaded = |pages: &[Value]| {
-            let lines = pages.iter().map(|p| json!({"codex_skill":p}).to_string()).collect::<Vec<_>>().join("\n");
-            codex::loaded(&lines, &HashSet::from(["ada-route".to_string()]))
+            let mut delivery = harness::skills::Delivery::default();
+            for page in pages { delivery.received("parent", page); }
+            delivery.procedures(&HashSet::from(["ada-route".to_string()]))
         };
         assert!(loaded(std::slice::from_ref(&one)).is_empty());
         assert!(loaded(std::slice::from_ref(&two)).is_empty());
@@ -1346,6 +1299,6 @@ mod tests {
         let home = Path::new("employee");
         assert!(may_have_written(&log, &home.join("what-you-own.md"), home));
         assert!(made_change(&log, &home.join("skills/ada/SKILL.md"), home));
-        assert!(claude::own_calls(&log).is_empty());
+        assert!(harness::own_calls(&log).is_empty());
     }
 }

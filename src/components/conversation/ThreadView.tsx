@@ -232,12 +232,16 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
         <WhoLine e={e} run={root} from={from} label={root.state === "queued" ? "up next" : root.endedAt ? `The report · ${relTime(root.endedAt)}` : isLive(root) ? undefined : "The report"} last={isLive(root)} />
         <div className="msg-body report-body">
           <WorkLine turn={turn} e={e} />
-          {turn.events.map((ev, i) => ev.type === "visual" ? <Visual key={i} runId={root.id} id={ev.id} title={ev.title} from={firstName(e.name)} /> : null)}
-          {root.summary ? <Markdown text={root.summary} />
-            : root.state === "queued" ? <><p className="task-ask">{root.prompt}</p><Waiting run={root} e={e} /></>
+          {turn.events.map((ev, i) => {
+            if (ev.type === "visual") return <Visual key={i} runId={root.id} id={ev.id} title={ev.title} from={firstName(e.name)} />;
+            if (ev.type === "text" && ev.text.trim() !== root.summary?.trim() && ev.text.trim() !== root.error?.trim()) return <Markdown key={i} text={ev.text} />;
+            return null;
+          })}
+          {root.summary && root.summary !== root.error ? <Markdown text={root.summary} />
+            : root.state === "queued" ? <><p className="task-ask">{root.prompt}</p><Waiting run={root} e={e} pinned={turn.events.find((ev) => ev.type === "attempt")?.harness} /></>
             : root.state === "running" ? <p className="task-ask">{root.prompt}</p>
-            : failed ? (streak ? null : <p className="msg-failed"><Icon name="alert" size={14} /><span>{root.error ?? "This run didn't finish."}</span></p>)
-            : <p className="muted">No report.</p>}
+            : failed ? null : <p className="muted">No report.</p>}
+          {failed && !streak ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{root.error ?? "This run didn't finish."}</span></p> : null}
           <Flags run={root} />
           <RunCards run={root} e={e} />
           {retry ? <div className="thread-retry"><RetryButton run={root} name={firstName(e.name)} /></div> : null}

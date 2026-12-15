@@ -1,153 +1,14 @@
 //! Parsing Claude Code's stream-json output into run events.
 
 use super::*;
+use crate::harness::{tool_brief, Update as Parsed};
+#[cfg(test)]
+use crate::harness::{merge_outcome, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-#[derive(Clone)]
-pub struct Outcome {
-    pub ok: bool,
-    pub text: String,
-    pub subtype: String,
-    pub turns: u32,
-    pub duration_ms: u64,
-    pub denials: Vec<Denied>,
-    /// A limit stopped the run.
-    pub limit: Option<Limit>,
-    /// The segment answered a background task's notice that came after the run's turn, not a message.
-    pub notice: bool,
-}
-
-/// A limit that stops a run, which OmegaStar waits out instead of failing the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Limit {
-    /// The subscription's usage limit, which resets at a set time.
-    Usage,
-    /// Claude, or a proxy in front of it, turning requests away for now (HTTP 429 or 529). Its result may state how
-    /// long for (`eases_in`).
-    Transient,
-}
-
-impl Limit {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Limit::Usage => "the usage limit",
-            Limit::Transient => "a rate limit",
-        }
-    }
-}
-
-/// What a result line says the run spent: its own cost since the previous result (each model's `costUSD` in
-/// `model_usage_since_last_result`), and the session's running total (`total_cost_usd`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Spend {
-    pub own: Option<f64>,
-    pub total: Option<f64>,
-}
-
-/// A denial from the result, with the call it stopped.
-#[derive(Debug, Clone)]
-pub struct Denied {
-    pub tool_use_id: String,
-    pub denial: Denial,
-}
-
-/// Why Claude Code denied a call (`system/permission_denied`), e.g. kind `safetyCheck` or `classifier`.
-#[derive(Debug, Clone)]
-pub struct DeniedReason {
-    pub tool_use_id: String,
-    pub kind: String,
-    pub reason: String,
-}
-
-#[derive(Default)]
-pub struct Parsed {
-    pub events: Vec<RunEvent>,
-    /// A `stream_event` partial: forwarded live, never stored.
-    pub partial: bool,
-    pub outcome: Option<Outcome>,
-    /// Subscription usage reported by the run (`rate_limit_event`).
-    pub usage: Option<UsageSample>,
-    /// The Claude Code version, from the init line.
-    pub claude_version: Option<String>,
-    /// The usage limit was hit; it resets at this time.
-    pub limited: Option<Ts>,
-    /// Requests were turned away for now: a rejected rate limit with no reset time, or Claude Code's error
-    /// message for a rate limit or an overload.
-    pub throttled: bool,
-    pub denied: Option<DeniedReason>,
-    /// The context size in tokens after this top-level assistant message.
-    pub context: Option<u64>,
-    /// From an init line: Claude in Chrome's tools are among the run's tools.
-    pub chrome: Option<bool>,
-    /// From a top-level result line.
-    pub spend: Option<Spend>,
-    /// From a top-level result line: the tokens used since the previous result, model by model.
-    pub tokens: Vec<ModelTokens>,
-    /// Claude Code took this message from stdin: the id it was sent with (`steer_line`). Its echo is not kept.
-    pub replayed: Option<String>,
-    /// The helpers still working, all of them, each time the list changes (`background_tasks_changed`).
-    pub helpers: Option<Vec<Helper>>,
-}
-
-/// A background job of the run Claude Code keeps working after the turn that started it: a sub-agent, a monitor
-/// or a shell command.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Helper {
-    pub task_id: String,
-    pub name: String,
-    /// Another helper started it.
-    pub nested: bool,
-}
-
-/// One observation of the subscription usage windows. Both `None` means the account has none.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct UsageSample {
-    pub five_hour: Option<UsageWindow>,
-    pub seven_day: Option<UsageWindow>,
-    /// A CLI proxy's accounts, one by one; empty for a single account.
-    pub accounts: Vec<AccountUsage>,
-}
-
 fn percent_of(utilization: f64) -> f64 {
     ((utilization * 1000.0).round() / 10.0).clamp(0.0, 100.0)
-}
-
-/// Wraps a synthetic Office event as a transcript line, so replay needs only the transcript.
-pub fn omega_line(ev: &RunEvent) -> String {
-    json!({ "type": "omega", "event": ev }).to_string()
-}
-
-const BRIEF_KEYS: &[&str] = &[
-    "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "skill", "description", "prompt", "task", "person", "title",
-];
-const PATH_KEYS: &[&str] = &["file_path", "notebook_path", "path"];
-
-/// A file path as the UI shows it: relative to the employee's home when inside it, forward slashes,
-/// no `\\?\` verbatim prefix.
-fn display_path(path: &str, home: &Path) -> String {
-    let norm = |s: &str| s.strip_prefix(r"\\?\").unwrap_or(s).replace('\\', "/");
-    let path = norm(path);
-    let home = norm(&home.to_string_lossy());
-    let home = home.trim_end_matches('/');
-    if !home.is_empty() && path.len() > home.len() + 1 && path.is_char_boundary(home.len()) {
-        let (head, rest) = path.split_at(home.len());
-        let same = if cfg!(windows) { head.eq_ignore_ascii_case(home) } else { head == home };
-        if same && rest.starts_with('/') {
-            return rest[1..].to_string();
-        }
-    }
-    path
-}
-
-fn tool_brief(input: &Value, home: &Path) -> String {
-    let s = match BRIEF_KEYS.iter().find_map(|k| input.get(k).and_then(|v| v.as_str()).map(|v| (*k, v))) {
-        Some((k, v)) if PATH_KEYS.contains(&k) => display_path(v, home),
-        Some((_, v)) => v.to_string(),
-        None if input.as_object().map(|o| o.is_empty()).unwrap_or(true) => String::new(),
-        None => input.to_string(),
-    };
-    clip(&one_line(&s), 160)
 }
 
 fn suggested_rule(tool: &str, input: &Value) -> String {
@@ -331,7 +192,12 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return p };
     let str_at = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     // Subagent traffic (parent_tool_use_id set) stays in the raw transcript only.
-    let nested = is_nested(&v);
+    let nested = crate::harness::is_nested(&v);
+    if nested && v["type"] != "stream_event" {
+        return p;
+    }
+    p.active = !nested && (matches!(v["type"].as_str(), Some("assistant" | "user"))
+        || (v["type"] == "system" && v["subtype"] == "init"));
     match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
         "stream_event" => {
             p.partial = true;
@@ -490,244 +356,13 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
         }
         "omega" => {
             if let Ok(ev) = serde_json::from_value::<RunEvent>(v["event"].clone()) {
-                p.events.push(ev);
+                let card = v.get("answered_card").and_then(|c| serde_json::from_value(c.clone()).ok());
+                p.events.push(crate::harness::display_event(ev, card.as_ref()));
             }
         }
         _ => {}
     }
     p
-}
-
-/// Sorts the task events `parse_line` cannot judge from one line: a task's progress and end name only
-/// its id, so whether it is a sub-agent is known from having seen it start.
-#[derive(Default)]
-pub struct TaskWatch {
-    agents: HashSet<String>,
-}
-
-impl TaskWatch {
-    pub fn keep(&mut self, ev: &RunEvent) -> bool {
-        match ev {
-            RunEvent::TaskStarted { task_id, .. } => {
-                self.agents.insert(task_id.clone());
-                true
-            }
-            RunEvent::TaskProgress { task_id, .. } | RunEvent::TaskEnded { task_id, .. } => self.agents.contains(task_id),
-            _ => true,
-        }
-    }
-}
-
-/// Keeps only the newest `TaskProgress` of each task: they arrive many times a second and each one
-/// replaces the last.
-pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
-    let mut newest = HashMap::new();
-    for (i, ev) in events.iter().enumerate() {
-        if let RunEvent::TaskProgress { task_id, .. } = ev {
-            newest.insert(task_id.clone(), i);
-        }
-    }
-    let mut i = 0;
-    events.retain(|ev| {
-        let keep = match ev {
-            RunEvent::TaskProgress { task_id, .. } => newest.get(task_id) == Some(&i),
-            _ => true,
-        };
-        i += 1;
-        keep
-    });
-}
-
-/// Replays a stored transcript into the events the UI shows.
-pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
-    let mut watch = TaskWatch::default();
-    let mut events: Vec<RunEvent> = transcript
-        .lines()
-        .flat_map(|l| parse_line(l, home).events)
-        .filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e))
-        .collect();
-    coalesce_progress(&mut events);
-    events
-}
-
-/// The transcript's lines that parse as JSON: a crash or power loss can leave a half-written last line.
-pub(super) fn json_lines(transcript: &str) -> impl DoubleEndedIterator<Item = Value> + '_ {
-    transcript.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-}
-
-fn is_nested(v: &Value) -> bool {
-    v.get("parent_tool_use_id").is_some_and(|x| !x.is_null())
-}
-
-/// One line of at most 200 characters.
-fn one_liner(text: &str) -> bool {
-    let t = text.trim();
-    !t.contains('\n') && t.chars().count() <= 200
-}
-
-/// Joins two result segments of one run: a message steered into a working turn ends it with a result
-/// of its own, and so does a background task's notice the run answers after its turn. A trailing one-liner
-/// is added to a real report instead of replacing it, and so is what answered a notice: the report that
-/// answered you stays first. A notice that failed after the report succeeded, a limit included, leaves the run
-/// as the report left it: its work was done.
-pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
-    let mut denials = prev.denials;
-    denials.extend(next.denials);
-    let turns = prev.turns + next.turns;
-    if next.notice && !next.ok && prev.ok {
-        return Outcome { turns, denials, limit: None, ..prev };
-    }
-    let text = if next.text.trim().is_empty() {
-        prev.text
-    } else if (next.notice && !prev.text.trim().is_empty()) || (one_liner(&next.text) && !one_liner(&prev.text)) {
-        format!("{}\n\n{}", prev.text, next.text)
-    } else {
-        next.text
-    };
-    Outcome {
-        ok: next.ok,
-        text,
-        subtype: next.subtype,
-        turns,
-        duration_ms: next.duration_ms,
-        denials,
-        limit: next.limit,
-        notice: next.notice,
-    }
-}
-
-/// How a stored run ended, from its transcript: every result segment merged. `None` when the run did
-/// not end its turn (it was killed mid-turn). A run the usage limit put back in the queue appends each
-/// attempt to the same transcript, so a new session's init opens a turn the earlier result did not end.
-pub fn transcript_outcome(transcript: &str, home: &Path) -> Option<Outcome> {
-    let mut outcome: Option<Outcome> = None;
-    let mut ended = false;
-    for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        match v["type"].as_str() {
-            _ if is_nested(&v) => {}
-            Some("result") => {
-                ended = true;
-                if let Some(next) = parse_line(line, home).outcome {
-                    outcome = Some(match outcome {
-                        Some(prev) => merge_outcome(prev, next),
-                        None => next,
-                    });
-                }
-            }
-            Some("assistant" | "user") => ended = false,
-            Some("system") if v["subtype"] == "init" => ended = false,
-            _ => {}
-        }
-    }
-    outcome.filter(|_| ended)
-}
-
-/// The input of every top-level call of `tool` that did not come back as an error, in order.
-pub fn office_calls(transcript: &str, tool: &str) -> Vec<Value> {
-    own_calls(transcript).into_iter().filter(|(name, _)| name == tool).map(|(_, input)| input).collect()
-}
-
-/// The tool and input of every top-level call that did not come back as an error, in order.
-pub fn own_calls(transcript: &str) -> Vec<(String, Value)> {
-    let mut calls = vec![];
-    let mut failed = HashSet::new();
-    for v in json_lines(transcript).filter(|v| !is_nested(v)) {
-        let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
-        match v["type"].as_str() {
-            Some("assistant") => {
-                for b in blocks.into_iter().filter(|b| b["type"] == "tool_use") {
-                    calls.push((b["id"].as_str().unwrap_or("").to_string(), (b["name"].as_str().unwrap_or("").to_string(), b["input"].clone())));
-                }
-            }
-            Some("user") => {
-                for b in blocks.iter().filter(|b| b["type"] == "tool_result" && b["is_error"].as_bool().unwrap_or(false)) {
-                    failed.insert(b["tool_use_id"].as_str().unwrap_or("").to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    calls.into_iter().filter(|(id, _)| !failed.contains(id)).map(|(_, call)| call).collect()
-}
-
-/// Your messages steered into the run while it worked, in order.
-pub fn steered(transcript: &str) -> Vec<String> {
-    omega_events(transcript)
-        .filter_map(|ev| match ev {
-            RunEvent::User { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether the supplied transcript includes a Codex attempt. An employee's
-/// current harness may have changed since the attempt began.
-pub fn has_codex_init(transcript: &str) -> bool {
-    json_lines_with(transcript, "\"codex_version\"")
-        .any(|v| v["type"] == "system" && v["subtype"] == "init" && v.get("codex_version").is_some())
-}
-
-/// Prior steering in the order the employee took it, including legacy untagged messages.
-pub fn heard(transcript: &str) -> Vec<String> {
-    let mut sent = HashMap::new();
-    let mut heard = vec![];
-    for ev in omega_events(transcript) {
-        match ev {
-            RunEvent::User { text, id: Some(id) } => { sent.insert(id, text); }
-            RunEvent::User { text, id: None } => heard.push(text),
-            RunEvent::Heard { id } => heard.extend(sent.remove(&id)),
-            _ => {}
-        }
-    }
-    heard
-}
-
-/// Your messages the employee never took, each with its id: the run stopped before its next step. Pure.
-pub fn unheard(transcript: &str) -> Vec<(String, String)> {
-    let mut sent = vec![];
-    let mut heard = HashSet::new();
-    for ev in omega_events(transcript) {
-        match ev {
-            RunEvent::User { text, id: Some(id) } => sent.push((id, text)),
-            RunEvent::Heard { id } => {
-                heard.insert(id);
-            }
-            _ => {}
-        }
-    }
-    sent.into_iter().filter(|(id, _)| !heard.contains(id)).collect()
-}
-
-fn omega_events(transcript: &str) -> impl Iterator<Item = RunEvent> + '_ {
-    json_lines_with(transcript, "\"omega\"").filter(|v| v["type"] == "omega").filter_map(|v| serde_json::from_value::<RunEvent>(v["event"].clone()).ok())
-}
-
-/// The session's running total that the transcript's last top-level result reported.
-pub fn last_total(transcript: &str) -> Option<f64> {
-    json_lines_with(transcript, "\"total_cost_usd\"").filter(|v| v["type"] == "result" && !is_nested(v)).filter_map(|v| v["total_cost_usd"].as_f64()).last()
-}
-
-/// The lines holding `needle` that parse as JSON, so a long transcript is not parsed whole.
-fn json_lines_with<'a>(transcript: &'a str, needle: &'a str) -> impl Iterator<Item = Value> + 'a {
-    transcript.lines().filter(move |l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
-}
-
-/// What a run's result segments cost in US dollars: each one's own cost when it reports it, else how far it took
-/// the session's running total past the total before it, which for the first is `before` (0 for a new session,
-/// `None` when unknown). That total runs on across segments and resumed runs, so it is never added up itself.
-/// `None` when no segment's cost is known. Pure.
-pub fn run_cost(segments: &[Spend], before: Option<f64>) -> Option<f64> {
-    let mut last = before;
-    let mut sum: Option<f64> = None;
-    for s in segments {
-        let rise = || -> Option<f64> { Some((s.total? - last?).max(0.0)) };
-        if let Some(cost) = s.own.or_else(rise) {
-            sum = Some(sum.unwrap_or(0.0) + cost);
-        }
-        last = s.total.or(last);
-    }
-    sum
 }
 
 /// A transcript line without the image data Claude Code keeps in tool results, which the app never shows: each

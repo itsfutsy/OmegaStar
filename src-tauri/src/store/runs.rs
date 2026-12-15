@@ -2,7 +2,43 @@
 
 use super::*;
 
+use crate::harness::Execution;
+
 impl Store {
+    pub fn execution(&self, id: &str) -> Result<Option<Execution>> {
+        Ok(self.conn.query_row("SELECT config FROM run_execution WHERE run_id = ?", [id], |r| from_row(r, 0)).optional()?)
+    }
+
+    /// Manual Retry and redelivery get new run ids but continue the original
+    /// assignment. Legacy runs without a snapshot capture one at first claim.
+    pub fn insert_retry(&self, run: &Run, session: &str, original: &str) -> Result<()> {
+        self.tx(|| {
+            if !self.insert_run(run, session)? {
+                return Err(AppError::conflict("This retry has already been queued."));
+            }
+            self.conn.execute(
+                "INSERT INTO run_execution(run_id, config, attempts)
+                 SELECT ?, config, 0 FROM run_execution WHERE run_id = ?",
+                params![run.id, original],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn attempt_number(&self, id: &str) -> Result<u32> {
+        Ok(self.conn.query_row("SELECT attempts FROM run_execution WHERE run_id = ?", [id], |r| r.get(0)).optional()?.unwrap_or(1))
+    }
+
+    /// First claim wins. A retry advances the attempt without changing its launch settings.
+    pub fn claim_execution(&self, id: &str, config: &Execution) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO run_execution(run_id, config, attempts) VALUES (?, ?, 1)
+             ON CONFLICT(run_id) DO UPDATE SET attempts = attempts + 1",
+            params![id, to_json(config)?],
+        )?;
+        Ok(())
+    }
+
     /// Inserts a queued run. Returns false when an equivalent run already exists (same schedule slot,
     /// or a follow-up for the same request): that unique constraint is the claim. A run with no piece of work
     /// takes one from where it came (`inherited_work`).
@@ -85,6 +121,10 @@ impl Store {
     /// session last started on the other harness counts as not started: that harness holds the conversation, so the
     /// next turn starts afresh with what it needs quoted.
     pub fn session_started(&self, session: &str) -> Result<bool> {
+        self.session_started_for(session, None)
+    }
+
+    pub fn session_started_for(&self, session: &str, pinned: Option<Harness>) -> Result<bool> {
         let last = self
             .conn
             .query_row(
@@ -94,6 +134,9 @@ impl Store {
             )
             .optional()?;
         let Some((code, employee_id)) = last else { return Ok(false) };
+        if let Some(harness) = pinned {
+            return Ok(code == inited_code(harness));
+        }
         let Some(e) = self.employee(&employee_id)? else { return Ok(true) };
         Ok(code == inited_code(harness_for(&e, &self.settings()?.unwrap_or_default())))
     }

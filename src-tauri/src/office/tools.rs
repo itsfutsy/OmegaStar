@@ -26,7 +26,10 @@ impl Office {
         let run_id = lock(&self.0.active).iter().find(|(_, a)| a.token == token).map(|(id, _)| id.clone())?;
         let db = self.db();
         let run = db.run(&run_id).ok()??.run;
-        let e = db.employee(&run.employee_id).ok()??;
+        let mut e = db.employee(&run.employee_id).ok()??;
+        if let Some(config) = db.execution(&run_id).ok()? {
+            config.apply(&mut e);
+        }
         Some((run_id, e))
     }
 

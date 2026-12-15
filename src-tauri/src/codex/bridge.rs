@@ -1,7 +1,5 @@
-//! The Codex bridge: OmegaStar started with `--codex-bridge <config>` runs this instead of the app. It reads
-//! Claude Code's stream-json input on stdin, drives `codex app-server` over JSON-RPC, and writes Claude Code's
-//! stream-json on stdout (`translate`), so a Codex run looks to the run loop like any other.
-
+//! The bridge speaks JSON-RPC to Codex and OmegaStar frames to the office.
+use crate::harness::Frame;
 use super::translate::*;
 use super::*;
 use std::collections::VecDeque;
@@ -29,10 +27,10 @@ pub fn main(config_path: &str) -> i32 {
     }
 }
 
-/// Writes one stream-json line to stdout.
-fn emit(v: &Value) {
+/// Writes one OmegaStar frame to stdout.
+fn emit(v: &Frame) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{v}");
+    let _ = writeln!(out, "{}", serde_json::to_string(v).expect("serializable frame"));
     let _ = out.flush();
 }
 
@@ -135,7 +133,7 @@ struct Bridge {
     role: Option<Value>,
     wait_for_end: bool,
     interrupt: bool,
-    deferred: Option<Value>,
+    deferred: Option<Frame>,
     threads: PathBuf,
 }
 
@@ -175,23 +173,23 @@ impl Bridge {
 
     fn echo(&self, input: &Input) {
         if let Some(uuid) = &input.uuid {
-            emit(&replay_line(uuid, &input.text, &self.session));
+            emit(&Frame::Acknowledged { id: uuid.clone() });
         }
     }
 
     fn notify(&mut self, v: &Value) -> bool {
         for out in self.tr.handle(v["method"].as_str().unwrap_or(""), &v["params"]) {
-            if out["type"] == "result" && out["is_error"] == false && matches!(self.pending, Some((_, Pending::Steer { .. }))) {
+            if matches!(out, Frame::Finished { ok: true, .. }) && matches!(self.pending, Some((_, Pending::Steer { .. }))) {
                 // Record the acknowledgment before the result. A refused steer
                 // remains unheard and starts another turn.
                 self.deferred = Some(out);
                 continue;
             }
             emit(&out);
-            if out["type"] == "result" {
+            if let Frame::Finished { ok, .. } = out {
                 self.wait_for_end = false;
                 // A failed or interrupted turn must not launch queued work on its own.
-                if out["is_error"] == true {
+                if !ok {
                     return false;
                 }
             }
@@ -309,7 +307,7 @@ async fn run(c: BridgeConfig) -> i32 {
         emit(&tr.failure(&why));
         1
     };
-    let mut tr = Translator::new(TurnSetup { session: c.session.clone(), cwd: c.cwd.to_string_lossy().into_owned(), ..TurnSetup::default() });
+    let mut tr = Translator::new(TurnSetup { session: c.session.clone(), ..TurnSetup::default() });
     let mut cmd = command(&c.codex);
     cmd.arg("app-server").current_dir(&c.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
     #[cfg(unix)]
@@ -353,7 +351,7 @@ async fn run(c: BridgeConfig) -> i32 {
             effort,
             resumed,
             role,
-            TurnSetup { session: c.session.clone(), cwd: cwd.into_owned(), model, version, skills, role: Some(c.role.clone()) },
+            TurnSetup { session: c.session.clone(), model, version, skills, role: Some(c.role.clone()) },
         ))
     };
     let (thread, effort, resumed, role, setup) = match started.await {
@@ -375,7 +373,7 @@ async fn run(c: BridgeConfig) -> i32 {
         deferred: None,
         threads: c.threads,
     };
-    emit(&json!({"type":"codex_ready","resumed":resumed}));
+    emit(&Frame::Ready { resumed });
     let mut input = read_stdin();
     let mut stdin_open = true;
     loop {

@@ -163,6 +163,7 @@ function HarnessField({ value, office, onChange }: { value: Harness | null; offi
         <option value={HARNESS_OFFICE}>Office default ({HARNESS_NAME[office]})</option>
         {HARNESSES.map((h) => <option key={h} value={h}>{HARNESS_NAME[h]}</option>)}
       </select>
+      <span className="field-help">Work already started keeps its harness and model, including after a restart.</span>
     </label>
   );
 }
