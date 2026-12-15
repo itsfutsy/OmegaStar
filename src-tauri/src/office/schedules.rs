@@ -2377,7 +2377,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             r.ended_at = Some(r.created_at);
             r.archived_at = archived.then_some(t);
             assert!(office.db().insert_run(&r, &r.id).unwrap());
-            office.db().mark_inited(&r.id).unwrap();
+            office.db().mark_inited(&r.id, Harness::Claude).unwrap();
             r
         };
         let set = |by: &Run, what: &str| {
@@ -3145,7 +3145,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         quote.state = RunState::Succeeded;
         quote.ended_at = Some(quote.created_at);
         assert!(office.db().insert_run(&quote, &quote.id).unwrap());
-        office.db().mark_inited(&quote.id).unwrap();
+        office.db().mark_inited(&quote.id, Harness::Claude).unwrap();
         let wait = wait_for(&office, &ada, &quote.id, 3.0);
 
         office.tick(now()).unwrap();

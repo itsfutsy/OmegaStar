@@ -10,6 +10,8 @@ export type Company = {
 
 export type Clearance = "supervised" | "autonomous";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+/** The agent program an employee's runs go through. */
+export type Harness = "claude" | "codex";
 
 export type Employee = {
   id: string; slug: string; name: string; title: string; description: string;
@@ -17,8 +19,9 @@ export type Employee = {
   managerId: string | null;                 // any member id below you (employee or person); null = you
   skills: { builtins: boolean; keys: string[] };   // catalog ids
   clearance: Clearance; allowRules: string[];
-  model: string | null; effort: Effort | null;
-  browser: boolean;                         // may drive your Chrome (Claude in Chrome); on unless you turn it off
+  harness: Harness | null;                  // null: the office's default (AppSettings.harness)
+  model: string | null; effort: Effort | null;   // model: an ID from the harness's own list; null: its default
+  browser: boolean;                         // may drive your Chrome (Claude in Chrome, or Codex's Computer Use); on unless you turn it off
   autoTidy: boolean;                        // tidies their own skills and notes when OmegaStar finds something to tidy; on unless you turn it off
   workspaces: string[]; hue: number;        // 0-359, avatar colour
   image?: string | null;                    // display image as a data: URL, shown in place of their initials
@@ -417,7 +420,7 @@ export type RoutineLine = {
   conditionLog?: ConditionLog; // what its condition came to since it was last set; absent without one, or before it first ran
 };
 
-/** A model Claude Code offers: the exact ID `claude --model` takes, and the name its own picker shows. */
+/** A model a harness offers: the exact ID it takes, and the name its own picker shows. */
 export type ModelOption = { id: string; name: string };
 export type Account = { loggedIn: boolean; email: string | null; orgName: string | null; plan: string | null };
 /** How this copy of OmegaStar was built: a published release, a test build, or a developer's own. */
@@ -430,10 +433,18 @@ export type SetupStatus = {
   company: Company | null;
   background: boolean;
   build: Build;
+  codex: CodexStatus;
   /** A test copy that never starts Claude Code, backs up or watches anyone. */
   sandbox: boolean;
 };
+/** Codex as setup_status found it. */
+export type CodexStatus = { found: boolean; path: string | null; version: string | null; account: CodexAccount | null };
+/** provider: the custom model provider Codex's config routes through, which needs no ChatGPT sign-in; signedIn then
+ *  says the provider is configured. */
+export type CodexAccount = { signedIn: boolean; email: string | null; plan: string | null; provider: string | null };
 export type AppSettings = {
+  /** The harness employees run on unless their own `harness` picks another. */
+  harness: Harness; codexPath: string | null;
   maxConcurrentRuns: number; claudePath: string | null; dataDir: string; paused: boolean; backup: BackupSettings; watch: WatchSettings; proxy: ProxySettings;
   transcriptDays: number | null;   // days a finished run's transcript is kept; null: forever
   notifications: NotificationSettings;
@@ -505,7 +516,10 @@ export type UsageLimits = {
   accountIssue: { message: string; signedInAs: string | null } | null;   // routines wait for the right account
   proxyIssue: string | null;   // why the CLI proxy could not report its accounts' usage
   accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
+  codex: CodexLimits | null;   // Codex's own windows; null until read
 };
+/** Codex's windows; note says why there are none (a custom model provider reports no limits). */
+export type CodexLimits = { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; note: string | null };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
 export type AccountUsage = {
   name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
@@ -521,8 +535,8 @@ export type Commands = {
   complete_setup: { args: { companyName: string; ceoName: string; title: string | null }; ret: Company };
   update_company: { args: { name: string; ceoName: string; title: string; reportsTo: string | null; image: string | null }; ret: Company };
   set_background: { args: { enabled: boolean }; ret: SetupStatus };
-  /** Claude Code's own model list for the signed-in account. */
-  models: { args: Record<string, never>; ret: ModelOption[] };
+  /** The harness's own model list for the signed-in account. */
+  models: { args: { harness: Harness }; ret: ModelOption[] };
   org: { args: Record<string, never>; ret: OrgSnapshot };
   /** You took the sidebar's ask up or said no thanks: it never comes back. */
   answer_ask: { args: { ask: SidebarAsk }; ret: null };

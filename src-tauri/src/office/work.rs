@@ -560,7 +560,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         lost.state = RunState::Lost;
         lost.ended_at = Some(now());
         o.db.save_run(&lost).unwrap();
-        o.db.mark_inited(&lost.id).unwrap();
+        o.db.mark_inited(&lost.id, Harness::Claude).unwrap();
         assert_eq!(office.retry_run(&lost.id).unwrap().work, Some(other.clone()));
 
         // Redelivered, a failed answer stays in its piece too.

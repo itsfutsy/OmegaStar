@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Clearance, Company, Effort, ModelOption, OrgSnapshot, PersonManager, PersonView } from "../api/types";
-import { useModels } from "../lib/hooks";
+import type { Clearance, Company, Effort, EmployeeDraft, Harness, ModelOption, OrgSnapshot, PersonManager, PersonView } from "../api/types";
+import { CLAUDE_ALIASES, HARNESSES, HARNESS_NAME, harnessFor } from "../lib/harness";
+import { useModels, useOfficeHarness } from "../lib/hooks";
 import { aboveYou, employeeManagerOptions, personManagerOptions } from "../lib/org";
 import { Icon } from "./Icon";
 import { Switch } from "./ui";
@@ -87,20 +88,15 @@ export function ClearancePicker({ value, onChange }: { value: Clearance; onChang
   );
 }
 
-/** What earlier versions of OmegaStar saved. Claude Code resolves these to whatever is newest, so they
- *  are only offered while an employee still has one; picking a specific version replaces it. */
-const MODEL_ALIASES: { value: string; label: string }[] = [
-  { value: "fable", label: "Fable (whatever is newest)" }, { value: "opus", label: "Opus (whatever is newest)" },
-  { value: "sonnet", label: "Sonnet (whatever is newest)" }, { value: "haiku", label: "Haiku (whatever is newest)" },
-];
 const MODEL_DEFAULT = "";
 const MODEL_OTHER = "__other__";
+const HARNESS_OFFICE = "";
 const EFFORTS: { value: Effort | null; label: string }[] = [
   { value: null, label: "Default" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" },
   { value: "high", label: "High" }, { value: "xhigh", label: "Extra" }, { value: "max", label: "Max" },
 ];
 
-type Advanced = { model: string | null; effort: Effort | null; browser: boolean; autoTidy: boolean };
+type Advanced = Pick<EmployeeDraft, "harness" | "model" | "effort" | "browser" | "autoTidy">;
 
 /** Claude Code's models by family ("Opus 5.5" is an Opus), families and models in the order it lists them. */
 function byFamily(models: ModelOption[]): [string, ModelOption[]][] {
@@ -112,16 +108,18 @@ function byFamily(models: ModelOption[]): [string, ModelOption[]][] {
   return [...families];
 }
 
-/** The model an employee runs on: one from Claude Code's own list, saved as its exact ID, which goes to
- *  `claude --model` as it is. */
-function ModelField({ value, onChange }: { value: string | null; onChange: (model: string | null) => void }) {
-  const { models, failed } = useModels();
-  const alias = MODEL_ALIASES.find((a) => a.value === value);
+/** The model an employee runs on: one from their harness's own list, saved as its exact ID, which goes to the harness
+ *  as it is. Claude Code's list is grouped by family; Codex's is one list, in its order. */
+function ModelField({ harness, value, onChange }: { harness: Harness; value: string | null; onChange: (model: string | null) => void }) {
+  const { models, failed } = useModels(harness);
+  const name = HARNESS_NAME[harness];
+  const alias = harness === "claude" ? CLAUDE_ALIASES.find((a) => a.value === value) : undefined;
   // "Other" stays chosen while its ID is being typed, even if that text happens to match a listed model.
   const [typing, setTyping] = useState(false);
   const unlisted = value !== null && !alias && !models?.some((m) => m.id === value);
   // A saved model the list lacks is an "Other" one. Until the list is in, it is shown as its ID alone.
   const other = typing || (unlisted && (models !== undefined || failed));
+  const options = (list: ModelOption[]) => list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>);
   return (
     <label className="field">
       <span className="field-label">Model</span>
@@ -134,50 +132,79 @@ function ModelField({ value, onChange }: { value: string | null; onChange: (mode
           onChange(v === MODEL_DEFAULT || v === MODEL_OTHER ? null : v);
         }}
       >
-        <option value={MODEL_DEFAULT}>Default (your Claude Code setting)</option>
-        {byFamily(models ?? []).map(([family, list]) => (
-          <optgroup key={family} label={family}>
-            {list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-          </optgroup>
-        ))}
+        <option value={MODEL_DEFAULT}>Default (your {name} setting)</option>
+        {harness === "claude"
+          ? byFamily(models ?? []).map(([family, list]) => <optgroup key={family} label={family}>{options(list)}</optgroup>)
+          : options(models ?? [])}
         {unlisted && !other ? <option value={value}>{value}</option> : null}
         {alias ? <optgroup label="Saved earlier"><option value={alias.value}>{alias.label}</option></optgroup> : null}
         <option value={MODEL_OTHER}>Other model ID…</option>
       </select>
       {other ? (
         <input
-          className="input mono" placeholder="claude-opus-4-1" aria-label="Model ID" value={value ?? ""} spellCheck={false} autoFocus={typing}
+          className="input mono" placeholder={harness === "claude" ? "claude-opus-4-1" : "gpt-5-codex"} aria-label="Model ID" value={value ?? ""} spellCheck={false} autoFocus={typing}
           onChange={(e) => {
             setTyping(true);
             onChange(e.target.value.trim() === "" ? null : e.target.value.trim());
           }}
         />
       ) : null}
-      {failed ? <span className="field-help">Couldn't get the model list from Claude Code. Choose "Other model ID…" to type one.</span> : null}
+      {failed ? <span className="field-help">Couldn't get the model list from {name}. Choose "Other model ID…" to type one.</span> : null}
     </label>
   );
 }
 
-/** The settings few roles need: the model and effort they run on, browser control, and automatic tidying. */
+/** Which harness runs them: the office's default, or one of their own. */
+function HarnessField({ value, office, onChange }: { value: Harness | null; office: Harness; onChange: (v: Harness | null) => void }) {
+  return (
+    <label className="field">
+      <span className="field-label">Harness</span>
+      <select className="select" value={value ?? HARNESS_OFFICE} onChange={(e) => onChange(HARNESSES.find((h) => h === e.target.value) ?? null)}>
+        <option value={HARNESS_OFFICE}>Office default ({HARNESS_NAME[office]})</option>
+        {HARNESSES.map((h) => <option key={h} value={h}>{HARNESS_NAME[h]}</option>)}
+      </select>
+    </label>
+  );
+}
+
+const BROWSER_HELP: Record<Harness, string> = {
+  claude: "Uses your signed-in Chrome through the Claude in Chrome extension.",
+  codex: "Codex uses the ChatGPT app's Computer Use to drive your Mac's apps, Chrome included (needs the ChatGPT app).",
+};
+
+/** The Advanced line's summary: what an employee runs on and what is off. */
+export function advancedSummary(a: Advanced, office: Harness): string {
+  const harness = HARNESS_NAME[harnessFor(a, office)];
+  return [a.harness ? harness : `${harness} (office default)`, a.model ?? "Default model", a.effort && `${a.effort} effort`, !a.browser && "Browser off", !a.autoTidy && "Tidying off"]
+    .filter(Boolean).join(" · ");
+}
+
+/** The settings few roles need: the harness, model and effort they run on, browser control, and automatic tidying. */
 export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
+  const office = useOfficeHarness();
+  const harness = harnessFor(value, office);
+  // A model ID belongs to the harness it was picked for, so changing which harness runs them clears it.
+  const setHarness = (next: Harness | null) =>
+    onChange({ ...value, harness: next, model: harnessFor({ harness: next }, office) === harness ? value.model : null });
   return (
     <div className="advanced-body">
+      <HarnessField value={value.harness} office={office} onChange={setHarness} />
+      <ModelField key={harness} harness={harness} value={value.model} onChange={(model) => onChange({ ...value, model })} />
       <div className="form-2">
-        <ModelField value={value.model} onChange={(model) => onChange({ ...value, model })} />
         <div className="field">
           <span className="field-label">Browser control</span>
           <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-            <span className="field-help" style={{ margin: 0 }}>Uses your signed-in Chrome through the Claude in Chrome extension.</span>
+            <span className="field-help" style={{ margin: 0 }}>{BROWSER_HELP[harness]}</span>
             <Switch checked={value.browser} onChange={(v) => onChange({ ...value, browser: v })} label="Browser control" />
           </span>
         </div>
-      </div>
-      <div className="field">
-        <span className="field-label">Tidy on its own</span>
-        <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-          <span className="field-help" style={{ margin: 0 }}>Checks for missed lessons, cleans up skills and follows up on loose ends. You approve bigger changes.</span>
-          <Switch checked={value.autoTidy} onChange={(v) => onChange({ ...value, autoTidy: v })} label="Tidy on its own" />
-        </span>
+        <div className="field">
+          <span className="field-label">Tidy on its own</span>
+          <span className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+            <span className="field-help" style={{ margin: 0 }}>Checks for missed lessons, cleans up skills and follows up on loose ends. You approve bigger changes.</span>
+            <Switch checked={value.autoTidy} onChange={(v) => onChange({ ...value, autoTidy: v })} label="Tidy on its own" />
+          </span>
+        </div>
       </div>
       <div className="field">
         <span className="field-label">Effort</span>
@@ -200,7 +227,7 @@ export function AdvancedFields({ value, onChange }: { value: Advanced; onChange:
       <button type="button" className="advanced-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Icon name="chevronRight" size={13} className="advanced-chev" />
         Advanced
-        <span className="advanced-summary">Model, effort, browser, tidying</span>
+        <span className="advanced-summary">Harness, model, effort, browser, tidying</span>
       </button>
       {open ? <AdvancedBody value={value} onChange={onChange} /> : null}
     </div>

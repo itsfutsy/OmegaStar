@@ -11,10 +11,17 @@ export const INSTALL_CLAUDE = WINDOWS
     ? "wget -qO- https://claude.ai/install.sh | bash"
     : "curl -fsSL https://claude.ai/install.sh | bash";
 
-/** Sign in with the Claude Code the app found, by its full path: a new terminal may not have its folder on PATH yet. */
-export function signInCommand(path: string | null): string {
-  if (!path) return "claude auth login";
+/** `args` run with the program the app found, by its full path (`bare` when none): a new terminal may not have its
+ *  folder on PATH yet. */
+function withPath(path: string | null, bare: string, args: string): string {
+  if (!path) return `${bare} ${args}`;
   // PowerShell reads the curly quotes as single quotes too, so they are doubled like the straight one.
-  if (WINDOWS) return /^[\w:\\.-]+$/.test(path) ? `${path} auth login` : `& '${path.replace(/['\u2018-\u201b]/g, "$&$&")}' auth login`;
-  return /^[\w@%+=:,./-]+$/.test(path) ? `${path} auth login` : `'${path.replace(/'/g, `'\\''`)}' auth login`;
+  if (WINDOWS) return /^[\w:\\.-]+$/.test(path) ? `${path} ${args}` : `& '${path.replace(/['\u2018-\u201b]/g, "$&$&")}' ${args}`;
+  return /^[\w@%+=:,./-]+$/.test(path) ? `${path} ${args}` : `'${path.replace(/'/g, `'\\''`)}' ${args}`;
 }
+
+/** Sign in with the Claude Code the app found. */
+export const signInCommand = (path: string | null): string => withPath(path, "claude", "auth login");
+
+/** Sign in with the Codex the app found. */
+export const codexSignInCommand = (path: string | null): string => withPath(path, "codex", "login");

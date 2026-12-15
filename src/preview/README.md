@@ -73,6 +73,9 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `team-week-answered` | `team-week` with Ines's question already answered (Stop until it's back), so the row is back in the Archive and says so |
 | `team-week-first` | `full` with Ines's review her first: no number yet, one proposed in her report, nothing to ask |
 | `owns-change` | `full` plus Mae's card, still waiting: from a run nobody watched she wrote into what she owns that she decides refunds up to $100 alone (`owns-1`), so the page was put back and her version is on the card |
+| `codex-office` | `full` with Codex as the office's default harness (Rafi runs on Codex in every state) |
+| `codex-provider` | `codex-office`, with Codex routed through a custom model provider: no ChatGPT sign-in, and no usage limits to show |
+| `codex-missing` | `full`, but Codex is not found: Settings' Codex line says Not found |
 
 ### Routes
 

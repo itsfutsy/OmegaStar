@@ -997,6 +997,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                     allow_rules: vec![],
                     model: None,
                     effort: None,
+                    harness: None,
                     browser: true,
                     auto_tidy: true,
                     workspaces: vec![],

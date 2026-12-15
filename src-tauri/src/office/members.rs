@@ -847,13 +847,13 @@ mod tests {
             db.save_employee(&ada).unwrap();
             db.set_held_until(Some(now() + chrono::Duration::days(1))).unwrap();
             let started = saved_run(&db, &ada, RunKind::Manual, "go", RunState::Succeeded, 30, None);
-            db.mark_inited(&started.id).unwrap();
+            db.mark_inited(&started.id, Harness::Claude).unwrap();
             let unstarted = saved_run(&db, &ada, RunKind::Manual, "go", RunState::Failed, 20, None);
             let mut chat = Run::new(&ada.id, RunKind::Chat, "Find us a designer.".into(), now() - chrono::Duration::minutes(10));
             chat.state = RunState::Succeeded;
             chat.ended_at = Some(chat.created_at);
             assert!(db.insert_run(&chat, &ada.chat_session).unwrap());
-            db.mark_inited(&chat.id).unwrap();
+            db.mark_inited(&chat.id, Harness::Claude).unwrap();
             (started, unstarted, chat)
         };
         let office = open_office(&dir).await;

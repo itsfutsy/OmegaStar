@@ -50,11 +50,11 @@ change, or when {ceo} asks you to.",
 Start every task by invoking your role skill `{slug}`. It holds your procedures and your standing preferences, and \
 points to every skill you use.\n\n\
 Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep}{slug}{sep}SKILL.md`).\n\
-Claude Code loads them through `.claude{sep}skills`, which is a read-only view: always read them under `{dir}`, never\n\
-under `.claude` and never in your user profile. Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
+{loads} Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
         slug = e.slug,
         dir = s.employee_dir.join("skills").display(),
         sep = std::path::MAIN_SEPARATOR,
+        loads = skills_loaded(s),
     );
 
     let employees = s.employee_dir.parent().unwrap_or(&s.employee_dir);
@@ -207,10 +207,15 @@ for a reply you record. `my_requests` lists what you are waiting on.\n\n"
         );
     }
 
-    let browser = if e.browser {
-        "Use Claude in Chrome for browser work. Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself."
-    } else {
-        "Browser control is off. Use available non-browser tools and do not request a Chrome reconnection."
+    let browser = match (e.browser, s.harness, &s.computer_use) {
+        (false, _, _) => "Browser control is off. Use available non-browser tools and do not request a Chrome reconnection.",
+        (true, Harness::Claude, _) => {
+            "Use Claude in Chrome for browser work. Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself."
+        }
+        (true, Harness::Codex, Some(_)) => {
+            "Use the computer use tool `cua_repl` for browser work: it drives Chrome as an app. Start with `await cua.getState()` to see the apps open, Chrome among them."
+        }
+        (true, Harness::Codex, None) => "Computer use needs the ChatGPT app installed; until then use non-browser tools.",
     };
     let watch = if e.clearance == Clearance::Autonomous {
         "For a frequent watch of your own, use a read-only `condition` so a run starts only when it prints something or fails."
@@ -421,6 +426,20 @@ pub fn channel_name(c: &Channel) -> String {
 
 pub fn channel_line(c: &Channel) -> String {
     format!("{}: use for {} (channel id `{}`)", channel_name(c), one_line(&c.when_to_use), c.id)
+}
+
+/// How the run's harness loads the employee's skills, in one sentence for the handbook.
+fn skills_loaded(s: &Snapshot) -> String {
+    let dir = s.employee_dir.join("skills");
+    match s.harness {
+        Harness::Claude => format!(
+            "Claude Code loads them through `.claude{sep}skills`, which is a read-only view: always read them under `{dir}`, never\n\
+under `.claude` and never in your user profile.",
+            dir = dir.display(),
+            sep = std::path::MAIN_SEPARATOR
+        ),
+        Harness::Codex => format!("Codex lists them as your skills: read each one's SKILL.md under `{}`, never a copy in your user profile.", dir.display()),
+    }
 }
 
 #[cfg(test)]

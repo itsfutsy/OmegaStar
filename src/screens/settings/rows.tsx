@@ -14,7 +14,7 @@ import { Roll } from "../../components/ui";
 //
 // A change saves at once and its own row says how it went: "Saving…" beside the title only when the save is slow,
 // then "Saved" for a moment; a failure puts the control back and opens a line under the description with the reason
-// and Try again. Rows are known by their title, which is unique on this page.
+// and Try again. Rows are known by their title, which is unique on this page, or by their `name` where it is not.
 
 type SaveState = "saving" | "saved" | "failed";
 type RowSave = { state: SaveState; message?: string; retry?: () => void };
@@ -171,11 +171,12 @@ export function FailLine({ id, save }: { id: string; save?: RowSave }) {
 /** One setting: what it is and what it does on the left, its control on the right, centred on the title's line so it
  *  never moves when the words beside it change. Its save shows beside the title and a failed save opens a line under
  *  the description. A field whose Save button reports for itself passes `mark={false}`; the proxy's fields, which are
- *  saved together at the foot, pass `fail={false}` too. */
-export function Row({ title, desc, children, mark = true, fail = true }: {
-  title: string; desc?: ReactNode; children?: ReactNode; mark?: boolean; fail?: boolean;
+ *  saved together at the foot, pass `fail={false}` too. `name`: the key its saves go by, for a title another group's
+ *  row shares. */
+export function Row({ title, name = title, desc, children, mark = true, fail = true }: {
+  title: string; name?: string; desc?: ReactNode; children?: ReactNode; mark?: boolean; fail?: boolean;
 }) {
-  const save = useRowSave(title);
+  const save = useRowSave(name);
   const ids = useId();
   const failed = fail && save?.state === "failed";
   const describedBy = [desc ? `${ids}d` : "", failed ? `${ids}f` : ""].filter(Boolean).join(" ") || undefined;

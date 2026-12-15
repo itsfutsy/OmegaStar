@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage, subscribe } from "../api/client";
 import type { EmployeeDraft, HireAsk, HireProposal, HireWay } from "../api/types";
-import { refreshOrg, useOrg, useProposals } from "../lib/hooks";
+import { refreshOrg, useOfficeHarness, useOrg, useProposals } from "../lib/hooks";
+import { HARNESS_NAME, harnessFor } from "../lib/harness";
 import { toast } from "../lib/toasts";
 import { setDraft } from "../lib/drafts";
 import { openChat } from "../lib/router";
@@ -43,7 +44,7 @@ export const TEMPLATES: Template[] = [
 const emptyDraft = (): EmployeeDraft => ({
   name: "", title: "", description: "", objective: "", managerId: null,
   skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [],
-  model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 250,
+  harness: null, model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 250,
 });
 
 const withTemplate = (d: EmployeeDraft, t: Template): EmployeeDraft => ({
@@ -87,6 +88,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
 }) {
   const { snap } = useOrg();
   const [draft, setD] = useState(() => initialDraft(template, proposal));
+  const office = useOfficeHarness();
   const [tpl, setTpl] = useState(proposal ? null : template);
   const [hueTouched, setHueTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -298,7 +300,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
         lede={proposal
           ? `${proposerName} proposed this hire. Change anything you like, then hire.`
           : asked ? `Say what you want done. ${stewardName} checks who does what, then suggests giving it to someone or hiring.`
-          : "An agent on your Claude Code who works on their own and grows skills as you teach them."}
+          : `An agent on your ${HARNESS_NAME[harnessFor(draft, office)]} who works on their own and grows skills as you teach them.`}
         onClose={onClose}
       />
       <div className={`sheet-body ${extending || settled ? "sheet-body-one" : ""}`}>
@@ -382,7 +384,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
             <ClearancePicker value={draft.clearance} onChange={(v) => set("clearance", v)} />
           </div>
           <AdvancedFields
-            value={{ model: draft.model, effort: draft.effort, browser: draft.browser, autoTidy: draft.autoTidy }}
+            value={{ harness: draft.harness, model: draft.model, effort: draft.effort, browser: draft.browser, autoTidy: draft.autoTidy }}
             onChange={(a) => setD((d) => ({ ...d, ...a }))}
           />
           {proposal ? (

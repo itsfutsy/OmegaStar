@@ -1,0 +1,548 @@
+//! Codex as a harness: its app-server notifications as stream-json, the bridge's requests, and the run it prepares.
+
+use super::translate::*;
+use super::*;
+use crate::claude::{parse_line, test_snapshot, Limit, Parsed};
+use crate::fixtures;
+use std::path::Path;
+
+const HOME: &str = "/office/employees/e1";
+
+fn setup() -> TurnSetup {
+    TurnSetup { session: "s1".into(), cwd: HOME.into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()] }
+}
+
+/// Every line `notices` become, each as `parse_line` reads it.
+fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Value> {
+    notices.iter().flat_map(|(m, p)| tr.handle(m, p)).collect()
+}
+
+fn parsed(lines: &[Value]) -> Vec<Parsed> {
+    lines.iter().map(|l| parse_line(&l.to_string(), Path::new(HOME))).collect()
+}
+
+fn events(lines: &[Value]) -> Vec<RunEvent> {
+    parsed(lines).into_iter().flat_map(|p| p.events).collect()
+}
+
+fn outcome(lines: &[Value]) -> crate::claude::Outcome {
+    parsed(lines).into_iter().find_map(|p| p.outcome).expect("a result line")
+}
+
+fn item(v: Value) -> Value {
+    json!({ "item": v, "threadId": "thr-1", "turnId": "turn-1" })
+}
+
+fn usage(total_in: u64, total_cached: u64, total_out: u64, last_in: u64, last_cached: u64, last_out: u64) -> Value {
+    json!({ "threadId": "thr-1", "turnId": "turn-1", "tokenUsage": {
+        "total": { "inputTokens": total_in, "cachedInputTokens": total_cached, "outputTokens": total_out },
+        "last": { "inputTokens": last_in, "cachedInputTokens": last_cached, "outputTokens": last_out },
+    } })
+}
+
+fn completed(status: &str, error: Value) -> Value {
+    json!({ "threadId": "thr-1", "turn": { "id": "turn-1", "status": status, "error": error, "durationMs": 1200 } })
+}
+
+fn started() -> (&'static str, Value) {
+    ("turn/started", json!({ "threadId": "thr-1", "turn": { "id": "turn-1", "status": "inProgress" } }))
+}
+
+#[test]
+fn an_effort_is_clamped_to_what_the_model_offers() {
+    let offers = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(clamp_effort("max", &offers(&["low", "medium", "high", "xhigh"])), "xhigh");
+    assert_eq!(clamp_effort("medium", &offers(&["low", "medium", "high"])), "medium");
+    assert_eq!(clamp_effort("low", &offers(&["medium", "high"])), "medium", "nothing below: the lowest offered");
+    assert_eq!(clamp_effort("high", &[]), "high", "an unknown model takes it as asked");
+    assert_eq!(clamp_effort("max", &[]), "xhigh", "but never past Codex's own scale");
+    assert_eq!(clamp_effort("turbo", &offers(&["low"])), "turbo");
+}
+
+#[test]
+fn a_models_efforts_and_entry_come_from_its_listing() {
+    let list = json!({ "data": [
+        { "id": "gpt-a", "model": "gpt-a", "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }] },
+        { "id": "gpt-b", "model": "gpt-b", "isDefault": true, "supportedReasoningEfforts": [] },
+    ] });
+    assert_eq!(efforts_of(model_entry(&list, Some("gpt-a")).unwrap()), vec!["low", "high"]);
+    assert_eq!(model_entry(&list, None).unwrap()["id"], "gpt-b");
+    assert_eq!(model_entry(&list, Some("gpt-z")).unwrap()["id"], "gpt-b", "an unlisted model falls back to the default");
+}
+
+#[test]
+fn the_shell_wrapper_is_taken_off_a_command() {
+    assert_eq!(unwrap_shell("/bin/zsh -lc 'echo probe-ok'"), "echo probe-ok");
+    assert_eq!(unwrap_shell("bash -c ls"), "ls");
+    assert_eq!(unwrap_shell("/bin/zsh -lc 'echo '\\''hi'\\'''"), "echo 'hi'");
+    assert_eq!(unwrap_shell("python3 -c 'print(1)'"), "python3 -c 'print(1)'", "not a shell");
+    assert_eq!(unwrap_shell("ls -la"), "ls -la");
+}
+
+/// A turn as the app-server sends one: a command, a new file, an answer streamed and then complete, the token count.
+#[test]
+fn a_turn_reads_as_claude_codes_stream() {
+    let mut tr = Translator::new(setup());
+    let command = json!({ "type": "commandExecution", "id": "call-1", "command": "/bin/zsh -lc 'echo probe-ok'", "cwd": HOME, "status": "inProgress", "commandActions": [{ "type": "unknown", "command": "echo probe-ok" }] });
+    let ran = json!({ "type": "commandExecution", "id": "call-1", "command": "/bin/zsh -lc 'echo probe-ok'", "cwd": HOME, "status": "completed", "exitCode": 0, "aggregatedOutput": "probe-ok\n", "commandActions": [{ "type": "unknown", "command": "echo probe-ok" }] });
+    let file = json!({ "type": "fileChange", "id": "call-2", "status": "completed", "changes": [{ "path": format!("{HOME}/workspace/notes.md"), "kind": { "type": "add" }, "diff": "hi" }] });
+    let answer = json!({ "type": "agentMessage", "id": "msg-1", "text": "Done: probe-ok." });
+    let out = lines(&mut tr, &[
+        ("mcpServer/startupStatus/updated", json!({ "name": "omega", "status": "starting" })),
+        ("mcpServer/startupStatus/updated", json!({ "name": "omega", "status": "ready" })),
+        started(),
+        ("item/started", item(command)),
+        ("item/completed", item(ran)),
+        ("item/started", item(file.clone())),
+        ("item/completed", item(file)),
+        ("thread/tokenUsage/updated", usage(5000, 4000, 80, 5000, 4000, 80)),
+        ("item/agentMessage/delta", json!({ "delta": "Done: " })),
+        ("item/agentMessage/delta", json!({ "delta": "probe-ok." })),
+        ("item/completed", item(answer)),
+        ("turn/completed", completed("completed", Value::Null)),
+    ]);
+    let init = &out[0];
+    assert_eq!(init["mcp_servers"], json!([{ "name": "omega", "status": "connected" }]));
+    assert_eq!(init["codex_version"], "0.177.4");
+    let ps = parsed(&out);
+    assert!(ps.iter().all(|p| !p.events.is_empty() || p.partial || p.context.is_some()), "every line means something: {out:#?}");
+    let evs = events(&out);
+    assert_eq!(evs[0], RunEvent::Init { model: "gpt-test".into(), skills: vec!["ada".into()] });
+    assert!(evs.contains(&RunEvent::ToolCall { id: "call-1".into(), tool: "Bash".into(), brief: "echo probe-ok".into() }), "{evs:?}");
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolResult { id, ok: true, .. } if id == "call-1")), "{evs:?}");
+    assert!(evs.contains(&RunEvent::ToolCall { id: "call-2#0".into(), tool: "Write".into(), brief: "workspace/notes.md".into() }), "{evs:?}");
+    assert_eq!(evs.iter().filter(|e| matches!(e, RunEvent::ToolCall { .. })).count(), 2, "a call is shown once: {evs:?}");
+    assert!(evs.contains(&RunEvent::TextDelta { text: "Done: ".into() }));
+    assert!(evs.contains(&RunEvent::Text { text: "Done: probe-ok.".into() }));
+    assert_eq!(ps.iter().find_map(|p| p.context), Some(5000));
+    let o = outcome(&out);
+    assert!(o.ok && o.limit.is_none());
+    assert_eq!((o.text.as_str(), o.turns, o.duration_ms), ("Done: probe-ok.", 1, 1200));
+    let tokens = ps.iter().find_map(|p| p.outcome.as_ref().map(|_| p.tokens.clone())).unwrap();
+    assert_eq!(tokens, vec![ModelTokens { model: "gpt-test".into(), tokens: 1080 }], "uncached input and output");
+}
+
+#[test]
+fn a_computer_use_directive_stays_out_of_the_transcript() {
+    let mut tr = Translator::new(setup());
+    let say = |id: &str, text: &str| ("item/completed", item(json!({ "type": "agentMessage", "id": id, "text": text })));
+    let out = lines(&mut tr, &[
+        started(),
+        say("msg-1", "::browser-complete{title=\"Listed open applications\"}"),
+        say("msg-2", "Apps: Mail, Notes.\n::browser-complete{title=\"Done\"}\nUse ::name{x} inline as you like."),
+        ("turn/completed", completed("completed", Value::Null)),
+    ]);
+    let texts: Vec<_> = events(&out).into_iter().filter_map(|e| if let RunEvent::Text { text } = e { Some(text) } else { None }).collect();
+    assert_eq!(texts, vec!["Apps: Mail, Notes.\nUse ::name{x} inline as you like.".to_string()]);
+    assert_eq!(outcome(&out).text, "Apps: Mail, Notes.\nUse ::name{x} inline as you like.");
+}
+
+#[test]
+fn mcp_calls_report_their_text_or_their_error() {
+    let mut tr = Translator::new(setup());
+    let call = |status: &str, extra: Value| {
+        let mut v = json!({ "type": "mcpToolCall", "id": "call-3", "server": "omega", "tool": "notify", "status": status, "arguments": { "message": "Merge it?" } });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let ok = lines(&mut tr, &[started(), ("item/started", item(call("inProgress", json!({})))), ("item/completed", item(call("completed", json!({ "result": { "content": [{ "type": "text", "text": "Card raised." }] } }))))]);
+    let evs = events(&ok);
+    assert!(evs.contains(&RunEvent::ToolCall { id: "call-3".into(), tool: "mcp__omega__notify".into(), brief: "{\"message\":\"Merge it?\"}".into() }), "{evs:?}");
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolResult { ok: true, brief, .. } if brief.contains("Card raised."))), "{evs:?}");
+    let failed = lines(&mut tr, &[started(), ("item/completed", item(call("failed", json!({ "error": { "message": "tool timed out" } }))))]);
+    let evs = events(&failed);
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolCall { tool, .. } if tool == "mcp__omega__notify")), "a call first seen finished is still shown");
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolResult { ok: false, brief, .. } if brief.contains("tool timed out"))), "{evs:?}");
+}
+
+#[test]
+fn a_search_and_an_image_show_once_they_finish() {
+    let mut tr = Translator::new(setup());
+    let search = json!({ "type": "webSearch", "id": "ws-1", "query": "" });
+    let image = json!({ "type": "imageView", "id": "iv-1", "path": format!("{HOME}/shot.png") });
+    let early = lines(&mut tr, &[started(), ("item/started", item(search)), ("item/started", item(image.clone()))]);
+    assert_eq!(early.len(), 1, "only the init line: {early:?}");
+    let done = lines(&mut tr, &[("item/completed", item(json!({ "type": "webSearch", "id": "ws-1", "query": "tide times" }))), ("item/completed", item(image))]);
+    let evs = events(&done);
+    assert!(evs.contains(&RunEvent::ToolCall { id: "ws-1".into(), tool: "WebSearch".into(), brief: "tide times".into() }), "{evs:?}");
+    assert!(evs.contains(&RunEvent::ToolCall { id: "iv-1".into(), tool: "Read".into(), brief: "shot.png".into() }), "{evs:?}");
+}
+
+#[test]
+fn a_command_that_exits_non_zero_fails() {
+    let mut tr = Translator::new(setup());
+    let ran = json!({ "type": "commandExecution", "id": "call-4", "command": "false", "status": "completed", "exitCode": 1, "aggregatedOutput": "" });
+    let evs = events(&lines(&mut tr, &[started(), ("item/completed", item(ran))]));
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolResult { ok: false, brief, .. } if brief.contains("Exit code 1"))), "{evs:?}");
+}
+
+#[test]
+fn an_edit_and_a_deletion_are_edits() {
+    let mut tr = Translator::new(setup());
+    let change = json!({ "type": "fileChange", "id": "call-5", "status": "completed", "changes": [
+        { "path": format!("{HOME}/a.md"), "kind": { "type": "update" } },
+        { "path": format!("{HOME}/b.md"), "kind": { "type": "delete" } },
+    ] });
+    let out = lines(&mut tr, &[started(), ("item/completed", item(change))]);
+    let evs = events(&out);
+    assert!(evs.contains(&RunEvent::ToolCall { id: "call-5#0".into(), tool: "Edit".into(), brief: "a.md".into() }), "{evs:?}");
+    assert!(evs.contains(&RunEvent::ToolCall { id: "call-5#1".into(), tool: "Edit".into(), brief: "b.md".into() }), "{evs:?}");
+    assert!(out.last().unwrap()["message"]["content"][1]["content"].as_str().unwrap().starts_with("Deleted"));
+}
+
+#[test]
+fn a_used_up_window_is_a_usage_limit_with_its_reset() {
+    let mut tr = Translator::new(setup());
+    let snapshot = json!({ "rateLimits": {
+        "primary": { "usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
+        "secondary": { "usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1_800_500_000 },
+    } });
+    let error = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
+    let out = lines(&mut tr, &[started(), ("account/rateLimits/updated", snapshot), ("turn/completed", completed("failed", error))]);
+    let ps = parsed(&out);
+    let usage = ps.iter().find_map(|p| p.usage.clone()).expect("a usage sample");
+    assert_eq!(usage.five_hour.unwrap().percent, 100.0);
+    assert_eq!(usage.seven_day.unwrap().percent, 40.0);
+    let limited: Vec<_> = ps.iter().filter_map(|p| p.limited).collect();
+    assert_eq!(limited.len(), 2, "the refusal is said again just before the result");
+    assert_eq!(limited[0].timestamp(), 1_800_000_000);
+    let o = outcome(&out);
+    assert!(!o.ok);
+    assert_eq!((o.limit, o.text.as_str()), (Some(Limit::Usage), "You've hit your usage limit."));
+}
+
+#[test]
+fn a_window_in_use_is_a_sample_not_a_refusal() {
+    let line = rate_limit_line(&json!({ "primary": { "usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1_800_000_000 } }), "s1").unwrap();
+    let p = parse_line(&line.to_string(), Path::new(HOME));
+    assert!(p.limited.is_none() && !p.throttled);
+    assert_eq!(p.usage.unwrap().five_hour.unwrap().percent, 25.0);
+    assert!(rate_limit_line(&json!({ "primary": null, "secondary": null }), "s1").is_none());
+}
+
+#[test]
+fn rate_limits_and_overloads_are_transient() {
+    for info in [json!("rateLimitExceeded"), json!("serverOverloaded"), json!({ "responseStreamDisconnected": { "httpStatusCode": 429 } })] {
+        let mut tr = Translator::new(setup());
+        let error = json!({ "message": "Too many requests.", "codexErrorInfo": info });
+        let o = outcome(&lines(&mut tr, &[started(), ("turn/completed", completed("failed", error))]));
+        assert_eq!(o.limit, Some(Limit::Transient), "{info}");
+    }
+}
+
+#[test]
+fn an_error_codex_gave_up_on_ends_the_turn_with_its_message() {
+    let mut tr = Translator::new(setup());
+    let out = lines(&mut tr, &[
+        started(),
+        ("error", json!({ "error": { "message": "Reconnecting", "codexErrorInfo": null }, "willRetry": true })),
+        ("error", json!({ "error": { "message": "Model not found", "codexErrorInfo": null }, "willRetry": false })),
+        ("turn/completed", completed("failed", Value::Null)),
+    ]);
+    let o = outcome(&out);
+    assert!(!o.ok && o.limit.is_none());
+    assert_eq!(o.text, "Model not found");
+}
+
+#[test]
+fn an_interrupted_turn_stopped() {
+    let mut tr = Translator::new(setup());
+    let o = outcome(&lines(&mut tr, &[started(), ("turn/completed", completed("interrupted", Value::Null))]));
+    assert!(!o.ok);
+    assert_eq!(o.text, "Stopped.");
+}
+
+#[test]
+fn a_resumed_thread_counts_only_its_new_tokens() {
+    let mut tr = Translator::new(setup());
+    // The thread used 10,000 uncached input and 500 output in earlier runs; this call adds 300 and 20.
+    let out = lines(&mut tr, &[started(), ("thread/tokenUsage/updated", usage(30_300, 20_000, 520, 2300, 2000, 20)), ("turn/completed", completed("completed", Value::Null))]);
+    let tokens = parsed(&out).into_iter().find(|p| p.outcome.is_some()).unwrap().tokens;
+    assert_eq!(tokens, vec![ModelTokens { model: "gpt-test".into(), tokens: 320 }]);
+    // The next turn counts from where this one ended.
+    let next = lines(&mut tr, &[started(), ("thread/tokenUsage/updated", usage(32_400, 22_000, 540, 2100, 2000, 20)), ("turn/completed", completed("completed", Value::Null))]);
+    let tokens = parsed(&next).into_iter().find(|p| p.outcome.is_some()).unwrap().tokens;
+    assert_eq!(tokens, vec![ModelTokens { model: "gpt-test".into(), tokens: 120 }]);
+}
+
+#[test]
+fn a_resumed_threads_restored_totals_are_not_counted_again() {
+    let mut tr = Translator::new(setup());
+    // On resume Codex repeats the thread's last count before the turn starts.
+    let restored = lines(&mut tr, &[("thread/tokenUsage/updated", usage(30_300, 20_000, 520, 2300, 2000, 20))]);
+    assert!(restored.is_empty(), "{restored:?}");
+    let out = lines(&mut tr, &[started(), ("thread/tokenUsage/updated", usage(32_400, 22_000, 540, 2100, 2000, 20)), ("turn/completed", completed("completed", Value::Null))]);
+    let tokens = parsed(&out).into_iter().find(|p| p.outcome.is_some()).unwrap().tokens;
+    assert_eq!(tokens, vec![ModelTokens { model: "gpt-test".into(), tokens: 120 }]);
+}
+
+#[test]
+fn a_failure_line_ends_a_run_codex_could_not_finish() {
+    let tr = Translator::new(setup());
+    let o = outcome(&[tr.failure("Codex stopped\nbefore the turn ended")]);
+    assert!(!o.ok);
+    assert_eq!(o.text, "Codex stopped before the turn ended");
+}
+
+#[test]
+fn a_taken_message_is_echoed_as_a_replay() {
+    let p = parse_line(&replay_line("u-1", "Also check the totals.", "s1").to_string(), Path::new(HOME));
+    assert_eq!(p.replayed.as_deref(), Some("u-1"));
+    assert!(p.events.is_empty(), "the echo is not kept");
+}
+
+#[test]
+fn the_run_loops_lines_are_read_as_messages_and_stops() {
+    assert_eq!(incoming(&claude::user_line("Go.")), Incoming::User { text: "Go.".into(), uuid: None });
+    match incoming(&claude::steer_line("And this.", "u-2")) {
+        Incoming::User { text, uuid } => assert_eq!((text.as_str(), uuid.as_deref()), ("And this.", Some("u-2"))),
+        other => panic!("{other:?}"),
+    }
+    let blocks = json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }] } });
+    assert_eq!(incoming(&blocks.to_string()), Incoming::User { text: "a\nb".into(), uuid: None });
+    assert_eq!(incoming(r#"{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}"#), Incoming::Interrupt);
+    assert_eq!(incoming("not json"), Incoming::Other);
+}
+
+#[test]
+fn a_threads_settings_carry_the_office_and_computer_use() {
+    let roots = vec![PathBuf::from("/office/projects/site")];
+    let cua = json!({ "command": "/opt/node_repl", "args": ["--require-browser-access"] });
+    let s = ThreadSettings { cwd: HOME, model: None, sandbox: "workspace-write", writable_roots: &roots, instructions: "Be Ada.", mcp_url: "http://office.invalid/mcp/t", computer_use: Some(&cua) };
+    let p = thread_params(&s, None);
+    assert_eq!(p["approvalPolicy"], "never");
+    assert_eq!(p["developerInstructions"], "Be Ada.");
+    assert!(p.get("model").is_none() && p.get("threadId").is_none());
+    assert_eq!(p["config"]["mcp_servers"]["omega"]["url"], "http://office.invalid/mcp/t");
+    assert_eq!(p["config"]["mcp_servers"]["cua_repl"], cua);
+    assert_eq!(p["config"]["sandbox_workspace_write"], json!({ "writable_roots": ["/office/projects/site"], "network_access": true }));
+    let full = ThreadSettings { sandbox: "danger-full-access", model: Some("gpt-test"), computer_use: None, ..s };
+    let p = thread_params(&full, Some("thr-1"));
+    assert_eq!((p["model"].as_str(), p["threadId"].as_str()), (Some("gpt-test"), Some("thr-1")));
+    assert!(p["config"].get("sandbox_workspace_write").is_none());
+    assert!(p["config"]["mcp_servers"].get("cua_repl").is_none());
+    assert_eq!(turn_params("thr-1", "Go.", Some("low")), json!({ "threadId": "thr-1", "input": [{ "type": "text", "text": "Go.", "text_elements": [] }], "effort": "low" }));
+    assert_eq!(steer_params("thr-1", "turn-1", "More.")["expectedTurnId"], "turn-1");
+}
+
+#[test]
+fn a_sessions_thread_is_kept_and_read_back() {
+    let dir = fixtures::temp_dir("codex-threads");
+    let threads = dir.join(THREADS_DIR);
+    assert_eq!(thread_of(&threads, "s1"), None);
+    keep_thread(&threads, "s1", "thr-1").unwrap();
+    keep_thread(&threads, "s1", "thr-1").unwrap();
+    assert_eq!(thread_of(&threads, "s1").as_deref(), Some("thr-1"));
+    keep_thread(&threads, "s1", "thr-2").unwrap();
+    assert_eq!(thread_of(&threads, "s1").as_deref(), Some("thr-2"));
+    assert_eq!(thread_file(&threads, "../s/1"), threads.join("s1"), "only safe characters name the file");
+    assert_eq!(thread_file(&threads, "/"), threads.join("session"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn codex_snapshot(e: Employee) -> Snapshot {
+    let mut s = test_snapshot(fixtures::acme(), Employee { id: "e1".into(), ..e }, None, false);
+    s.harness = Harness::Codex;
+    s.program = PathBuf::from("/opt/bin/codex");
+    s.computer_use = Some(json!({ "command": "/opt/node_repl" }));
+    s
+}
+
+fn config_of(inv: &Invocation) -> BridgeConfig {
+    let (_, text) = inv.files.iter().find(|(p, _)| p.ends_with(BRIDGE_CONFIG)).expect("the config is written");
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_codex_run_is_omegastar_as_the_bridge() {
+    let e = Employee { model: Some("opus".into()), effort: Some(Effort::High), ..fixtures::employee() };
+    let s = codex_snapshot(e);
+    let run = Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now());
+    let inv = prepare(&s, &run);
+    assert_eq!(inv.args, vec![BRIDGE_FLAG.to_string(), "/office/runs/r1/codex-bridge.json".to_string()]);
+    assert!(inv.env.is_empty(), "no Claude proxy settings reach Codex");
+    assert!(inv.files.iter().any(|(p, _)| p.ends_with("CLAUDE.md")), "the handbook is written");
+    assert!(inv.stdin.contains("Go."));
+    let c = config_of(&inv);
+    assert_eq!(c.codex, PathBuf::from("/opt/bin/codex"));
+    assert_eq!(c.model, None, "a Claude model is not asked of Codex");
+    assert_eq!(c.effort.as_deref(), Some("high"));
+    assert_eq!((c.sandbox.as_str(), c.writable_roots.clone()), ("workspace-write", workspace_dirs(&s.employee.workspaces, &s.employee_dir)));
+    assert_eq!(c.threads, PathBuf::from("/office/codex-threads"));
+    assert_eq!(c.instruction_files, vec![PathBuf::from("/office/employees/e1/CLAUDE.md"), PathBuf::from("/office/employees/CLAUDE.md")]);
+    assert_eq!(c.computer_use, None, "browser control is off");
+    assert_eq!(c.session, "s1");
+}
+
+#[test]
+fn an_autonomous_browser_user_gets_full_access_and_computer_use() {
+    let e = Employee { clearance: Clearance::Autonomous, browser: true, model: Some("gpt-test".into()), ..fixtures::employee() };
+    let s = codex_snapshot(e);
+    let c = config_of(&prepare(&s, &Run::new("e1", fixtures::task("Look"), "Go.".into(), chrono::Utc::now())));
+    assert_eq!((c.sandbox.as_str(), c.writable_roots.len()), ("danger-full-access", 0));
+    assert_eq!(c.model.as_deref(), Some("gpt-test"));
+    assert_eq!(c.computer_use, Some(json!({ "command": "/opt/node_repl" })));
+}
+
+#[test]
+fn a_schedule_names_its_own_codex_model() {
+    let e = Employee { model: Some("gpt-test".into()), ..fixtures::employee() };
+    let mut kind = fixtures::scheduled("w1", true);
+    if let RunKind::Scheduled { model, .. } = &mut kind {
+        *model = Some("gpt-mini".into());
+    }
+    let c = config_of(&prepare(&codex_snapshot(e.clone()), &Run::new("e1", kind, "Go.".into(), chrono::Utc::now())));
+    assert_eq!(c.model.as_deref(), Some("gpt-mini"));
+    let mut kind = fixtures::scheduled("w1", true);
+    if let RunKind::Scheduled { model, .. } = &mut kind {
+        *model = Some("haiku".into());
+    }
+    let c = config_of(&prepare(&codex_snapshot(e), &Run::new("e1", kind, "Go.".into(), chrono::Utc::now())));
+    assert_eq!(c.model.as_deref(), Some("gpt-test"), "a Claude model on the schedule falls back to the employee's");
+}
+
+#[test]
+fn claude_models_are_told_apart() {
+    for m in ["opus", "sonnet[1m]", "claude-opus-4-5", "default", "Haiku", "anthropic.claude-v2"] {
+        assert!(is_claude_model(m), "{m}");
+    }
+    for m in ["gpt-5.4", "o4-mini", "local-model"] {
+        assert!(!is_claude_model(m), "{m}");
+    }
+    for m in ["gpt-5.4", "GPT-5.6-luna", "o3", "o4-mini", "codex-mini-latest"] {
+        assert!(is_codex_model(m), "{m}");
+    }
+    for m in ["opus", "claude-opus-4-5", "us.anthropic.claude-sonnet-4-5-v1:0", "my-gateway-model", "opusplan"] {
+        assert!(!is_codex_model(m), "{m}");
+    }
+}
+
+#[test]
+fn codexs_model_list_hides_hidden_models_and_puts_the_default_first() {
+    let list = json!({ "data": [
+        { "id": "gpt-a", "displayName": "GPT A" },
+        { "id": "gpt-old", "displayName": "Old", "hidden": true },
+        { "id": "gpt-b", "displayName": "GPT B", "isDefault": true },
+        { "model": "gpt-c" },
+    ] });
+    let ids: Vec<_> = parse_models(&list).unwrap().into_iter().map(|m| (m.id, m.name)).collect();
+    assert_eq!(ids, vec![("gpt-b".into(), "GPT B".into()), ("gpt-a".into(), "GPT A".into()), ("gpt-c".into(), "gpt-c".into())]);
+    assert_eq!(parse_models(&json!({ "data": [] })), None);
+}
+
+#[test]
+fn a_custom_providers_model_list_offers_only_the_models_it_serves() {
+    let list = json!({ "data": [{ "id": "gpt-new", "isDefault": true }, { "id": "gpt-mid" }, { "id": "gpt-old" }] });
+    let ids = |served: Option<&[String]>| served_only(parse_models(&list).unwrap(), served).into_iter().map(|m| m.id).collect::<Vec<_>>();
+    let serves = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(Some(&serves(&["gpt-mid", "gpt-new", "image-model"]))), vec!["gpt-new", "gpt-mid"]);
+    assert_eq!(ids(None), vec!["gpt-new", "gpt-mid", "gpt-old"], "no list from the provider keeps Codex's");
+    assert_eq!(ids(Some(&serves(&["their-own-name"]))), vec!["gpt-new", "gpt-mid", "gpt-old"], "a list naming none of them keeps Codex's");
+}
+
+#[test]
+fn the_account_is_a_sign_in_or_a_custom_provider() {
+    let chatgpt = json!({ "account": { "type": "chatgpt", "email": "ada@example.com", "planType": "plus" } });
+    let a = parse_account(Some(&chatgpt), Some(&json!({ "config": {} }))).unwrap();
+    assert!(a.signed_in);
+    assert_eq!((a.email.as_deref(), a.plan.as_deref(), a.provider), (Some("ada@example.com"), Some("plus"), None));
+    let custom = json!({ "config": { "model_provider": "localrouter", "model_providers": { "localrouter": { "name": "Local Router" } } } });
+    let a = parse_account(Some(&json!({ "account": null })), Some(&custom)).unwrap();
+    assert!(a.signed_in, "a custom provider needs no sign-in");
+    assert_eq!(a.provider.as_deref(), Some("Local Router"));
+    let out = parse_account(Some(&json!({ "account": null })), Some(&json!({ "config": { "model_provider": "openai" } }))).unwrap();
+    assert!(!out.signed_in);
+    assert_eq!(parse_account(None, None), None);
+}
+
+#[test]
+fn limits_come_from_the_windows_or_say_why_there_are_none() {
+    let read = json!({ "rateLimits": {
+        "primary": { "usedPercent": 12.5, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },
+        "secondary": { "usedPercent": 3, "windowDurationMins": 10080, "resetsAt": null },
+    } });
+    let l = parse_limits(Some(Ok(read)), None);
+    assert_eq!(l.five_hour.as_ref().map(|w| w.percent), Some(12.5));
+    assert_eq!(l.five_hour.unwrap().resets_at.map(|t| t.timestamp()), Some(1_800_000_000));
+    assert_eq!(l.seven_day.map(|w| w.percent), Some(3.0));
+    assert_eq!(l.note, None);
+    let custom = parse_limits(Some(Err("codex account authentication required to read rate limits".into())), Some("Local Router"));
+    assert_eq!(custom.note.as_deref(), Some(NO_LIMITS_PROVIDER));
+    let failed = parse_limits(Some(Err("boom".into())), None);
+    assert_eq!(failed.note.as_deref(), Some("Codex could not read its limits: boom"));
+    assert_eq!(parse_limits(None, None).note.as_deref(), Some("Codex did not answer"));
+}
+
+#[test]
+fn the_newest_plugin_version_is_picked_by_its_numbers() {
+    let names: Vec<String> = ["26.987.1", "26.1120.41243", "notes", "26.1120.9"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(newest_version(&names).map(String::as_str), Some("26.1120.41243"));
+    let mcp = json!({ "mcpServers": { "cua_repl": { "command": "/opt/node_repl", "args": ["--require-browser-access"], "enabled": true } } });
+    assert_eq!(cua_server(&mcp).unwrap()["args"][0], "--require-browser-access");
+    assert_eq!(cua_server(&json!({ "mcpServers": {} })), None);
+}
+
+#[test]
+fn codexs_version_is_read_from_its_banner() {
+    assert_eq!(parse_version("codex-cli 0.177.4\n").as_deref(), Some("0.177.4"));
+    assert_eq!(parse_version("").as_deref(), None);
+}
+
+#[test]
+fn a_response_is_matched_to_its_request() {
+    assert_eq!(response_to(&json!({ "id": 2, "result": { "ok": true } }), 2), Some(Ok(json!({ "ok": true }))));
+    assert!(matches!(response_to(&json!({ "id": 2, "error": { "message": "no" } }), 2), Some(Err(e)) if e.contains("no")));
+    assert_eq!(response_to(&json!({ "id": 3, "result": {} }), 2), None);
+    assert_eq!(response_to(&json!({ "method": "turn/started" }), 2), None);
+    let line = request_line(7, "model/list", json!({}));
+    assert!(line.ends_with('\n'));
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["id"], 7);
+}
+
+#[test]
+fn old_settings_and_employees_run_on_claude() {
+    let s: AppSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!((s.harness, s.codex_path.as_deref()), (Harness::Claude, None));
+    let mut e = serde_json::to_value(fixtures::employee()).unwrap();
+    e.as_object_mut().unwrap().remove("harness");
+    let e: Employee = serde_json::from_value(e).unwrap();
+    assert_eq!(e.harness, None);
+    assert_eq!(harness_for(&e, &s), Harness::Claude);
+    let office = AppSettings { harness: Harness::Codex, ..s };
+    assert_eq!(harness_for(&e, &office), Harness::Codex, "the office default");
+    let own = Employee { harness: Some(Harness::Claude), ..e };
+    assert_eq!(harness_for(&own, &office), Harness::Claude, "the employee's own choice wins");
+    assert_eq!(serde_json::to_value(Harness::Codex).unwrap(), "codex");
+}
+
+#[test]
+fn a_codex_handbook_points_at_computer_use_and_its_skills() {
+    let mut s = codex_snapshot(Employee { browser: true, ..fixtures::employee() });
+    let h = claude::handbook(&s);
+    assert!(h.contains("`cua_repl`") && h.contains("await cua.getState()"), "{h}");
+    assert!(h.contains("Codex lists them as your skills"), "{h}");
+    assert!(!h.contains("list_connected_browsers") && !h.contains("Claude Code loads them"), "{h}");
+    s.computer_use = None;
+    assert!(claude::handbook(&s).contains("Computer use needs the ChatGPT app installed"));
+    let run = Run::new("e1", fixtures::task("Look"), "Go.".into(), chrono::Utc::now());
+    assert!(claude::system_prompt(&s, &run).contains("Codex lists them as your skills."));
+}
+
+/// A live bridge run's stdout, recorded by hand to the file `CODEX_BRIDGE_LINES` names: every line is one the run loop
+/// reads. Run with `cargo test codex::tests::a_recorded_bridge_run -- --ignored`.
+#[test]
+#[ignore = "reads a recorded live run"]
+fn a_recorded_bridge_run_reads_as_stream_json() {
+    let path = std::env::var("CODEX_BRIDGE_LINES").expect("CODEX_BRIDGE_LINES names the recording");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut results = 0;
+    for (i, line) in text.lines().enumerate() {
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}: {line}", i + 1));
+        let p = parse_line(line, Path::new(v["cwd"].as_str().unwrap_or("/")));
+        let read = !p.events.is_empty() || p.partial || p.outcome.is_some() || p.context.is_some() || p.usage.is_some() || p.replayed.is_some() || p.limited.is_some() || p.throttled;
+        assert!(read, "line {} means nothing to the run loop: {line}", i + 1);
+        results += usize::from(p.outcome.is_some());
+        println!("{:>3} {:<16} {:?}{}{}", i + 1, v["type"].as_str().unwrap_or(""), p.events, p.replayed.map(|r| format!(" replayed={r}")).unwrap_or_default(), p.outcome.map(|o| format!(" result ok={} text={:?}", o.ok, o.text)).unwrap_or_default());
+    }
+    assert!(results >= 1, "the run ended with a result");
+}

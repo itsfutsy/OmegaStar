@@ -45,6 +45,7 @@ pub fn employee() -> Employee {
         allow_rules: vec![],
         model: None,
         effort: None,
+        harness: None,
         browser: false,
         auto_tidy: false,
         workspaces: vec![],

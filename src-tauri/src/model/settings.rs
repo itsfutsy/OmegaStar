@@ -11,6 +11,39 @@ pub struct ClaudeStatus {
     pub version: Option<String>,
 }
 
+/// Whether Codex is installed, its version and the account or model provider it runs on.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexStatus {
+    pub found: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    /// `None` when Codex was not found or did not answer.
+    pub account: Option<CodexAccount>,
+}
+
+/// Who Codex runs as: a ChatGPT sign-in, an API key, or a custom model provider from its config.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAccount {
+    /// Signed in, or routed through a configured custom provider, which needs no sign-in.
+    pub signed_in: bool,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    /// The custom model provider's name when Codex's config routes through one.
+    pub provider: Option<String>,
+}
+
+/// Codex's own usage windows, apart from Claude's.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexLimits {
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
+    /// Why there are no windows, when there are none, e.g. a custom model provider reports no limits.
+    pub note: Option<String>,
+}
+
 /// A model Claude Code offers: the exact ID `--model` takes, and the name its own picker shows.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +65,7 @@ pub struct Account {
 #[serde(rename_all = "camelCase")]
 pub struct SetupStatus {
     pub claude: ClaudeStatus,
+    pub codex: CodexStatus,
     pub account: Option<Account>,
     pub company: Option<Company>,
     pub background: bool,
@@ -45,6 +79,10 @@ pub struct SetupStatus {
 pub struct AppSettings {
     pub max_concurrent_runs: u32,
     pub claude_path: Option<String>,
+    /// The harness employees run on unless they have their own (`Employee::harness`).
+    pub harness: Harness,
+    /// Where Codex is, when it is not found on the login shell's PATH.
+    pub codex_path: Option<String>,
     /// Informational: the data dir is chosen at startup (OMEGASTAR_DATA_DIR or the OS default).
     pub data_dir: String,
     pub paused: bool,
@@ -84,6 +122,8 @@ impl Default for AppSettings {
         AppSettings {
             max_concurrent_runs: 3,
             claude_path: None,
+            harness: Harness::Claude,
+            codex_path: None,
             data_dir: String::new(),
             paused: false,
             backup: BackupSettings::default(),
@@ -359,6 +399,8 @@ pub struct UsageLimits {
     pub proxy_issue: Option<String>,
     /// Each CLI proxy account's reported readings. Empty without a proxy.
     pub accounts: Vec<AccountUsage>,
+    /// Codex's own limits, once Codex has been asked. They hold only Codex employees.
+    pub codex: Option<CodexLimits>,
 }
 
 /// One CLI proxy account's own usage windows.
@@ -387,7 +429,7 @@ pub struct ModelWeek {
 impl Default for UsageLimits {
     fn default() -> Self {
         // Unknown until the first probe; assume a subscription so the UI waits rather than switching to spend.
-        UsageLimits { five_hour: None, seven_day: None, observed_at: None, subscription: true, held_until: None, held_for_rate_limit: false, account_issue: None, proxy_issue: None, accounts: vec![] }
+        UsageLimits { five_hour: None, seven_day: None, observed_at: None, subscription: true, held_until: None, held_for_rate_limit: false, account_issue: None, proxy_issue: None, accounts: vec![], codex: None }
     }
 }
 

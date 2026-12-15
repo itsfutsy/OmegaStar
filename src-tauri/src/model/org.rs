@@ -64,6 +64,20 @@ impl Effort {
     }
 }
 
+/// The coding agent that runs an employee's work: Claude Code, or OpenAI's Codex.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Harness {
+    #[default]
+    Claude,
+    Codex,
+}
+
+/// The harness an employee's runs use: their own choice, or the office default when they have none.
+pub fn harness_for(e: &Employee, s: &AppSettings) -> Harness {
+    e.harness.unwrap_or(s.harness)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillGrant {
@@ -99,6 +113,9 @@ pub struct EmployeeDraft {
     pub allow_rules: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    /// The harness their runs use; `None` = the office default (`AppSettings::harness`).
+    #[serde(default)]
+    pub harness: Option<Harness>,
     /// Lets them drive your Chrome (Claude in Chrome). On unless you turn it off.
     #[serde(default = "browser_on")]
     pub browser: bool,
@@ -143,6 +160,9 @@ pub struct Employee {
     pub allow_rules: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    /// The harness their runs use; `None` = the office default (`harness_for`).
+    #[serde(default)]
+    pub harness: Option<Harness>,
     #[serde(default = "browser_on")]
     pub browser: bool,
     /// On unless you turn it off.
@@ -247,6 +267,7 @@ impl EmployeeDraft {
             allow_rules: self.allow_rules,
             model: self.model.filter(|m| !m.trim().is_empty()),
             effort: self.effort,
+            harness: self.harness,
             browser: self.browser,
             auto_tidy: self.auto_tidy,
             workspaces: self.workspaces,
@@ -277,6 +298,7 @@ impl Employee {
             allow_rules: self.allow_rules.clone(),
             model: self.model.clone(),
             effort: self.effort,
+            harness: self.harness,
             browser: self.browser,
             auto_tidy: self.auto_tidy,
             workspaces: self.workspaces.clone(),
@@ -620,6 +642,7 @@ mod tests {
             allow_rules: vec![],
             model: None,
             effort: None,
+            harness: None,
             browser: false,
             auto_tidy: false,
             workspaces: vec![],

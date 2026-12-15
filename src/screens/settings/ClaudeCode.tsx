@@ -6,7 +6,7 @@ import { Icon } from "../../components/Icon";
 import { Row, SaveButton, Swap, dots, useRowSave, type Change, type Saves } from "./rows";
 import { ProxyRows } from "./Proxy";
 
-const INSTALL = "Installation";
+export const INSTALL = "Installation";
 
 /** The Claude Code group's line: its version (or that it is missing), then whose account runs use. */
 export function claudeSummary(st: SetupStatus, proxyOn: boolean): string {
@@ -20,12 +20,16 @@ export function claudeNeedsYou(st: SetupStatus, proxyOn: boolean): boolean {
   return !st.claude.found || (!proxyOn && st.account?.loggedIn === false);
 }
 
-/** Installation: where Claude Code was found, and Change to point OmegaStar at another copy. Save and Find
+/** Installation: where a harness was found, and Change to point OmegaStar at another copy. Save and Find
  *  automatically (an empty path) close the field once saved; a failed save keeps it open with what you typed. */
-function InstallRow({ st, confirmed, onEdit, onSave }: {
+export function InstallRow({ name, tool, found, confirmed, onEdit, onSave }: {
+  /** The key its saves go by, unique on the page. */
+  name: string;
+  /** The harness's name, "Claude Code". */
+  tool: string;
   /** What setup_status last found. */
-  st: SetupStatus;
-  /** The saved path override, empty when Claude Code is found automatically. */
+  found: { found: boolean; path: string | null; version: string | null };
+  /** The saved path override, empty when it is found automatically. */
   confirmed: string;
   /** Clears a failed save once you edit or cancel. */
   onEdit: () => void;
@@ -33,12 +37,12 @@ function InstallRow({ st, confirmed, onEdit, onSave }: {
   onSave: (path: string, then: () => void) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const save = useRowSave(INSTALL);
+  const save = useRowSave(name);
   const failed = save?.state === "failed";
-  const start = confirmed || st.claude.path || "";
+  const start = confirmed || found.path || "";
   const editing = draft !== null;
-  const pill = st.claude.found
-    ? <span className="pill pill-ok"><Icon name="check" size={11} /> v{st.claude.version}</span>
+  const pill = found.found
+    ? <span className="pill pill-ok"><Icon name="check" size={11} /> v{found.version}</span>
     : <span className="pill pill-err">Not found</span>;
   const submit = (path: string) => onSave(path, () => setDraft(null));
   const cancel = () => { setDraft(null); onEdit(); };
@@ -46,12 +50,12 @@ function InstallRow({ st, confirmed, onEdit, onSave }: {
   if (editing) {
     return (
       <Row
-        title={INSTALL} mark={false}
-        desc={<>Where OmegaStar runs Claude Code from.<span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => submit("")}>Find automatically</button></span></>}
+        title={INSTALL} name={name} mark={false}
+        desc={<>Where OmegaStar runs {tool} from.<span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => submit("")}>Find automatically</button></span></>}
       >
         <form className="set-field-row" onSubmit={(e) => { e.preventDefault(); if (draft.trim() !== start) submit(draft.trim()); }}>
           <input
-            className="input mono set-input" value={draft} placeholder="Automatic" aria-label="Claude Code path" autoFocus
+            className="input mono set-input" value={draft} placeholder="Automatic" aria-label={`${tool} path`} autoFocus
             onChange={(e) => { setDraft(e.target.value); if (failed) onEdit(); }}
           />
           <button type="button" className="btn" onClick={cancel}>Cancel</button>
@@ -62,8 +66,8 @@ function InstallRow({ st, confirmed, onEdit, onSave }: {
   }
   return (
     <Row
-      title={INSTALL}
-      desc={<Swap on={`${st.claude.found}${st.claude.path}`}>{st.claude.found ? <span className="mono">{st.claude.path}</span> : "Not found. Install Claude Code, or click Change if it's somewhere else."}</Swap>}
+      title={INSTALL} name={name}
+      desc={<Swap on={`${found.found}${found.path}`}>{found.found ? <span className="mono">{found.path}</span> : `Not found. Install ${tool}, or click Change if it's somewhere else.`}</Swap>}
     >
       {pill}
       <button type="button" className="btn" onClick={() => { onEdit(); setDraft(start); }}>Change</button>
@@ -92,7 +96,7 @@ export function ClaudeCodeRows({ st, path, proxy, proxyOn, change, saves, onStat
   return (
     <>
       <InstallRow
-        st={st} confirmed={path}
+        name={INSTALL} tool="Claude Code" found={st.claude} confirmed={path}
         onEdit={() => saves.clear(INSTALL)}
         onSave={(next, then) => change(INSTALL, (x) => ({ ...x, claudePath: next || null }), () => { onStatus(); then(); })}
       />

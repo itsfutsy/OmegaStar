@@ -243,12 +243,16 @@ impl Office {
         let at = now();
         let usage = self.usage_limits();
         let held = usage.held_until.is_some_and(|t| t > at);
+        let codex_held = self.codex_held(at);
         let account_ok = self.account_cached().is_some() && usage.account_issue.is_none();
         let awake = !GATE_DARK_WAKE || self.0.awake.load(Ordering::Relaxed);
         let db = self.db();
         // One unit: a run marked running here must be returned, or it would never start.
         let claimed = db.tx(|| {
             let cap = cap(&db)?;
+            // Each harness has its own hold, and only Claude Code needs its account set up.
+            let settings = db.settings()?.unwrap_or_default();
+            let codex_employees: HashSet<String> = db.employees()?.iter().filter(|e| harness_for(e, &settings) == Harness::Codex).map(|e| e.id.clone()).collect();
             let running = db.records_in_state(RunState::Running)?;
             let mut sessions: HashSet<String> = running.iter().map(|r| r.session.clone()).collect();
             // Background runs going per employee, each in one of their lanes.
@@ -285,6 +289,8 @@ impl Office {
                 if r.not_before.is_some_and(|t| t > at) {
                     continue;
                 }
+                let codex = codex_employees.contains(&r.employee_id);
+                let (held, account_ok) = if codex { (codex_held, true) } else { (held, account_ok) };
                 if holds(&r, held, account_ok, busy.contains(&r.employee_id), awake) {
                     continue;
                 }
@@ -406,12 +412,18 @@ impl Office {
     }
 
     fn gather(&self, run: &Run, token: &str) -> Result<claude::Snapshot> {
-        // Locating claude can start a login shell, so it happens before the store is locked.
         let settings = self.db().settings()?;
-        let claude_path = claude::locate(settings.as_ref().and_then(|s| s.claude_path.as_deref()))
-            .ok_or_else(|| AppError::invalid(format!("{NOT_FOUND}. Install it, or set its path in Settings.")))?;
+        let e = self.db().employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("This employee has left the company."))?;
+        let harness = harness_for(&e, &settings.clone().unwrap_or_default());
+        // Locating the CLI can start a login shell, so it happens before the store is locked.
+        let program = match harness {
+            Harness::Claude => claude::locate(settings.as_ref().and_then(|s| s.claude_path.as_deref()))
+                .ok_or_else(|| AppError::invalid(format!("{NOT_FOUND}. Install it, or set its path in Settings.")))?,
+            Harness::Codex => codex::locate(settings.as_ref().and_then(|s| s.codex_path.as_deref()))
+                .ok_or_else(|| AppError::invalid(format!("{CODEX_NOT_FOUND}. Install it, or set its path in Settings.")))?,
+        };
+        let computer_use = (harness == Harness::Codex && e.browser).then(codex::computer_use).flatten();
         let db = self.db();
-        let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("This employee has left the company."))?;
         let company = db
             .company()
             ?
@@ -473,7 +485,15 @@ impl Office {
             _ => None,
         };
         let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
-        let resume = db.session_started(&session)?;
+        let held = harness_has(harness, &catalog::config_dir(), &self.0.data_dir.join(codex::THREADS_DIR), &session);
+        let resume = db.session_started(&session)? && held;
+        let earlier = if resume || !db.session_used(&session)? {
+            vec![]
+        } else {
+            let mut turns = db.turns_of_session(&session, &run.id)?;
+            turns.reverse();
+            turns
+        };
         let mut opening = opening(&db, &e, &employees, run, &session, resume, now())?;
         if let Some(o) = opening.as_mut() {
             o.waiting_on = db
@@ -503,12 +523,16 @@ impl Office {
         let granted = catalog.iter().filter(|s| e.skills.keys.contains(&s.id)).cloned().collect();
         Ok(claude::Snapshot {
             granted,
-            claude: claude_path,
+            program,
+            harness,
+            data_dir: self.0.data_dir.clone(),
+            computer_use,
             settings: claude::render_settings(&e.skills, &catalog, &own, &allowed_rules(&e, &run.allow_once), &self.0.data_dir),
             employee_dir,
             run_dir: self.run_dir(&run.id),
             mcp_url: format!("http://127.0.0.1:{}/mcp/{token}", self.0.mcp_port),
-            proxy_env: settings.as_ref().map(|s| s.proxy.env()).unwrap_or_default(),
+            // The Claude proxy's settings never reach Codex.
+            proxy_env: if harness == Harness::Claude { settings.as_ref().map(|s| s.proxy.env()).unwrap_or_default() } else { vec![] },
             company,
             employee: e,
             manager,
@@ -527,6 +551,8 @@ impl Office {
             replier,
             watched,
             resume,
+            held,
+            earlier,
             session,
             zone: settings.as_ref().map(|s| s.zone()).unwrap_or_default(),
         })
@@ -544,7 +570,7 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, handed, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, handed, harness, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
         }
@@ -581,12 +607,25 @@ impl Office {
         // Held before the run is saved back to the queue, so no pump claims it straight into the limit,
         // and held too when it is out of retries, so other queued runs do not start into it.
         let limit = hit_limit(cancelled, &ended);
+        // A limit holds only the employees on the harness that met it.
+        let codex = harness.unwrap_or_else(|| self.harness_of(&run.employee_id)) == Harness::Codex;
         match limit {
             Some(Limit::Usage) => {
-                let reset = ended.as_ref().ok().and_then(|e| e.limited);
-                self.hold_until(reset.unwrap_or_else(|| now() + chrono::Duration::minutes(15)), Limit::Usage);
+                let reset = ended.as_ref().ok().and_then(|e| e.limited).unwrap_or_else(|| now() + chrono::Duration::minutes(15));
+                if codex {
+                    self.hold_codex_until(reset, Limit::Usage);
+                } else {
+                    self.hold_until(reset, Limit::Usage);
+                }
             }
-            Some(Limit::Transient) => self.hold_for_transient_limit(ended.as_ref().ok().and_then(|e| e.outcome.as_ref()).and_then(|o| claude::eases_in(&o.text))),
+            Some(Limit::Transient) => {
+                let stated = ended.as_ref().ok().and_then(|e| e.outcome.as_ref()).and_then(|o| claude::eases_in(&o.text));
+                if codex {
+                    self.hold_codex_for_transient_limit(stated);
+                } else {
+                    self.hold_for_transient_limit(stated);
+                }
+            }
             None => {}
         }
         if let Some(limit) = requeue_for_limit(limit, &run) {
@@ -607,7 +646,9 @@ impl Office {
         run.error = error;
         // A rate limit that outlasts the retries breaks the run as any failure does, so it reaches you.
         run.limited = limit == Some(Limit::Usage);
-        if state == RunState::Succeeded && self.0.transient_limits.swap(0, Ordering::SeqCst) != 0 {
+        if state == RunState::Succeeded && codex {
+            self.codex_ran();
+        } else if state == RunState::Succeeded && self.0.transient_limits.swap(0, Ordering::SeqCst) != 0 {
             self.save_rate_limits();
         }
         let ended_at = now();
@@ -854,7 +895,13 @@ impl Office {
         };
 
         let snap = self.gather(run, &token)?;
-        let inv = claude::prepare(&snap, run);
+        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+            a.harness = Some(snap.harness);
+        }
+        let inv = match snap.harness {
+            Harness::Claude => claude::prepare(&snap, run),
+            Harness::Codex => codex::prepare(&snap, run),
+        };
         // Behind a CLI proxy a run reports only the pool account it used: the proxy reports the pool.
         let proxied = !snap.proxy_env.is_empty();
         let skills_dir = own_skills::skills_dir(&snap.employee_dir);
@@ -981,7 +1028,7 @@ impl Office {
                     }
                     let turn_started = parsed.events.iter().any(|e| matches!(e, RunEvent::Init { .. }));
                     if turn_started {
-                        if let Err(e) = self.db().mark_inited(&run.id) {
+                        if let Err(e) = self.db().mark_inited(&run.id, snap.harness) {
                             log!("run {}: could not record that its session started, so the next turn may not resume it: {e}", run.id);
                         }
                     }
@@ -995,8 +1042,10 @@ impl Office {
                             None => o,
                         });
                     }
-                    if let Some(u) = parsed.usage.filter(|_| !proxied) {
-                        self.observe_usage(u, false);
+                    match parsed.usage {
+                        Some(u) if snap.harness == Harness::Codex => self.observe_codex_usage(u),
+                        Some(u) if !proxied => self.observe_usage(u, false),
+                        _ => {}
                     }
                     if turn_started || parsed.context.is_some() || parsed.replayed.is_some() {
                         between_turns = false;
@@ -1048,7 +1097,8 @@ impl Office {
         }
         // What OmegaStar did that the report should say, after the employee's own words.
         let mut omega_notes: Vec<String> = vec![];
-        if chrome_did_not_load(snap.employee.browser, signals.chrome_missing(), self.usage_limits().subscription, proxied) {
+        // Claude in Chrome is Claude Code's: a Codex run drives the browser through computer use instead.
+        if snap.harness == Harness::Claude && chrome_did_not_load(snap.employee.browser, signals.chrome_missing(), self.usage_limits().subscription, proxied) {
             log!("run {}: Claude in Chrome did not load, so the run had none of its tools", run.id);
             omega_notes.push("Claude in Chrome did not load in this run, so it worked without your browser.".into());
         }
@@ -1498,7 +1548,7 @@ fn backoff(n: u32) -> chrono::Duration {
 /// How long the office waits out its `n`th rate limit in a row, from 0: the wait its result `stated`, up to an hour,
 /// or the `backoff` step when it stated none. From the second in a row the last wait was not enough, so a stated wait
 /// counts for no less than the step before: a short one stated again and again still grows. Pure.
-fn rate_wait(n: u32, stated: Option<chrono::Duration>) -> chrono::Duration {
+pub(super) fn rate_wait(n: u32, stated: Option<chrono::Duration>) -> chrono::Duration {
     let least = n.checked_sub(1).map_or(chrono::Duration::zero(), backoff);
     stated.map_or(backoff(n), |s| s.clamp(least, chrono::Duration::minutes(LONGEST_RATE_WAIT)))
 }
@@ -1528,6 +1578,7 @@ pub(super) fn log_failed(run: &Run, slug: &str, limit: Option<Limit>) {
 }
 
 const NOT_FOUND: &str = "Claude Code was not found";
+const CODEX_NOT_FOUND: &str = "Codex was not found";
 const NOT_STARTED: &str = "could not start Claude Code";
 const TURN_LIMIT: &str = "Stopped: the run reached its turn limit";
 const NO_RESULT: &str = "Claude Code exited without a result";
@@ -1543,7 +1594,7 @@ fn error_class(run: &Run, limit: Option<Limit>) -> &'static str {
         "rate limit"
     } else if error.contains("No space left on device") {
         "disk full"
-    } else if error.starts_with(NOT_STARTED) || error.starts_with(NOT_FOUND) {
+    } else if error.starts_with(NOT_STARTED) || error.starts_with(NOT_FOUND) || error.starts_with(CODEX_NOT_FOUND) {
         "could not start"
     } else if error.starts_with(TURN_LIMIT) {
         "turn limit"
@@ -1708,6 +1759,16 @@ fn allowed_rules(e: &Employee, once: &[String]) -> Vec<String> {
 /// A run of this kind starts with an opening note.
 pub(super) fn takes_opening(kind: &RunKind) -> bool {
     !matches!(kind, RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Organize { .. } | RunKind::WaitLook { .. })
+}
+
+/// Whether `harness` has the conversation `session` to resume: Claude Code under its config folder, Codex as a thread
+/// recorded in `threads`. Each harness keeps its own, so after an employee switches harness their next turn starts a
+/// new conversation instead of resuming one the other harness holds.
+fn harness_has(harness: Harness, claude_config: &Path, threads: &Path, session: &str) -> bool {
+    match harness {
+        Harness::Claude => claude::has_session(claude_config, session),
+        Harness::Codex => codex::thread_of(threads, session).is_some(),
+    }
 }
 
 /// What a run's opening note is made from, read under the store lock: `waiting_on`, `notes`, and what
@@ -2111,6 +2172,7 @@ mod tests {
             transcript: Some(transcript),
             input: open.then_some(input),
             waiting: vec![],
+            harness: None,
             references: None,
         };
         lock(&office.0.active).insert(run.id.clone(), a);
@@ -2723,6 +2785,56 @@ mod tests {
             e.limited = Some(now() + chrono::Duration::hours(2));
         }
         assert_eq!(hit_limit(false, &older), Some(Limit::Usage));
+    }
+
+    #[test]
+    fn a_switched_employee_resumes_only_what_their_harness_holds() {
+        let dir = temp_dir("harness-has");
+        let (claude_config, threads) = (dir.join("claude"), dir.join("threads"));
+        fs::create_dir_all(claude_config.join("projects/-some-folder")).unwrap();
+        fs::write(claude_config.join("projects/-some-folder/s-claude.jsonl"), "{}").unwrap();
+        codex::keep_thread(&threads, "s-codex", "thread-1").unwrap();
+        let has = |h, s| harness_has(h, &claude_config, &threads, s);
+        assert!(has(Harness::Claude, "s-claude") && has(Harness::Codex, "s-codex"));
+        assert!(!has(Harness::Claude, "s-codex"), "Claude Code was never given the Codex conversation, so it starts a new one");
+        assert!(!has(Harness::Codex, "s-claude"), "Codex starts a new thread with the full opening, not the short resume note");
+        assert!(!has(Harness::Claude, "../claude/projects/-some-folder/s-claude"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_turn_queued_before_a_harness_switch_is_given_the_turns_it_cannot_resume() {
+        let dir = temp_dir("queued-switch");
+        let cy = employee_named("Cy");
+        let mut start = Run::new(&cy.id, task("Codeword"), "The codeword is MANGO.".into(), now());
+        start.state = RunState::Succeeded;
+        start.ended_at = Some(now());
+        start.summary = Some("Noted.".into());
+        let next = Run::new(&cy.id, RunKind::Reply { to_run_id: start.id.clone(), label: "Codeword".into(), task: true, card: false }, "What was it?".into(), now());
+        let office = held_office(&dir, &[&cy], &[&start]).await;
+        assert!(office.db().insert_run(&next, &start.id).unwrap(), "queued to resume the conversation");
+        office.db().mark_inited(&start.id, Harness::Claude).unwrap();
+        office.db().save_employee(&Employee { harness: Some(Harness::Codex), ..cy.clone() }).unwrap();
+        let snap = office.gather(&next, "token").unwrap();
+        assert!(!snap.resume);
+        let first = claude::first_message(&snap, &next);
+        assert!(first.contains("The codeword is MANGO.") && first.contains("Noted.") && first.ends_with("What was it?"), "{first}");
+        assert!(!first.contains("you remember all of it"), "{first}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_codex_hold_outlasts_a_restart() {
+        let dir = temp_dir("codex-hold-restart");
+        let office = open_office(&dir).await;
+        let until = now() + chrono::Duration::hours(1);
+        office.hold_codex_until(until, Limit::Usage);
+        drop(office);
+        let office = open_office(&dir).await;
+        assert!(office.codex_held(now()), "a restart does not start Codex work into its limit");
+        assert!(!office.codex_held(until + chrono::Duration::minutes(1)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
