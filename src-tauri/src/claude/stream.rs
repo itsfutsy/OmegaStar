@@ -255,10 +255,15 @@ const CHROME_TOOLS: &str = "mcp__claude-in-chrome__";
 /// status with it.
 const TURNED_AWAY: [&str; 2] = ["temporarily limiting requests", "cooling down"];
 
+/// How a proxy introduces the wait it states: older builds say `reset after`, newer ones `retry after`.
+const WAIT_STATED: [&str; 2] = ["reset after ", "retry after "];
+
 /// The wait a turned-away result states, as a proxy prints it in hours, minutes and seconds: `(reset after 12m30s)`,
-/// `1m27.5s`. `None` when it states none, one in another unit (`500ms`), or one that rounds to no time. Pure.
+/// `(retry after 1m27.5s)`. `None` when it states none, one in another unit (`500ms`), or one that rounds to no time.
+/// Pure.
 pub fn eases_in(text: &str) -> Option<chrono::Duration> {
-    let (_, after) = text.rsplit_once("reset after ")?;
+    let from = WAIT_STATED.iter().filter_map(|w| text.rfind(w).map(|i| i + w.len())).max()?;
+    let after = &text[from..];
     let mut rest = after.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next()?.trim_end_matches('.');
     let mut secs = 0.0;
     while !rest.is_empty() {
@@ -1342,6 +1347,7 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(eases_in(&proxy(wait)), expected, "{wait:?}");
+            assert_eq!(eases_in(&proxy(wait).replace("reset after", "retry after")), expected, "newer proxies: {wait:?}");
         }
         assert_eq!(eases_in("API Error: Server is temporarily limiting requests."), None, "it states no wait");
     }
