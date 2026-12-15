@@ -23,7 +23,7 @@ export function activeProviders(employees: Pick<Employee, "harness">[], fallback
     const codex = usage?.codex;
     providers.push({
       name: "Codex", fiveHour: codex?.fiveHour ?? null, sevenDay: codex?.sevenDay ?? null,
-      missing: codex ? "unreported" : "unchecked", observedAt: null, note: codex?.note ?? null, accounts: [],
+      missing: codex ? "unreported" : "unchecked", observedAt: null, note: codex?.note ?? null, accounts: codex?.accounts ?? [],
     });
   }
   return providers;

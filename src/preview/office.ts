@@ -138,7 +138,7 @@ function emptyUsage(): UsageLimits {
     fiveHour: { percent: 4, resetsAt: ahead(287), resetsText: null },
     sevenDay: { percent: 9, resetsAt: nextDow(2, 10), resetsText: null },
     observedAt: ago(3), subscription: true, heldUntil: null, heldForRateLimit: false, accountIssue: null, proxyIssue: null, accounts: [],
-    codex: { fiveHour: { percent: 12, resetsAt: ahead(201), resetsText: null }, sevenDay: { percent: 27, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
+    codex: { accounts: [], fiveHour: { percent: 12, resetsAt: ahead(201), resetsText: null }, sevenDay: { percent: 27, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
   };
 }
 
@@ -263,7 +263,7 @@ export function fullOffice(): World {
     fiveHour: { percent: 38, resetsAt: ahead(134), resetsText: null },
     sevenDay: { percent: 61, resetsAt: week, resetsText: null },
     observedAt: ago(4), subscription: true, heldUntil: null, heldForRateLimit: false, accountIssue: null, proxyIssue: null,
-    codex: { fiveHour: { percent: 22, resetsAt: ahead(163), resetsText: null }, sevenDay: { percent: 46, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
+    codex: { accounts: [], fiveHour: { percent: 22, resetsAt: ahead(163), resetsText: null }, sevenDay: { percent: 46, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
     accounts: [
       account("maren@fernbrook.app", [72, ahead(134)], [88, week], 30),
       account("ops@fernbrook.app", [41, ahead(185)], [64, later(20)], 12),

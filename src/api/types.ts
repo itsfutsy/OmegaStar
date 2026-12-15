@@ -518,8 +518,8 @@ export type UsageLimits = {
   accounts: AccountUsage[];    // each CLI proxy account's reported readings, empty without a proxy
   codex: CodexLimits | null;   // Codex's own windows; null until read
 };
-/** Codex's windows; note says why there are none (a custom model provider reports no limits). */
-export type CodexLimits = { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null; note: string | null };
+/** Codex's windows and any reason for missing readings. */
+export type CodexLimits = Pick<UsageLimits, "fiveHour" | "sevenDay" | "accounts"> & { note: string | null };
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
 export type AccountUsage = {
   name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;

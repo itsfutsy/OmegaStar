@@ -1,7 +1,7 @@
-//! The usage limits of a CLI proxy's (CLIProxyAPI) Claude accounts, read through its management API.
+//! The usage limits of a CLI proxy's (CLIProxyAPI) Claude and Codex accounts, read through its management API.
 
 use crate::claude::UsageSample;
-use crate::model::{AccountUsage, ModelWeek, ProxySettings, UsageWindow};
+use crate::model::{AccountUsage, CodexLimits, ModelWeek, ProxySettings, UsageWindow};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -60,30 +60,40 @@ async fn management(client: &reqwest::Client, p: &ProxySettings, path: &str, bod
     Ok(answer)
 }
 
-/// The pool's usage, as if it were one account, and each account's own. An empty sample when there is no Claude account,
-/// so the office has no limits to wait for. Without a management key nothing can be read: that is a failure, so the
-/// sidebar says how to show the limits instead of taking the pool for an API-key account with none.
-pub async fn usage(p: &ProxySettings) -> Result<UsageSample, Failure> {
+#[derive(Debug)]
+pub struct Readings {
+    pub claude: Result<UsageSample, Failure>,
+    pub codex: Option<CodexLimits>,
+}
+
+/// List the accounts once. A refused management key stops both reads until Settings changes.
+pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, Failure> {
     if p.management_key.is_empty() {
         return Err(failure(NO_MANAGEMENT_KEY));
     }
     let client = client();
     let files = management(&client, p, "auth-files", None).await?;
-    let claude: Vec<&Value> = files["files"]
-        .as_array()
-        .ok_or_else(|| failure("The CLI proxy did not list its accounts."))?
-        .iter()
-        .filter(|f| f["provider"] == "claude" && f["disabled"] != true)
-        .collect();
-    let mut accounts = vec![];
-    for f in &claude {
+    let files = files["files"].as_array().ok_or_else(|| failure("The CLI proxy did not list its accounts."))?;
+    let (mut claude, mut codex) = (vec![], vec![]);
+    let (mut claude_count, mut codex_count) = (0, 0);
+    for f in files.iter().filter(|f| f["disabled"] != true) {
         // The proxy fills in the account's own token for `$TOKEN$`.
-        let call = json!({
-            "auth_index": f["auth_index"],
-            "method": "GET",
-            "url": USAGE_URL,
-            "header": { "Authorization": "Bearer $TOKEN$", "anthropic-beta": "oauth-2025-04-20" },
-        });
+        let (url, header) = match f["provider"].as_str() {
+            Some("claude") => {
+                claude_count += 1;
+                (USAGE_URL, json!({ "Authorization": "Bearer $TOKEN$", "anthropic-beta": "oauth-2025-04-20" }))
+            }
+            Some("codex") if include_codex => {
+                codex_count += 1;
+                let mut header = json!({ "Authorization": "Bearer $TOKEN$", "Content-Type": "application/json" });
+                if let Some(id) = f["id_token"]["chatgpt_account_id"].as_str().filter(|id| !id.is_empty()) {
+                    header["Chatgpt-Account-Id"] = json!(id);
+                }
+                ("https://chatgpt.com/backend-api/wham/usage", header)
+            }
+            _ => continue,
+        };
+        let call = json!({ "auth_index": f["auth_index"], "method": "GET", "url": url, "header": header });
         let res = match management(&client, p, "api-call", Some(call)).await {
             Ok(res) => res,
             Err(f) if f.refused => return Err(f),
@@ -93,13 +103,59 @@ pub async fn usage(p: &ProxySettings) -> Result<UsageSample, Failure> {
             continue;
         }
         if let Ok(u) = serde_json::from_str::<Value>(res["body"].as_str().unwrap_or("")) {
-            accounts.push(account(f, &u));
+            if f["provider"] == "claude" {
+                claude.push(account(f, &u));
+            } else if let Some(a) = codex_account(f, &u["rate_limit"]) {
+                codex.push(a);
+            }
         }
     }
-    if accounts.is_empty() && !claude.is_empty() {
-        return Err(failure("The CLI proxy could not read its Claude accounts' usage."));
+    let claude = if claude.is_empty() && claude_count > 0 {
+        Err(failure("The CLI proxy could not read its Claude accounts' usage."))
+    } else {
+        Ok(pool(claude))
+    };
+    Ok(Readings { claude, codex: include_codex.then(|| codex_limits(codex, codex_count)) })
+}
+
+/// A weekly-only plan puts the week in the primary slot.
+fn codex_account(file: &Value, limits: &Value) -> Option<AccountUsage> {
+    let window = |seconds: u64| {
+        ["primary_window", "secondary_window"].into_iter().find_map(|key| {
+            let w = &limits[key];
+            let percent = w["used_percent"].as_f64()?;
+            if w["limit_window_seconds"].as_u64()? != seconds || !(0.0..=100.0).contains(&percent) {
+                return None;
+            }
+            let resets_at = w["reset_at"].as_i64().filter(|t| *t > 0).and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+            Some(UsageWindow { percent, resets_at, resets_text: None })
+        })
+    };
+    let five_hour = window(18_000);
+    let seven_day = window(604_800);
+    if five_hour.is_none() && seven_day.is_none() {
+        return None;
     }
-    Ok(pool(accounts))
+    Some(AccountUsage { name: account_name(file, "Codex account"), five_hour, seven_day, blocked_by_week: false, model_weeks: vec![] })
+}
+
+fn codex_limits(accounts: Vec<AccountUsage>, total: usize) -> CodexLimits {
+    let note = match (accounts.len(), total) {
+        (_, 0) => Some("The CLI proxy has no enabled Codex accounts.".into()),
+        (0, _) => Some("The CLI proxy could not read Codex usage.".into()),
+        (n, _) if n < total => Some(format!("The CLI proxy read usage for {n} of {total} Codex accounts.")),
+        _ => None,
+    };
+    CodexLimits {
+        five_hour: average(&accounts, |a| &a.five_hour),
+        seven_day: average(&accounts, |a| &a.seven_day),
+        accounts,
+        note,
+    }
+}
+
+fn account_name(file: &Value, fallback: &str) -> String {
+    ["email", "label", "name"].iter().filter_map(|k| file[k].as_str()).find(|n| !n.is_empty()).unwrap_or(fallback).to_string()
 }
 
 /// A usage window from the usage API, its use as 0-100 under `key` (`utilization` on a window, `percent` in `limits`).
@@ -111,7 +167,6 @@ fn window(w: &Value, key: &str) -> Option<UsageWindow> {
 /// An account's usage: its auth file names it, the usage API's answer `u` holds its windows. A weekly limit on one
 /// model is only in `limits`, as `weekly_scoped` with the model in its scope.
 fn account(file: &Value, u: &Value) -> AccountUsage {
-    let name = ["email", "label", "name"].iter().filter_map(|k| file[k].as_str()).find(|n| !n.is_empty()).unwrap_or("Claude account");
     let model_weeks = u["limits"]
         .as_array()
         .into_iter()
@@ -133,28 +188,34 @@ fn account(file: &Value, u: &Value) -> AccountUsage {
         },
         _ => false,
     };
-    AccountUsage { name: name.to_string(), five_hour, seven_day, blocked_by_week, model_weeks }
+    AccountUsage { name: account_name(file, "Claude account"), five_hour, seven_day, blocked_by_week, model_weeks }
+}
+
+fn average(accounts: &[AccountUsage], pick: fn(&AccountUsage) -> &Option<UsageWindow>) -> Option<UsageWindow> {
+    let seen: Vec<&UsageWindow> = accounts.iter().filter_map(|a| pick(a).as_ref()).collect();
+    if seen.is_empty() {
+        return None;
+    }
+    let percent = seen.iter().map(|w| w.percent).sum::<f64>() / seen.len() as f64;
+    Some(UsageWindow { percent, resets_at: seen.iter().filter_map(|w| w.resets_at).min(), resets_text: None })
 }
 
 /// Average the accounts reporting each window. A session can be blocked by the
 /// all-model week, but a full session leaves the rest of the week available later.
 fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
-    let average = |pick: fn(&AccountUsage) -> &Option<UsageWindow>| {
-        let seen: Vec<&UsageWindow> = accounts.iter().filter_map(|a| pick(a).as_ref()).collect();
-        if seen.is_empty() {
-            return None;
-        }
-        let percent = seen.iter().map(|w| w.percent).sum::<f64>() / seen.len() as f64;
-        Some(UsageWindow { percent, resets_at: seen.iter().filter_map(|w| w.resets_at).min(), resets_text: None })
-    };
-    let five_hour = average(|a| if a.blocked_by_week { &a.seven_day } else { &a.five_hour });
-    UsageSample { five_hour, seven_day: average(|a| &a.seven_day), accounts }
+    let five_hour = average(&accounts, |a| if a.blocked_by_week { &a.seven_day } else { &a.five_hour });
+    UsageSample { five_hour, seven_day: average(&accounts, |a| &a.seven_day), accounts }
 }
 
 #[cfg(test)]
 /// A proxy on a free port that knows the management key `right-key` and has two enabled Claude
-/// accounts at 90% and 30% of their 5-hour window, a disabled one and a Codex one.
+/// accounts at 90% and 30% of their 5-hour window, and an enabled Codex account. Both providers also have a disabled account.
 pub(crate) async fn fake_proxy() -> String {
+    fake_proxy_with_failure(None).await
+}
+
+#[cfg(test)]
+async fn fake_proxy_with_failure(failed_url: Option<&'static str>) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::Json;
@@ -171,8 +232,12 @@ pub(crate) async fn fake_proxy() -> String {
         ]);
         (StatusCode::OK, Json(json!({ "files": files })))
     };
-    let call = |Json(c): Json<Value>| async move {
+    let call = move |Json(c): Json<Value>| async move {
+        if failed_url.is_some_and(|url| c["url"] == url) {
+            return Json(json!({ "status_code": 401, "body": "" }));
+        }
         if c["url"] == "https://chatgpt.com/backend-api/wham/usage" && c["auth_index"] == "c"
+            && c["method"] == "GET" && c["header"]["Content-Type"] == "application/json"
             && c["header"]["Chatgpt-Account-Id"] == "seat" && c["header"]["Authorization"] == "Bearer $TOKEN$" {
             let body = json!({ "rate_limit": {
                 "primary_window": { "used_percent": 34, "limit_window_seconds": 18000, "reset_at": 2000000000 },
@@ -275,19 +340,71 @@ mod tests {
         assert_eq!(a.seven_day, None);
     }
 
+    #[test]
+    fn codex_averages_only_reported_durations_and_keeps_the_earliest_reset() {
+        let weekly = codex_account(&json!({ "label": "weekly" }), &json!({
+            "primary_window": { "limit_window_seconds": 604800, "used_percent": 40, "reset_at": 2000000000 }
+        })).unwrap();
+        assert_eq!(weekly.name, "weekly");
+        assert!(weekly.five_hour.is_none());
+        let both = codex_account(&json!({}), &json!({
+            "primary_window": { "limit_window_seconds": 604800, "used_percent": 100, "reset_at": 2000100000 },
+            "secondary_window": { "limit_window_seconds": 18000, "used_percent": 12 }
+        })).unwrap();
+        assert!(!both.blocked_by_week && both.model_weeks.is_empty());
+        let limits = codex_limits(vec![weekly, both], 3);
+        assert_eq!(limits.five_hour.unwrap().percent, 12.0);
+        let week = limits.seven_day.unwrap();
+        assert_eq!(week.percent, 70.0);
+        assert_eq!(week.resets_at.unwrap().timestamp(), 2000000000);
+        assert!(limits.note.is_some());
+    }
+
+    #[test]
+    fn invalid_codex_windows_do_not_report_zero() {
+        assert!(codex_account(&json!({}), &json!({
+            "primary_window": { "limit_window_seconds": 3600, "used_percent": 10 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": -1 }
+        })).is_none());
+        assert!(codex_limits(vec![], 0).note.is_some());
+    }
+
+    #[tokio::test]
+    async fn upstream_failures_leave_the_other_provider_readable() {
+        let proxy = |url| ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
+        let url = fake_proxy_with_failure(Some(USAGE_URL)).await;
+        let readings = usage(&proxy(url), true).await.unwrap();
+        assert!(!readings.claude.unwrap_err().refused);
+        assert_eq!(readings.codex.unwrap().five_hour.unwrap().percent, 34.0);
+
+        let url = fake_proxy_with_failure(Some("https://chatgpt.com/backend-api/wham/usage")).await;
+        let readings = usage(&proxy(url), true).await.unwrap();
+        assert_eq!(readings.claude.unwrap().five_hour.unwrap().percent, 60.0);
+        let limits = readings.codex.unwrap();
+        assert!(limits.note.is_some() && limits.five_hour.is_none() && limits.seven_day.is_none());
+    }
+
     #[tokio::test]
     async fn usage_comes_from_enabled_claude_accounts_and_a_wrong_key_is_refused() {
         let url = fake_proxy().await;
         let proxy = |url: &str, key: &str| ProxySettings { url: url.into(), api_key: "api-key".into(), management_key: key.into() };
-        let sample = usage(&proxy(&url, "right-key")).await.unwrap();
+        let settings = proxy(&url, "right-key");
+        assert!(usage(&settings, false).await.unwrap().codex.is_none());
+        let readings = usage(&settings, true).await.unwrap();
+        let codex = readings.codex.unwrap();
+        assert_eq!(codex.accounts.len(), 1);
+        assert_eq!(codex.note, None, "disabled seats do not count as failures");
+        assert_eq!(codex.five_hour.unwrap().percent, 34.0);
+        assert_eq!(codex.seven_day.unwrap().percent, 51.0);
+        let sample = readings.claude.unwrap();
         assert_eq!(sample.five_hour.map(|w| w.percent), Some(60.0));
         let each: Vec<(String, Option<f64>)> = sample.accounts.iter().map(|a| (a.name.clone(), a.five_hour.as_ref().map(|w| w.percent))).collect();
         assert_eq!(each, vec![("a@example.com".into(), Some(90.0)), ("d label".into(), Some(30.0))], "named by email, else by label");
-        let wrong = usage(&proxy(&url, "api-key")).await.unwrap_err();
+        let wrong = usage(&proxy(&url, "api-key"), true).await.unwrap_err();
         assert!(wrong.refused && wrong.message.contains("invalid management key"), "{}", wrong.message);
-        let away = usage(&proxy("http://127.0.0.1:1", "right-key")).await.unwrap_err();
+        let away = usage(&proxy("http://127.0.0.1:1", "right-key"), true).await.unwrap_err();
         assert!(!away.refused, "a proxy that is down is asked again later");
-        let keyless = usage(&proxy(&url, "")).await.unwrap_err();
+        let keyless = usage(&proxy(&url, ""), true).await.unwrap_err();
         assert_eq!((keyless.message.as_str(), keyless.refused), (NO_MANAGEMENT_KEY, false), "no key says how to show the limits");
     }
 
