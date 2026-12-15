@@ -40,7 +40,8 @@ pub struct CodexAccount {
 pub struct CodexLimits {
     pub five_hour: Option<UsageWindow>,
     pub seven_day: Option<UsageWindow>,
-    /// Why there are no windows, when there are none, e.g. a custom model provider reports no limits.
+    pub accounts: Vec<AccountUsage>,
+    /// Why readings are missing or incomplete.
     pub note: Option<String>,
 }
 

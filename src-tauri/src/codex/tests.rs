@@ -468,6 +468,21 @@ fn the_account_is_a_sign_in_or_a_custom_provider() {
 }
 
 #[test]
+fn only_the_configured_proxy_can_supply_codex_usage() {
+    let proxy = "https://example.org/pool";
+    let config = |id: &str, url: &str| json!({"config": {
+        "model_provider": id, "model_providers": { (id): { "name": "CLIProxy", "base_url": url } }
+    }});
+    assert!(uses_proxy(&config("router", proxy), proxy));
+    assert!(uses_proxy(&config("router", "https://example.org/pool/v1/"), proxy));
+    assert!(!uses_proxy(&config("openai", proxy), proxy));
+    assert!(!uses_proxy(&config("router", "https://example.org/pool-two/v1"), proxy));
+    assert!(!uses_proxy(&config("router", "https://other.example.org/pool/v1"), proxy));
+    assert!(!uses_proxy(&config("router", "/v1"), ""));
+    assert!(!uses_proxy(&json!({}), proxy));
+}
+
+#[test]
 fn limits_come_from_the_windows_or_say_why_there_are_none() {
     let read = json!({ "rateLimits": {
         "primary": { "usedPercent": 12.5, "windowDurationMins": 300, "resetsAt": 1_800_000_000 },

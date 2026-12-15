@@ -415,12 +415,29 @@ impl Office {
     /// the account Claude Code is signed in to.
     pub(super) async fn probe_usage(&self) {
         let Ok(settings) = self.settings() else { return };
-        self.probe_codex_usage(&settings).await;
+        let codex = self.probe_codex_usage(&settings).await;
+        let pool_codex = matches!(codex, Some(codex::Limits::OfficeProxy));
+        if let Some(codex::Limits::Direct(limits)) = codex {
+            self.set_codex_limits(limits);
+        }
         let sample = if settings.proxy.url.is_empty() {
             let Some(program) = claude::locate(settings.claude_path.as_deref()) else { return };
             claude::probe_usage(&program, &self.0.data_dir).await
         } else {
-            let read = proxy::usage(&settings.proxy).await;
+            let read = match proxy::usage(&settings.proxy, pool_codex).await {
+                Ok(readings) => {
+                    if let Some(limits) = readings.codex {
+                        self.set_codex_limits(limits);
+                    }
+                    readings.claude
+                }
+                Err(error) => {
+                    if pool_codex {
+                        self.set_codex_limits(CodexLimits { note: Some(error.message.clone()), ..CodexLimits::default() });
+                    }
+                    Err(error)
+                }
+            };
             self.0.proxy_refused.store(read.as_ref().is_err_and(|f| f.refused), Ordering::Relaxed);
             self.set_proxy_issue(read.as_ref().err().map(|f| f.message.clone()));
             read.ok()
@@ -625,18 +642,25 @@ impl Office {
     pub(super) fn observe_codex_usage(&self, sample: claude::UsageSample) {
         let next = {
             let mut u = lock(&self.0.usage);
+            let pooled = u.codex.as_ref().is_some_and(|c| !c.accounts.is_empty());
+            if pooled {
+                return;
+            }
             let old = u.codex.take().unwrap_or_default();
-            u.codex = Some(CodexLimits { five_hour: sample.five_hour.or(old.five_hour), seven_day: sample.seven_day.or(old.seven_day), note: None });
+            u.codex = Some(CodexLimits { five_hour: sample.five_hour.or(old.five_hour), seven_day: sample.seven_day.or(old.seven_day), ..CodexLimits::default() });
             u.clone()
         };
         self.sink().usage_updated(&next);
     }
 
     /// Asks Codex for its limits, when the office default or any employee runs on it.
-    async fn probe_codex_usage(&self, settings: &AppSettings) {
+    async fn probe_codex_usage(&self, settings: &AppSettings) -> Option<codex::Limits> {
         let in_use = settings.harness == Harness::Codex || self.db().employees().is_ok_and(|es| es.iter().any(|e| e.harness == Some(Harness::Codex)));
-        let Some(program) = codex::locate(settings.codex_path.as_deref()).filter(|_| in_use) else { return };
-        let limits = codex::limits(&program).await;
+        let program = codex::locate(settings.codex_path.as_deref()).filter(|_| in_use)?;
+        Some(codex::limits(&program, &settings.proxy.url).await)
+    }
+
+    fn set_codex_limits(&self, limits: CodexLimits) {
         let next = {
             let mut u = lock(&self.0.usage);
             u.codex = Some(limits);
@@ -841,6 +865,48 @@ mod tests {
 
     fn account(logged_in: bool, email: Option<&str>) -> Account {
         Account { logged_in, email: email.map(String::from), org_name: None, plan: None }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_using_the_office_proxy_reports_its_own_windows() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("codex-proxy");
+        let office = open_office(&dir).await;
+        let url = proxy::fake_proxy().await;
+        let program = dir.join("codex");
+        let script = r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r limits
+echo '{"id":2,"error":{"message":"account authentication required"}}'
+read -r config
+echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"router":{"base_url":"PROXY/v1/"}}}}}'
+"#;
+        fs::write(&program, script.replace("PROXY", &url)).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = office.settings().unwrap();
+        settings.harness = Harness::Codex;
+        settings.codex_path = Some(program.to_string_lossy().into_owned());
+        settings.proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
+        office.db().set_settings(&settings).unwrap();
+        let usage = office.refresh_usage().await;
+        let codex = usage.codex.unwrap();
+        assert_eq!(codex.five_hour.map(|w| w.percent), Some(34.0), "{:?}", codex.note);
+        assert_eq!(codex.seven_day.map(|w| w.percent), Some(51.0));
+        assert_eq!(usage.five_hour.unwrap().percent, 60.0);
+        assert_eq!(usage.accounts.len(), 2);
+        office.observe_codex_usage(claude::UsageSample { five_hour: window(92.0), ..Default::default() });
+        let pooled = office.usage_limits().codex.unwrap();
+        assert_eq!(pooled.accounts.len(), 1);
+        assert_eq!(pooled.five_hour.unwrap().percent, 34.0);
+
+        fs::write(&program, script.replace("PROXY", "https://other.example.org")).unwrap();
+        let other = office.refresh_usage().await.codex.unwrap();
+        assert!(other.accounts.is_empty() && other.five_hour.is_none() && other.seven_day.is_none());
+        assert!(other.note.is_some());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

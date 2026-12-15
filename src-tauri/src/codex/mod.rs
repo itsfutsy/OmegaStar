@@ -232,8 +232,7 @@ pub async fn models(program: &Path) -> Result<Vec<ModelOption>> {
 /// The model ids a custom provider serves, from its OpenAI-style `GET <base_url>/models` with the key its config gives.
 /// `None` for OpenAI's own provider, or when the provider lists none.
 async fn served_models(config: &Value) -> Option<Vec<String>> {
-    let id = config["config"]["model_provider"].as_str().filter(|p| !p.is_empty() && *p != "openai")?;
-    let provider = &config["config"]["model_providers"][id];
+    let (_, provider) = custom_provider(config)?;
     let base = provider["base_url"].as_str()?.trim_end_matches('/');
     let key = match (provider["experimental_bearer_token"].as_str(), provider["env_key"].as_str()) {
         (Some(token), _) => Some(token.to_string()),
@@ -260,11 +259,16 @@ fn served_only(mut models: Vec<ModelOption>, served: Option<&[String]>) -> Vec<M
     models
 }
 
-/// The custom model provider Codex's config routes through, by its display name, from `config/read`. `None` when it
-/// uses OpenAI's own. Pure.
+fn custom_provider(config: &Value) -> Option<(&str, &Value)> {
+    let config = &config["config"];
+    let id = config["model_provider"].as_str().filter(|p| !p.is_empty() && *p != "openai")?;
+    Some((id, &config["model_providers"][id]))
+}
+
+/// The custom provider's display name, falling back to its config key.
 fn provider_of(config: &Value) -> Option<String> {
-    let id = config["config"]["model_provider"].as_str().filter(|p| !p.is_empty() && *p != "openai")?;
-    let name = config["config"]["model_providers"][id]["name"].as_str().filter(|n| !n.trim().is_empty());
+    let (id, provider) = custom_provider(config)?;
+    let name = provider["name"].as_str().filter(|n| !n.trim().is_empty());
     Some(name.unwrap_or(id).to_string())
 }
 
@@ -322,7 +326,7 @@ fn parse_limits(read: Option<std::result::Result<Value, String>>, provider: Opti
             if five_hour.is_none() && seven_day.is_none() {
                 return note(if provider.is_some() { NO_LIMITS_PROVIDER } else { "Codex reports no limits for this account" });
             }
-            CodexLimits { five_hour, seven_day, note: None }
+            CodexLimits { five_hour, seven_day, ..CodexLimits::default() }
         }
         _ if provider.is_some() => note(NO_LIMITS_PROVIDER),
         Some(Err(e)) => note(&format!("Codex could not read its limits: {}", claude::clip(&e, 160))),
@@ -330,13 +334,30 @@ fn parse_limits(read: Option<std::result::Result<Value, String>>, provider: Opti
     }
 }
 
-/// Codex's usage limits now.
-pub async fn limits(program: &Path) -> CodexLimits {
+pub enum Limits {
+    Direct(CodexLimits),
+    OfficeProxy,
+}
+
+/// Only the configured proxy may supply the pool. A custom provider's display name is arbitrary.
+fn uses_proxy(config: &Value, proxy: &str) -> bool {
+    let Some((_, provider)) = custom_provider(config) else { return false };
+    let Some(base) = provider["base_url"].as_str() else { return false };
+    let base = base.trim_end_matches('/');
+    !proxy.is_empty() && (base == proxy || base.strip_suffix("/v1") == Some(proxy))
+}
+
+/// Codex's own reading, or a request to include Codex in the office proxy probe.
+pub async fn limits(program: &Path, proxy: &str) -> Limits {
     let answers = ask(program, &[("account/rateLimits/read", Value::Null), ("config/read", json!({}))]).await.unwrap_or_default();
     let mut answers = answers.into_iter();
     let (read, config) = (answers.next(), answers.next());
-    let provider = config.and_then(|c| c.ok()).as_ref().and_then(provider_of);
-    parse_limits(read, provider.as_deref())
+    let config = config.and_then(|c| c.ok());
+    if config.as_ref().is_some_and(|c| uses_proxy(c, proxy)) {
+        return Limits::OfficeProxy;
+    }
+    let provider = config.as_ref().and_then(provider_of);
+    Limits::Direct(parse_limits(read, provider.as_deref()))
 }
 
 // ---------------------------------------------------------------------------------------------

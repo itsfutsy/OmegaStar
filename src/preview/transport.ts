@@ -95,7 +95,7 @@ function worldFor(state: State): World {
       if (state === "codex-provider") {
         w.settings.harness = "codex";
         w.setup.codex = { ...w.setup.codex, account: { signedIn: true, email: null, plan: null, provider: "Northwind Gateway" } };
-        w.usage = { ...w.usage, codex: { fiveHour: null, sevenDay: null, note: "A custom model provider reports no limits." } };
+        w.usage = { ...w.usage, codex: { accounts: [], fiveHour: null, sevenDay: null, note: "A custom model provider reports no limits." } };
       }
       if (state === "codex-missing") w.setup.codex = { found: false, path: null, version: null, account: null };
       if (state === "proxy-no-key") {

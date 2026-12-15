@@ -32,8 +32,8 @@ function windowSaid(label: string, w: UsageWindow | null, now: Date): string | n
 /** Codex's own windows, or why there are none. */
 function limitsSaid(limits: CodexLimits | null | undefined, now: Date): string {
   if (!limits) return "Not checked yet.";
-  const said = dots(windowSaid("5-hour", limits.fiveHour, now), windowSaid("7-day", limits.sevenDay, now));
-  return said || limits.note || "Codex reported no limits.";
+  const said = dots(windowSaid("5-hour", limits.fiveHour, now), windowSaid("7-day", limits.sevenDay, now), limits.note);
+  return said || "Codex reported no limits.";
 }
 
 /** The Codex group's rows: Installation, Account (or the model provider its config routes through) and Usage limits. */
