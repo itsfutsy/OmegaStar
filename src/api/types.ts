@@ -359,6 +359,8 @@ export type SkillRevision = SkillChange & {
 };
 
 export type RunEvent =
+  | { type: "attempt"; number: number; harness: Harness; session: string }
+  | { type: "skillLoaded"; skill: string; file: string }
   | { type: "init"; model: string; skills: string[] }
   | { type: "user"; text: string; id?: string }    // a message you sent into the run while it worked
   | { type: "heard"; id: string }                  // the employee took that message, at their next step
@@ -372,7 +374,7 @@ export type RunEvent =
   | { type: "proposedHire"; proposalId: string; name: string; title: string }
   | { type: "skillChanged"; skill: string; file: string; change: SkillChangeKind }
   | { type: "visual"; id: string; title: string }   // a page the employee showed (show), served on omega-visual
-  // A sub-agent's lifecycle. These never reach a transcript list: they update a task by taskId (see foldTask).
+  // A sub-agent's lifecycle. The start marks its position in the transcript. Later events update its row.
   | { type: "taskStarted"; taskId: string; toolUseId: string; name: string }
   | { type: "taskProgress"; taskId: string; activity: string; lastTool: string | null; toolUses: number; tokens: number; durationMs: number }
   | { type: "taskEnded"; taskId: string; outcome: TaskOutcome; toolUses: number; tokens: number; durationMs: number }

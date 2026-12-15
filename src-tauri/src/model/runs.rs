@@ -607,6 +607,7 @@ pub struct Archive {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RunEvent {
+    Attempt { number: u32, harness: Harness, session: String },
     Init { model: String, skills: Vec<String> },
     /// A message you sent into the run while it worked. `id` tags it on its way in, so `Heard` can say when the
     /// employee took it; a message from an older build has none and counts as taken where it was sent.
@@ -632,6 +633,7 @@ pub enum RunEvent {
     },
     Requested { request_id: String, person_id: String, kind: RequestKind, message: String },
     ProposedHire { proposal_id: String, name: String, title: String },
+    SkillLoaded { skill: String, file: String },
     SkillChanged { skill: String, file: String, change: ChangeKind },
     /// A page the employee showed (`show`), saved as `runs/<run id>/visuals/<id>.html`.
     Visual { id: String, title: String },

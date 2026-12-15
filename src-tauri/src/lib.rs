@@ -8,6 +8,7 @@ mod error;
 #[cfg(test)]
 mod fixtures;
 mod gh;
+mod harness;
 mod health;
 mod log;
 mod mcp;

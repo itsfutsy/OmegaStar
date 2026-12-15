@@ -5,11 +5,11 @@ import { rollAnimations } from "../../lib/motion";
 import type { LiveRun } from "../../lib/runs";
 import { openMember, openRun } from "../../lib/router";
 import { Icon } from "../Icon";
-import { Markdown } from "../Markdown";
+import { diagnosticsOf, type Part } from "../../lib/transcript";
 import { StepMark } from "../Transcript";
 import { Avatar, Roll } from "../ui";
 import { SponsorWords, usePauseLine } from "./Sponsor";
-import { minutes, nowOf, rowsOf, summaryOf, type Part, type WorkRow } from "./work";
+import { minutes, nowOf, rowsOf, summaryOf, type WorkRow } from "./work";
 import "./WorkLine.css";
 
 /**
@@ -28,7 +28,9 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
   const now = useNow(30_000, running);
   const n = running ? nowOf(rows, turn) : null;
   const said = usePauseLine(turn, e, part?.said ?? turn.run.prompt, n?.pause ?? null);
-  if (!running && !rows.length) return null;
+  const diagnostics = useMemo(() => last ? diagnosticsOf(turn.events) : [], [last, turn.events]);
+  const expandable = !!(rows.length || diagnostics.length);
+  if (!running && !expandable) return null;
   const started = turn.run.startedAt ? Date.parse(turn.run.startedAt) : null;
   const ended = turn.run.endedAt ? Date.parse(turn.run.endedAt) : null;
   const summary = running ? "" : summaryOf(rows, last && started !== null && ended !== null ? ended - started : null);
@@ -36,8 +38,8 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
   return (
     <div className={`wl ${running ? "wl-live" : ""}`}>
       <button
-        type="button" className="wl-line" aria-expanded={rows.length ? open : undefined} disabled={!rows.length}
-        onClick={() => setOpen((o) => !o)} data-tip={rows.length ? (open ? "Hide the steps" : "Show the steps") : undefined}
+        type="button" className="wl-line" aria-expanded={expandable ? open : undefined} disabled={!expandable}
+        onClick={() => setOpen((o) => !o)} data-tip={expandable ? (open ? "Hide the steps" : "Show the steps") : undefined}
       >
         <span className="wl-mark" aria-hidden>{running ? <span className="wl-dot" /> : <Icon name="chevronRight" size={14} className="wl-chev" />}</span>
         {n ? (
@@ -50,11 +52,17 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
         ) : <span className="wl-summary">{summary}</span>}
         {elapsed ? <span className="wl-time num"><Roll value={elapsed} /></span> : null}
       </button>
-      {rows.length ? (
+      {expandable ? (
         <div className="collapse" data-open={open}>
           <div>
             <div className="wl-rows" inert={!open}>
               {rows.map((r) => <StepRow key={r.key} row={r} e={e} />)}
+              {diagnostics.length ? (
+                <details className="wl-diagnostics">
+                  <summary>Run diagnostics</summary>
+                  {diagnostics.map((line, i) => <div key={i}>{line}</div>)}
+                </details>
+              ) : null}
             </div>
           </div>
         </div>
@@ -113,7 +121,7 @@ function StepRow({ row, e }: { row: WorkRow; e: EmployeeView }) {
       ) : <div className="wl-row">{body}</div>}
       {row.detail ? (
         <div className="collapse" data-open={open}>
-          <div>{row.key.startsWith("n:") ? <Markdown text={row.detail} className="wl-detail wl-note" /> : <p className="wl-detail">{row.detail}</p>}</div>
+          <div><p className="wl-detail">{row.detail}</p></div>
         </div>
       ) : null}
     </div>

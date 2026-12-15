@@ -307,7 +307,7 @@ fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
             if let Ok(file) = std::fs::File::open(path) {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok).filter(|l| l.contains("\"omega\"")) {
-                    for text in super::steered(&line) {
+                    for text in crate::harness::steered(&line) {
                         record.push_str(&format!("Follow-up: {text}\n"));
                     }
                 }
@@ -342,7 +342,7 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
     let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Raise any still-needed decision card again.");
     let mut progress = vec![];
     for line in log.lines().rev() {
-        for event in super::parse_line(line, &s.employee_dir).events.into_iter().rev() {
+        for event in crate::harness::read_record(line, &s.employee_dir).events.into_iter().rev() {
             match event {
                 RunEvent::Text { text } => progress.push(super::clip(&text, 500)),
                 RunEvent::ToolCall { id, tool, brief } => {
@@ -378,11 +378,10 @@ pub fn first_message(s: &Snapshot, run: &Run) -> String {
     let mut body = body;
     let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
         let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
-        // A retry can move away from Codex as well as to it. Acknowledged
-        // corrections live in the old session, so carry them across the switch.
-        (s.harness == Harness::Codex || super::has_codex_init(&log)).then(|| {
+        // Both providers need acknowledged corrections when local history is unavailable.
+        (s.harness == Harness::Codex || !log.is_empty()).then(|| {
             // Unheard messages are sent separately with their original ids.
-            for text in super::heard(&log) {
+            for text in crate::harness::heard(&log) {
                 body.push_str(&format!("\n\nLater instruction: {}", untagged(&text)));
             }
             interrupted_work(s, run, &log)

@@ -1,69 +1,9 @@
-import type { HireProposal, PersonView, RequestKind, RunEvent, SkillChangeKind } from "../api/types";
+import type { HireProposal, PersonView, RequestKind, SkillChangeKind } from "../api/types";
 import { capitalize, firstName } from "../lib/format";
 import { navigate } from "../lib/router";
 import { Icon, type IconName } from "./Icon";
 import { Avatar } from "./ui";
 import "./Transcript.css";
-
-export type TranscriptItem =
-  | { kind: "text"; key: string; text: string }
-  | { kind: "user"; key: string; text: string; waiting?: boolean }
-  | { kind: "tools"; key: string; tools: ToolItem[] }
-  | { kind: "skill"; key: string; skill: string; file: string; change: SkillChangeKind }
-  | { kind: "delegated"; key: string; childRunId: string; employeeId: string; task: string; asked: boolean; handoff: boolean }
-  | { kind: "requested"; key: string; requestId: string; personId: string; reqKind: RequestKind; message: string }
-  | { kind: "proposed"; key: string; proposalId: string; name: string; title: string }
-  | { kind: "visual"; key: string; id: string; title: string }
-  | { kind: "result"; key: string; ok: boolean; text: string };
-export type ToolItem = { id: string; tool: string; brief: string; result: { ok: boolean; brief: string } | null };
-
-/** Fold raw events into display items: pair tool calls with results, group consecutive tools. A message you sent while
- *  the employee worked reads where they took it (its `heard`), as Claude Code shows a queued message once it goes in;
- *  until then it waits at the end. One from an older build, with no id, reads where it was sent. A failed result is
- *  kept only while it is how the reply stands: once Claude Code starts again, speaks, takes a step or ends again (a
- *  limit turned an attempt away and the next one got through), it is left out. */
-export function toItems(events: RunEvent[]): TranscriptItem[] {
-  const out: TranscriptItem[] = [];
-  const toolIndex = new Map<string, ToolItem>();
-  const sent = new Map(events.flatMap((ev) => (ev.type === "user" && ev.id ? [[ev.id, ev.text] as const] : [])));
-  const heard = new Set(events.flatMap((ev) => (ev.type === "heard" ? [ev.id] : [])));
-  let stands = events.length - 1;
-  while (stands >= 0 && !["init", "text", "toolCall", "result"].includes(events[stands].type)) stands--;
-  events.forEach((ev, i) => {
-    const key = `e${i}`;
-    switch (ev.type) {
-      case "text": out.push({ kind: "text", key, text: ev.text }); break;
-      case "user": if (!ev.id) out.push({ kind: "user", key, text: ev.text }); break;
-      case "heard": { const text = sent.get(ev.id); if (text !== undefined) out.push({ kind: "user", key, text }); break; }
-      case "textDelta": case "init": case "stderr": break;
-      case "toolCall": {
-        const t: ToolItem = { id: ev.id, tool: ev.tool, brief: ev.brief, result: null };
-        toolIndex.set(ev.id, t);
-        const last = out[out.length - 1];
-        if (last && last.kind === "tools") last.tools.push(t);
-        else out.push({ kind: "tools", key, tools: [t] });
-        break;
-      }
-      case "toolResult": {
-        const t = toolIndex.get(ev.id);
-        if (t) t.result = { ok: ev.ok, brief: ev.brief };
-        break;
-      }
-      case "skillChanged": out.push({ kind: "skill", key, skill: ev.skill, file: ev.file, change: ev.change }); break;
-      case "delegated": out.push({ kind: "delegated", key, childRunId: ev.childRunId, employeeId: ev.employeeId, task: ev.task, asked: false, handoff: false }); break;
-      case "asked": out.push({ kind: "delegated", key, childRunId: ev.childRunId, employeeId: ev.employeeId, task: ev.question, asked: true, handoff: !!ev.task }); break;
-      case "requested": out.push({ kind: "requested", key, requestId: ev.requestId, personId: ev.personId, reqKind: ev.kind, message: ev.message }); break;
-      case "proposedHire": out.push({ kind: "proposed", key, proposalId: ev.proposalId, name: ev.name, title: ev.title }); break;
-      case "visual": out.push({ kind: "visual", key, id: ev.id, title: ev.title }); break;
-      case "result": if (ev.ok || i === stands) out.push({ kind: "result", key, ok: ev.ok, text: ev.text }); break;
-      // Sub-agents are the tasks applyEvents (lib/runs) keeps, not transcript items.
-      case "taskStarted": case "taskProgress": case "taskEnded": break;
-      default: { const never: never = ev; void never; }
-    }
-  });
-  for (const [id, text] of sent) if (!heard.has(id)) out.push({ kind: "user", key: `w${id}`, text, waiting: true });
-  return out;
-}
 
 /** How a step reads: its verb once done ("Read"), while it runs ("Reading"), its icon, and whether what it acted on is a
  *  path or a command (set in mono). Anything not listed reads as its own name. */
@@ -83,7 +23,8 @@ const STEPS: Record<string, StepMeta> = {
   mcp__omega__my_proposals: { done: "Checked proposals", now: "Checking proposals", icon: "userPlus" },
   mcp__omega__withdraw_proposal: { done: "Withdrew a proposal", now: "Withdrawing a proposal", icon: "userPlus" },
   mcp__omega__show: { done: "Showed", now: "Showing", icon: "image" },
-  Skill: { done: "Used skill", now: "Using skill", icon: "teach" },
+  mcp__omega__read_skill: { done: "Read instructions", now: "Reading instructions", icon: "teach" },
+  Skill: { done: "Loaded skill", now: "Loading skill", icon: "teach" },
   Read: { done: "Read", now: "Reading", icon: "file", code: true },
   Edit: { done: "Edited", now: "Editing", icon: "edit", code: true },
   MultiEdit: { done: "Edited", now: "Editing", icon: "edit", code: true },

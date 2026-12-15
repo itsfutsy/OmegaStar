@@ -256,8 +256,13 @@ pub fn capture(transcript: &str, undelivered: &[String], claimed: &[String]) -> 
     let mut out: Vec<(String, String, String)> = vec![];
     for line in transcript.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if crate::harness::is_nested(&v) {
+            continue;
+        }
+        let v = crate::harness::audit_record(v);
         let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
         match v["type"].as_str() {
+            Some("omega") if v["event"]["type"] == "attempt" => sends.clear(),
             Some("omega") if v["event"]["type"] == "requested" => {
                 let Some(id) = v["event"]["requestId"].as_str() else { continue };
                 let known = waiting.iter().any(|w| w == id) || out.iter().any(|(r, _, _)| r == id);
@@ -276,14 +281,14 @@ pub fn capture(transcript: &str, undelivered: &[String], claimed: &[String]) -> 
             }
             Some("user") => {
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result" && !b["is_error"].as_bool().unwrap_or(false)) {
-                    let Some(tool) = b["tool_use_id"].as_str().and_then(|id| sends.get(id)) else { continue };
+                    let Some(tool) = b["tool_use_id"].as_str().and_then(|id| sends.remove(id)) else { continue };
                     let result = result_text(&b["content"]);
-                    match parse_sent(tool, &result, DateTime::UNIX_EPOCH).locator {
+                    match parse_sent(&tool, &result, DateTime::UNIX_EPOCH).locator {
                         Locator::TeamsChat { message_id, .. } if !claimed.contains(&message_id) => {}
                         _ => continue,
                     }
                     if let Some(request) = waiting.pop_front() {
-                        out.push((request, tool.clone(), result));
+                        out.push((request, tool, result));
                     }
                 }
             }

@@ -9,7 +9,7 @@ export type TaskView = {
   toolUses: number; durationMs: number;
 };
 
-export type LiveRun = { run: Run; events: RunEvent[]; live: string; children: Run[]; tasks: TaskView[] };
+export type LiveRun = { attempt?: number; run: Run; events: RunEvent[]; live: string; children: Run[]; tasks: TaskView[] };
 
 type TaskEvent = Extract<RunEvent, { type: "taskStarted" | "taskProgress" | "taskEnded" }>;
 const isTaskEvent = (ev: RunEvent): ev is TaskEvent => ev.type === "taskStarted" || ev.type === "taskProgress" || ev.type === "taskEnded";
@@ -40,17 +40,24 @@ function foldTask(tasks: TaskView[], ev: TaskEvent): TaskView[] {
 /** Events folded into a run: task events update its sub-agents, text deltas stream into `live` until the
  *  finished text arrives, and the rest join the transcript. */
 export function applyEvents(lr: LiveRun, events: RunEvent[]): LiveRun {
-  let { tasks, live } = lr;
+  let { tasks, live, attempt = 0 } = lr;
   const transcript: RunEvent[] = [];
   for (const ev of events) {
-    if (isTaskEvent(ev)) tasks = foldTask(tasks, ev);
-    else if (ev.type === "textDelta") live += ev.text;
+    if (isTaskEvent(ev)) {
+      const scoped = { ...ev, taskId: `${attempt}:${ev.taskId}` };
+      if (ev.type === "taskStarted" && !tasks.some((t) => t.id === scoped.taskId)) transcript.push(scoped);
+      tasks = foldTask(tasks, scoped);
+    } else if (ev.type === "textDelta") live += ev.text;
     else {
       transcript.push(ev);
-      if (ev.type === "text") live = "";
+      if (ev.type === "attempt") {
+        attempt = ev.number;
+        tasks = tasks.map((t) => t.state === "running" ? { ...t, state: "stopped" } : t);
+      }
+      if (ev.type === "text" || ev.type === "result" || ev.type === "attempt") live = "";
     }
   }
-  return { ...lr, events: transcript.length ? [...lr.events, ...transcript] : lr.events, live, tasks };
+  return { ...lr, attempt, events: transcript.length ? [...lr.events, ...transcript] : lr.events, live, tasks };
 }
 
 /** A newer copy of the run itself. Streaming text ends with the run. */

@@ -1,6 +1,8 @@
 //! An app-server multiplexes subagent turns on the parent's connection. Keep status,
 //! usage and file audit records only. In particular, never replay a child's office tools.
-use serde_json::{json, Value};
+use crate::harness::Frame;
+use crate::model::{add_tokens, ModelTokens, RunEvent, TaskOutcome};
+use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]
@@ -30,16 +32,13 @@ impl Usage {
         true
     }
 
-    pub fn add_to(&self, models: &mut Value, model: &str) {
+    pub fn add_to(&self, models: &mut Vec<ModelTokens>, model: &str) {
         if self.last.is_none() {
             return;
         }
-        let m = &mut models[model];
-        *m = json!({
-            "inputTokens": m["inputTokens"].as_u64().unwrap_or(0) + self.input,
-            "cacheCreationInputTokens": 0,
-            "outputTokens": m["outputTokens"].as_u64().unwrap_or(0) + self.output,
-        });
+        if self.input + self.output > 0 {
+            add_tokens(models, &[ModelTokens { model: model.into(), tokens: self.input + self.output }]);
+        }
     }
 }
 
@@ -68,11 +67,15 @@ impl Children {
         }
     }
 
-    pub fn handle(&mut self, root: &str, method: &str, p: &Value, thread: &str, turn: &str) -> Vec<Value> {
+    pub fn handle(&mut self, root: &str, method: &str, p: &Value, thread: &str, turn: &str) -> Vec<Frame> {
         if method == "turn/started" && p["turn"]["rootTurnId"] == root && !self.turns.contains_key(turn) {
             self.turns.insert(turn.into(), Child { thread: thread.into(), ..Child::default() });
             let name = self.names.get(thread).map_or("Subagent", |v| v.0.as_str());
-            return vec![json!({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":turn,"tool_use_id":turn,"description":name})];
+            return vec![Frame::Task {
+                event: RunEvent::TaskStarted { task_id: turn.into(), tool_use_id: turn.into(), name: name.into() },
+                writes: vec![],
+                receipt: None,
+            }];
         }
         let Some(child) = self.turns.get_mut(turn).filter(|c| c.thread == thread && !c.ended) else { return vec![] };
         match method {
@@ -85,32 +88,25 @@ impl Children {
                     child.tools +=
                         u32::from(matches!(item["type"].as_str(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch")));
                 }
-                let mut event = child.event(turn, &Value::Null);
+                let writes = if matches!(item["type"].as_str(), Some("fileChange" | "commandExecution")) { super::translate::calls_of(item) } else { vec![] };
+                let receipt = super::skills::receipt(item, &super::translate::mcp_text(&item["result"]["content"]));
+                let event = child.event(turn, &Value::Null);
                 self.activity(item);
-                // The protected-file guard must see even writes interrupted before
-                // item/completed. These are deliberately not assistant tool calls.
-                if matches!(item["type"].as_str(), Some("fileChange" | "commandExecution")) {
-                    event["codex_writes"] = json!(super::translate::calls_of(item));
-                } else if let Some(page) = super::skills::receipt(item, &super::translate::mcp_text(&item["result"]["content"])) {
-                    event["codex_skill"] = page;
-                } else {
-                    return vec![];
-                }
-                return vec![event];
+                return if writes.is_empty() && receipt.is_none() { vec![] } else { vec![Frame::Task { event, writes, receipt }] };
             }
             "turn/completed" => child.ended = true,
             _ => return vec![],
         }
-        vec![child.event(turn, &p["turn"])]
+        vec![Frame::Task { event: child.event(turn, &p["turn"]), writes: vec![], receipt: None }]
     }
 
-    pub fn finish(&self, models: &mut Value, default_model: &str) -> Vec<Value> {
+    pub fn finish(&self, models: &mut Vec<ModelTokens>, default_model: &str) -> Vec<Frame> {
         let mut stopped = vec![];
         for (turn, child) in &self.turns {
             let model = self.names.get(&child.thread).map(|n| n.1.as_str()).filter(|m| !m.is_empty()).unwrap_or(default_model);
             child.usage.add_to(models, model);
             if !child.ended {
-                stopped.push(child.event(turn, &json!({"status":"interrupted"})));
+                stopped.push(Frame::Task { event: child.event(turn, &serde_json::json!({"status":"interrupted"})), writes: vec![], receipt: None });
             }
         }
         stopped
@@ -118,9 +114,20 @@ impl Children {
 }
 
 impl Child {
-    fn event(&self, id: &str, turn: &Value) -> Value {
-        let subtype = if turn["status"].is_string() { "task_notification" } else { "task_progress" };
-        json!({"type":"system","subtype":subtype,"task_id":id,"status":turn["status"],
-            "usage":{"tool_uses":self.tools,"total_tokens":self.usage.input + self.usage.output,"duration_ms":turn["durationMs"]}})
+    fn event(&self, id: &str, turn: &Value) -> RunEvent {
+        let task_id = id.to_string();
+        let tool_uses = self.tools;
+        let tokens = self.usage.input + self.usage.output;
+        let duration_ms = turn["durationMs"].as_u64().unwrap_or(0);
+        if let Some(status) = turn["status"].as_str() {
+            let outcome = match status {
+                "completed" => TaskOutcome::Done,
+                "failed" | "error" => TaskOutcome::Failed,
+                _ => TaskOutcome::Stopped,
+            };
+            RunEvent::TaskEnded { task_id, outcome, tool_uses, tokens, duration_ms }
+        } else {
+            RunEvent::TaskProgress { task_id, activity: String::new(), last_tool: None, tool_uses, tokens, duration_ms }
+        }
     }
 }

@@ -2,18 +2,19 @@
 
 use super::translate::*;
 use super::*;
-use crate::claude::{parse_line, test_snapshot, Limit, Parsed};
+use crate::claude::test_snapshot;
+use crate::harness::{Frame, read_record as parse_line, Limit, Update as Parsed};
 use crate::fixtures;
 use std::path::Path;
 
 const HOME: &str = "/office/employees/e1";
 
 fn setup() -> TurnSetup {
-    TurnSetup { session: "s1".into(), cwd: HOME.into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()], role: None }
+    TurnSetup { session: "s1".into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()], role: None }
 }
 
 /// Every line `notices` become, each as `parse_line` reads it.
-fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Value> {
+fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Frame> {
     notices.iter().flat_map(|(m, p)| {
         if *m == "turn/started" && p["threadId"] == "thr-1" && p["turn"]["id"] == "turn-1" {
             vec![tr.begin("thr-1", "turn-1")]
@@ -23,15 +24,15 @@ fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Value> {
     }).collect()
 }
 
-fn parsed(lines: &[Value]) -> Vec<Parsed> {
-    lines.iter().map(|l| parse_line(&l.to_string(), Path::new(HOME))).collect()
+fn parsed(lines: &[Frame]) -> Vec<Parsed> {
+    lines.iter().map(|l| Harness::Codex.decode(&serde_json::to_string(l).unwrap(), Path::new(HOME))).collect()
 }
 
-fn events(lines: &[Value]) -> Vec<RunEvent> {
+fn events(lines: &[Frame]) -> Vec<RunEvent> {
     parsed(lines).into_iter().flat_map(|p| p.events).collect()
 }
 
-fn outcome(lines: &[Value]) -> crate::claude::Outcome {
+fn outcome(lines: &[Frame]) -> crate::claude::Outcome {
     parsed(lines).into_iter().find_map(|p| p.outcome).expect("a result line")
 }
 
@@ -108,9 +109,9 @@ fn a_turn_reads_as_claude_codes_stream() {
         ("item/completed", item(answer)),
         ("turn/completed", completed("completed", Value::Null)),
     ]);
-    let init = &out[0];
-    assert_eq!(init["mcp_servers"], json!([{ "name": "omega", "status": "connected" }]));
-    assert_eq!(init["codex_version"], "0.177.4");
+    let Frame::Started { servers, version, .. } = &out[0] else { panic!() };
+    assert_eq!(servers, &[("omega".into(), "connected".into())]);
+    assert_eq!(version.as_deref(), Some("0.177.4"));
     let ps = parsed(&out);
     assert!(ps.iter().all(|p| !p.events.is_empty() || p.partial || p.context.is_some()), "every line means something: {out:#?}");
     let evs = events(&out);
@@ -194,7 +195,7 @@ fn an_edit_and_a_deletion_are_edits() {
     let evs = events(&out);
     assert!(evs.contains(&RunEvent::ToolCall { id: "call-5#0".into(), tool: "Edit".into(), brief: "a.md".into() }), "{evs:?}");
     assert!(evs.contains(&RunEvent::ToolCall { id: "call-5#1".into(), tool: "Edit".into(), brief: "b.md".into() }), "{evs:?}");
-    assert!(out.last().unwrap()["message"]["content"][1]["content"].as_str().unwrap().starts_with("Deleted"));
+    assert!(matches!(out.last(), Some(Frame::Returns { blocks, .. }) if blocks[1]["content"].as_str().unwrap().starts_with("Deleted")));
 }
 
 #[test]
@@ -220,11 +221,11 @@ fn a_used_up_window_is_a_usage_limit_with_its_reset() {
 
 #[test]
 fn a_window_in_use_is_a_sample_not_a_refusal() {
-    let line = rate_limit_line(&json!({ "primary": { "usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1_800_000_000 } }), "s1").unwrap();
-    let p = parse_line(&line.to_string(), Path::new(HOME));
+    let line = rate_limit_line(&json!({ "primary": { "usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1_800_000_000 } })).unwrap();
+    let p = line.update(Path::new(HOME));
     assert!(p.limited.is_none() && !p.throttled);
     assert_eq!(p.usage.unwrap().five_hour.unwrap().percent, 25.0);
-    assert!(rate_limit_line(&json!({ "primary": null, "secondary": null }), "s1").is_none());
+    assert!(rate_limit_line(&json!({ "primary": null, "secondary": null })).is_none());
 }
 
 #[test]
@@ -293,7 +294,7 @@ fn a_failure_line_ends_a_run_codex_could_not_finish() {
 
 #[test]
 fn a_taken_message_is_echoed_as_a_replay() {
-    let p = parse_line(&replay_line("u-1", "Also check the totals.", "s1").to_string(), Path::new(HOME));
+    let p = Frame::Acknowledged { id: "u-1".into() }.update(Path::new(HOME));
     assert_eq!(p.replayed.as_deref(), Some("u-1"));
     assert!(p.events.is_empty(), "the echo is not kept");
 }
@@ -322,6 +323,9 @@ fn a_threads_settings_carry_the_office_and_computer_use() {
     assert!(p.get("model").is_none() && p.get("threadId").is_none());
     assert_eq!(p["config"]["mcp_servers"]["omega"]["url"], "http://office.invalid/mcp/t");
     assert_eq!(p["config"]["mcp_servers"]["cua_repl"], cua);
+    for name in ["read_skill", "notify", "name_thread", "delegate"] {
+        assert_eq!(p["config"]["mcp_servers"]["omega"]["tools"][name]["approval_mode"], "approve");
+    }
     assert_eq!(p["config"]["sandbox_workspace_write"], json!({ "writable_roots": ["/office/projects/site"], "network_access": true }));
     let full = ThreadSettings { sandbox: "danger-full-access", model: Some("gpt-test"), computer_use: None, ..s };
     let p = thread_params(&full, Some("thr-1"));
@@ -377,7 +381,7 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
     assert_eq!(c.effort.as_deref(), Some("high"));
     assert_eq!((c.sandbox.as_str(), c.writable_roots.clone()), ("workspace-write", workspace_dirs(&s.employee.workspaces, &s.employee_dir)));
     assert_eq!(c.threads, PathBuf::from("/office/codex-threads"));
-    assert_eq!(c.instruction_files, vec![PathBuf::from("/office/employees/e1/CLAUDE.md"), PathBuf::from("/office/employees/CLAUDE.md")]);
+    assert_eq!(c.instruction_files, vec![s.run_dir.join("CLAUDE.md"), PathBuf::from("/office/employees/CLAUDE.md")]);
     assert_eq!(c.computer_use, None, "browser control is off");
     assert_eq!(c.session, "s1");
 }
@@ -546,7 +550,7 @@ fn a_recorded_bridge_run_reads_as_stream_json() {
     let mut results = 0;
     for (i, line) in text.lines().enumerate() {
         let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}: {line}", i + 1));
-        if v["type"] == "codex_ready" { continue; }
+        if v["type"] == "codex_ready" || v["omega_frame"] == "ready" { continue; }
         let p = parse_line(line, Path::new(v["cwd"].as_str().unwrap_or("/")));
         let read = !p.events.is_empty() || p.partial || p.outcome.is_some() || p.context.is_some() || p.usage.is_some() || p.replayed.is_some() || p.limited.is_some() || p.throttled;
         assert!(read, "line {} means nothing to the run loop: {line}", i + 1);
@@ -571,8 +575,8 @@ fn regression_only_the_requested_parent_turn_can_finish() {
     notices.push(("turn/completed", completed("completed", Value::Null)));
     notices.push(("turn/completed", completed("completed", Value::Null)));
     let out = lines(&mut tr, &notices);
-    assert_eq!(out.iter().filter(|l| l["type"] == "result").count(), 1);
-    assert_eq!(out.iter().filter(|l| l["subtype"] == "init").count(), 1);
+    assert_eq!(out.iter().filter(|l| matches!(l, Frame::Finished { .. })).count(), 1);
+    assert_eq!(out.iter().filter(|l| matches!(l, Frame::Started { .. })).count(), 1);
     assert!(!events(&out).iter().any(|e| matches!(e, RunEvent::Text { .. } | RunEvent::ToolCall { .. }) && format!("{e:?}").contains("wrong")));
     assert!(outcome(&out).ok && outcome(&out).text == "parent");
 }
@@ -638,15 +642,14 @@ fn child_progress_and_usage_are_separate_from_parent_context() {
             ("turn/completed", end),
         ],
     );
-    assert_eq!(out[0]["mcp_servers"], json!([{"name":"omega","status":"connected"}]));
+    assert!(matches!(&out[0], Frame::Started { servers, .. } if servers == &[("omega".into(), "connected".into())]));
     assert!(events(&out).iter().any(|e| matches!(e, RunEvent::TaskEnded { outcome: TaskOutcome::Failed, .. })));
-    assert!(out.iter().any(|v| v["codex_writes"][0]["name"] == "Bash"));
+    assert!(out.iter().any(|v| matches!(v, Frame::Task { writes, .. } if writes.first().is_some_and(|w| w["name"] == "Bash"))));
     assert_eq!(parsed(&out).iter().filter_map(|p| p.context).collect::<Vec<_>>(), [300]);
     assert_eq!(outcome(&out).text, "Own answer");
-    let models = &out.last().unwrap()["model_usage_since_last_result"];
-    assert_eq!(models["other"]["inputTokens"], 60);
-    assert_eq!(models["other"]["outputTokens"], 5);
-    assert_eq!(models["gpt-test"]["inputTokens"], 100);
+    let models = parsed(&out).pop().unwrap().tokens;
+    assert!(models.contains(&ModelTokens { model: "other".into(), tokens: 65 }));
+    assert!(models.contains(&ModelTokens { model: "gpt-test".into(), tokens: 110 }));
     assert_eq!(outcome(&out).turns, 1);
 }
 
@@ -709,10 +712,10 @@ fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
     let mut r = Run::new("e1", fixtures::task("Review"), "Review once.".into(), chrono::Utc::now());
     r.restarted = true;
     let log = [
-        Translator::new(setup()).begin("thread", "turn").to_string(),
-        claude::omega_line(&RunEvent::User { text: "Do not publish.".into(), id: Some("a".into()) }),
-        claude::omega_line(&RunEvent::Heard { id: "a".into() }),
-        claude::omega_line(&RunEvent::User { text: "Use blue.".into(), id: Some("b".into()) }),
+        serde_json::to_string(&Translator::new(setup()).begin("thread", "turn")).unwrap(),
+        crate::harness::omega_line(&RunEvent::User { text: "Do not publish.".into(), id: Some("a".into()) }),
+        crate::harness::omega_line(&RunEvent::Heard { id: "a".into() }),
+        crate::harness::omega_line(&RunEvent::User { text: "Use blue.".into(), id: Some("b".into()) }),
         json!({"type":"assistant","message":{"content":[{"type":"text","text":"<omega-star>Drafted.</omega-star>"}]}}).to_string(),
     ]
     .join("\n");

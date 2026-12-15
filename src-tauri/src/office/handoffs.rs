@@ -300,7 +300,11 @@ impl Office {
     pub(super) fn deliver_answers(&self, ended: &Run) -> Result<()> {
         let due = due_answers(&self.db(), ended)?;
         for (run, session) in due {
-            self.enqueue(run, session)?;
+            if run.redelivered > 0 {
+                self.enqueue_retry(run, session, &ended.id)?;
+            } else {
+                self.enqueue(run, session)?;
+            }
         }
         Ok(())
     }
@@ -995,7 +999,7 @@ pub(super) fn source_chain(db: &Store, ceo: &str, from: &str) -> Result<SourceCh
 /// wrote into its runs on the way. Reads the runs' transcripts under `runs_dir`.
 pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
     let ceo = &chain.ceo;
-    let steered = |id: &str| claude::steered(&fs::read_to_string(runs_dir.join(id).join(TRANSCRIPT)).unwrap_or_default());
+    let steered = |id: &str| harness::steered(&fs::read_to_string(runs_dir.join(id).join(TRANSCRIPT)).unwrap_or_default());
     let quote = |s: &str| format!("> \"{}\"", claude::clip(&claude::one_line(s), 600));
     let missing = format!("Where this began is no longer on record, so treat it as {}'s own request.", chain.sender);
     let mut text = match &chain.origin {
@@ -1563,7 +1567,7 @@ before you finish. Otherwise finish now: OmegaStar starts a new run for you when
     fn steer(o: &Office0, r: &Run, said: &[&str]) {
         let dir = o.dir.join("runs").join(&r.id);
         fs::create_dir_all(&dir).unwrap();
-        let lines: Vec<String> = said.iter().map(|t| claude::omega_line(&RunEvent::User { text: t.to_string(), id: None })).collect();
+        let lines: Vec<String> = said.iter().map(|t| harness::omega_line(&RunEvent::User { text: t.to_string(), id: None })).collect();
         fs::write(dir.join("transcript.jsonl"), lines.join("\n") + "\n").unwrap();
     }
 

@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS runs(
   data TEXT NOT NULL,
   UNIQUE(schedule_id, slot)
 );
+CREATE TABLE IF NOT EXISTS run_execution(
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, config TEXT NOT NULL, attempts INTEGER NOT NULL
+);
 DROP INDEX IF EXISTS runs_one_running_per_lane;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_running_per_session ON runs(session) WHERE state = 'running';
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_follow_up ON runs(request_id) WHERE request_id IS NOT NULL;

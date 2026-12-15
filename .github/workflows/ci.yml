@@ -46,6 +46,7 @@ jobs:
       - run: npm ci
 
       - run: npm run lint
+      - run: npm test
 
       # tsc, then vite, which also creates dist/ for the Rust build.
       - run: npm run build

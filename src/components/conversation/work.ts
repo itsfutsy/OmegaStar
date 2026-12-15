@@ -6,9 +6,9 @@ import { firstName, listNames, unmark } from "../../lib/format";
 import type { LiveRun, TaskView } from "../../lib/runs";
 import { isLive } from "../../lib/threads";
 import type { IconName } from "../Icon";
-import { saidElsewhere, skillWords, stepWords, toItems, type StepState, type ToolItem, type TranscriptItem } from "../Transcript";
+import { saidElsewhere, skillWords, stepWords, type StepState } from "../Transcript";
 
-type TextItem = Extract<TranscriptItem, { kind: "text" }>;
+import { toItems, type Part, type ToolItem, type TranscriptItem } from "../../lib/transcript";
 
 /** A step: the verb, what it acted on, and how it ended. `detail` opens under it. `runId` is the run it belongs to, or
  *  for a colleague asked, their run (with `child`); a skill written carries the change it opens (`skill`). */
@@ -18,42 +18,11 @@ export type WorkRow = {
   skill?: { skill: string; file: string };
 };
 
-/** One stretch of a reply: what you said to start it (after the first), its items, and how the talk reads them. */
-export type Part = { said: string | null; items: TranscriptItem[]; opener: TextItem | null; notes: TextItem[]; answer: TextItem[] };
-
-// Not a skill change: OmegaStar records those after the run ends, so one would always fall after the answer and fold it
-// into the work line. Its row still shows (rowsOf).
-const isWork = (it: TranscriptItem) => it.kind === "tools" || it.kind === "delegated" || it.kind === "requested" || it.kind === "proposed" || it.kind === "visual";
-
-/** A reply split where a message you sent while it worked landed (one still waiting to go in splits nothing). In each part the talk keeps the first words (when they
- *  came before any work) and the answer (the words after the last of it); the notes between are rows of its work. */
-export function partsOf(events: TranscriptItem[]): Part[] {
-  const raw: { said: string | null; items: TranscriptItem[] }[] = [{ said: null, items: [] }];
-  for (const it of events) {
-    if (it.kind === "user") { if (!it.waiting) raw.push({ said: it.text, items: [] }); }
-    else raw[raw.length - 1].items.push(it);
-  }
-  return raw.map(({ said, items }) => {
-    const texts = items.filter((it): it is TextItem => it.kind === "text");
-    const work = items.flatMap((it, i) => (isWork(it) ? [i] : []));
-    if (!work.length) return { said, items, opener: null, notes: [], answer: texts };
-    const first = items[0];
-    const opener = first?.kind === "text" && work[0] > 0 ? first : null;
-    const last = work[work.length - 1];
-    return {
-      said, items, opener,
-      notes: items.slice(opener ? 1 : 0, last).filter((it): it is TextItem => it.kind === "text"),
-      answer: items.slice(last + 1).filter((it): it is TextItem => it.kind === "text"),
-    };
-  });
-}
-
 /** A row's key, stable as the reply streams. */
 const keys = {
   tool: (runId: string, id: string) => `t:${runId}:${id}`,
   agent: (runId: string, id: string) => `a:${runId}:${id}`,
   delegate: (childRunId: string) => `d:${childRunId}`,
-  note: (runId: string, key: string) => `n:${runId}:${key}`,
   visual: (runId: string, id: string) => `v:${runId}:${id}`,
   skill: (runId: string, skill: string, file: string) => `s:${runId}:${skill}:${file}`,
 };
@@ -74,21 +43,16 @@ const firstLine = (text: string) => unmark(text.trim().split(/\r?\n/).find((l) =
 const delegateVerb = (asked: boolean, handoff: boolean, name: string) => `${handoff ? "Handed to" : asked ? "Asked" : "Delegated to"} ${name}`;
 const childState = (c?: Run): StepState => (!c ? null : c.state === "queued" ? "wait" : c.state === "running" ? "pending" : c.state === "succeeded" ? "ok" : c.state === "failed" || c.state === "lost" ? "err" : "stopped");
 const taskState = (t: TaskView, runActive: boolean): StepState => (t.state === "running" ? (runActive ? "pending" : "stopped") : t.state === "done" ? "ok" : t.state === "failed" ? "err" : "stopped");
-const toolState = (t: ToolItem, running: boolean): StepState => (t.result === null ? (running ? "pending" : "stopped") : t.result.ok ? "ok" : "err");
-const agentTask = (turn: LiveRun, t: ToolItem) => turn.tasks.find((k) => k.toolUseId === t.id);
-
+const toolState = (t: ToolItem, running: boolean): StepState => (t.result === null ? (running && !t.interrupted ? "pending" : "stopped") : t.result.ok ? "ok" : "err");
 /** A write into a skill's own folder, which its skill change already says ("Wrote a skill price-changes"). */
 const skillWrite = (t: ToolItem, skills: Set<string>) => /^(Write|Edit|MultiEdit)$/.test(t.tool) && [...skills].some((k) => t.brief.includes(`skills/${k}/`));
 const skillsOf = (items: TranscriptItem[]) => new Set(items.flatMap((it) => (it.kind === "skill" ? [it.skill] : [])));
 
-/** The rows of one stretch of a turn's reply (`part`, or the whole reply), oldest first: its steps, the notes between
- *  them, the colleagues it asked, what it showed and the skills it wrote. Work still going is a row too, marked as
- *  working. Sub-agents whose call was not recorded (an old transcript) are rows of the whole reply. */
+/** Activity stays with the part where it started, even if it finished after a steer. */
 export function rowsOf(turn: LiveRun, employees: EmployeeView[], part?: Part): WorkRow[] {
   const id = turn.run.id;
   const running = isLive(turn.run);
   const all = toItems(turn.events);
-  const notes = new Set(partsOf(all).flatMap((p) => p.notes.map((n) => n.key)));
   const skills = skillsOf(all);
   const seenTasks = new Set<string>();
   const out: WorkRow[] = [];
@@ -100,19 +64,21 @@ export function rowsOf(turn: LiveRun, employees: EmployeeView[], part?: Part): W
     switch (it.kind) {
       case "tools":
         for (const t of it.tools) {
-          if (t.tool === "Agent") {
-            const task = agentTask(turn, t);
-            if (task) agentRow(task);
-            continue;
-          }
+          if (t.tool === "Agent" && turn.tasks.some((task) => task.toolUseId === t.id)) continue;
+          if (t.result?.ok && (t.tool === "mcp__omega__read_skill" || t.tool === "Skill")) continue;
           if ((saidElsewhere(t.tool) || skillWrite(t, skills)) && t.result?.ok !== false) continue;
           const state = toolState(t, running);
           const w = stepWords(t.tool, t.brief, state === "pending");
-          out.push({ key: keys.tool(id, t.id), icon: w.icon, verb: w.verb, object: w.object, code: w.code, state, detail: t.result?.brief, runId: id });
+          out.push({ key: keys.tool(id, t.key), icon: w.icon, verb: w.verb, object: w.object, code: w.code, state, detail: t.result?.brief, runId: id });
         }
         break;
-      case "text":
-        if (notes.has(it.key)) out.push({ key: keys.note(id, it.key), icon: "chat", verb: "Noted", object: firstLine(it.text), code: false, state: null, detail: it.text.trim(), runId: id });
+      case "task": {
+        const task = turn.tasks.find((t) => t.id === it.id);
+        if (task) agentRow(task);
+        break;
+      }
+      case "loaded":
+        out.push({ key: it.key, icon: "teach", verb: "Loaded instructions", object: it.file === "SKILL.md" ? it.skill : `${it.skill}/${it.file}`, code: false, state: "ok", runId: id });
         break;
       case "delegated": {
         const child = turn.children.find((c) => c.id === it.childRunId);
@@ -181,7 +147,10 @@ export function nowOf(rows: WorkRow[], turn: LiveRun): { key: string; verb: stri
   const newest = [...rows].reverse();
   const r = newest.find((x) => working(x) && x.key.startsWith("d:")) ?? newest.find(working);
   if (r?.key.startsWith("d:")) return { key: r.key, verb: `Waiting on ${r.avatar ? firstName(r.avatar.name) : "a colleague"}`, object: firstLine(r.object), code: false };
-  if (r) return { key: r.key, verb: r.verb, object: r.object, code: r.code };
+  if (r) {
+    const verb = r.key.startsWith("a:") ? "Waiting on a sub-agent" : r.icon === "teach" ? "Checking instructions" : r.icon === "tool" ? "Working" : r.verb;
+    return { key: r.key, verb, object: "", code: false };
+  }
   if (turn.live.trim()) return { key: "writing", verb: "Writing", object: "", code: false };
   if (!rows.length) return { key: "starting", verb: pauseWord(turn.run.id, 0), object: "", code: false };
   // Rows only grow when a step starts, so their count names the pause
@@ -193,7 +162,7 @@ export function nowOf(rows: WorkRow[], turn: LiveRun): { key: string; verb: stri
 export function summaryOf(rows: WorkRow[], ms: number | null): string {
   const people = [...new Set(rows.flatMap((r) => (r.key.startsWith("d:") && r.avatar ? [firstName(r.avatar.name)] : [])))];
   const skills = rows.filter((r) => r.skill);
-  const steps = rows.filter((r) => !r.key.startsWith("n:")).length;
+  const steps = rows.length;
   let s = ms !== null ? `Worked for ${took(ms)}` : `${steps} ${steps === 1 ? "step" : "steps"}`;
   if (people.length) s += `, with ${listNames(people)}`;
   if (skills.length) s += ` · ${skills.some((r) => r.tag === "New") ? "wrote" : "updated"} ${skills.length === 1 ? "a skill" : `${skills.length} skills`}`;

@@ -40,13 +40,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => {
-            let mut list = tools();
-            if office.codex_caller(token) {
-                list.as_array_mut().unwrap().push(read_skill());
-            }
-            Ok(json!({ "tools": list }))
-        }
+        "tools/list" => Ok(json!({ "tools": tools() })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -141,10 +135,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "look_result" => office.look_result_tool(&run_id, args),
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
-        "read_skill" => {
-            if !office.codex_caller(token) { return Err(AppError::invalid("read_skill is for Codex")); }
-            office.read_skill_page(&me, args)
-        }
+        "read_skill" => office.read_skill_page(&me, args),
         "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
         "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
@@ -164,7 +155,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
     }
 }
 
-fn tools() -> Value {
+pub(crate) fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     // Notify's schema and its task are built apart, so each stays within json!'s recursion limit.
     let mut task = obj(
@@ -357,6 +348,7 @@ fn tools() -> Value {
         "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
     });
     let mut list = json!([
+        read_skill(),
         {
             "name": "schedules",
             "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, condition, next fire, and setBy when your manager set it), then yourReports: every routine of your direct reports, with for (whose it is) and setByYou, the time now in the office's time zone, and that zone. A routine with a condition has conditionResults: when it last ran, what it came to, the runs it saved and its failures since it was set. A condition that keeps failing is yours to fix with the schedule tool.",
@@ -710,8 +702,7 @@ mod tests {
 
     #[test]
     fn every_listed_tool_is_dispatched() {
-        let mut tools = tools();
-        tools.as_array_mut().unwrap().push(read_skill());
+        let tools = tools();
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         let listed: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(listed.len(), names.len(), "a tool is listed twice: {names:?}");
