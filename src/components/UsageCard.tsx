@@ -141,7 +141,8 @@ export function UsageCard() {
   };
 
   if (!snap) return null;
-  if (!settings.data && settings.error) {
+  if (settings.error) {
+    if (open) setOpen(false);
     const retry = "Retry loading usage settings";
     return (
       <>
