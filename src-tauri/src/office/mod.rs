@@ -31,6 +31,7 @@ use visuals::read_file;
 use crate::backup;
 use crate::catalog;
 use crate::claude::{self, Limit, Outcome};
+use crate::codex;
 use crate::health;
 use crate::log::log;
 use crate::model::*;
@@ -161,9 +162,20 @@ struct Active {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     /// The ids of your messages sent in that it has not taken yet: it takes them at its next step.
     waiting: Vec<String>,
+    /// The harness it runs on, once it is prepared: a limit it meets holds only that harness's employees.
+    harness: Option<Harness>,
     /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
     /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
     references: Option<BTreeMap<String, String>>,
+}
+
+/// Codex's hold on its employees' runs, kept in the store across restarts: until when, whether for a rate limit, and
+/// the rate limits in a row since a Codex run last worked.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CodexHold {
+    pub until: Option<Ts>,
+    pub rate: bool,
+    pub streak: u32,
 }
 
 /// Lock order: `company_lines` comes before everything, then a skill file's lock (`skill_files`), then the store
@@ -209,6 +221,9 @@ struct Inner {
     /// Rate limits in a row since a run last succeeded: each new hold for one waits longer (`runs::backoff`). Kept in
     /// the store with `UsageLimits::held_for_rate_limit` (`save_rate_limits`), so a restart keeps both.
     transient_limits: AtomicU32,
+    /// Codex's own hold, apart from Claude's in `usage`: a Codex limit never holds Claude employees, nor a Claude
+    /// limit Codex employees.
+    codex_hold: Mutex<CodexHold>,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
@@ -349,6 +364,7 @@ impl Office {
         seed_keepers(&store, &data_dir.join("employees"));
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
         let (rate_limits, rate_hold) = store.rate_limits().unwrap_or_default();
+        let codex_hold = store.codex_hold().ok().flatten().unwrap_or_default();
         let sandbox = crate::sandbox::is_sandbox(&data_dir);
         if sandbox {
             log!("this office is a sandbox: it never starts Claude Code, backs up or watches anyone");
@@ -377,6 +393,7 @@ impl Office {
             company_lines: Mutex::new(()),
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
+            codex_hold: Mutex::new(codex_hold),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             sandbox,

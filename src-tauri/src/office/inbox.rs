@@ -1291,7 +1291,7 @@ mod tests {
             drop(db);
             held_office(&dir, &ada, &[&plan, &asked]).await
         };
-        office.db().mark_inited(&asked.id).unwrap();
+        office.db().mark_inited(&asked.id, Harness::Claude).unwrap();
         let again = office.retry_run(&asked.id).unwrap();
         assert_ne!(again.id, asked.id);
         assert_eq!((&again.kind, again.prompt.as_str(), again.state), (&asked.kind, "Book the venue.", RunState::Queued), "the same hand-off, from the same run");
@@ -1420,6 +1420,45 @@ mod tests {
         assert!(!archived(&carded), "the answer goes on in the conversation, as a typed one does");
         office.approve_blocked(&blocked.id, vec!["Bash(npm publish)".into()], false).unwrap();
         assert!(!archived(&blocked), "the retry goes on in the conversation");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reply_after_switching_harness_quotes_the_conversation_in_a_new_session() {
+        let dir = temp_dir("switch-reply");
+        let e = employee_named("Cy");
+        let mut start = Run::new(&e.id, task("Pick a codeword"), "The codeword is MANGO.".into(), now());
+        start.state = RunState::Succeeded;
+        start.ended_at = Some(now());
+        start.summary = Some("Noted.".into());
+        let office = held_office(&dir, &e, &[&start]).await;
+        office.db().mark_inited(&start.id, Harness::Claude).unwrap();
+        let switch = |h| office.db().save_employee(&Employee { harness: Some(h), ..e.clone() }).unwrap();
+        let session_of = |r: &Run| office.db().run(&r.id).unwrap().unwrap().session;
+
+        let same = office.reply_to_run(&start.id, "Still there?", false, vec![]).unwrap();
+        assert_eq!((same.prompt.as_str(), session_of(&same)), ("Still there?", start.id.clone()), "the same harness resumes");
+        office.db().mark_inited(&same.id, Harness::Claude).unwrap();
+        let mut same = office.db().run(&same.id).unwrap().unwrap().run;
+        same.state = RunState::Succeeded;
+        same.ended_at = Some(now());
+        office.db().save_run(&same).unwrap();
+
+        switch(Harness::Codex);
+        let moved = office.reply_to_run(&start.id, "What was the codeword?", false, vec![]).unwrap();
+        assert!(moved.prompt.contains("The codeword is MANGO.") && moved.prompt.ends_with("What was the codeword?"), "{}", moved.prompt);
+        assert_eq!(session_of(&moved), moved.id, "Codex starts its own session");
+        office.db().mark_inited(&moved.id, Harness::Codex).unwrap();
+        let mut moved = office.db().run(&moved.id).unwrap().unwrap().run;
+        moved.state = RunState::Succeeded;
+        moved.ended_at = Some(now());
+        office.db().save_run(&moved).unwrap();
+
+        switch(Harness::Claude);
+        let back = office.reply_to_run(&start.id, "And now?", false, vec![]).unwrap();
+        assert!(back.prompt.contains("The codeword is MANGO."), "switching back does not resume what Codex held: {}", back.prompt);
+        assert_eq!(session_of(&back), back.id);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

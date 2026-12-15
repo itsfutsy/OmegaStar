@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
 import { useQuery } from "../lib/hooks";
 import { capitalize } from "../lib/format";
+import { HARNESSES, HARNESS_NAME } from "../lib/harness";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { useUpdateCheck } from "../lib/update";
 import { Icon } from "../components/Icon";
@@ -9,6 +10,7 @@ import { ErrorNote, PageColumn, Switch } from "../components/ui";
 import { Row, SaveRows, Stepper, Swap, dots, sentence, useRowSaves, useSettingsSaves } from "./settings/rows";
 import { SettingsLoading, SummaryGroup } from "./settings/frame";
 import { ClaudeCodeRows, claudeNeedsYou, claudeSummary } from "./settings/ClaudeCode";
+import { CodexRows, codexNeedsYou, codexSummary } from "./settings/Codex";
 import { AboutRow, SupportCard, aboutSummary } from "./settings/About";
 import { NotificationRows, RepliesRows, notifySummary, repliesSummary } from "./settings/Notifications";
 import { BackupRows, Restoring, backupSummary } from "./settings/Backups";
@@ -16,7 +18,7 @@ import { PairCard, PhoneRows, isPaired, phoneSummary } from "./settings/Phone";
 import "./Settings.css";
 
 /** The groups on the page, in order. */
-type GroupId = "phone" | "claude" | "general" | "notifications" | "replies" | "data" | "about";
+type GroupId = "phone" | "claude" | "codex" | "general" | "notifications" | "replies" | "data" | "about";
 
 /** One group's line and what opens under it. */
 type GroupEntry = { id: GroupId; title: string; summary: string; warn?: boolean; rows: ReactNode; foot?: ReactNode };
@@ -84,9 +86,14 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
         rows: <ClaudeCodeRows st={st} path={settings.data.claudePath ?? ""} proxy={settings.data.proxy} proxyOn={proxyOn} change={change} saves={saves} onStatus={status.reload} />,
       },
       {
+        id: "codex", title: "Codex", summary: codexSummary(st.codex), warn: s.harness === "codex" && codexNeedsYou(st.codex),
+        rows: <CodexRows codex={st.codex} path={settings.data.codexPath ?? ""} change={change} saves={saves} onStatus={status.reload} />,
+      },
+      {
         id: "general", title: "General",
         summary: dots(
           s.paused && "All schedules paused",
+          `Runs on ${HARNESS_NAME[s.harness]}`,
           st.background ? "Runs in the background" : "Runs only while open",
           `${s.maxConcurrentRuns} ${s.maxConcurrentRuns === 1 ? "run" : "runs"} at a time`,
           (s.timeZone ?? "UTC").replace(/_/g, " "),
@@ -94,6 +101,13 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
         ),
         rows: (
           <>
+            <Row title="Default harness" desc="What employees run on, unless an employee's Advanced settings choose another.">
+              <div className="seg" role="group" aria-label="Default harness">
+                {HARNESSES.map((h) => (
+                  <button key={h} aria-pressed={s.harness === h} onClick={() => change("Default harness", (x) => ({ ...x, harness: h }))}>{HARNESS_NAME[h]}</button>
+                ))}
+              </div>
+            </Row>
             <Row title={BACKGROUND} desc="Schedules only run while OmegaStar is open. With this on, it starts at login and stays in the tray.">
               <Switch checked={st.background} onChange={(v) => void setBackground(v)} label="Run in the background" />
             </Row>

@@ -74,18 +74,33 @@ impl Store {
         )?)
     }
 
-    pub fn mark_inited(&self, run_id: &str) -> Result<()> {
-        self.conn.execute("UPDATE runs SET inited = 1 WHERE id = ?", [run_id])?;
+    /// Records that the run's session started on `harness`: `inited` is 1 for Claude Code (every run before Codex) and
+    /// 2 for Codex.
+    pub fn mark_inited(&self, run_id: &str, harness: Harness) -> Result<()> {
+        self.conn.execute("UPDATE runs SET inited = ? WHERE id = ?", params![inited_code(harness), run_id])?;
         Ok(())
     }
 
-    /// Whether Claude Code has already started this session (so the next turn must --resume it).
+    /// Whether this session started on the harness its employee runs on now, so the next turn must resume it. A
+    /// session last started on the other harness counts as not started: that harness holds the conversation, so the
+    /// next turn starts afresh with what it needs quoted.
     pub fn session_started(&self, session: &str) -> Result<bool> {
-        Ok(self
+        let last = self
             .conn
-            .query_row("SELECT 1 FROM runs WHERE session = ? AND inited = 1 LIMIT 1", [session], |_| Ok(()))
-            .optional()?
-            .is_some())
+            .query_row(
+                "SELECT inited, employee_id FROM runs WHERE session = ? AND inited <> 0 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [session],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((code, employee_id)) = last else { return Ok(false) };
+        let Some(e) = self.employee(&employee_id)? else { return Ok(true) };
+        Ok(code == inited_code(harness_for(&e, &self.settings()?.unwrap_or_default())))
+    }
+
+    /// Whether any turn of this session started, on either harness.
+    pub fn session_used(&self, session: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT 1 FROM runs WHERE session = ? AND inited <> 0 LIMIT 1", [session], |_| Ok(())).optional()?.is_some())
     }
 
     pub fn run(&self, id: &str) -> Result<Option<RunRecord>> {
@@ -575,5 +590,13 @@ impl Store {
             )
             .optional()?
             .is_some())
+    }
+}
+
+/// How `runs.inited` records the harness a run's session started on; 0 is not started.
+fn inited_code(harness: Harness) -> i64 {
+    match harness {
+        Harness::Claude => 1,
+        Harness::Codex => 2,
     }
 }

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call } from "../../api/client";
-import type { EmployeeView, PersonView, RoutineLine, Run } from "../../api/types";
+import type { EmployeeView, Harness, PersonView, RoutineLine, Run } from "../../api/types";
 import { describeCron } from "../../lib/cron";
+import { harnessFor, modelApplies } from "../../lib/harness";
 import { firstName, officeClock, relTime, whenInline } from "../../lib/format";
 import { useNow, useOrg, useQuery } from "../../lib/hooks";
 import { navigate, openChat } from "../../lib/router";
@@ -13,8 +14,10 @@ import { RunRow, runOutcome } from "../RunRow";
 import { ErrorNote, Skeleton } from "../ui";
 import "./Schedules.css";
 
-/** The model and effort it runs on, as the schedule's row says them: "haiku, low effort". */
-const runsOn = (s: { model: string | null; effort: string | null }) => [s.model, s.effort && `${s.effort} effort`].filter(Boolean).join(", ");
+/** The model and effort it runs on, as the schedule's row says them: "haiku, low effort". The row leaves out a model
+ *  the employee's harness ignores. */
+const runsOn = (s: { model: string | null; effort: string | null }, harness: Harness) =>
+  [s.model && modelApplies(harness, s.model) && s.model, s.effort && `${s.effort} effort`].filter(Boolean).join(", ");
 
 /** How many of a schedule's past runs its row lists before "Show all". */
 const PAST_SHOWN = 5;
@@ -30,6 +33,7 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus?: string | null
   const lineOf = new Map<string, RoutineLine>((lines.data ?? []).map((l) => [l.scheduleId, l]));
   const name = firstName(e.name);
   const office = officeClock(settings.data?.timeZone);
+  const harness = harnessFor(e, settings.data?.harness ?? "claude");
   const focused = focus?.startsWith("sched~") ? focus.slice(6) : null;
   const mark = useRef<HTMLDivElement>(null);
   // Scroll once the sentences are in too: they make the rows above taller.
@@ -81,7 +85,7 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus?: string | null
                     {describeCron(s.cron, office?.city) ?? <span className="mono">{s.cron}</span>}
                     {s.activeHours ? <> · business hours only</> : null}
                     {s.quiet ? <> · reports only when needed</> : null}
-                    {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
+                    {runsOn(s, harness) ? <> · runs on {runsOn(s, harness)}</> : null}
                   </span>
                   <span className="sched-next num">
                     {!s.enabled ? "Off" : settings.data?.paused || !s.nextFire ? "Paused" :

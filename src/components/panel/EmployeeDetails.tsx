@@ -2,12 +2,12 @@ import { useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeDraft, EmployeeView } from "../../api/types";
 import { capitalize, firstName } from "../../lib/format";
-import { refreshOrg, useDraft, useOrg } from "../../lib/hooks";
+import { refreshOrg, useDraft, useOfficeHarness, useOrg } from "../../lib/hooks";
 import { up } from "../../lib/org";
 import { NO_PROJECT, projectOf } from "../../lib/projects";
 import { toast } from "../../lib/toasts";
 import { SummaryGroup } from "../../screens/settings/frame";
-import { AdvancedBody, ClearancePicker, EmployeeManagerSelect } from "../EmployeeFields";
+import { AdvancedBody, ClearancePicker, EmployeeManagerSelect, advancedSummary } from "../EmployeeFields";
 import { Icon } from "../Icon";
 import { ImageField } from "../ImageField";
 import { ConfirmButton, ErrorNote, Section } from "../ui";
@@ -17,14 +17,15 @@ type Group = "permissions" | "advanced" | "leave";
 
 /** Keep live work, presence and reports out of the draft. Their updates should never mark a profile dirty. */
 function details(e: EmployeeView): EmployeeDraft {
-  const { name, title, description, objective, managerId, skills, clearance, allowRules, model, effort, browser, autoTidy, workspaces, hue, image, project } = e;
-  return { name, title, description, objective, managerId, skills, clearance, allowRules, model, effort, browser, autoTidy, workspaces, hue, image, project };
+  const { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, project } = e;
+  return { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, project };
 }
 
 export function EmployeeDetails({ e, manager, page, onDone, onGone }: {
   e: EmployeeView; manager: string; page: string | null; onDone: () => void; onGone: () => void;
 }) {
   const { snap } = useOrg();
+  const office = useOfficeHarness();
   const editor = useRef<HTMLDivElement>(null);
   const name = firstName(e.name);
   // Freeze both baselines together. A concurrent conversation can change either while you're typing.
@@ -73,7 +74,7 @@ export function EmployeeDetails({ e, manager, page, onDone, onGone }: {
   const inherited = d.managerId ? projectOf(d.managerId, employees) : NO_PROJECT;
   const projectNames = [...new Set(employees.flatMap((x) => (x.project ? [x.project] : [])))].sort();
   const rulesLine = d.clearance === "autonomous" ? "Autonomous · can run commands without asking" : capitalize(d.clearance);
-  const advancedLine = [d.model ?? "Default model", d.effort && `${d.effort} effort`, !d.browser && "Browser off", !d.autoTidy && "Tidying off"].filter(Boolean).join(" · ");
+  const advancedLine = advancedSummary(d, office);
 
   return (
     <div className="fileview" ref={editor} onKeyDown={(ev) => {
@@ -145,7 +146,7 @@ export function EmployeeDetails({ e, manager, page, onDone, onGone }: {
           </SummaryGroup>
           <SummaryGroup title="Advanced" summary={advancedLine} open={open === "advanced"} onToggle={() => toggle("advanced")}>
             <div className="emp-set">
-              {open === "advanced" ? <AdvancedBody value={{ model: d.model, effort: d.effort, browser: d.browser, autoTidy: d.autoTidy }} onChange={(a) => setD((x) => ({ ...x, ...a }))} /> : null}
+              {open === "advanced" ? <AdvancedBody value={{ harness: d.harness, model: d.model, effort: d.effort, browser: d.browser, autoTidy: d.autoTidy }} onChange={(a) => setD((x) => ({ ...x, ...a }))} /> : null}
             </div>
           </SummaryGroup>
           <SummaryGroup title={`Let ${name} go`} summary="Their schedules stop. Their conversations stay in the Archive." open={open === "leave"} onToggle={() => toggle("leave")}>

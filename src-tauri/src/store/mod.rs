@@ -428,6 +428,13 @@ impl Store {
     pub fn set_rate_limits(&self, in_a_row: u32, holding: bool) -> Result<()> {
         self.set_meta("rate_limits", &(in_a_row, holding))
     }
+    /// Codex's hold on its employees' runs (`office::CodexHold`).
+    pub fn codex_hold(&self) -> Result<Option<crate::office::CodexHold>> {
+        self.meta("codex_hold")
+    }
+    pub fn set_codex_hold(&self, h: &crate::office::CodexHold) -> Result<()> {
+        self.set_meta("codex_hold", h)
+    }
     /// Whether every employee hired before weekly reviews existed has been given one.
     pub fn reviews_seeded(&self) -> Result<bool> {
         Ok(self.meta::<bool>("reviewsSeeded")?.unwrap_or(false))

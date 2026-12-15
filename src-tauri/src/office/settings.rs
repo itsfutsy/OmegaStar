@@ -12,17 +12,22 @@ impl Office {
     pub async fn setup_status(&self, background: bool) -> Result<SetupStatus> {
         let settings = self.settings()?;
         let path = claude::locate(settings.claude_path.as_deref());
+        let codex_path = codex::locate(settings.codex_path.as_deref());
         let proxy_env = settings.proxy.env();
-        let (version, account) = match &path {
-            Some(p) => tokio::join!(claude::version(p), claude::auth_status(p, &proxy_env)),
-            None => (None, None),
+        let claude_status = async {
+            match &path {
+                Some(p) => tokio::join!(claude::version(p), claude::auth_status(p, &proxy_env)),
+                None => (None, None),
+            }
         };
+        let ((version, account), codex) = tokio::join!(claude_status, codex::status(codex_path.as_deref()));
         Ok(SetupStatus {
             claude: ClaudeStatus {
                 found: path.is_some(),
                 path: path.map(|p| p.to_string_lossy().into_owned()),
                 version,
             },
+            codex,
             account,
             company: self.db().company()?,
             background,
@@ -31,10 +36,19 @@ impl Office {
         })
     }
 
-    /// The models an employee can be given: Claude Code's own list.
-    pub async fn models(&self) -> Result<Vec<ModelOption>> {
-        let program = claude::locate(self.settings()?.claude_path.as_deref()).ok_or_else(|| AppError::invalid("Claude Code was not found"))?;
-        claude::models(&program).await
+    /// The models an employee on `harness` can be given: that harness's own list.
+    pub async fn models(&self, harness: Harness) -> Result<Vec<ModelOption>> {
+        let settings = self.settings()?;
+        match harness {
+            Harness::Claude => {
+                let program = claude::locate(settings.claude_path.as_deref()).ok_or_else(|| AppError::invalid("Claude Code was not found"))?;
+                claude::models(&program).await
+            }
+            Harness::Codex => {
+                let program = codex::locate(settings.codex_path.as_deref()).ok_or_else(|| AppError::invalid("Codex was not found"))?;
+                codex::models(&program).await
+            }
+        }
     }
 
     pub async fn complete_setup(&self, company_name: String, ceo_name: String, title: Option<String>) -> Result<Company> {
@@ -90,6 +104,7 @@ impl Office {
     pub fn save_settings(&self, mut s: AppSettings) -> Result<AppSettings> {
         s.max_concurrent_runs = s.max_concurrent_runs.clamp(1, 16);
         s.claude_path = s.claude_path.filter(|p| !p.trim().is_empty());
+        s.codex_path = s.codex_path.filter(|p| !p.trim().is_empty());
         s.data_dir = self.0.data_dir.to_string_lossy().into_owned();
         s.backup.keep = s.backup.keep.clamp(1, 100);
         s.backup.dir = s.backup.dir.trim().to_string();
@@ -400,6 +415,7 @@ impl Office {
     /// the account Claude Code is signed in to.
     pub(super) async fn probe_usage(&self) {
         let Ok(settings) = self.settings() else { return };
+        self.probe_codex_usage(&settings).await;
         let sample = if settings.proxy.url.is_empty() {
             let Some(program) = claude::locate(settings.claude_path.as_deref()) else { return };
             claude::probe_usage(&program, &self.0.data_dir).await
@@ -501,8 +517,13 @@ impl Office {
         }
     }
 
-    /// Ends a hold whose reset time has come. Returns whether there was one.
+    /// Ends a hold whose reset time has come, Claude's or Codex's. Returns whether there was one.
     pub(super) fn release_hold(&self, now: Ts) -> bool {
+        let codex = self.release_codex_hold(now);
+        self.release_claude_hold(now) || codex
+    }
+
+    fn release_claude_hold(&self, now: Ts) -> bool {
         let (next, until, why) = {
             let mut u = lock(&self.0.usage);
             let Some(until) = u.held_until.filter(|t| *t <= now) else { return false };
@@ -517,6 +538,111 @@ impl Office {
         }
         self.sink().usage_updated(&next);
         true
+    }
+
+    /// The harness `employee_id`'s runs use; Claude when they or the settings cannot be read.
+    pub(super) fn harness_of(&self, employee_id: &str) -> Harness {
+        let db = self.db();
+        let settings = db.settings().ok().flatten().unwrap_or_default();
+        db.employee(employee_id).ok().flatten().map(|e| harness_for(&e, &settings)).unwrap_or_default()
+    }
+
+    /// Whether Codex holds its employees' runs at `at`.
+    pub(super) fn codex_held(&self, at: Ts) -> bool {
+        lock(&self.0.codex_hold).until.is_some_and(|t| t > at)
+    }
+
+    /// Holds Codex employees' runs until `until`, as `hold_until` holds Claude's. Tells you once, when the hold is new.
+    pub(super) fn hold_codex_until(&self, until: Ts, why: Limit) {
+        let at = now();
+        let (new, kept) = {
+            let mut h = lock(&self.0.codex_hold);
+            let new = h.until.is_none_or(|t| t <= at);
+            if h.until.is_none_or(|t| until > t) {
+                h.until = Some(until);
+                h.rate = why == Limit::Transient;
+            }
+            (new, h.clone())
+        };
+        self.keep_codex_hold(&kept);
+        if new {
+            log!("holding Codex work for {} until {}", why.as_str(), until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
+            let time = until.with_timezone(&Local).format("%-I:%M %P");
+            match why {
+                Limit::Usage => self.sink().notify("Waiting for Codex's usage limit", &format!("Codex work starts again at {time}, when its limit resets.")),
+                Limit::Transient => self.sink().notify("Waiting out a Codex rate limit", &format!("Codex is turning requests away for now, so its work starts again at {time}.")),
+            }
+        }
+    }
+
+    /// Holds Codex employees' runs for a rate limit, longer each time in a row (`rate_wait`).
+    pub(super) fn hold_codex_for_transient_limit(&self, stated: Option<chrono::Duration>) {
+        let at = now();
+        let n = {
+            let mut h = lock(&self.0.codex_hold);
+            if h.until.is_some_and(|t| t > at) {
+                return;
+            }
+            h.streak += 1;
+            h.streak - 1
+        };
+        self.hold_codex_until(at + super::runs::rate_wait(n, stated), Limit::Transient);
+    }
+
+    /// A Codex run worked: the next rate limit waits the shortest time again.
+    pub(super) fn codex_ran(&self) {
+        let kept = {
+            let mut h = lock(&self.0.codex_hold);
+            if h.streak == 0 {
+                return;
+            }
+            h.streak = 0;
+            h.clone()
+        };
+        self.keep_codex_hold(&kept);
+    }
+
+    /// Saves Codex's hold, so a restart keeps it and its backoff. Called with no lock held.
+    fn keep_codex_hold(&self, h: &CodexHold) {
+        if let Err(e) = self.db().set_codex_hold(h) {
+            log!("could not save the Codex hold: {e}");
+        }
+    }
+
+    fn release_codex_hold(&self, now: Ts) -> bool {
+        let kept = {
+            let mut h = lock(&self.0.codex_hold);
+            let Some(until) = h.until.filter(|t| *t <= now) else { return false };
+            log!("Codex hold for {} ended (it held work until {})", if h.rate { "rate limit" } else { "usage limit" }, until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
+            (h.until, h.rate) = (None, false);
+            h.clone()
+        };
+        self.keep_codex_hold(&kept);
+        true
+    }
+
+    /// A Codex run's reading of Codex's own windows: only the windows it reports change.
+    pub(super) fn observe_codex_usage(&self, sample: claude::UsageSample) {
+        let next = {
+            let mut u = lock(&self.0.usage);
+            let old = u.codex.take().unwrap_or_default();
+            u.codex = Some(CodexLimits { five_hour: sample.five_hour.or(old.five_hour), seven_day: sample.seven_day.or(old.seven_day), note: None });
+            u.clone()
+        };
+        self.sink().usage_updated(&next);
+    }
+
+    /// Asks Codex for its limits, when the office default or any employee runs on it.
+    async fn probe_codex_usage(&self, settings: &AppSettings) {
+        let in_use = settings.harness == Harness::Codex || self.db().employees().is_ok_and(|es| es.iter().any(|e| e.harness == Some(Harness::Codex)));
+        let Some(program) = codex::locate(settings.codex_path.as_deref()).filter(|_| in_use) else { return };
+        let limits = codex::limits(&program).await;
+        let next = {
+            let mut u = lock(&self.0.usage);
+            u.codex = Some(limits);
+            u.clone()
+        };
+        self.sink().usage_updated(&next);
     }
 
     // ------------------------------------------------------------------ account
@@ -615,7 +741,7 @@ fn merge_usage(old: &UsageLimits, sample: claude::UsageSample, from_probe: bool,
     let account_issue = old.account_issue.clone();
     let proxy_issue = old.proxy_issue.clone();
     if from_probe && !subscription {
-        return UsageLimits { five_hour: None, seven_day: None, observed_at: Some(now), subscription: false, held_until: old.held_until, held_for_rate_limit: old.held_for_rate_limit, account_issue, proxy_issue, accounts: vec![] };
+        return UsageLimits { five_hour: None, seven_day: None, observed_at: Some(now), subscription: false, held_until: old.held_until, held_for_rate_limit: old.held_for_rate_limit, account_issue, proxy_issue, accounts: vec![], codex: old.codex.clone() };
     }
     let room = |w: &Option<UsageWindow>| w.as_ref().is_none_or(|w| w.percent < 100.0);
     let held_until = if from_probe && !old.held_for_rate_limit && room(&sample.five_hour) && room(&sample.seven_day) { None } else { old.held_until };
@@ -641,6 +767,7 @@ fn merge_usage(old: &UsageLimits, sample: claude::UsageSample, from_probe: bool,
         proxy_issue,
         // A run's own reading is the signed-in account's alone, so the last probe's accounts stand.
         accounts: if from_probe { sample.accounts } else { old.accounts.clone() },
+        codex: old.codex.clone(),
     }
 }
 

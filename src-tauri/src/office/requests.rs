@@ -447,7 +447,11 @@ has to start that work, hand it back with what they need to start it instead of 
         }
         self.publish(&changed, &[], &notices);
 
-        let program = claude::locate(settings.claude_path.as_deref());
+        // The judge runs on the office's default harness.
+        let program = match settings.harness {
+            Harness::Claude => claude::locate(settings.claude_path.as_deref()),
+            Harness::Codex => codex::locate(settings.codex_path.as_deref()),
+        };
         let proxy_env = settings.proxy.env();
         let cwd = self.0.data_dir.join("judge");
         if !judging.is_empty() {
@@ -463,9 +467,11 @@ has to start that work, hand it back with what they need to start it instead of 
                 .map(|m| claude::Said { sender: sender.is_some() && m.from_id == sender, at: m.at, from: m.from_name, text: m.text })
                 .collect();
             let prompt = claude::judge_prompt(&j.request.message, j.request.kind, &j.employee, &j.person, d.sent_at, &said);
-            let verdict = match &program {
-                Some(p) => claude::judge(p, &proxy_env, &cwd, &prompt).await,
-                None => Err(AppError::invalid("Claude Code was not found")),
+            let verdict = match (&program, settings.harness) {
+                (Some(p), Harness::Claude) => claude::judge(p, &proxy_env, &cwd, &prompt).await,
+                (Some(p), Harness::Codex) => codex::judge(p, &cwd, &prompt).await,
+                (None, Harness::Claude) => Err(AppError::invalid("Claude Code was not found")),
+                (None, Harness::Codex) => Err(AppError::invalid("Codex was not found")),
             };
             let Some(newest) = j.replies.last() else { continue };
             let through = Seen { id: newest.id.clone(), at: newest.at };

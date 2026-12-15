@@ -2,7 +2,7 @@
 // fitness studios, run by Maren Holt with six AI employees and three real people. Every name, figure and address
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
-  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
+  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, CodexStatus, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
   OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RoutineLine, RunKind, Schedule, Score, SetupStatus, SkillInfo,
   SkillRevision, StagedImport, UsageLimits, Watch,
 } from "../api/types";
@@ -101,11 +101,19 @@ export function setupStatus(company: Company | null, claude = true, signedIn = t
     company,
     background: !!company,
     build: { version: BUILD.version, commit: BUILD.commit, channel: BUILD.channel },
+    codex: CODEX,
     sandbox: false,
   };
 }
 
+/** Codex found and signed in with a ChatGPT account. */
+const CODEX: CodexStatus = {
+  found: true, path: `${HOME}/.local/bin/codex`, version: "0.177.0",
+  account: { signedIn: true, email: "maren@fernbrook.app", plan: "pro", provider: null },
+};
+
 const SETTINGS: AppSettings = {
+  harness: "claude", codexPath: null,
   maxConcurrentRuns: 3, claudePath: null, dataDir: `${HOME}/Library/Application Support/OmegaStar`, paused: false,
   backup: { frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
   watch: { hours: { startMinute: 9 * 60, endMinute: 17 * 60 + 30, days: [1, 2, 3, 4, 5] }, frequency: "normal", nudgeAfterDays: 2, giveUpAfterDays: 5 },
@@ -130,6 +138,7 @@ function emptyUsage(): UsageLimits {
     fiveHour: { percent: 4, resetsAt: ahead(287), resetsText: null },
     sevenDay: { percent: 9, resetsAt: nextDow(2, 10), resetsText: null },
     observedAt: ago(3), subscription: true, heldUntil: null, heldForRateLimit: false, accountIssue: null, proxyIssue: null, accounts: [],
+    codex: { fiveHour: { percent: 12, resetsAt: ahead(201), resetsText: null }, sevenDay: { percent: 27, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
   };
 }
 
@@ -210,7 +219,7 @@ export const review = (employeeId: string): Schedule =>
 function employee(id: string, name: string, title: string, o: Partial<Employee>): Employee {
   return {
     id, slug: name.toLowerCase().replace(/[^a-z]+/g, "-"), name, title, description: "", objective: "", managerId: null,
-    skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [], model: null, effort: null, browser: true,
+    skills: { builtins: true, keys: [] }, clearance: "supervised", allowRules: [], harness: null, model: null, effort: null, browser: true,
     autoTidy: true, workspaces: [], hue: 210, chatSession: "", hiredAt: onDay(-40, 10), ...o,
   };
 }
@@ -254,6 +263,7 @@ export function fullOffice(): World {
     fiveHour: { percent: 38, resetsAt: ahead(134), resetsText: null },
     sevenDay: { percent: 61, resetsAt: week, resetsText: null },
     observedAt: ago(4), subscription: true, heldUntil: null, heldForRateLimit: false, accountIssue: null, proxyIssue: null,
+    codex: { fiveHour: { percent: 22, resetsAt: ahead(163), resetsText: null }, sevenDay: { percent: 46, resetsAt: nextDow(4, 9), resetsText: null }, note: null },
     accounts: [
       account("maren@fernbrook.app", [72, ahead(134)], [88, week], 30),
       account("ops@fernbrook.app", [41, ahead(185)], [64, later(20)], 12),
@@ -305,7 +315,7 @@ export function fullOffice(): World {
     employee("rafi", "Rafi Mendel", "QA Engineer", {
       description: "Tests every release and keeps the test suite honest.",
       objective: "Catch booking bugs before a studio does.",
-      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160,
+      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160, harness: "codex", model: "gpt-5.5",
       allowRules: ["Bash(npm test:*)", "Bash(npx playwright test:*)"], workspaces: ["~/Fernbrook/web"], hiredAt: onDay(-30, 9),
     }),
     employee("mae", "Mae Okonkwo", "Support Lead", {
@@ -844,7 +854,7 @@ export function fullOffice(): World {
     description: "Writes the blog, help articles and the newsletter's longer pieces.",
     objective: "Publish one useful post a week that studios find through search.",
     managerId: "theo", skills: { builtins: true, keys: [] }, clearance: "supervised" as const, allowRules: [],
-    model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 24,
+    harness: null, model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue: 24,
   };
   w.proposals = [
     {

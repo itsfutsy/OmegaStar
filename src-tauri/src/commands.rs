@@ -50,8 +50,8 @@ pub async fn set_background(app: AppHandle, office: O<'_>, enabled: bool) -> Res
 }
 
 #[tauri::command]
-pub async fn models(office: O<'_>) -> Result<Vec<ModelOption>> {
-    office.models().await
+pub async fn models(office: O<'_>, harness: Harness) -> Result<Vec<ModelOption>> {
+    office.models(harness).await
 }
 
 #[tauri::command]

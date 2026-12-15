@@ -2,6 +2,7 @@ mod backup;
 mod cards;
 mod catalog;
 mod claude;
+mod codex;
 mod commands;
 mod error;
 #[cfg(test)]
@@ -366,6 +367,11 @@ fn card_media(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::ht
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A Codex run starts OmegaStar itself as its bridge to Codex: no app, no window, just the run's pipes.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == codex::BRIDGE_FLAG) {
+        std::process::exit(codex::bridge_main(args.get(i + 1).map(String::as_str).unwrap_or("")));
+    }
     log::catch_crashes();
     proxy::install_tls_provider();
     #[cfg(target_os = "macos")]

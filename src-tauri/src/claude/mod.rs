@@ -238,7 +238,14 @@ pub struct Colleague {
 
 /// Everything a launch depends on, gathered by the Office. `prepare` is a pure function of it.
 pub struct Snapshot {
-    pub claude: PathBuf,
+    /// The located CLI of the run's harness: `claude`, or `codex`.
+    pub program: PathBuf,
+    /// The harness the run uses (`harness_for`).
+    pub harness: Harness,
+    /// The office's data folder, where a Codex run keeps which thread is its session's.
+    pub data_dir: PathBuf,
+    /// The computer use server for a Codex run with browser control on, when the ChatGPT app has installed it.
+    pub computer_use: Option<Value>,
     pub company: Company,
     pub employee: Employee,
     /// The catalog skills granted to the employee right now.
@@ -268,6 +275,9 @@ pub struct Snapshot {
     pub tidy: Option<TidyBrief>,
     /// For a reply in a tidy's thread: the changes that tidy proposed, while they wait for approval.
     pub waiting_plan: Option<String>,
+    /// The session's earlier turns, oldest first, when this run cannot resume them: they ran on the other harness, or
+    /// the harness no longer holds them. Empty otherwise.
+    pub earlier: Vec<Run>,
     /// For follow-up runs, reply checks, nudges and give-ups: the person the request went to.
     pub replier: Option<String>,
     /// For reply checks, nudges and give-ups: the request they are about.
@@ -280,6 +290,9 @@ pub struct Snapshot {
     pub proxy_env: Vec<(String, String)>,
     /// `true` when the session already exists and must be resumed.
     pub resume: bool,
+    /// `true` when this harness already holds a conversation under `session`, resumed or not: Claude Code refuses to
+    /// start a second one with the same id.
+    pub held: bool,
     pub session: String,
     /// The office's time zone: every time a run is told reads in it.
     pub zone: chrono_tz::Tz,
@@ -457,11 +470,13 @@ const SESSION_ONLY_TOOLS: [&str; 6] = ["CronCreate", "CronDelete", "CronList", "
 
 /// `--model` and `--effort` for a run: the employee's own, unless its kind says otherwise.
 fn model_args(kind: &RunKind, e: &Employee) -> Vec<String> {
+    // A model picked while the employee ran on Codex is not Claude Code's to ask for: it takes its default.
+    let claude = |m: &Option<String>| m.clone().filter(|m| !m.trim().is_empty() && !crate::codex::is_codex_model(m));
     let (model, effort) = match kind {
         // A reply check or a look only looks and reports: the smallest model does it.
         RunKind::ReplyCheck { .. } | RunKind::WaitLook { .. } => (Some("haiku".to_string()), Some(Effort::Low)),
-        RunKind::Scheduled { model, effort, .. } => (model.clone().or_else(|| e.model.clone()), effort.or(e.effort)),
-        _ => (e.model.clone(), e.effort),
+        RunKind::Scheduled { model, effort, .. } => (claude(model).or_else(|| claude(&e.model)), effort.or(e.effort)),
+        _ => (claude(&e.model), e.effort),
     };
     let mut args = vec![];
     if let Some(m) = model {
@@ -484,7 +499,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
         ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages"]
             .map(String::from)
             .to_vec();
-    args.push(if s.resume { "--resume" } else { "--session-id" }.into());
+    args.push(if s.resume || s.held { "--resume" } else { "--session-id" }.into());
     args.push(s.session.clone());
     args.extend(["--settings".into(), path_arg(&settings_path)]);
     args.extend(["--append-system-prompt-file".into(), path_arg(&prompt_path)]);
@@ -505,7 +520,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let mut env = vec![("MCP_TOOL_TIMEOUT".into(), "900000".into())];
     env.extend(s.proxy_env.iter().cloned());
     Invocation {
-        program: s.claude.clone(),
+        program: s.program.clone(),
         args,
         cwd: s.employee_dir.clone(),
         env,
@@ -524,7 +539,10 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
 pub(crate) fn test_snapshot(company: Company, employee: Employee, opening: Option<Opening>, resume: bool) -> Snapshot {
     let employee_dir = PathBuf::from("/office/employees").join(&employee.id);
     Snapshot {
-        claude: PathBuf::from("/usr/local/bin/claude"),
+        program: PathBuf::from("/usr/local/bin/claude"),
+        harness: Harness::Claude,
+        data_dir: PathBuf::from("/office"),
+        computer_use: None,
         company,
         granted: vec![],
         manager: None,
@@ -548,6 +566,8 @@ pub(crate) fn test_snapshot(company: Company, employee: Employee, opening: Optio
         mcp_url: "http://127.0.0.1:1/mcp/t".into(),
         proxy_env: vec![],
         resume,
+        earlier: vec![],
+        held: resume,
         session: "s1".into(),
         zone: chrono_tz::UTC,
         employee,
@@ -587,6 +607,15 @@ pub fn spawn(inv: &Invocation) -> std::io::Result<tokio::process::Child> {
     c.spawn()
 }
 
+/// Whether Claude Code keeps a conversation `session` under `config` (`catalog::config_dir`), in any project folder.
+pub fn has_session(config: &Path, session: &str) -> bool {
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return false;
+    }
+    let file = format!("{session}.jsonl");
+    std::fs::read_dir(config.join("projects")).into_iter().flatten().flatten().any(|d| d.path().join(&file).is_file())
+}
+
 /// Kills the process and everything it started (tools, MCP servers, shells).
 pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
@@ -601,9 +630,35 @@ pub fn kill_tree(pid: u32) {
     }
     #[cfg(unix)]
     {
-        // The child leads its own process group (process_group(0) at spawn).
-        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status();
+        // The child leads its own process group (process_group(0) at spawn), but a tool may start its commands in
+        // groups of their own (Codex does), so its descendants are found first, while they still name their parent.
+        let table = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stderr(Stdio::null()).output();
+        let others = table.map(|o| descendants(&String::from_utf8_lossy(&o.stdout), pid)).unwrap_or_default();
+        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
+        if !others.is_empty() {
+            let _ = std::process::Command::new("kill").arg("-KILL").args(others.iter().map(u32::to_string)).stderr(Stdio::null()).status();
+        }
     }
+}
+
+/// Every process below `root` in a `ps -o pid=,ppid=` table. Pure.
+fn descendants(table: &str, root: u32) -> Vec<u32> {
+    let pairs: Vec<(u32, u32)> = table
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace().map(str::parse::<u32>);
+            Some((it.next()?.ok()?, it.next()?.ok()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        found.extend(pairs.iter().filter(|(pid, ppid)| *ppid == parent && *pid != root && !found.contains(pid)).map(|(pid, _)| *pid).collect::<Vec<_>>());
+        i += 1;
+    }
+    found.remove(0);
+    found
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -693,6 +748,35 @@ mod tests {
     }
 
     #[test]
+    fn a_process_tree_is_found_below_its_root() {
+        let table = "  1     0\n 10     1\n 11    10\n 12    11\n 13    10\n 20     1\n bad line\n";
+        let mut found = descendants(table, 10);
+        found.sort();
+        assert_eq!(found, [11, 12, 13]);
+        assert!(descendants(table, 12).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_run_ends_a_command_it_started_in_a_group_of_its_own() {
+        use std::os::unix::process::CommandExt;
+        let mut root = std::process::Command::new("sh");
+        root.args(["-c", "perl -e 'setpgrp(0,0); exec q(sleep), 120' & echo $!; wait"]).stdout(Stdio::piped()).process_group(0);
+        let mut root = root.spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(root.stdout.take().unwrap()), &mut line).unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        let alive = |pid: u32| std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success();
+        // Wait for the grandchild to have left the root's group.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(alive(grandchild));
+        kill_tree(root.id());
+        let _ = root.wait();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!alive(grandchild), "the command in its own group outlived the stop");
+    }
+
+    #[test]
     fn a_schedule_can_run_on_its_own_model_and_effort() {
         let e = Employee { id: "e1".into(), model: Some("opus".into()), effort: Some(Effort::High), ..fixtures::employee() };
         let scheduled = |model: Option<&str>, effort| RunKind::Scheduled {
@@ -706,12 +790,30 @@ mod tests {
             office: false,
         };
         assert_eq!(model_args(&scheduled(Some("haiku"), Some(Effort::Low)), &e), ["--model", "haiku", "--effort", "low"]);
+        let codex_pick = Employee { model: Some("gpt-5.6-luna".into()), ..e.clone() };
+        assert_eq!(model_args(&scheduled(None, None), &codex_pick), ["--effort", "high"], "a Codex model left from a switch is not asked of Claude Code");
+        assert_eq!(model_args(&scheduled(Some("gpt-5.6-luna"), None), &e), ["--model", "opus", "--effort", "high"]);
+        let bedrock = Employee { model: Some("us.anthropic.claude-sonnet-4-5-v1:0".into()), ..e.clone() };
+        assert_eq!(model_args(&scheduled(None, None), &bedrock), ["--model", "us.anthropic.claude-sonnet-4-5-v1:0", "--effort", "high"]);
         assert_eq!(model_args(&scheduled(None, None), &e), ["--model", "opus", "--effort", "high"]);
         assert_eq!(model_args(&RunKind::Reply { to_run_id: "r1".into(), label: "Inbox watch".into(), task: false, card: false }, &e), ["--model", "opus", "--effort", "high"]);
     }
 
     fn file<'a>(inv: &'a Invocation, name: &str) -> &'a str {
         &inv.files.iter().find(|(p, _)| p.ends_with(name)).unwrap().1
+    }
+
+    #[test]
+    fn a_reply_in_a_new_session_is_told_its_history_is_quoted_not_remembered() {
+        let reply = Run::new("e1", RunKind::Reply { to_run_id: "r1".into(), label: "Codeword".into(), task: true, card: false }, "What was it?".into(), chrono::Utc::now());
+        let fresh = prepare(&snapshot(None, false), &reply);
+        let frame = file(&fresh, "system-prompt.md");
+        assert!(frame.contains("are quoted above it") && !frame.contains("you remember all of it"), "{frame}");
+        assert!(fresh.args.contains(&"--session-id".to_string()));
+        let resumed = prepare(&snapshot(None, true), &reply);
+        assert!(resumed.stdin.contains("you remember all of it"), "{}", resumed.stdin);
+        let held = Snapshot { held: true, ..snapshot(None, false) };
+        assert!(prepare(&held, &reply).args.contains(&"--resume".to_string()), "Claude Code refuses a second session with an id it holds");
     }
 
     #[test]

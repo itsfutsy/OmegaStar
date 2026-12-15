@@ -910,10 +910,10 @@ fn answered_run(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, report:
 /// The session an answer to `parent`, a run outside any conversation you started, runs in, and whether it resumes
 /// it. The asker's session holds everything it knew, but once it began over a day ago or its context passed
 /// FRESH_TOKENS, the answer starts a fresh one (None) rather than compact it again. A session that never started is
-/// the answer's to start.
+/// the answer's to start; one the other harness holds (its employee switched since) is left to it.
 fn answer_session(db: &Store, parent: &RunRecord, at: Ts) -> Result<(Option<String>, bool)> {
     if !db.session_started(&parent.session)? {
-        return Ok((Some(parent.session.clone()), false));
+        return Ok((if db.session_used(&parent.session)? { None } else { Some(parent.session.clone()) }, false));
     }
     let (began, context) = db.session_size(&parent.session)?;
     if began.is_some_and(|t| at - t > chrono::Duration::days(1)) || context.is_some_and(|c| c > FRESH_TOKENS) {
@@ -1070,7 +1070,7 @@ mod tests {
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let child = saved_run(&o.db, &bo, asked(&parent, true), "Count the stock.", RunState::Succeeded, 20, None);
 
         let due = due_answers(&o.db, &child).unwrap();
@@ -1169,7 +1169,7 @@ mod tests {
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let task = task("The numbers");
         let parent = saved_run(&o.db, &ada, task, "Ask Bo for the numbers.", RunState::Succeeded, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let mut child = saved_run(&o.db, &bo, asked(&parent, false), "What are the numbers?", RunState::Succeeded, 20, None);
         child.needs_you = vec!["Look at this.".into()];
         o.db.save_run(&child).unwrap();
@@ -1204,7 +1204,7 @@ mod tests {
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let parent = saved_run(&o.db, &ada, RunKind::Chat, "Ask Bo for the numbers.", RunState::Succeeded, 30, Some(&ada.chat_session));
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let child = saved_run(&o.db, &bo, asked(&parent, false), "What are the numbers?", RunState::Succeeded, 20, None);
         let (a, session) = due_answers(&o.db, &child).unwrap().remove(0);
         assert_eq!(a.kind, RunKind::Answered { asked_run_id: child.id.clone(), from: bo.id.clone(), task: false, chat: false, thread: Some(parent.id.clone()) });
@@ -1220,7 +1220,7 @@ mod tests {
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let cy = employee(&o.db, "Cy", None);
         let message = saved_run(&o.db, &ada, RunKind::Chat, "Ask Bo for the numbers.", RunState::Succeeded, 40, Some(&ada.chat_session));
-        o.db.mark_inited(&message.id).unwrap();
+        o.db.mark_inited(&message.id, Harness::Claude).unwrap();
         let first = saved_run(&o.db, &bo, asked(&message, false), "What are the numbers?", RunState::Succeeded, 30, None);
         let came = RunKind::Answered { asked_run_id: first.id.clone(), from: bo.id.clone(), task: false, chat: true, thread: None };
         let turn = saved_run(&o.db, &ada, came, "Bo answered your question.", RunState::Succeeded, 20, Some(&ada.chat_session));
@@ -1279,7 +1279,7 @@ mod tests {
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
         let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let child = saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None);
         assert_eq!(due_answers(&o.db, &child).unwrap().len(), 1, "the first report, that it started");
         check_in(&o.db, &bo, "c1", &child, CheckState::Open);
@@ -1348,7 +1348,7 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let mut child = saved_run(&o.db, &bo, delegated(&parent), "Boost the post.", RunState::Succeeded, 20, None);
         let answer = CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Not now.".into(), held: false };
         let mut card = Card::new("Boost it?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
@@ -1401,7 +1401,7 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
         let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let child = collected(&o.db, &saved_run(&o.db, &bo, asked(&parent, true), "Try the build.", RunState::Succeeded, 20, None));
         check_in(&o.db, &bo, "c1", &child, CheckState::Done);
         let done = saved_run(&o.db, &bo, check_run("c1", 5), "Check.", RunState::Succeeded, 5, None);
@@ -2342,7 +2342,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let bo = employee(&o.db, "Bo", Some(&ada.id));
         let cy = employee(&o.db, "Cy", Some(&ada.id));
         let morning = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
-        o.db.mark_inited(&morning.id).unwrap();
+        o.db.mark_inited(&morning.id, Harness::Claude).unwrap();
         let shelf = saved_run(&o.db, &bo, delegated(&morning), "Count the shelf.", RunState::Succeeded, 20, None);
         let till = saved_run(&o.db, &cy, delegated(&morning), "Count the till.", RunState::Succeeded, 10, None);
         let queued = |db: &Store| db.active_runs_of(&ada.id).unwrap();
@@ -2453,7 +2453,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ben = employee(&o.db, "Ben", None);
         let ada = employee(&o.db, "Ada", None);
         let asking = saved_run(&o.db, &ben, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 60, None);
-        o.db.mark_inited(&asking.id).unwrap();
+        o.db.mark_inited(&asking.id, Harness::Claude).unwrap();
         let talking = saved_run(&o.db, &ben, task("The stock"), "Get Ada to count the shelf.", RunState::Succeeded, 60, None);
         let office = held_office(&o).await;
         let waiting = saved_run(&o.db, &ben, RunKind::Manual, "Price the stock.", RunState::Running, 30, None);
@@ -2568,7 +2568,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
             let mut r = saved_run(&o.db, &ada, kind, prompt, RunState::Succeeded, ago, None);
             r.context_tokens = Some(context);
             o.db.save_run(&r).unwrap();
-            o.db.mark_inited(&r.id).unwrap();
+            o.db.mark_inited(&r.id, Harness::Claude).unwrap();
             r
         };
         let answer_to = |parent: &Run| {
@@ -2595,7 +2595,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
         let parent = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 30, None);
-        o.db.mark_inited(&parent.id).unwrap();
+        o.db.mark_inited(&parent.id, Harness::Claude).unwrap();
         let answer_for = |question: &str| {
             let child = saved_run(&o.db, &bo, asked(&parent, false), question, RunState::Succeeded, 20, None);
             due_answers(&o.db, &child).unwrap().remove(0)

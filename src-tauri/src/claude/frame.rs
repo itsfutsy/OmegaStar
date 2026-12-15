@@ -61,8 +61,7 @@ pub fn system_prompt(s: &Snapshot, run: &Run) -> String {
     let dir = s.employee_dir.join("skills");
     let who = format!(
         "You are {}, {} at {}. Your handbook is CLAUDE.md and your role skill is `{}`.\n\n\
-Your skills are files under `{dir}`. The Skill tool reports them under `.claude{sep}skills`, which is read-only \
-(edits there are denied). Read them under `{dir}`, for example `{dir}{sep}{}{sep}SKILL.md`. Use `edit_skill` to add or change them.",
+Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for example `{dir}{sep}{}{sep}SKILL.md`. Use `edit_skill` to add or change them.",
         e.name,
         e.title,
         s.company.name,
@@ -70,6 +69,10 @@ Your skills are files under `{dir}`. The Skill tool reports them under `.claude{
         e.slug,
         dir = dir.display(),
         sep = std::path::MAIN_SEPARATOR,
+        listed = match s.harness {
+            Harness::Claude => format!("The Skill tool reports them under `.claude{}skills`, which is read-only (edits there are denied).", std::path::MAIN_SEPARATOR),
+            Harness::Codex => "Codex lists them as your skills.".to_string(),
+        },
     );
     if s.resume || frame_in_note(s, run) {
         return format!("{who}\n");
@@ -220,14 +223,14 @@ reading on. If nothing changed, say so in one line."
         }
         RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
         RunKind::Reply { label, task: false, card, .. } => format!(
-            "{ceo} replied in the thread on your report '{label}'; their message is below. This session is the run \
-that report came from, so you remember all of it. {}{}",
+            "{ceo} replied in the thread on your report '{label}'; their message is below. {} {}{}",
+            remembered(s, false),
             talk(s, "thread", *card),
             waiting_plan(s)
         ),
         RunKind::Reply { label, task: true, card, .. } => format!(
-            "{ceo} replied in your conversation '{label}'; their message is below. This session is that conversation, \
-so you remember all of it. {}{}",
+            "{ceo} replied in your conversation '{label}'; their message is below. {} {}{}",
+            remembered(s, true),
             talk(s, "conversation", *card),
             waiting_plan(s)
         ),
@@ -285,6 +288,32 @@ fn with_attachments(prompt: &str, dir: &Path, names: &[String]) -> String {
     if prompt.trim().is_empty() { note } else { format!("{prompt}\n\n{note}") }
 }
 
+/// How many of a session's earlier turns a new session is shown, and how much of each side of a turn.
+const EARLIER_TURNS: usize = 10;
+const EARLIER_CHARS: usize = 2000;
+
+/// The turns of this conversation the session does not hold, quoted so the run carries on from them. `None` when
+/// there are none.
+fn earlier_note(s: &Snapshot) -> Option<String> {
+    if s.earlier.is_empty() {
+        return None;
+    }
+    let skipped = s.earlier.len().saturating_sub(EARLIER_TURNS);
+    let turns: Vec<String> = s.earlier[skipped..]
+        .iter()
+        .map(|r| {
+            let came = r.summary.as_deref().or(r.error.as_deref()).unwrap_or("(no report)");
+            format!("Asked:\n{}\n\nWhat came of it:\n{}", super::clip(&r.prompt, EARLIER_CHARS), super::clip(came, EARLIER_CHARS))
+        })
+        .collect();
+    let more = if skipped > 0 { format!(" ({skipped} older turns left out)") } else { String::new() };
+    Some(format!(
+        "This session does not hold the earlier turns of this conversation (they ran on another harness, or are no longer \
+kept), so here they are, oldest first{more}:\n\n{}",
+        turns.join("\n\n---\n\n")
+    ))
+}
+
 /// A run's first message: its prompt, under a note OmegaStar wrote when there is one, which carries the run's
 /// frame too when `frame_in_note`. Quoted text loses the note's tags, so only OmegaStar's own note has them.
 /// The note is never stored in `run.prompt`, which holds only what the run was asked.
@@ -298,7 +327,7 @@ pub fn first_message(s: &Snapshot, run: &Run) -> String {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
     let parts: Vec<String> =
-        [frame_in_note(s, run).then(|| frame(s, run)), opening_note(s, run)].into_iter().flatten().collect();
+        [frame_in_note(s, run).then(|| frame(s, run)), earlier_note(s), opening_note(s, run)].into_iter().flatten().collect();
     if parts.is_empty() {
         return body;
     }
@@ -311,6 +340,17 @@ pub fn first_message(s: &Snapshot, run: &Run) -> String {
 
 /// An answer that starts a fresh session, rather than resume the one it was asked from, finds its footing here.
 const NEW_SESSION: &str = " This is a new session: your notes in `workspace/` hold where your work stands.";
+
+/// What a reply's session holds of its conversation (`task`) or thread: all of it when it resumes, otherwise only what
+/// is quoted above the message (the session never started, or the employee has switched harness since).
+fn remembered(s: &Snapshot, task: bool) -> &'static str {
+    match (s.resume, task) {
+        (true, true) => "This session is that conversation, so you remember all of it.",
+        (true, false) => "This session is the run that report came from, so you remember all of it.",
+        (false, true) => "How the conversation began and what came of it are quoted above it.",
+        (false, false) => "Your earlier report is quoted above it.",
+    }
+}
 
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
 /// (`place` names which). `card`: the message is their tap on a card the run raised.
@@ -335,16 +375,8 @@ Anything still waiting on {ceo} after this message is a card (`notify`): they ma
 /// nothing, so it must not read as a message of theirs that could be lost or answered.
 fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     let ceo = &s.company.ceo_name;
-    let (place, whose, session) = if task {
-        ("conversation", format!("your conversation '{label}'"), "This session is that conversation, so you remember all of it.")
-    } else {
-        ("thread", format!("the thread on your report '{label}'"), "This session is the run that report came from, so you remember all of it.")
-    };
-    let session = match (s.resume, task) {
-        (true, _) => session,
-        (false, true) => "How the conversation began and what came of it are quoted above it.",
-        (false, false) => "Your earlier report is quoted above it.",
-    };
+    let (place, whose) = if task { ("conversation", format!("your conversation '{label}'")) } else { ("thread", format!("the thread on your report '{label}'")) };
+    let session = remembered(s, task);
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
 is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \

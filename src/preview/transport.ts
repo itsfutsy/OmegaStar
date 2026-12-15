@@ -33,7 +33,7 @@ const STATES = [
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
-  "owns-change",
+  "owns-change", "codex-office", "codex-provider", "codex-missing",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -86,6 +86,13 @@ function worldFor(state: State): World {
       if (state === "api-key") w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false };
       if (state === "star-ask" || state === "phone-ask") w.update = null;
       if (state === "claude-missing") w.setup = setupStatus(w.company, false);
+      if (state === "codex-office") w.settings.harness = "codex";
+      if (state === "codex-provider") {
+        w.settings.harness = "codex";
+        w.setup.codex = { ...w.setup.codex, account: { signedIn: true, email: null, plan: null, provider: "Northwind Gateway" } };
+        w.usage = { ...w.usage, codex: { fiveHour: null, sevenDay: null, note: "A custom model provider reports no limits." } };
+      }
+      if (state === "codex-missing") w.setup.codex = { found: false, path: null, version: null, account: null };
       if (state === "proxy-no-key") {
         w.settings.proxy = { url: "http://127.0.0.1:8317", apiKey: "preview-key", managementKey: "" };
         w.usage = { ...w.usage, fiveHour: null, sevenDay: null, observedAt: null, accounts: [], proxyIssue: "Add the CLI proxy's management key in Settings to see its accounts' usage limits." };
@@ -530,7 +537,7 @@ export function previewTransport(): Transport {
     const base = { id: nextId("prop"), employeeId: "juniper", runId, state: "open" as const, note: null, hiredId: null, createdAt: iso(Date.now()), resolvedAt: null, missingSkills: [] as string[] };
     const draft = (name: string, title: string, managerId: string, description: string, objective: string, hue: number) => ({
       name, title, description, objective, managerId, skills: { builtins: true, keys: [] }, clearance: "supervised" as const, allowRules: [],
-      model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue,
+      harness: null, model: null, effort: null, browser: true, autoTidy: true, workspaces: [], hue,
     });
     if (/\bads?\b|advert/i.test(want)) return {
       ...base,
@@ -606,7 +613,9 @@ export function previewTransport(): Transport {
       changed();
       return null;
     },
-    models: () => [
+    models: ({ harness }) => harness === "codex" ? [
+      { id: "gpt-5.5", name: "GPT-5.5" }, { id: "gpt-5.5-codex", name: "GPT-5.5-Codex" }, { id: "gpt-5.4-mini", name: "GPT-5.4-Mini" },
+    ] : [
       { id: "claude-opus-5-5", name: "Opus 5.5" }, { id: "claude-fable-5-2", name: "Fable 5.2" }, { id: "claude-sonnet-5-5", name: "Sonnet 5.5" },
       { id: "claude-haiku-5-5", name: "Haiku 5.5" }, { id: "claude-fable-5-1", name: "Fable 5.1" }, { id: "claude-opus-5", name: "Opus 5" },
     ],

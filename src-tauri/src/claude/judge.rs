@@ -3,9 +3,9 @@
 use super::*;
 
 /// The judge's answer: one verdict and a one-line note.
-const JUDGE_SCHEMA: &str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["answered","done","askedBack","acknowledged","noReply"]},"note":{"type":"string"}},"required":["verdict","note"],"additionalProperties":false}"#;
+pub(crate) const JUDGE_SCHEMA: &str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["answered","done","askedBack","acknowledged","noReply"]},"note":{"type":"string"}},"required":["verdict","note"],"additionalProperties":false}"#;
 
-const JUDGE_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const JUDGE_LIMIT: Duration = Duration::from_secs(120);
 
 /// One message the judge reads. `sender`: written by the account that sent the ask.
 pub struct Said {
@@ -59,7 +59,12 @@ fn parse_judge(stdout: &str) -> Result<(Verdict, String)> {
         o @ Value::Object(_) => o.clone(),
         _ => serde_json::from_str(v["result"].as_str().unwrap_or("")).unwrap_or(Value::Null),
     };
-    let verdict: Verdict = serde_json::from_value(out["verdict"].clone()).map_err(|_| AppError::internal(format!("the judge gave no verdict: {}", clip(&v.to_string(), 200))))?;
+    verdict_of(&out).map_err(|_| AppError::internal(format!("the judge gave no verdict: {}", clip(&v.to_string(), 200))))
+}
+
+/// The verdict and note in the judge's answer, an object `JUDGE_SCHEMA` describes. Pure.
+pub(crate) fn verdict_of(out: &Value) -> Result<(Verdict, String)> {
+    let verdict: Verdict = serde_json::from_value(out["verdict"].clone()).map_err(|_| AppError::internal(format!("the judge gave no verdict: {}", clip(&out.to_string(), 200))))?;
     Ok((verdict, out["note"].as_str().unwrap_or("").trim().to_string()))
 }
 

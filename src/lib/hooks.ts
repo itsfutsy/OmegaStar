@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, errorMessage, subscribe } from "../api/client";
-import type { Conversations, EventName, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
+import type { Conversations, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
 import { applyChild, applyEvents, applyRun, emptyLiveRun, isChildOf, liveRunOf, type LiveRun } from "./runs";
 import { toast } from "./toasts";
@@ -45,13 +45,19 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: Event
 
 // ---------------------------------------------------------------- models
 
-let lastModels: ModelOption[] | undefined;
+const lastModels: Partial<Record<Harness, ModelOption[]>> = {};
 
-/** Claude Code's model list, asked for again each time a picker opens so a newly released model turns up;
- *  the last answer shows meanwhile. `failed`: it gave no list and there is no earlier one. */
-export function useModels(): { models: ModelOption[] | undefined; failed: boolean } {
-  const q = useQuery(() => call("models").then((m) => (lastModels = m)), []);
-  return { models: q.data ?? lastModels, failed: q.error !== null && lastModels === undefined };
+/** A harness's model list, asked for again each time a picker opens so a newly released model turns up;
+ *  that harness's last answer shows meanwhile. `failed`: it gave no list and there is no earlier one. */
+export function useModels(harness: Harness): { models: ModelOption[] | undefined; failed: boolean } {
+  const q = useQuery(() => call("models", { harness }).then((m) => (lastModels[harness] = m)), [harness]);
+  const last = lastModels[harness];
+  return { models: q.data ?? last, failed: q.error !== null && last === undefined };
+}
+
+/** The office's default harness, Claude Code until settings load. */
+export function useOfficeHarness(): Harness {
+  return useQuery(() => call("settings"), [], ["org:changed"]).data?.harness ?? "claude";
 }
 
 // ---------------------------------------------------------------- org (shared)
