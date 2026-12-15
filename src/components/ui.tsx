@@ -164,7 +164,7 @@ export function Popover({ anchor, alignTo, open, onClose, children, align = "end
     const r = (alignTo?.current ?? anchor.current).getBoundingClientRect();
     if (side === "right") {
       const bottom = Math.max(12, window.innerHeight - r.bottom - 6);
-      setPos({ left: r.right + 14, bottom, maxHeight: window.innerHeight - bottom - 12 });
+      setPos({ left: r.right + 14, bottom, maxHeight: `calc(100vh - ${bottom + 12}px)` });
       return;
     }
     const left = align === "end" ? Math.max(8, r.right - width) : Math.min(window.innerWidth - width - 8, r.left);

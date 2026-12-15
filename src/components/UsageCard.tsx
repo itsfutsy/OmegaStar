@@ -1,80 +1,103 @@
 import { useRef, useState } from "react";
 import { call, errorMessage } from "../api/client";
-import type { AccountUsage, UsageLimits, UsageWindow } from "../api/types";
-import { capitalize, clockHM, relTime, resetsLabel, untilShort } from "../lib/format";
+import type { UsageLimits } from "../api/types";
+import { capitalize, clockHM, initials, relTime, resetsLabel, untilShort } from "../lib/format";
 import { useNow, useOrg, useQuery, useUsage } from "../lib/hooks";
-import { accountWarning, activeProviders, highestWindow, limits, type ProviderUsage } from "../lib/usage";
+import { activeProviders, describeLimit, limits, remainingLabel, type LimitRow, type ProviderUsage } from "../lib/usage";
 import { navigate } from "../lib/router";
 import { toast } from "../lib/toasts";
 import { Icon } from "./Icon";
 import { Avatar, Popover } from "./ui";
 import "./UsageCard.css";
 
-const level = (w: UsageWindow | null) => (!w ? "" : w.percent >= 95 ? "usage-err" : w.percent >= 80 ? "usage-warn" : "");
-const pct = (w: UsageWindow | null) => w ? `${Math.round(w.percent)}%` : "—";
-
 const missingLabel = { unchecked: "Not checked", unreported: "Not reported", apiKey: "API key" };
 
-function summary(p: ProviderUsage, now: number) {
-  const describe = (w: UsageWindow | null) => w ? `${pct(w)} used ${resetsLabel(w, new Date(now))}`.trim() : missingLabel[p.missing];
-  const reading = p.fiveHour || p.sevenDay ? `5-hour ${describe(p.fiveHour)}, 7-day ${describe(p.sevenDay)}` : missingLabel[p.missing];
-  return [`${p.name}: ${reading}`, p.note, p.observedAt && `Checked ${relTime(p.observedAt, now)}`, accountWarning(p.accounts)].filter(Boolean).join(" · ");
+type Provider = ProviderUsage & { rows: LimitRow[] };
+type Meter = LimitRow["meters"][number];
+
+function level(left: number | null) {
+  return left === null ? "" : left <= 5 ? "usage-err" : left <= 20 ? "usage-warn" : "";
 }
 
-/** A steady colour per account name, as employees have. */
-const hueOf = (name: string) => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-const hot = (w: UsageWindow) => (w.percent >= 80 ? " ud-hot" : "");
+function reading(row: LimitRow) {
+  if (row.partial) return "Partial";
+  return row.remaining === null ? "Mixed" : remainingLabel(row.remaining);
+}
 
-/** One account's share of a limit: its meter fills the tile behind its name, with time left until it resets. */
-function Tile({ a, w: reported, now }: { a: AccountUsage; w: UsageWindow; now: number }) {
-  const blocked = reported === a.fiveHour && a.blockedByWeek;
-  const w = blocked && a.sevenDay ? a.sevenDay : reported;
-  const left = w.resetsAt ? untilShort(w.resetsAt, now) : "";
-  const detail = blocked ? `7-day limit reached · ${pct(reported)} used in 5 hours` : `${pct(w)} used`;
+function summary(p: Provider, now: number) {
+  const windows = p.rows.map(row => {
+    const reset = row.reset && row.remaining !== null ? resetsLabel(row.reset, new Date(now)) : "";
+    return [describeLimit(row), reset].filter(Boolean).join(" ");
+  });
+  return [`${p.name}: ${windows.join(", ") || missingLabel[p.missing]}`, p.note, p.observedAt && `Checked ${relTime(p.observedAt, now)}`].filter(Boolean).join(" · ");
+}
+
+function badges(p: Provider) {
+  const names = p.accounts.map(a => initials(a.name.split("@")[0]));
+  return new Set(names).size === names.length ? names : names.map((_, i) => String(i + 1));
+}
+
+const hueOf = (name: string) => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+
+function Tile({ meter, badge, session, now }: { meter: Meter; badge: string; session: boolean; now: number }) {
+  const { account, window: w, blocked } = meter;
+  const missing = session && account.sevenDay ? "Weekly only" : "Not reported";
+  const remaining = w ? remainingLabel(100 - w.percent) : missing;
+  const reset = w ? resetsLabel(w, new Date(now)) : "";
+  const detail = blocked && account.fiveHour ? `Weekly cap reached. ${remainingLabel(100 - account.fiveHour.percent)} left on the session limit` : w ? `${remaining} left` : missing;
+  const tip = [`${account.name}: ${detail}`, reset].filter(Boolean).join(" · ");
+  const timer = blocked ? "Weekly cap" : w?.resetsAt && Date.parse(w.resetsAt) > now ? untilShort(w.resetsAt, now) : "";
   return (
-    <div className={`ud-tile${hot(w)}`} tabIndex={0} data-tip={`${a.name}: ${detail}${w.resetsAt ? ` · ${resetsLabel(w, new Date(now))}` : ""}`}>
-      <span className="ud-fill" style={{ width: `${Math.min(100, w.percent)}%` }} />
-      <Avatar name={a.name} hue={hueOf(a.name)} size={16} />
-      <span className="ud-name">{a.name.split("@")[0]}</span>
-      <span className="ud-pct num">{pct(w)}</span>
-      {left ? <span className="ud-left num"><Icon name="refresh" size={10} />{left}</span> : null}
+    <div className={`ud-tile${w && !blocked ? " ud-meter" : ""}`} tabIndex={0} role="group" aria-label={tip} data-tip={tip}>
+      {w && <span className="ud-fill" style={{ width: `${Math.max(0, 100 - w.percent)}%` }} />}
+      <span className="ud-value"><Avatar name={badge} hue={hueOf(account.name)} size={20} />{remaining}</span>
+      {timer && <span className="ud-time">{timer}</span>}
     </div>
   );
 }
 
-function ProviderDetails({ provider: p, mixed, now }: { provider: ProviderUsage; mixed: boolean; now: number }) {
-  const [expanded, setExpanded] = useState(false);
-  const rows = limits(p);
+function Limit({ row, ids, now }: { row: LimitRow; ids: string[]; now: number }) {
+  const { label, meters, reset, gain, remaining } = row;
+  const reports = meters.filter(m => m.window);
+  const single = remaining === null && reports.length === 1 ? reports[0] : null;
+  let value = reading(row);
+  let caption = remaining === null ? "limits" : meters.length > 1 ? "avg. left" : "left";
+  if (row.partial) caption = "data";
+  if (single?.window) {
+    value = ids[meters.indexOf(single)];
+    caption = single.window.percent === 100 ? "at limit" : `${remainingLabel(100 - single.window.percent)} left`;
+  }
+  const when = single?.window ?? reset;
+  const time = when?.resetsAt && Date.parse(when.resetsAt) > now ? untilShort(when.resetsAt, now) : "";
+  const change = gain && gain >= 0.05 ? `+${Math.round(gain * 10) / 10} pts` : "Resets";
+  const next = time ? `${change} in ${time}` : when?.resetsText ? resetsLabel(when) : "";
+  return (
+    <div className="ud-row">
+      <div className="ud-total">
+        <span>{label}</span>
+        <div><b>{value}</b> {caption}</div>
+        {next && <small>{next}</small>}
+      </div>
+      {meters.length ? <div className="ud-tiles">
+        {meters.map((meter, i) => <Tile key={i} meter={meter} badge={ids[i]} session={row.kind === "session"} now={now} />)}
+      </div> : <div className="ud-track"><span style={{ width: `${remaining ?? 0}%` }} /></div>}
+    </div>
+  );
+}
+
+function ProviderDetails({ provider: p, now }: { provider: Provider; now: number }) {
+  const ids = badges(p);
   const count = p.accounts.length;
   return (
-    <section className="ud-group">
+    <section className="ud-group" aria-label={p.name}>
       <div className="ud-group-head">
-        {mixed && p.name}
-        {p.observedAt && <span className="ud-checked">Checked {relTime(p.observedAt, now)}</span>}
-        {rows.some(r => r.total.resetsAt || r.total.resetsText) && <small>{count > 1 ? "First reset" : "Resets"}</small>}
+        {p.name}
+        {count > 0 && <span>{count} {count === 1 ? "account" : "accounts"}</span>}
+        {p.observedAt && <span>Checked {relTime(p.observedAt, now)}</span>}
       </div>
       {p.note && <p>{capitalize(p.note)}</p>}
-      {!rows.length && !p.note && <p>{p.missing === "apiKey" ? "API keys have no subscription limits." : missingLabel[p.missing]}</p>}
-      {rows.map(({ label, total, each }) => (
-        <div key={label}>
-          <div className={`ud-meter${hot(total)}`}>
-            <span>{label}</span>
-            <span className="ud-track"><span style={{ width: `${Math.min(100, total.percent)}%` }} /></span>
-            <b>{pct(total)} <span>used</span></b>
-            <small>{resetsLabel(total, new Date(now)).replace(/^Resets /, "")}</small>
-          </div>
-          {expanded && <div className="ud-tiles">{p.accounts.map((a, i) => {
-            const w = each(a);
-            return w && <Tile key={`${i}-${a.name}`} a={a} w={w} now={now} />;
-          })}</div>}
-        </div>
-      ))}
-      {count > 0 && rows.length > 0 && <div className="ud-footer">
-        {!expanded && accountWarning(p.accounts)}
-        <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Hide" : "Show"} {count} {count === 1 ? "account" : "accounts"}
-        </button>
-      </div>}
+      {!p.rows.length && !p.note && <p>{p.missing === "apiKey" ? "API keys have no subscription limits." : missingLabel[p.missing]}</p>}
+      {p.rows.map(row => <Limit key={row.label} row={row} ids={ids} now={now} />)}
     </section>
   );
 }
@@ -158,7 +181,7 @@ export function UsageCard() {
     );
   }
   if (!settings.data) return null;
-  const providers = activeProviders(snap.employees, settings.data.harness, usage);
+  const providers = activeProviders(snap.employees, settings.data.harness, usage).map(p => ({ ...p, rows: limits(p, now) }));
   const mixed = providers.length > 1;
   if (!mixed && providers[0].missing === "apiKey" && usage) {
     if (open) setOpen(false);
@@ -166,39 +189,42 @@ export function UsageCard() {
   }
 
   const title = mixed ? "Usage limits" : `${providers[0].name} usage`;
-  const top = highestWindow(providers);
+  const top = providers.flatMap(provider => provider.rows.flatMap(row =>
+    row.kind !== "model" && row.remaining !== null ? [{ provider, label: row.label, left: row.remaining }] : []))
+    .sort((a, b) => a.left - b.left)[0];
   const near = top?.provider ?? providers.find(p => p.missing !== "apiKey") ?? providers[0];
   const tip = providers.map(p => summary(p, now)).join(" · ");
-  const rail = top ? `Highest usage (${top.provider.name} ${top.label}) · ${tip}` : tip;
+  const rail = top ? `Least left (${top.provider.name} ${top.label}) · ${tip}` : tip;
+  const left = top?.left ?? null;
   return (
     <>
       <div className="usage">
         <button className="usage-open" onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={tip} aria-label={`${tip}. Show details`}>
-          <span className="usage-grid usage-legend"><span>Used</span><span>5h</span><span>7d</span></span>
+          <span className="usage-grid usage-legend"><span>{providers.some(p => p.accounts.length > 1) ? "Avg. left" : "Left"}</span><span>5h</span><span>7d</span></span>
           {providers.map(p => (
             <span key={p.name} className={`usage-grid usage-row${near === p ? " usage-near" : ""}`}>
               <span>{p.name}</span>
-              {p.fiveHour || p.sevenDay ? <>
-                <b className={level(p.fiveHour)}>{pct(p.fiveHour)}</b>
-                <b className={level(p.sevenDay)}>{pct(p.sevenDay)}</b>
-              </> : <span className="usage-status">{missingLabel[p.missing]}</span>}
+              {p.fiveHour || p.sevenDay ? ["session", "weekly"].map(kind => {
+                const row = p.rows.find(r => r.kind === kind);
+                return <b key={kind} className={level(row?.remaining ?? null)}>{row ? reading(row) : "—"}</b>;
+              }) : <span className="usage-status">{missingLabel[p.missing]}</span>}
             </span>
           ))}
         </button>
         {usage && providers.some(p => p.name === "Claude") && <ClaudeIssues usage={usage} now={now} />}
       </div>
-      <button className={`usage-mini ${level(top?.window ?? null)}`} onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={rail} aria-label={`${rail}. Show details`}>
-        <span className="usage-mini-n num">{pct(top?.window ?? null)}</span>
-        {top && <span className="usage-mini-bar"><span style={{ transform: `scaleX(${Math.min(100, top.window.percent) / 100})` }} /></span>}
+      <button className={`usage-mini ${level(left)}`} onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={rail} aria-label={`${rail}. Show details`}>
+        <span className="usage-mini-n num">{top ? remainingLabel(top.left) : "—"}</span>
+        {left !== null && <span className="usage-mini-bar"><span style={{ transform: `scaleX(${left / 100})` }} /></span>}
       </button>
-      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} side="right" width={500} label={title}>
+      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} side="right" width={providers.some(p => p.accounts.length > 1) ? 856 : 500} label={title}>
         <div className="ud">
           <div className="ud-head">
-            <span className="ud-title">{title}</span>
+            <span className="ud-title">Usage left</span>
             <button autoFocus className="btn btn-ghost btn-sm" onClick={() => { setOpen(false); navigate({ page: "usage" }); }}>By employee <Icon name="arrowRight" size={12} /></button>
-            <button className="btn btn-ghost btn-icon btn-sm" onClick={refresh} disabled={refreshing} aria-label="Refresh" data-tip="Refresh"><Icon name="refresh" size={15} /></button>
+            <button className="btn btn-ghost btn-sm" onClick={refresh} disabled={refreshing}>Refresh <Icon name="refresh" size={15} /></button>
           </div>
-          {providers.map(p => <ProviderDetails key={p.name} provider={p} mixed={mixed} now={now} />)}
+          {providers.map(p => <ProviderDetails key={p.name} provider={p} now={now} />)}
         </div>
       </Popover>
     </>

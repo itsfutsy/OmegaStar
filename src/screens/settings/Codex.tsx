@@ -1,5 +1,6 @@
-import type { CodexLimits, CodexStatus, UsageWindow } from "../../api/types";
+import type { CodexLimits, CodexStatus } from "../../api/types";
 import { capitalize, resetsLabel } from "../../lib/format";
+import { codexProvider, describeLimit, limits } from "../../lib/usage";
 import { useNow, useUsage } from "../../lib/hooks";
 import { SHELL, codexSignInCommand } from "../../lib/claudeCode";
 import { CopyCommand } from "../../components/CopyCommand";
@@ -22,18 +23,13 @@ export function codexNeedsYou(codex: CodexStatus): boolean {
   return !codex.found || codex.account?.signedIn === false;
 }
 
-/** "5-hour 12% used, resets 3:15 pm". */
-function windowSaid(label: string, w: UsageWindow | null, now: Date): string | null {
-  if (!w) return null;
-  const resets = resetsLabel(w, now);
-  return `${label} ${Math.round(w.percent)}% used${resets ? `, ${resets.replace(/^Resets/, "resets")}` : ""}`;
-}
-
-/** Codex's own windows, or why there are none. */
-function limitsSaid(limits: CodexLimits | null | undefined, now: Date): string {
-  if (!limits) return "Not checked yet.";
-  const said = dots(windowSaid("5-hour", limits.fiveHour, now), windowSaid("7-day", limits.sevenDay, now), limits.note);
-  return said || "Codex reported no limits.";
+function limitsSaid(codex: CodexLimits | null | undefined, now: Date): string {
+  if (!codex) return "Not checked yet.";
+  const windows = limits(codexProvider(codex), now.getTime()).map(row => {
+    const reset = row.remaining !== null && row.reset ? resetsLabel(row.reset, now) : "";
+    return reset ? `${describeLimit(row)}, ${reset.replace(/^Resets/, "resets")}` : describeLimit(row);
+  });
+  return dots(...windows, codex.note) || "Codex reported no limits.";
 }
 
 /** The Codex group's rows: Installation, Account (or the model provider its config routes through) and Usage limits. */
