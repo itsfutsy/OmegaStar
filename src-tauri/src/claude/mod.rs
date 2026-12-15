@@ -642,6 +642,7 @@ pub fn kill_tree(pid: u32) {
 }
 
 /// Every process below `root` in a `ps -o pid=,ppid=` table. Pure.
+#[cfg(any(unix, test))]
 fn descendants(table: &str, root: u32) -> Vec<u32> {
     let pairs: Vec<(u32, u32)> = table
         .lines()
