@@ -1346,9 +1346,7 @@ pub(super) fn moved_skills(transcript: &str) -> HashSet<String> {
 fn skills_used(transcript: &str, own: &HashSet<String>) -> HashSet<String> {
     // Codex emits explicit delivery receipts. Discovery, partial shell reads,
     // discarded output and failed tools are never evidence of instruction loading.
-    if transcript.lines().filter(|l| l.contains("\"codex_version\"")).any(|line| {
-        serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "system" && v["subtype"] == "init" && v.get("codex_version").is_some())
-    }) {
+    if claude::has_codex_init(transcript) {
         return codex::loaded(transcript, own);
     }
     let mut used = HashSet::new();

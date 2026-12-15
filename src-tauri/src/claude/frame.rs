@@ -376,14 +376,20 @@ pub fn first_message(s: &Snapshot, run: &Run) -> String {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
     let mut body = body;
-    let recovery = (s.harness == Harness::Codex && !s.resume && (run.restarted || run.limit_retries > 0)).then(|| {
+    let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
         let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
-        // Unheard messages are sent separately with their original ids.
-        for text in super::heard(&log) {
-            body.push_str(&format!("\n\nLater instruction: {}", untagged(&text)));
-        }
-        interrupted_work(s, run, &log)
-    });
+        // A retry can move away from Codex as well as to it. Acknowledged
+        // corrections live in the old session, so carry them across the switch.
+        (s.harness == Harness::Codex || super::has_codex_init(&log)).then(|| {
+            // Unheard messages are sent separately with their original ids.
+            for text in super::heard(&log) {
+                body.push_str(&format!("\n\nLater instruction: {}", untagged(&text)));
+            }
+            interrupted_work(s, run, &log)
+        })
+    } else {
+        None
+    };
     let run_id = (s.harness == Harness::Codex).then(|| format!("OmegaStar run {}", run.id));
     let parts: Vec<String> =
         [run_id, frame_in_note(s, run).then(|| frame(s, run)), earlier_note(s, run), recovery, opening_note(s, run)].into_iter().flatten().collect();

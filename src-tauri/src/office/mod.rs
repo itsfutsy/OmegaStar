@@ -736,7 +736,7 @@ struct Leftover<'a> {
 /// ended. Returns the skill edits it saw, its own being those its calls wrote. Pure.
 fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
     let attempt = left.transcript.get(run.attempt_from as usize..).unwrap_or(left.transcript);
-    let pending = attempt.contains("\"codex_version\"") && !claude::unheard(left.transcript).is_empty();
+    let pending = claude::has_codex_init(attempt) && !claude::unheard(left.transcript).is_empty();
     match claude::transcript_outcome(attempt, left.home).filter(|o| !(o.ok && pending)) {
         Some(o) => {
             let (state, error) = runs::state_of(&o, left.stderr_tail);

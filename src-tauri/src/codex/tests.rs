@@ -709,6 +709,7 @@ fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
     let mut r = Run::new("e1", fixtures::task("Review"), "Review once.".into(), chrono::Utc::now());
     r.restarted = true;
     let log = [
+        Translator::new(setup()).begin("thread", "turn").to_string(),
         claude::omega_line(&RunEvent::User { text: "Do not publish.".into(), id: Some("a".into()) }),
         claude::omega_line(&RunEvent::Heard { id: "a".into() }),
         claude::omega_line(&RunEvent::User { text: "Use blue.".into(), id: Some("b".into()) }),
@@ -720,5 +721,16 @@ fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
     let (note, user) = msg.split_once("</omega-star>").unwrap();
     assert!(note.contains("Drafted.") && !user.contains("Drafted.") && !msg.contains("Use blue."));
     assert!(user.contains("Review once.") && user.ends_with("Do not publish."));
+
+    // A manager may switch just this employee to Claude while the task is
+    // waiting to retry. An acknowledged correction will not be sent again.
+    s.harness = Harness::Claude;
+    for restart in [true, false] {
+        r.restarted = restart;
+        r.limit_retries = u32::from(!restart);
+        let msg = claude::prepare(&s, &r).stdin;
+        assert_eq!(msg.matches("Do not publish.").count(), 1);
+        assert!(msg.contains("Review once.") && msg.contains("Drafted.") && !msg.contains("Use blue."));
+    }
     std::fs::remove_dir_all(s.run_dir).unwrap();
 }
