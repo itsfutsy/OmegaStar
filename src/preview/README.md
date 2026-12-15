@@ -45,7 +45,8 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `update-failed` | `full`, and Restart to update fails |
 | `usage-limit` | `full` at the 5-hour limit: work waits for the reset |
 | `rate-limit` | `full` while Claude turns requests away, with room in both windows: work waits for the rate limit to ease |
-| `api-key` | `full` on an API-key account: the sidebar counts runs instead of usage |
+| `api-key` | Claude only with an API key. The sidebar counts runs today. |
+| `mixed-api-key` | Claude uses an API key and Codex still reports its limits. |
 | `first-run-recheck` | Onboarding with Claude Code not found; Check again (from half a second after load) finds it, signed in |
 | `first-run-opening` | Onboarding; Open your office never answers ("Opening…") |
 | `first-run-error` | Onboarding; Open your office fails, and so does the start-at-login switch |
@@ -73,7 +74,8 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `team-week-answered` | `team-week` with Ines's question already answered (Stop until it's back), so the row is back in the Archive and says so |
 | `team-week-first` | `full` with Ines's review her first: no number yet, one proposed in her report, nothing to ask |
 | `owns-change` | `full` plus Mae's card, still waiting: from a run nobody watched she wrote into what she owns that she decides refunds up to $100 alone (`owns-1`), so the page was put back and her version is on the card |
-| `codex-office` | `full` with Codex as the office's default harness (Rafi runs on Codex in every state) |
+| `claude-office` | Everyone uses Claude. The sidebar ignores cached Codex readings. |
+| `codex-office` | Everyone uses Codex. In `full`, only Rafi uses Codex. |
 | `codex-provider` | `codex-office`, with Codex routed through a custom model provider: no ChatGPT sign-in, and no usage limits to show |
 | `codex-missing` | `full`, but Codex is not found: Settings' Codex line says Not found |
 
