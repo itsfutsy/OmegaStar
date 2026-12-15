@@ -47,13 +47,17 @@ change, or when {ceo} asks you to.",
 
     h += &format!(
         "## Your skills are you\n\n\
-Start every task by invoking your role skill `{slug}`. It holds your procedures and your standing preferences, and \
+{start} It holds your procedures and your standing preferences, and \
 points to every skill you use.\n\n\
 Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep}{slug}{sep}SKILL.md`).\n\
 {loads} Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
         slug = e.slug,
         dir = s.employee_dir.join("skills").display(),
         sep = std::path::MAIN_SEPARATOR,
+        start = match s.harness {
+            Harness::Claude => format!("Start every task by invoking your role skill `{}`.", e.slug),
+            Harness::Codex => format!("OmegaStar supplies your role skill `{}` at task start. Apply it immediately without reading it again.", e.slug),
+        },
         loads = skills_loaded(s),
     );
 
@@ -438,7 +442,7 @@ under `.claude` and never in your user profile.",
             dir = dir.display(),
             sep = std::path::MAIN_SEPARATOR
         ),
-        Harness::Codex => format!("Codex lists them as your skills: read each one's SKILL.md under `{}`, never a copy in your user profile.", dir.display()),
+        Harness::Codex => "Codex lists them as your skills. Follow the role’s routing. Load only the needed procedures and references with omega read_skill, through the last page before acting. If unavailable, read complete files in bounded sections and check for truncation. Never discard output or use a personal copy. Keep skill announcements separate and brief (Using the NAME skill.). Report substantive progress, decisions and blockers in ordinary language.".into(),
     }
 }
 

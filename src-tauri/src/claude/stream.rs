@@ -661,6 +661,28 @@ pub fn steered(transcript: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the supplied transcript includes a Codex attempt. An employee's
+/// current harness may have changed since the attempt began.
+pub fn has_codex_init(transcript: &str) -> bool {
+    json_lines_with(transcript, "\"codex_version\"")
+        .any(|v| v["type"] == "system" && v["subtype"] == "init" && v.get("codex_version").is_some())
+}
+
+/// Prior steering in the order the employee took it, including legacy untagged messages.
+pub fn heard(transcript: &str) -> Vec<String> {
+    let mut sent = HashMap::new();
+    let mut heard = vec![];
+    for ev in omega_events(transcript) {
+        match ev {
+            RunEvent::User { text, id: Some(id) } => { sent.insert(id, text); }
+            RunEvent::User { text, id: None } => heard.push(text),
+            RunEvent::Heard { id } => heard.extend(sent.remove(&id)),
+            _ => {}
+        }
+    }
+    heard
+}
+
 /// Your messages the employee never took, each with its id: the run stopped before its next step. Pure.
 pub fn unheard(transcript: &str) -> Vec<(String, String)> {
     let mut sent = vec![];

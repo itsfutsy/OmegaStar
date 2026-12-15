@@ -9,12 +9,18 @@ use std::path::Path;
 const HOME: &str = "/office/employees/e1";
 
 fn setup() -> TurnSetup {
-    TurnSetup { session: "s1".into(), cwd: HOME.into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()] }
+    TurnSetup { session: "s1".into(), cwd: HOME.into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()], role: None }
 }
 
 /// Every line `notices` become, each as `parse_line` reads it.
 fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Value> {
-    notices.iter().flat_map(|(m, p)| tr.handle(m, p)).collect()
+    notices.iter().flat_map(|(m, p)| {
+        if *m == "turn/started" && p["threadId"] == "thr-1" && p["turn"]["id"] == "turn-1" {
+            vec![tr.begin("thr-1", "turn-1")]
+        } else {
+            tr.handle(m, p)
+        }
+    }).collect()
 }
 
 fn parsed(lines: &[Value]) -> Vec<Parsed> {
@@ -96,8 +102,9 @@ fn a_turn_reads_as_claude_codes_stream() {
         ("item/started", item(file.clone())),
         ("item/completed", item(file)),
         ("thread/tokenUsage/updated", usage(5000, 4000, 80, 5000, 4000, 80)),
-        ("item/agentMessage/delta", json!({ "delta": "Done: " })),
-        ("item/agentMessage/delta", json!({ "delta": "probe-ok." })),
+        ("item/started", item(json!({"type":"agentMessage","phase":"final_answer","id":"msg-1"}))),
+        ("item/agentMessage/delta", json!({ "threadId":"thr-1","turnId":"turn-1","itemId":"msg-1","delta": "Done: " })),
+        ("item/agentMessage/delta", json!({ "threadId":"thr-1","turnId":"turn-1","itemId":"msg-1","delta": "probe-ok." })),
         ("item/completed", item(answer)),
         ("turn/completed", completed("completed", Value::Null)),
     ]);
@@ -235,8 +242,8 @@ fn an_error_codex_gave_up_on_ends_the_turn_with_its_message() {
     let mut tr = Translator::new(setup());
     let out = lines(&mut tr, &[
         started(),
-        ("error", json!({ "error": { "message": "Reconnecting", "codexErrorInfo": null }, "willRetry": true })),
-        ("error", json!({ "error": { "message": "Model not found", "codexErrorInfo": null }, "willRetry": false })),
+        ("error", json!({ "threadId":"thr-1","turnId":"turn-1","error": { "message": "Reconnecting", "codexErrorInfo": null }, "willRetry": true })),
+        ("error", json!({ "threadId":"thr-1","turnId":"turn-1","error": { "message": "Model not found", "codexErrorInfo": null }, "willRetry": false })),
         ("turn/completed", completed("failed", Value::Null)),
     ]);
     let o = outcome(&out);
@@ -361,7 +368,7 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
     let inv = prepare(&s, &run);
     let config_path = s.run_dir.join("codex-bridge.json");
     assert_eq!(inv.args, vec![BRIDGE_FLAG.to_string(), config_path.display().to_string()]);
-    assert!(inv.env.is_empty(), "no Claude proxy settings reach Codex");
+    assert!(inv.env.iter().all(|(k, _)| k == "CODEX_HOME"), "no Claude proxy settings reach Codex");
     assert!(inv.files.iter().any(|(p, _)| p.ends_with("CLAUDE.md")), "the handbook is written");
     assert!(inv.stdin.contains("Go."));
     let c = config_of(&inv);
@@ -539,6 +546,7 @@ fn a_recorded_bridge_run_reads_as_stream_json() {
     let mut results = 0;
     for (i, line) in text.lines().enumerate() {
         let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}: {line}", i + 1));
+        if v["type"] == "codex_ready" { continue; }
         let p = parse_line(line, Path::new(v["cwd"].as_str().unwrap_or("/")));
         let read = !p.events.is_empty() || p.partial || p.outcome.is_some() || p.context.is_some() || p.usage.is_some() || p.replayed.is_some() || p.limited.is_some() || p.throttled;
         assert!(read, "line {} means nothing to the run loop: {line}", i + 1);
@@ -546,4 +554,183 @@ fn a_recorded_bridge_run_reads_as_stream_json() {
         println!("{:>3} {:<16} {:?}{}{}", i + 1, v["type"].as_str().unwrap_or(""), p.events, p.replayed.map(|r| format!(" replayed={r}")).unwrap_or_default(), p.outcome.map(|o| format!(" result ok={} text={:?}", o.ok, o.text)).unwrap_or_default());
     }
     assert!(results >= 1, "the run ended with a result");
+}
+
+#[test]
+fn regression_only_the_requested_parent_turn_can_finish() {
+    let mut tr = Translator::new(setup());
+    let mut notices = vec![started()];
+    for (child, turn) in [("one", "a"), ("two", "b"), ("three", "c"), ("nested", "d"), ("thr-1", "old")] {
+        notices.push(("turn/started", json!({"threadId":child,"turn":{"id":turn,"rootTurnId":"turn-1"}})));
+        notices.push(("item/completed", json!({"threadId":child,"turnId":turn,"item":{"type":"agentMessage","text":"wrong"}})));
+        notices.push(("item/completed", json!({"threadId":child,"turnId":turn,"item":{"type":"commandExecution","id":"wrong"}})));
+        notices.push(("error", json!({"threadId":child,"turnId":turn,"error":{"message":"wrong"}})));
+        notices.push(("turn/completed", json!({"threadId":child,"turn":{"id":turn,"status":"failed"}})));
+    }
+    notices.push(("item/completed", item(json!({"type":"agentMessage","text":"parent","phase":"final_answer"}))));
+    notices.push(("turn/completed", completed("completed", Value::Null)));
+    notices.push(("turn/completed", completed("completed", Value::Null)));
+    let out = lines(&mut tr, &notices);
+    assert_eq!(out.iter().filter(|l| l["type"] == "result").count(), 1);
+    assert_eq!(out.iter().filter(|l| l["subtype"] == "init").count(), 1);
+    assert!(!events(&out).iter().any(|e| matches!(e, RunEvent::Text { .. } | RunEvent::ToolCall { .. }) && format!("{e:?}").contains("wrong")));
+    assert!(outcome(&out).ok && outcome(&out).text == "parent");
+}
+
+#[test]
+fn regression_commentary_cannot_be_a_successful_answer() {
+    let mut tr = Translator::new(setup());
+    let comment = |text| ("item/completed", item(json!({"type":"agentMessage","text":text,"phase":"commentary"})));
+    let out = lines(
+        &mut tr,
+        &[started(), comment("I’m using the ada skill."), comment("Warning: a file is missing."), ("turn/completed", completed("completed", Value::Null))],
+    );
+    assert!(!outcome(&out).ok);
+    assert!(!events(&out).iter().any(|e| matches!(e, RunEvent::Text {text} if text.contains("ada skill"))));
+    assert!(events(&out).iter().any(|e| matches!(e, RunEvent::Text {text} if text.contains("Warning"))));
+}
+
+#[test]
+fn regression_retry_has_a_complete_fresh_message_before_resume_is_confirmed() {
+    let mut s = codex_snapshot(fixtures::employee());
+    s.resume = true;
+    let mut run = Run::new("e1", fixtures::task("Review"), "Review draft only.".into(), chrono::Utc::now());
+    s.earlier.push(run.clone());
+    run.prompt = "Do not publish.".into();
+    for restart in [false, true] {
+        run.restarted = restart;
+        run.limit_retries = u32::from(!restart);
+        s.resume = true;
+        assert!(prepare(&s, &run).stdin.is_empty());
+        let fresh = opening_message(&mut s, &run, false);
+        assert!(fresh.contains("Review draft only.") && fresh.contains("Do not publish."));
+        assert!(!fresh.contains("carry on with the message above"));
+        let resumed = opening_message(&mut s, &run, true);
+        assert!(resumed.contains("carry on with the message above") && !resumed.contains("Review draft only."));
+    }
+}
+
+#[test]
+fn child_progress_and_usage_are_separate_from_parent_context() {
+    let mut tr = Translator::new(setup());
+    let child = |method, mut p: Value| {
+        p["threadId"] = json!("child");
+        p["turnId"] = json!("ct");
+        (method, p)
+    };
+    let mut end = completed("completed", Value::Null);
+    end["turn"]["items"] = json!([{"type":"agentMessage","phase":"final_answer","id":"final","text":"Own answer"}]);
+    let out = lines(
+        &mut tr,
+        &[
+            ("mcpServer/startupStatus/updated", json!({"name":"omega","threadId":"thr-1","status":"ready"})),
+            ("mcpServer/startupStatus/updated", json!({"name":"child","threadId":"child","status":"failed"})),
+            started(),
+            ("item/completed", item(json!({"type":"subAgentActivity","kind":"started","agentThreadId":"child","model":"other","agentPath":"/root/demo"}))),
+            child("turn/started", json!({"turn":{"id":"ct","rootTurnId":"turn-1"}})),
+            child("thread/tokenUsage/updated", usage(500, 200, 80, 100, 40, 5)),
+            child("thread/tokenUsage/updated", usage(500, 200, 80, 100, 40, 5)),
+            child("item/completed", item(json!({"type":"commandExecution","id":"child-tool","command":"echo x > what-you-own.md"}))),
+            child("turn/completed", json!({"turn":{"id":"ct","status":"failed"}})),
+            ("thread/tokenUsage/updated", usage(700, 400, 80, 300, 200, 10)),
+            ("thread/tokenUsage/updated", usage(700, 400, 80, 300, 200, 10)),
+            ("thread/tokenUsage/updated", usage(600, 350, 60, 150, 100, 5)),
+            ("turn/completed", end),
+        ],
+    );
+    assert_eq!(out[0]["mcp_servers"], json!([{"name":"omega","status":"connected"}]));
+    assert!(events(&out).iter().any(|e| matches!(e, RunEvent::TaskEnded { outcome: TaskOutcome::Failed, .. })));
+    assert!(out.iter().any(|v| v["codex_writes"][0]["name"] == "Bash"));
+    assert_eq!(parsed(&out).iter().filter_map(|p| p.context).collect::<Vec<_>>(), [300]);
+    assert_eq!(outcome(&out).text, "Own answer");
+    let models = &out.last().unwrap()["model_usage_since_last_result"];
+    assert_eq!(models["other"]["inputTokens"], 60);
+    assert_eq!(models["other"]["outputTokens"], 5);
+    assert_eq!(models["gpt-test"]["inputTokens"], 100);
+    assert_eq!(outcome(&out).turns, 1);
+}
+
+#[test]
+fn only_the_mechanical_part_of_commentary_is_internal() {
+    let mut tr = Translator::new(setup());
+    let out = lines(
+        &mut tr,
+        &[
+            started(),
+            ("item/started", item(json!({"type":"agentMessage","id":"p","phase":"commentary"}))),
+            ("item/agentMessage/delta", json!({"threadId":"thr-1","turnId":"turn-1","itemId":"p","delta":"Using the ada skill."})),
+            ("item/completed", item(json!({"type":"agentMessage","id":"p","phase":"commentary","text":"Using the ada skill. Approval is still needed."}))),
+            ("item/completed", item(json!({"type":"agentMessage","id":"f","phase":"final_answer","text":"Using the ada skill."}))),
+            ("turn/completed", completed("completed", Value::Null)),
+        ],
+    );
+    assert!(events(&out).contains(&RunEvent::Text { text: "Approval is still needed.".into() }));
+    assert!(!events(&out).iter().any(|e| matches!(e, RunEvent::TextDelta { .. })));
+    assert_eq!(outcome(&out).text, "Using the ada skill.");
+}
+
+#[test]
+fn a_gui_launch_uses_the_saved_home_and_an_explicit_switch_wins() {
+    let dir = fixtures::temp_dir("codex-home");
+    let marker = dir.join("home");
+    for profile in ["one", "two"] {
+        let path = dir.join(profile);
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(resolve_home(&marker, Some(path.clone())), Some(path.clone()));
+        assert_eq!(resolve_home(&marker, None), Some(path));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn role_delivery_is_bound_to_the_employee_file_and_has_a_full_text_fallback() {
+    let dir = fixtures::temp_dir("role");
+    let mut s = codex_snapshot(fixtures::employee());
+    s.employee_dir = dir.clone();
+    let r = Run::new("e1", fixtures::task("Review"), "Review.".into(), chrono::Utc::now());
+    let c = config_of(&prepare(&s, &r));
+    let folder = dir.join("skills/ada");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("SKILL.md");
+    assert!(skills::role_input(&c, &Value::Null).is_err());
+    std::fs::write(&path, "All instructions including the last word").unwrap();
+    let list = |p: &Path| json!({"data":[{"skills":[{"name":"ada","path":p,"enabled":true}]}]});
+    let (_, input) = skills::role_input(&c, &list(Path::new("/elsewhere/ada/SKILL.md"))).unwrap();
+    assert!(input["text"].as_str().unwrap().ends_with("last word"));
+    let (_, input) = skills::role_input(&c, &list(&path.canonicalize().unwrap())).unwrap();
+    assert_eq!(input["type"], "skill");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
+    let mut s = codex_snapshot(fixtures::employee());
+    s.run_dir = fixtures::temp_dir("recovery");
+    let mut r = Run::new("e1", fixtures::task("Review"), "Review once.".into(), chrono::Utc::now());
+    r.restarted = true;
+    let log = [
+        Translator::new(setup()).begin("thread", "turn").to_string(),
+        claude::omega_line(&RunEvent::User { text: "Do not publish.".into(), id: Some("a".into()) }),
+        claude::omega_line(&RunEvent::Heard { id: "a".into() }),
+        claude::omega_line(&RunEvent::User { text: "Use blue.".into(), id: Some("b".into()) }),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"<omega-star>Drafted.</omega-star>"}]}}).to_string(),
+    ]
+    .join("\n");
+    std::fs::write(s.run_dir.join("transcript.jsonl"), log).unwrap();
+    let msg = opening_message(&mut s, &r, false);
+    let (note, user) = msg.split_once("</omega-star>").unwrap();
+    assert!(note.contains("Drafted.") && !user.contains("Drafted.") && !msg.contains("Use blue."));
+    assert!(user.contains("Review once.") && user.ends_with("Do not publish."));
+
+    // A manager may switch just this employee to Claude while the task is
+    // waiting to retry. An acknowledged correction will not be sent again.
+    s.harness = Harness::Claude;
+    for restart in [true, false] {
+        r.restarted = restart;
+        r.limit_retries = u32::from(!restart);
+        let msg = claude::prepare(&s, &r).stdin;
+        assert_eq!(msg.matches("Do not publish.").count(), 1);
+        assert!(msg.contains("Review once.") && msg.contains("Drafted.") && !msg.contains("Use blue."));
+    }
+    std::fs::remove_dir_all(s.run_dir).unwrap();
 }

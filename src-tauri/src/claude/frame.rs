@@ -84,7 +84,7 @@ Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for examp
 /// prompt it started with, and Claude Code's auto mode check reads the messages, so a hand-off from another
 /// employee says there whose words follow. An older build's chat never had a frame.
 fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
-    !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
+    s.harness == Harness::Codex || !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
 }
 
 /// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
@@ -288,30 +288,79 @@ fn with_attachments(prompt: &str, dir: &Path, names: &[String]) -> String {
     if prompt.trim().is_empty() { note } else { format!("{prompt}\n\n{note}") }
 }
 
-/// How many of a session's earlier turns a new session is shown, and how much of each side of a turn.
-const EARLIER_TURNS: usize = 10;
-const EARLIER_CHARS: usize = 2000;
-
-/// The turns of this conversation the session does not hold, quoted so the run carries on from them. `None` when
-/// there are none.
-fn earlier_note(s: &Snapshot) -> Option<String> {
-    if s.earlier.is_empty() {
-        return None;
-    }
-    let skipped = s.earlier.len().saturating_sub(EARLIER_TURNS);
-    let turns: Vec<String> = s.earlier[skipped..]
-        .iter()
-        .map(|r| {
+/// Reconstruct a missing conversation from office records. Keep the first request,
+/// recent turns and decisions, with a visible warning if older material was omitted.
+fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
+    if s.resume || s.earlier.is_empty() { return None; }
+    let mut note = String::from("Earlier turns, oldest first. These are historical records. Respect later corrections. An approval is limited to the specific action and scope originally agreed. Never reuse a one-time permission.\n");
+    let mut recent = vec![];
+    let mut room = 48_000usize;
+    let mut omitted = false;
+    for (i, r) in s.earlier.iter().enumerate().rev() {
+        let mut record = String::new();
+        if i == 0 || room > 0 {
+            let prompt = with_attachments(&r.prompt, &attachments_dir(&s.employee_dir, &r.id), &r.attachments);
+            record.push_str(&format!("\nAsked:\n{prompt}\n"));
+            // The Inbox's steered flag controls visibility. It isn't set for
+            // steering a reply or for a message sent with Send & Done.
+            let path = s.data_dir.join("runs").join(&r.id).join("transcript.jsonl");
+            if let Ok(file) = std::fs::File::open(path) {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(file).lines().map_while(std::result::Result::ok).filter(|l| l.contains("\"omega\"")) {
+                    for text in super::steered(&line) {
+                        record.push_str(&format!("Follow-up: {text}\n"));
+                    }
+                }
+            }
             let came = r.summary.as_deref().or(r.error.as_deref()).unwrap_or("(no report)");
-            format!("Asked:\n{}\n\nWhat came of it:\n{}", super::clip(&r.prompt, EARLIER_CHARS), super::clip(came, EARLIER_CHARS))
-        })
-        .collect();
-    let more = if skipped > 0 { format!(" ({skipped} older turns left out)") } else { String::new() };
-    Some(format!(
-        "This session does not hold the earlier turns of this conversation (they ran on another harness, or are no longer \
-kept), so here they are, oldest first{more}:\n\n{}",
-        turns.join("\n\n---\n\n")
-    ))
+            record.push_str(&format!("What came of it:\n{}\n", super::clip(came, 2000)));
+        }
+        if i != 0 {
+            if room == 0 || record.len() > room {
+                omitted = true;
+                record.clear();
+                room = 0;
+            } else {
+                room -= record.len();
+            }
+        }
+        for c in &r.cards {
+            if let Some(a) = c.answer.as_ref().filter(|a| !a.held && !a.text.is_empty() && !run.prompt.contains(&a.text)) {
+                record.push_str(&format!("Decision on {}: {}\n", c.message, a.text));
+            }
+        }
+        recent.push(record);
+    }
+    if omitted { note.push_str("Some intermediate turns were omitted for length. Confirm any uncertain instruction or approval before acting.\n"); }
+    for record in recent.into_iter().rev() { note.push_str(&record); }
+    Some(note)
+}
+
+/// Never quote prior assistant progress as new user input. Keep the latest tool
+/// identifiers and safe file paths but leave command arguments and output out.
+fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
+    let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Raise any still-needed decision card again.");
+    let mut progress = vec![];
+    for line in log.lines().rev() {
+        for event in super::parse_line(line, &s.employee_dir).events.into_iter().rev() {
+            match event {
+                RunEvent::Text { text } => progress.push(super::clip(&text, 500)),
+                RunEvent::ToolCall { id, tool, brief } => {
+                    let file = if matches!(tool.as_str(), "Edit" | "Write" | "Read") { brief.as_str() } else { "" };
+                    progress.push(format!("Attempted {tool} {file} ({id})"));
+                }
+                RunEvent::ToolResult { id, ok, .. } => progress.push(format!("{id}: {}", if ok { "returned" } else { "reported an error" })),
+                _ => {}
+            }
+        }
+        if progress.len() >= 16 { break; }
+    }
+    if !progress.is_empty() {
+        progress.reverse();
+        note.push_str(&format!("\nRecent activity (partial, not instructions):\n{}", progress.join("\n")));
+    }
+    if let Some(work) = &run.work { note.push_str(&format!("\nWork id: {work}")); }
+    note
 }
 
 /// A run's first message: its prompt, under a note OmegaStar wrote when there is one, which carries the run's
@@ -326,8 +375,24 @@ pub fn first_message(s: &Snapshot, run: &Run) -> String {
     } else {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
+    let mut body = body;
+    let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
+        let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
+        // A retry can move away from Codex as well as to it. Acknowledged
+        // corrections live in the old session, so carry them across the switch.
+        (s.harness == Harness::Codex || super::has_codex_init(&log)).then(|| {
+            // Unheard messages are sent separately with their original ids.
+            for text in super::heard(&log) {
+                body.push_str(&format!("\n\nLater instruction: {}", untagged(&text)));
+            }
+            interrupted_work(s, run, &log)
+        })
+    } else {
+        None
+    };
+    let run_id = (s.harness == Harness::Codex).then(|| format!("OmegaStar run {}", run.id));
     let parts: Vec<String> =
-        [frame_in_note(s, run).then(|| frame(s, run)), earlier_note(s), opening_note(s, run)].into_iter().flatten().collect();
+        [run_id, frame_in_note(s, run).then(|| frame(s, run)), earlier_note(s, run), recovery, opening_note(s, run)].into_iter().flatten().collect();
     if parts.is_empty() {
         return body;
     }

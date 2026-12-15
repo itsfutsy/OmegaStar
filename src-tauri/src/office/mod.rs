@@ -736,7 +736,8 @@ struct Leftover<'a> {
 /// ended. Returns the skill edits it saw, its own being those its calls wrote. Pure.
 fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
     let attempt = left.transcript.get(run.attempt_from as usize..).unwrap_or(left.transcript);
-    match claude::transcript_outcome(attempt, left.home) {
+    let pending = claude::has_codex_init(attempt) && !claude::unheard(left.transcript).is_empty();
+    match claude::transcript_outcome(attempt, left.home).filter(|o| !(o.ok && pending)) {
         Some(o) => {
             let (state, error) = runs::state_of(&o, left.stderr_tail);
             let ended = left.modified.unwrap_or(left.now);
@@ -953,6 +954,19 @@ mod tests {
         let score = r.score.unwrap();
         assert_eq!((score.metric.as_str(), score.value.as_str(), score.change.as_str()), ("Signups", "42", "+3"));
         assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("Send Zoë's digest at 9 am", "The Friday scan"));
+    }
+
+    #[test]
+    fn a_codex_result_cannot_settle_a_pending_steer_after_a_crash() {
+        let transcript = [
+            json!({"type":"system","subtype":"init","codex_version":"test"}).to_string(),
+            claude::omega_line(&RunEvent::User { text:"Stop after the draft.".into(), id:Some("extra".into()) }),
+            result("First segment", 1),
+        ].join("\n");
+        let mut r = running();
+        settle(&mut r, left(&transcript, None), LOST);
+        assert_eq!(r.state, RunState::Queued);
+        assert_eq!(claude::unheard(&transcript).len(), 1);
     }
 
     #[test]

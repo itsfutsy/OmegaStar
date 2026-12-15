@@ -55,6 +55,26 @@ impl Office {
         found
     }
 
+    /// Only Codex needs a paged replacement for Claude Code's Skill / Read tools.
+    pub fn codex_caller(&self, token: &str) -> bool {
+        lock(&self.0.active).values().any(|a| a.token == token && a.harness == Some(Harness::Codex))
+    }
+
+    pub fn read_skill_page(&self, me: &Employee, args: &Value) -> Result<Value> {
+        let skill = args["skill"].as_str().unwrap_or("");
+        let file = args["file"].as_str().unwrap_or("SKILL.md");
+        let path = own_skills::instruction_path(&self.employee_dir(&me.id), skill, file)?;
+        let body = fs::read_to_string(path)?;
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        if offset >= body.len() || !body.is_char_boundary(offset) {
+            return Err(AppError::invalid("Empty skill or invalid offset. Start at 0."));
+        }
+        // Bound bytes rather than lines: even a single long line must fit.
+        let end = body.floor_char_boundary((offset + 6000).min(body.len()));
+        let next = (end < body.len()).then_some(end);
+        Ok(json!({"skill":skill,"file":file,"version":version(&body),"offset":offset,"next":next,"text":&body[offset..end]}))
+    }
+
     pub fn read_skill_file(&self, employee_id: &str, skill: &str, file: &str) -> Result<String> {
         let e = self.employee(employee_id)?;
         let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
@@ -550,18 +570,32 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-/// The run's own top-level calls wrote the file at `path`: a Write, Edit or MultiEdit of exactly that file (a
+/// Include scoped subagent write evidence in file checks only. It must never
+/// become a parent tool call or be replayed as a decision after a crash.
+fn file_calls(transcript: &str) -> Vec<(String, Value)> {
+    let mut calls = claude::own_calls(transcript);
+    for v in transcript.lines().filter(|l| l.contains("\"codex_writes\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        for b in v["codex_writes"].as_array().into_iter().flatten() {
+            if let Some(name) = b["name"].as_str() {
+                calls.push((name.into(), b["input"].clone()));
+            }
+        }
+    }
+    calls
+}
+
+/// The run's file calls wrote the file at `path`: a Write, Edit or MultiEdit of exactly that file (a
 /// relative path is taken from `employee_dir`). What a shell command says is never enough, since it can name or quote
 /// a skill while it writes something else. Calls that came back as errors do not count. Pure.
 pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    edits_file(&claude::own_calls(transcript), path, employee_dir)
+    edits_file(&file_calls(transcript), path, employee_dir)
 }
 
 /// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
 /// back an edit the run only read costs less than letting one it wrote stand. A file in a folder beside the
 /// employees' own (a shared reference) is named by that folder, so removing the folder counts. Pure.
 pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    let calls = claude::own_calls(transcript);
+    let calls = file_calls(transcript);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let shared = employee_dir.parent().and_then(|all| path.strip_prefix(all).ok()).and_then(|rel| rel.components().next());
     let near = if path.parent() == Some(employee_dir) { name } else { format!("../{}", shared.map_or(name, |c| c.as_os_str().to_string_lossy().into_owned())) };
@@ -1273,5 +1307,45 @@ mod tests {
         let both = week(&[("Monday", "Tuesday"), ("Saturday", "Sunday")]);
         let id = Some(a.id.as_str());
         assert_eq!(notes_history(&o, &ada.id), vec![row(id, WEEK, &tuesday), row(Some("run-b"), &tuesday, &both), row(id, &both, &tuesday)]);
+    }
+
+    #[tokio::test]
+    async fn codex_pages_must_cover_one_complete_version_of_the_procedure() {
+        let o = office();
+        let e = employee(&o.db, "Ada", None);
+        let app = held_office(&o).await;
+        let folder = app.skills_dir(&e.id).join("ada-route");
+        fs::create_dir_all(&folder).unwrap();
+        let body = format!("{}終", "a".repeat(5999));
+        fs::write(folder.join("SKILL.md"), &body).unwrap();
+        let page = |offset| app.read_skill_page(&e, &json!({"skill":"ada-route","offset":offset})).unwrap();
+        let (one, two) = (page(0), page(5999));
+        assert_eq!(one["next"], 5999);
+        assert_eq!(two["text"], "終");
+        assert!(two["next"].is_null());
+        assert!(app.read_skill_page(&e, &json!({"skill":"ada-route","file":"../other/SKILL.md"})).is_err());
+        let loaded = |pages: &[Value]| {
+            let lines = pages.iter().map(|p| json!({"codex_skill":p}).to_string()).collect::<Vec<_>>().join("\n");
+            codex::loaded(&lines, &HashSet::from(["ada-route".to_string()]))
+        };
+        assert!(loaded(std::slice::from_ref(&one)).is_empty());
+        assert!(loaded(std::slice::from_ref(&two)).is_empty());
+        let mut changed = two.clone();
+        changed["version"] = json!("different");
+        assert!(loaded(&[one.clone(), changed]).is_empty());
+        assert!(loaded(&[one, two]).contains("ada-route"));
+    }
+
+    #[test]
+    fn child_edits_are_guarded_without_replaying_them_as_parent_calls() {
+        let log = json!({"type":"system","subtype":"task_progress","codex_writes":[
+            {"name":"Bash","input":{"command":"echo text > what-you-own.md"}},
+            {"name":"Edit","input":{"file_path":"skills/ada/SKILL.md"}}
+        ]})
+        .to_string();
+        let home = Path::new("employee");
+        assert!(may_have_written(&log, &home.join("what-you-own.md"), home));
+        assert!(made_change(&log, &home.join("skills/ada/SKILL.md"), home));
+        assert!(claude::own_calls(&log).is_empty());
     }
 }

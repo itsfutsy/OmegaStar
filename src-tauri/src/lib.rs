@@ -418,6 +418,7 @@ pub fn run() {
                     log!("could not open omega.log: {e}");
                 }
             }
+            if !refused { codex::init_home(&data_dir); }
             // `package_info` carries a version set with `tauri build --config`, as dogfood builds do.
             let build = Build::new(app.package_info().version.to_string());
             log!("OmegaStar {} started ({} build {}) on {}", build.version, format!("{:?}", build.channel).to_lowercase(), build.commit, data_dir.display());

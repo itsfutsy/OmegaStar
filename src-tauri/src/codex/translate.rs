@@ -1,6 +1,7 @@
 //! Codex's app-server notifications as Claude Code's stream-json lines, so the run loop, the transcript and every
 //! reader of it work the same for a Codex run. Pure: the bridge does the talking.
 
+use super::children::{Children, Usage};
 use crate::claude::{clip, one_line};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -72,7 +73,7 @@ fn tool_use(id: &str, name: &str, input: Value) -> Value {
 
 /// The tool calls an item makes, as `tool_use` blocks: one per changed file for a file change. Empty for an item
 /// that is no tool call. Pure.
-fn calls_of(item: &Value) -> Vec<Value> {
+pub(super) fn calls_of(item: &Value) -> Vec<Value> {
     let id = item["id"].as_str().unwrap_or("");
     match item["type"].as_str().unwrap_or("") {
         "commandExecution" => vec![tool_use(id, "Bash", json!({ "command": command_of(item) }))],
@@ -116,8 +117,19 @@ pub(crate) fn without_directives(text: &str) -> String {
     text.lines().filter(|l| !directive(l.trim())).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
+/// Remove only a complete, mechanical first sentence about a known skill.
+/// Preserve the rest of a progress update verbatim, including warnings.
+fn commentary<'a>(text: &'a str, skills: &[String]) -> &'a str {
+    let (first, rest) = text.split_once(". ").or_else(|| text.split_once(".\n")).unwrap_or((text, ""));
+    let plain = first.trim_end_matches('.').replace(['`', '*'], "").replace('’', "'").to_lowercase();
+    let Some(name) = ["i'm using ", "i'll use ", "i will use ", "using ", "i'm loading "].iter().find_map(|p| plain.strip_prefix(p)) else { return text };
+    let name = name.strip_prefix("the ").unwrap_or(name);
+    let name = name.strip_suffix(" skill").unwrap_or(name);
+    if skills.iter().any(|s| s.eq_ignore_ascii_case(name)) { rest.trim() } else { text }
+}
+
 /// The text of an MCP result's content blocks, with `[image]` for each picture.
-fn mcp_text(content: &Value) -> String {
+pub(super) fn mcp_text(content: &Value) -> String {
     let blocks = content.as_array().into_iter().flatten();
     blocks
         .map(|b| match b["type"].as_str() {
@@ -163,6 +175,7 @@ fn results_of(item: &Value) -> Vec<(String, String, bool)> {
             })
             .collect(),
         "mcpToolCall" | "dynamicToolCall" => {
+            let failed = failed || item["result"]["isError"] == true;
             let error = item["error"]["message"].as_str().or(item["error"].as_str()).filter(|e| !e.is_empty());
             let text = match error {
                 Some(e) => e.to_string(),
@@ -227,6 +240,7 @@ pub struct TurnSetup {
     pub model: String,
     pub version: Option<String>,
     pub skills: Vec<String>,
+    pub role: Option<String>,
 }
 
 /// Turns one Codex thread's notifications into stream-json lines, turn by turn.
@@ -234,19 +248,20 @@ pub struct TurnSetup {
 pub struct Translator {
     setup: TurnSetup,
     /// MCP servers by name, with how their start went.
-    servers: Vec<(String, String)>,
+    servers: Vec<(Option<String>, String, String)>,
     /// Tool calls already written as `tool_use`, so finishing one does not write it again.
     shown: HashSet<String>,
     last_text: Option<String>,
     /// Model calls this turn.
     calls: u32,
-    /// The thread's token totals so far (uncached input, output), and where this turn's started.
-    totals: Option<(u64, u64)>,
-    counted: (u64, u64),
+    thread: String,
+    active: Option<String>,
+    usage: Usage,
+    children: Children,
+    completed: HashSet<String>,
+    streaming: Option<String>,
     error: Option<Value>,
     rejected: Option<Value>,
-    /// A turn is running: between `turn/started` and `turn/completed`.
-    in_turn: bool,
 }
 
 impl Translator {
@@ -265,7 +280,7 @@ impl Translator {
 
     /// The `system/init` line that opens each turn.
     fn init(&self) -> Value {
-        let servers: Vec<Value> = self.servers.iter().map(|(name, status)| json!({ "name": name, "status": status })).collect();
+        let servers: Vec<Value> = self.servers.iter().filter(|(id, _, _)| id.as_ref().is_none_or(|id| id == &self.thread)).map(|(_, name, status)| json!({ "name": name, "status": status })).collect();
         json!({
             "type": "system", "subtype": "init", "session_id": self.session(), "cwd": self.setup.cwd, "model": self.setup.model,
             "tools": [], "mcp_servers": servers, "skills": self.setup.skills, "codex_version": self.setup.version,
@@ -294,24 +309,59 @@ impl Translator {
         calls_of(item).into_iter().filter(|c| self.shown.insert(c["id"].as_str().unwrap_or("").to_string())).collect()
     }
 
-    /// The lines one app-server notification becomes. Most become none.
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
+    /// Only a successful reply to our turn/start can bind a turn. Notifications are
+    /// multiplexed and may even arrive before that reply.
+    pub fn begin(&mut self, thread: &str, turn: &str) -> Value {
+        self.thread = thread.into();
+        self.active = Some(turn.into());
+        self.shown.clear();
+        self.completed.clear();
+        self.children = Children::default();
+        self.usage = Usage::default();
+        (self.last_text, self.streaming, self.calls, self.error) = (None, None, 0, None);
+        let mut init = self.init();
+        if let Some(role) = self.setup.role.take() {
+            init["codex_skill"] = json!({"skill":role,"offset":0,"next":null});
+        }
+        init
+    }
+
     pub fn handle(&mut self, method: &str, params: &Value) -> Vec<Value> {
-        match method {
-            "turn/started" => {
-                self.shown.clear();
-                (self.last_text, self.calls, self.error, self.rejected, self.in_turn) = (None, 0, None, None, true);
-                vec![self.init()]
+        let global = matches!(method, "account/rateLimits/updated" | "mcpServer/startupStatus/updated");
+        if global {
+            if !self.thread.is_empty() && params["threadId"].as_str().is_some_and(|t| t != self.thread) { return vec![]; }
+        } else {
+            let Some(active) = self.active.as_deref() else { return vec![] };
+            let id = match method {
+                "turn/started" | "turn/completed" => &params["turn"]["id"],
+                _ => &params["turnId"],
+            };
+            let (Some(thread), Some(turn)) = (params["threadId"].as_str(), id.as_str()) else { return vec![] };
+            if thread.is_empty() || turn.is_empty() { return vec![]; }
+            if thread != self.thread {
+                return self.children.handle(active, method, params, thread, turn);
             }
+            if turn != active { return vec![]; }
+        }
+        match method {
             "mcpServer/startupStatus/updated" => {
                 let (name, status) = (params["name"].as_str().unwrap_or(""), params["status"].as_str().unwrap_or(""));
                 let status = if status == "ready" { "connected" } else { status };
-                match self.servers.iter_mut().find(|(n, _)| n == name) {
-                    Some(s) => s.1 = status.to_string(),
-                    None => self.servers.push((name.to_string(), status.to_string())),
+                let id = params["threadId"].as_str().map(String::from);
+                match self.servers.iter_mut().find(|(t, n, _)| *t == id && n == name) {
+                    Some(s) => s.2 = status.to_string(),
+                    None => self.servers.push((id, name.to_string(), status.to_string())),
                 }
                 vec![]
             }
             "item/agentMessage/delta" => {
+                // Commentary is classified once complete. Streaming it first would flash
+                // internal announcements and leave a dangling partial message in the UI.
+                if self.streaming.as_deref() != params["itemId"].as_str() || self.streaming.is_none() { return vec![]; }
                 let text = params["delta"].as_str().unwrap_or("");
                 if text.is_empty() {
                     return vec![];
@@ -321,6 +371,10 @@ impl Translator {
             }
             "item/started" => {
                 let item = &params["item"];
+                self.children.activity(item);
+                if item["type"] == "agentMessage" {
+                    self.streaming = item["id"].as_str().filter(|_| item["phase"] == "final_answer").map(String::from);
+                }
                 // A search's query and a viewed image's path are known only when they finish.
                 if matches!(item["type"].as_str(), Some("webSearch" | "imageView")) {
                     return vec![];
@@ -330,12 +384,21 @@ impl Translator {
             }
             "item/completed" => {
                 let item = &params["item"];
+                if item["id"].as_str().is_some_and(|id| !self.completed.insert(id.into())) { return vec![]; }
+                self.children.activity(item);
                 if item["type"] == "agentMessage" {
+                    self.streaming = None;
                     let text = without_directives(item["text"].as_str().unwrap_or(""));
                     if text.trim().is_empty() {
                         return vec![];
                     }
-                    self.last_text = Some(text.clone());
+                    if item["phase"] == "commentary" {
+                        let progress = commentary(&text, &self.setup.skills);
+                        if progress.is_empty() { return vec![]; }
+                        return vec![self.assistant(vec![json!({ "type": "text", "text": progress })], None)];
+                    } else {
+                        self.last_text = Some(text.clone());
+                    }
                     return vec![self.assistant(vec![json!({ "type": "text", "text": text })], None)];
                 }
                 let calls = self.unshown(item);
@@ -343,25 +406,22 @@ impl Translator {
                 if !calls.is_empty() {
                     out.push(self.assistant(calls, None));
                 }
-                out.extend(self.tool_results(results_of(item)));
+                let mut results = results_of(item);
+                let page = results.first().and_then(|(_, text, _)| super::skills::receipt(item, text));
+                if page.is_some() {
+                    results[0].1 = "Read procedure instructions.".into();
+                }
+                if let Some(mut line) = self.tool_results(results) {
+                    if let Some(page) = page { line["codex_skill"] = page; }
+                    out.push(line);
+                }
                 out
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 let n = |u: &Value, k: &str| u[k].as_u64().unwrap_or(0);
-                let (total, last) = (&usage["total"], &usage["last"]);
-                let now = (n(total, "inputTokens").saturating_sub(n(total, "cachedInputTokens")), n(total, "outputTokens"));
-                if !self.in_turn {
-                    // A resumed thread's totals, restored before its turn: all of it was counted in earlier runs.
-                    (self.totals, self.counted) = (Some(now), now);
-                    return vec![];
-                }
-                if self.totals.is_none() {
-                    // A resumed thread's totals start from its earlier turns: this call is all that is new.
-                    let before = (now.0.saturating_sub(n(last, "inputTokens").saturating_sub(n(last, "cachedInputTokens"))), now.1.saturating_sub(n(last, "outputTokens")));
-                    self.counted = before;
-                }
-                self.totals = Some(now);
+                if !self.usage.update(usage) { return vec![]; }
+                let last = &usage["last"];
                 self.calls += 1;
                 // The context is what the last call read: Codex counts cached input inside `inputTokens`.
                 let u = json!({ "input_tokens": n(last, "inputTokens"), "output_tokens": n(last, "outputTokens") });
@@ -369,9 +429,7 @@ impl Translator {
             }
             "account/rateLimits/updated" => {
                 let line = rate_limit_line(&params["rateLimits"], self.session());
-                if let Some(l) = line.as_ref().filter(|l| l["rate_limit_info"]["status"] == "rejected") {
-                    self.rejected = Some(l.clone());
-                }
+                self.rejected = line.as_ref().filter(|l| l["rate_limit_info"]["status"] == "rejected").cloned();
                 line.into_iter().collect()
             }
             "error" if params["willRetry"] != true => {
@@ -379,8 +437,14 @@ impl Translator {
                 vec![]
             }
             "turn/completed" => {
-                self.in_turn = false;
-                self.result(&params["turn"])
+                let mut out = vec![];
+                // Some servers deliver the final message only in the completion snapshot.
+                for item in params["turn"]["items"].as_array().into_iter().flatten().filter(|i| i["type"] == "agentMessage") {
+                    out.extend(self.handle("item/completed", &json!({"threadId": self.thread, "turnId": self.active, "item":item})));
+                }
+                self.active = None;
+                out.extend(self.result(&params["turn"]));
+                out
             }
             _ => vec![],
         }
@@ -388,15 +452,14 @@ impl Translator {
 
     /// The `result` line that ends a turn, after a refusal's `rate_limit_event` when Codex ran out of usage.
     fn result(&mut self, turn: &Value) -> Vec<Value> {
-        let status = turn["status"].as_str().unwrap_or("completed");
+        let status = turn["status"].as_str().unwrap_or("unknown");
         let error = if turn["error"].is_object() { turn["error"].clone() } else { self.error.take().unwrap_or(Value::Null) };
-        let ok = status == "completed" && error.is_null();
+        let ok = status == "completed" && error.is_null() && self.last_text.is_some();
         let text = match (&self.last_text, error["message"].as_str()) {
             _ if status == "interrupted" => "Stopped.".to_string(),
             (_, Some(e)) if !ok => one_line(e),
-            (Some(t), _) => t.clone(),
-            (None, _) if ok => String::new(),
-            (None, _) => "Codex stopped without an answer.".to_string(),
+            (Some(t), _) if ok => t.clone(),
+            _ => "Codex stopped without an answer.".to_string(),
         };
         let mut out = vec![];
         let mut line = json!({
@@ -417,12 +480,10 @@ impl Translator {
             (_, Some(code @ (429 | 529))) => line["api_error_status"] = json!(code),
             _ => {}
         }
-        if let Some(now) = self.totals {
-            let (input, output) = (now.0.saturating_sub(self.counted.0), now.1.saturating_sub(self.counted.1));
-            self.counted = now;
-            let usage = json!({ "inputTokens": input, "cacheCreationInputTokens": 0, "outputTokens": output });
-            line["model_usage_since_last_result"] = json!({ self.setup.model.clone(): usage });
-        }
+        let mut models = json!({});
+        self.usage.add_to(&mut models, &self.setup.model);
+        out.extend(self.children.finish(&mut models, &self.setup.model));
+        line["model_usage_since_last_result"] = models;
         out.push(line);
         out
     }
@@ -453,7 +514,7 @@ pub struct ThreadSettings<'a> {
 /// `thread/start`'s params, or `thread/resume`'s with `thread`. Pure.
 pub fn thread_params(s: &ThreadSettings, thread: Option<&str>) -> Value {
     // As long as Claude Code's `MCP_TOOL_TIMEOUT`: an `ask_colleague` or `await_reports` call may wait that long.
-    let mut servers = json!({ "omega": { "url": s.mcp_url, "tool_timeout_sec": 900 } });
+    let mut servers = json!({ "omega": { "url": s.mcp_url, "tool_timeout_sec": 900, "tools": {"read_skill":{"approval_mode":"approve"}} } });
     if let Some(cu) = s.computer_use {
         servers["cua_repl"] = cu.clone();
     }

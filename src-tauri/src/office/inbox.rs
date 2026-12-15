@@ -696,6 +696,10 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             let (label, task) = threads::reply_label(&root);
             let (prompt, session) = if resumes {
                 (text.to_string(), rec.session)
+            } else if db.session_used(&rec.session)? {
+                // On a harness switch gather quotes the thread. Keep only the new
+                // words in storage so repeated switches never nest old prompts.
+                (text.to_string(), String::new())
             } else {
                 let report = rec.run.summary.clone().or_else(|| rec.run.error.clone()).unwrap_or_else(|| "(no report)".into());
                 let ceo = db.company()?.map(|c| c.ceo_name).unwrap_or_else(|| "Your manager".into());
@@ -1425,7 +1429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_after_switching_harness_quotes_the_conversation_in_a_new_session() {
+    async fn regression_a_reply_after_switching_harness_quotes_the_conversation_in_a_new_session() {
         let dir = temp_dir("switch-reply");
         let e = employee_named("Cy");
         let mut start = Run::new(&e.id, task("Pick a codeword"), "The codeword is MANGO.".into(), now());
@@ -1433,6 +1437,8 @@ mod tests {
         start.ended_at = Some(now());
         start.summary = Some("Noted.".into());
         let office = held_office(&dir, &e, &[&start]).await;
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        office.db().set_settings(&AppSettings { claude_path: Some(exe.clone()), codex_path: Some(exe), ..AppSettings::default() }).unwrap();
         office.db().mark_inited(&start.id, Harness::Claude).unwrap();
         let switch = |h| office.db().save_employee(&Employee { harness: Some(h), ..e.clone() }).unwrap();
         let session_of = |r: &Run| office.db().run(&r.id).unwrap().unwrap().session;
@@ -1447,7 +1453,8 @@ mod tests {
 
         switch(Harness::Codex);
         let moved = office.reply_to_run(&start.id, "What was the codeword?", false, vec![]).unwrap();
-        assert!(moved.prompt.contains("The codeword is MANGO.") && moved.prompt.ends_with("What was the codeword?"), "{}", moved.prompt);
+        let first = claude::first_message(&office.gather(&moved, "token").unwrap(), &moved);
+        assert!(first.contains("The codeword is MANGO.") && first.ends_with("What was the codeword?"), "{first}");
         assert_eq!(session_of(&moved), moved.id, "Codex starts its own session");
         office.db().mark_inited(&moved.id, Harness::Codex).unwrap();
         let mut moved = office.db().run(&moved.id).unwrap().unwrap().run;
@@ -1457,7 +1464,9 @@ mod tests {
 
         switch(Harness::Claude);
         let back = office.reply_to_run(&start.id, "And now?", false, vec![]).unwrap();
-        assert!(back.prompt.contains("The codeword is MANGO."), "switching back does not resume what Codex held: {}", back.prompt);
+        let first = claude::first_message(&office.gather(&back, "token").unwrap(), &back);
+        assert!(first.contains("The codeword is MANGO.") && first.ends_with("And now?"));
+        assert!(first.contains("Still there?") && first.contains("What was the codeword?"));
         assert_eq!(session_of(&back), back.id);
         drop(office);
         let _ = fs::remove_dir_all(&dir);

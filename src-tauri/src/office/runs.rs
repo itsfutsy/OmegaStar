@@ -411,7 +411,7 @@ impl Office {
         self.sink().run_events(run_id, &[ev]);
     }
 
-    fn gather(&self, run: &Run, token: &str) -> Result<claude::Snapshot> {
+    pub(super) fn gather(&self, run: &Run, token: &str) -> Result<claude::Snapshot> {
         let settings = self.db().settings()?;
         let e = self.db().employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("This employee has left the company."))?;
         let harness = harness_for(&e, &settings.clone().unwrap_or_default());
@@ -487,8 +487,15 @@ impl Office {
         let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
         let held = harness_has(harness, &catalog::config_dir(), &self.0.data_dir.join(codex::THREADS_DIR), &session);
         let resume = db.session_started(&session)? && held;
-        let earlier = if resume || !db.session_used(&session)? {
+        // A local Codex id is a candidate only. Keep the fallback even when the
+        // app-server is expected to resume. Replies may span several sessions.
+        let earlier = if (resume && harness == Harness::Claude) || (run.reply_to().is_none() && !db.session_used(&session)?) {
             vec![]
+        } else if let Some(root) = run.reply_to() {
+            let thread = Self::thread_in(&db, root)?;
+            std::iter::once(thread.root).chain(thread.replies)
+                .take_while(|r| r.id != run.id)
+                .filter(|r| r.employee_id == run.employee_id && r.state.is_finished()).collect()
         } else {
             let mut turns = db.turns_of_session(&session, &run.id)?;
             turns.reverse();
@@ -894,7 +901,7 @@ impl Office {
             a.token.clone()
         };
 
-        let snap = self.gather(run, &token)?;
+        let mut snap = self.gather(run, &token)?;
         if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
             a.harness = Some(snap.harness);
         }
@@ -949,16 +956,28 @@ impl Office {
             log!("run {}: could not keep its skills snapshot: {e}", run.id);
         }
         let mut stdin = child.stdin.take().expect("piped");
+        let codex = snap.harness == Harness::Codex;
         let (input, mut messages) = tokio::sync::mpsc::unbounded_channel::<String>();
+        // Hold steering behind the first message while Codex checks the rollout.
+        // A failed launch drops the sender without submitting any user input.
+        let (first, opening) = tokio::sync::oneshot::channel::<String>();
         tokio::spawn(async move {
+            let Ok(first) = opening.await else { return };
+            if stdin.write_all(first.as_bytes()).await.is_err() { return; }
             while let Some(line) = messages.recv().await {
                 if stdin.write_all(line.as_bytes()).await.is_err() {
                     break;
                 }
             }
+            if codex { let _ = stdin.write_all(codex::CLOSE.as_bytes()).await; }
             let _ = stdin.shutdown().await; // claude -p exits once its stdin is closed and its turn is done
         });
-        let _ = input.send(claude::user_line(&inv.stdin));
+        let mut first = if codex && snap.resume {
+            Some(first)
+        } else {
+            let _ = first.send(claude::user_line(&inv.stdin));
+            None
+        };
         // Your messages an earlier attempt never took, as OmegaStar stopped before its next step, go in again now.
         let unheard = if attempt_start > 0 { claude::unheard(&fs::read_to_string(&transcript_path).unwrap_or_default()) } else { vec![] };
         for (id, text) in &unheard {
@@ -1003,6 +1022,17 @@ impl Office {
             tokio::select! {
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { break };
+                    if codex && line.contains("\"codex_ready\"") {
+                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                            if v["type"] == "codex_ready" {
+                                if let Some(send) = first.take() {
+                                    let message = codex::opening_message(&mut snap, run, v["resumed"] == true);
+                                    let _ = send.send(claude::user_line(&message));
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     let parsed = claude::parse_line(&line, &snap.employee_dir);
                     signals.observe(&parsed);
                     if signals.chrome_down(&parsed.events, now()) {
@@ -1082,6 +1112,14 @@ impl Office {
         }
         let exit = child.wait().await.ok().and_then(|s| s.code());
         let stderr = stderr_task.await.unwrap_or_default();
+        // A previous successful segment cannot finish a later, interrupted turn.
+        if codex && outcome.as_ref().is_some_and(|o| o.ok) &&
+            (!between_turns || exit != Some(0) || lock(&self.0.active).get(&run.id).is_some_and(|a| !a.waiting.is_empty())) {
+            if let Some(o) = outcome.as_mut() {
+                o.ok = false;
+                o.text = "Codex stopped before finishing all messages".into();
+            }
+        }
         // A resumed session's running total starts from its earlier turns, which only matters when a result
         // reports no cost of its own.
         let before_cost = match spent.first() {
@@ -1306,6 +1344,11 @@ pub(super) fn moved_skills(transcript: &str) -> HashSet<String> {
 /// (`names_folder`) by a Read, Grep or Glob, or by a shell command that writes nothing (`skills::shell_writes`), so a
 /// run that only writes a skill is repairing it, not using it.
 fn skills_used(transcript: &str, own: &HashSet<String>) -> HashSet<String> {
+    // Codex emits explicit delivery receipts. Discovery, partial shell reads,
+    // discarded output and failed tools are never evidence of instruction loading.
+    if claude::has_codex_init(transcript) {
+        return codex::loaded(transcript, own);
+    }
     let mut used = HashSet::new();
     let lines = transcript.lines().filter(|l| l.contains("\"tool_use\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok());
     for v in lines.filter(|v| v["type"] == "assistant") {
@@ -1761,7 +1804,7 @@ pub(super) fn takes_opening(kind: &RunKind) -> bool {
     !matches!(kind, RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Organize { .. } | RunKind::WaitLook { .. })
 }
 
-/// Whether `harness` has the conversation `session` to resume: Claude Code under its config folder, Codex as a thread
+/// Whether `harness` has a candidate for resuming `session`: Claude Code under its config folder, Codex as a thread
 /// recorded in `threads`. Each harness keeps its own, so after an employee switches harness their next turn starts a
 /// new conversation instead of resuming one the other harness holds.
 fn harness_has(harness: Harness, claude_config: &Path, threads: &Path, session: &str) -> bool {
@@ -2474,6 +2517,15 @@ mod tests {
         .join("\n");
         let moved = moved_skills(&transcript);
         assert_eq!(moved, HashSet::from(["imported-notes".to_string(), "ada-notes".to_string(), "ada-old-sweep".to_string()]));
+    }
+
+    #[test]
+    fn regression_codex_discovery_and_discarded_reads_are_not_skill_usage() {
+        let mut transcript = json!({"type":"system","subtype":"init","codex_version":"0.177","skills":["ada"]}).to_string();
+        for command in ["cat skills/ada/SKILL.md >/dev/null", "head skills/ada/SKILL.md", "ls skills/ada/"] {
+            transcript.push_str(&format!("\n{}",json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}})));
+        }
+        assert!(skills_used(&transcript, &HashSet::from(["ada".to_string()])).is_empty());
     }
 
     #[test]
