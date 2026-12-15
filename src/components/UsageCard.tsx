@@ -140,7 +140,23 @@ export function UsageCard() {
     setOpen(o => !o);
   };
 
-  if (!snap || !settings.data) return null;
+  if (!snap) return null;
+  if (!settings.data && settings.error) {
+    const retry = "Retry loading usage settings";
+    return (
+      <>
+        <div className="usage">
+          <button className="usage-open" onClick={settings.reload} disabled={settings.loading} aria-label={retry}>
+            <span className="usage-head">Usage unavailable · Retry</span>
+          </button>
+        </div>
+        <button className="usage-mini" onClick={settings.reload} disabled={settings.loading} data-tip={retry} aria-label={retry}>
+          <Icon name="refresh" size={14} />
+        </button>
+      </>
+    );
+  }
+  if (!settings.data) return null;
   const providers = activeProviders(snap.employees, settings.data.harness, usage);
   const mixed = providers.length > 1;
   if (!mixed && providers[0].missing === "apiKey" && usage) {
