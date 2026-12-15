@@ -2805,6 +2805,8 @@ mod tests {
     #[tokio::test]
     async fn a_turn_queued_before_a_harness_switch_is_given_the_turns_it_cannot_resume() {
         let dir = temp_dir("queued-switch");
+        let codex = dir.join("codex");
+        fs::write(&codex, "").unwrap();
         let cy = employee_named("Cy");
         let mut start = Run::new(&cy.id, task("Codeword"), "The codeword is MANGO.".into(), now());
         start.state = RunState::Succeeded;
@@ -2815,6 +2817,8 @@ mod tests {
         assert!(office.db().insert_run(&next, &start.id).unwrap(), "queued to resume the conversation");
         office.db().mark_inited(&start.id, Harness::Claude).unwrap();
         office.db().save_employee(&Employee { harness: Some(Harness::Codex), ..cy.clone() }).unwrap();
+        let settings = AppSettings { codex_path: Some(codex.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
         let snap = office.gather(&next, "token").unwrap();
         assert!(!snap.resume);
         let first = claude::first_message(&snap, &next);
