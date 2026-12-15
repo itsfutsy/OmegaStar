@@ -4,7 +4,7 @@ use super::*;
 use crate::gh::{Gh, GhError, PrLink};
 
 /// Checks an employee may hold open at once: a stop for a run that sets checks without end, far above what real work
-/// holds. An open check costs nothing until it is due, and due checks already run one at a time per employee.
+/// holds. An open check costs nothing until it is due, and due checks start one at a time per employee.
 const MAX_OPEN_CHECKS: usize = 1000;
 /// Days a pull request watch waits before it comes due as a plain check: a pull request nobody merged or closed in a
 /// month is one to look at yourself.
@@ -247,7 +247,7 @@ impl Office {
             for id in checks.iter().map(|c| &c.employee_id).collect::<HashSet<_>>() {
                 if db.employee(id)?.is_none() {
                     departed.insert(id.clone());
-                } else if db.active_runs_of(id)?.iter().any(|r| r.check_id().is_some()) {
+                } else if db.active_runs_of(id)?.iter().any(|r| holds_check_slot(r, now)) {
                     busy.insert(id.clone());
                 }
             }
@@ -697,8 +697,20 @@ fn condition_line(log: Option<&ConditionLog>, tz: &chrono_tz::Tz) -> String {
     )
 }
 
+/// Minutes a running check run keeps its employee's later checks waiting. After that the next due check starts
+/// beside it, so one long check (a lane on a test machine) never holds every later one for hours.
+const CHECK_SLOT_MINUTES: i64 = 30;
+
+/// `r`, one of an employee's active runs, keeps their next due check waiting at `now`: a check run that is queued,
+/// or has run for less than `CHECK_SLOT_MINUTES`. Pure.
+fn holds_check_slot(r: &Run, now: Ts) -> bool {
+    let long = r.state == RunState::Running && r.started_at.is_some_and(|s| now - s >= chrono::Duration::minutes(CHECK_SLOT_MINUTES));
+    r.check_id().is_some() && !long
+}
+
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
-/// has left or already has a check run queued or running (`busy`). Dates read in the office's zone `tz`. Pure.
+/// has left or has a check run that still holds their check slot (`busy`, see `holds_check_slot`). Dates read in the
+/// office's zone `tz`. Pure.
 fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts, tz: &chrono_tz::Tz) -> Vec<Run> {
     checks.sort_by_key(|c| c.due_at);
     let mut taken = HashSet::new();
@@ -2354,6 +2366,63 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_long_check_run_stops_holding_the_next_due_check() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let first = check(&ada.id, "Did the test machine lane pass?", now() - chrono::Duration::hours(2));
+        let second = check(&ada.id, "Is the pull request ready to open?", now() - chrono::Duration::hours(1));
+        office.db().save_check(&first).unwrap();
+        office.db().save_check(&second).unwrap();
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        office.tick(now()).unwrap();
+        let mut doing = runs().remove(0);
+        assert_eq!(doing.check_id(), Some(first.id.as_str()), "the older check first");
+
+        // Queued, or running for less than the slot, it keeps the next check waiting.
+        office.tick(now()).unwrap();
+        assert_eq!(runs().len(), 1, "queued");
+        doing.state = RunState::Running;
+        doing.started_at = Some(now() - chrono::Duration::minutes(CHECK_SLOT_MINUTES - 1));
+        office.db().save_run(&doing).unwrap();
+        office.tick(now()).unwrap();
+        assert_eq!(runs().len(), 1, "running a short while");
+
+        // Running past the slot, the next due check starts beside it.
+        doing.started_at = Some(now() - chrono::Duration::minutes(CHECK_SLOT_MINUTES));
+        office.db().save_run(&doing).unwrap();
+        office.tick(now()).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0].check_id(), Some(second.id.as_str()));
+        office.tick(now()).unwrap();
+        assert_eq!(runs().len(), 2, "the new one holds the slot in turn");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_check_run_queued_or_running_a_short_while_holds_the_slot() {
+        let t = now();
+        let mut r = check_run_for_test(t);
+        assert!(holds_check_slot(&r, t), "queued");
+        r.state = RunState::Running;
+        r.started_at = Some(t - chrono::Duration::minutes(CHECK_SLOT_MINUTES - 1));
+        assert!(holds_check_slot(&r, t), "running a short while");
+        r.started_at = Some(t - chrono::Duration::minutes(CHECK_SLOT_MINUTES));
+        assert!(!holds_check_slot(&r, t), "running past the slot");
+        r.kind = RunKind::Task { label: "Ship it".into(), from: None, context: String::new() };
+        r.started_at = Some(t);
+        assert!(!holds_check_slot(&r, t), "not a check run");
+    }
+
+    fn check_run_for_test(t: Ts) -> Run {
+        due_check_runs(vec![check("ada", "Did it pass?", t)], &HashSet::new(), &HashSet::new(), "Pat", t, &chrono_tz::UTC).remove(0)
     }
 
     #[tokio::test]
