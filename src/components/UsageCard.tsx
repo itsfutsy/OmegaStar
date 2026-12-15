@@ -24,6 +24,25 @@ function reading(row: LimitRow) {
   return row.remaining === null ? "Mixed" : remainingLabel(row.remaining);
 }
 
+function SidebarMeters({ provider: p }: { provider: Provider }) {
+  const rows = p.rows.filter(row => row.kind !== "model");
+  const units = p.accounts.length > 1 ? "Avg. left" : "Left";
+  return (
+    <span className="usage-provider">
+      <span className="usage-provider-head">{p.name}<small>{rows.length ? units : missingLabel[p.missing]}</small></span>
+      {rows.map(row => (
+        <span className={`usage-row ${level(row.remaining)}`} key={row.kind}>
+          <span>{row.kind === "session" ? "5-hour" : "7-day"}</span>
+          {row.remaining === null ? <span /> : (
+            <span className="usage-bar"><span style={{ transform: `scaleX(${row.remaining / 100})` }} /></span>
+          )}
+          <b>{reading(row)}</b>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function summary(p: Provider, now: number) {
   const windows = p.rows.map(row => {
     const reset = row.reset && row.remaining !== null ? resetsLabel(row.reset, new Date(now)) : "";
@@ -192,7 +211,6 @@ export function UsageCard() {
   const top = providers.flatMap(provider => provider.rows.flatMap(row =>
     row.kind !== "model" && row.remaining !== null ? [{ provider, label: row.label, left: row.remaining }] : []))
     .sort((a, b) => a.left - b.left)[0];
-  const near = top?.provider ?? providers.find(p => p.missing !== "apiKey") ?? providers[0];
   const tip = providers.map(p => summary(p, now)).join(" · ");
   const rail = top ? `Least left (${top.provider.name} ${top.label}) · ${tip}` : tip;
   const left = top?.left ?? null;
@@ -200,16 +218,7 @@ export function UsageCard() {
     <>
       <div className="usage">
         <button className="usage-open" onClick={toggle} aria-haspopup="dialog" aria-expanded={open} data-tip={tip} aria-label={`${tip}. Show details`}>
-          <span className="usage-grid usage-legend"><span>{providers.some(p => p.accounts.length > 1) ? "Avg. left" : "Left"}</span><span>5h</span><span>7d</span></span>
-          {providers.map(p => (
-            <span key={p.name} className={`usage-grid usage-row${near === p ? " usage-near" : ""}`}>
-              <span>{p.name}</span>
-              {p.fiveHour || p.sevenDay ? ["session", "weekly"].map(kind => {
-                const row = p.rows.find(r => r.kind === kind);
-                return <b key={kind} className={level(row?.remaining ?? null)}>{row ? reading(row) : "—"}</b>;
-              }) : <span className="usage-status">{missingLabel[p.missing]}</span>}
-            </span>
-          ))}
+          {providers.map(p => <SidebarMeters key={p.name} provider={p} />)}
         </button>
         {usage && providers.some(p => p.name === "Claude") && <ClaudeIssues usage={usage} now={now} />}
       </div>

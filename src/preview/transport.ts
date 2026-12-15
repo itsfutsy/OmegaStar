@@ -80,7 +80,9 @@ function worldFor(state: State): World {
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
-        w.usage = { ...w.usage, fiveHour: { percent: 100, resetsAt: ahead(52), resetsText: null }, sevenDay: { percent: 84, resetsAt: w.usage.sevenDay?.resetsAt ?? null, resetsText: null }, heldUntil: ahead(52) };
+        const fiveHour = { percent: 100, resetsAt: ahead(52), resetsText: null };
+        const accounts = w.usage.accounts.map(a => ({ ...a, fiveHour }));
+        w.usage = { ...w.usage, accounts, fiveHour, heldUntil: fiveHour.resetsAt };
       }
       if (state === "rate-limit") w.usage = { ...w.usage, heldUntil: ahead(13), heldForRateLimit: true };
       if (state === "claude-office" || state === "api-key") {
