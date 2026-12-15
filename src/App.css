@@ -131,9 +131,6 @@
 .shell-collapsed .side-item-on .side-badge { box-shadow: 0 0 0 2px var(--side-on); }
 .shell-collapsed .side-you { justify-content: center; padding: 10px 0 0; }
 
-/* ------------------------------------------------ a short window (640 to 760 px tall): the team rows get the height.
-   Every gap in the sidebar tightens a step so the team fits whole, never under the fade; if it still doesn't, the
-   usage card folds to its nearer limit (side-tight, set by the Shell). */
 @media (max-height: 760px) {
   .side { padding-top: calc(10px + var(--chrome-top)); padding-bottom: 8px; }
   .side-search { margin: 10px 0 6px; }
