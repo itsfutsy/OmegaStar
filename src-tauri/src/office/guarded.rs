@@ -49,7 +49,7 @@ impl Office {
     }
 
     /// You saved the company page in You at or after `since`, in this session.
-    pub(super) fn company_saved_since(&self, since: Ts) -> bool {
+    fn company_saved_since(&self, since: Ts) -> bool {
         lock(&self.0.company_saved).is_some_and(|at| at >= since)
     }
 
@@ -68,13 +68,40 @@ impl Office {
         }
     }
 
-    /// Handles a run that changed the company page or what its employee owns while you were not in it:
-    /// `PutBack` writes `before` back (`None` removes the file) and puts the employee's version to you on a card you can
-    /// use with one tap (`propose_guarded`), and `FlagOnly`, or a put-back that removed the file, shows you what it tried
-    /// in one headline. `Leave` does nothing. The caller decides before taking `company_writing`, so a put-back of the
-    /// company page checks again under it: when the page changed since the run left it (a save in You, a card used), it
-    /// is left as it is and shown like `FlagOnly`, so neither change is lost.
-    pub(super) fn put_back_guarded(
+    /// An unattended run may have written this file. A due check or card follow-up can itself be a running
+    /// reply, so only a conversation you are actually watching counts as another possible editor.
+    pub(super) fn guard_change(&self, run: &Run, e: &Employee, key: &(String, String), mut before: Option<String>, now: Option<&String>) -> Result<()> {
+        let (skill, file) = (key.0.as_str(), key.1.as_str());
+        let since = run.started_at.unwrap_or(run.created_at);
+        let seen = (|| -> Result<GuardedAction> {
+            if skill == own_skills::OWN {
+                let db = self.db();
+                let revisions = db.file_revisions(&e.id, skill, file, since)?;
+                // Even a shell read names the file. Don't report your own saves back to you as the run's edit.
+                let wrote = !fully_recorded(before.as_ref(), now, &revisions);
+                return Ok(guarded_action(wrote, db.ceo_watching_running(Some(&e.id))?, !revisions.is_empty()));
+            }
+            let watching = self.db().ceo_watching_running(None)?;
+            let revised = if file.starts_with("references/") {
+                // A keeper's edit is part of the starting text for every overlapping run.
+                before = self.with_kept_changes(file, since, before.as_ref())?;
+                self.reference_revised(file, since)?
+            } else {
+                self.company_saved_since(since) || self.db().revised_since(skill, file, None, since)?
+            };
+            Ok(guarded_action(before.as_ref() != now, watching, revised))
+        })();
+        // When the store cannot tell, nothing is put back: that could lose your own edit.
+        let action = seen.unwrap_or_else(|err| {
+            log!("run {}: could not tell whether you were changing {skill}/{file}: {err}", run.id);
+            GuardedAction::FlagOnly
+        });
+        self.put_back_guarded(run, e, key, before.as_ref(), now, action)
+    }
+
+    /// Restore an unattended edit and offer it for approval when possible. If the file has changed
+    /// since the decision, keep it and flag it for review. Shared references are never proposed alone.
+    fn put_back_guarded(
         &self,
         run: &Run,
         e: &Employee,
@@ -89,14 +116,20 @@ impl Office {
             GuardedAction::PutBack => true,
             GuardedAction::FlagOnly => false,
         };
-        // A shared reference changes only with the page, so its put-back is shown, not proposed on its own.
         let reference = file.strip_prefix("references/").filter(|_| skill == own_skills::COMPANY);
         if put_back {
             let card = {
-                // Let go before `ask_card`, which takes the database: never the database while holding this.
+                // Profile saves, approvals and undo hold the store. Check the file again under the same lock
+                // before restoring it. Release either lock before `ask_card`, which takes the store.
+                let _profile = (skill == own_skills::OWN).then(|| self.db());
                 let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
                 let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
-                if skill == own_skills::COMPANY && self.company_changed_since_run(run, &path, file, now) {
+                let changed = if skill == own_skills::COMPANY {
+                    self.company_changed_since_run(run, &path, file, now)
+                } else {
+                    own_skills::read_guarded(&path).as_ref() != now
+                };
+                if changed {
                     put_back = false;
                     None
                 } else {
@@ -129,13 +162,10 @@ impl Office {
             let added = (!added.is_empty()).then(|| format!("It added: \"{added}\""));
             let removed = (!removed.is_empty()).then(|| format!("It removed: \"{removed}\""));
             [Some(head), added, removed, Some(tail)].into_iter().flatten().collect()
+        } else if put_back {
+            vec![format!("OmegaStar restored {name}'s responsibilities. Ask {name} about the proposed change.")]
         } else {
-            let text = claude::clip(&claude::one_line(now.map(String::as_str).unwrap_or_default()), 500);
-            if put_back {
-                vec![format!("{name} proposes what they own: \"{text}\" It was put back until you agree. To use it, edit Responsibilities in their Details, or tell them in a conversation.")]
-            } else {
-                vec![format!("{name} changed what they own in a run nobody was watching while you were also changing it, so it was not put back: \"{text}\" Check it on their profile.")]
-            }
+            vec![format!("{name}'s responsibilities changed during a background run. Review them on their profile.")]
         };
         self.flag(&run.id, parts.join(" "));
         Ok(())
@@ -206,7 +236,7 @@ impl Office {
 
     /// Whether the shared reference `file` was revised since `since` other than with `edit_reference`, as by a
     /// conversation with you, a tap on a tidy's card or an undo.
-    pub(super) fn reference_revised(&self, file: &str, since: Ts) -> Result<bool> {
+    fn reference_revised(&self, file: &str, since: Ts) -> Result<bool> {
         let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
         Ok(revisions.iter().any(|r| !self.kept_change(r)))
     }
@@ -230,7 +260,7 @@ impl Office {
     /// The shared reference `file` as the guard of a run that found it as `was` at `since` compares it: with each change
     /// a keeper made with `edit_reference` since then applied in turn (`applied`), so that change is never taken for the
     /// run's own. `None` when there should be no file.
-    pub(super) fn with_kept_changes(&self, file: &str, since: Ts, was: Option<&String>) -> Result<Option<String>> {
+    fn with_kept_changes(&self, file: &str, since: Ts, was: Option<&String>) -> Result<Option<String>> {
         let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
         Ok(applied(was, revisions.into_iter().filter(|r| self.kept_change(r)).map(|r| (r.before, r.after))))
     }
@@ -1055,8 +1085,8 @@ fn fates_brief(lines: &[LineFate]) -> Vec<BriefRow> {
 
 /// What happens to a guarded file a run changed while you were not in it.
 #[derive(Debug, PartialEq)]
-pub(super) enum GuardedAction {
-    /// The run did not write it: someone else did, and their run or editor records it.
+enum GuardedAction {
+    /// The entire change is already accounted for by another run or editor.
     Leave,
     PutBack,
     /// Shown to you but kept: putting it back could lose your own edit.
@@ -1236,9 +1266,22 @@ fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<Stri
     out
 }
 
+/// An unbroken chain of recorded edits accounts for the entire change. A gap, even before the last
+/// save, can mean a background edit was included in that save and still needs review.
+fn fully_recorded(before: Option<&String>, now: Option<&String>, revisions: &[SkillRevision]) -> bool {
+    let mut text = before;
+    for r in revisions {
+        if r.before.as_ref() != text {
+            return false;
+        }
+        text = r.after.as_ref();
+    }
+    text == now
+}
+
 /// Decides by what this run did, not by what else is running. Pure.
-pub(super) fn guarded_action(wrote: bool, ceo_talking: bool, revised_since_start: bool) -> GuardedAction {
-    match (wrote, ceo_talking || revised_since_start) {
+fn guarded_action(wrote: bool, watching: bool, revised_since_start: bool) -> GuardedAction {
+    match (wrote, watching || revised_since_start) {
         (false, _) => GuardedAction::Leave,
         (true, true) => GuardedAction::FlagOnly,
         (true, false) => GuardedAction::PutBack,
@@ -1518,6 +1561,37 @@ mod tests {
         let office = open_office(dir).await;
         lock(&office.0.active).insert(tidy.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
         (office, e, tidy, manual)
+    }
+
+    #[tokio::test]
+    async fn a_profile_save_on_top_of_a_background_edit_is_kept_and_flagged_once_without_quoting_it() {
+        for late_save in [false, true] {
+            let dir = temp_path("owns-overlap");
+            let (office, e, run, _) = tidy_office(&dir).await;
+            let home = office.employee_dir(&e.id);
+            fs::create_dir_all(&home).unwrap();
+            let key = (own_skills::OWN.to_string(), own_skills::OWN_FILE.to_string());
+            let before = "# What Ada owns\n\nOrders.\n".to_string();
+            let theirs = format!("{before}Refunds.\n");
+            let saved = format!("{theirs}Stock.\n");
+            fs::write(home.join(own_skills::OWN_FILE), &theirs).unwrap();
+            let edit = OwnEdit { base: Some(theirs.clone()), text: saved.clone() };
+            office.save_profile(&e.id, e.draft(), e.draft(), Some(edit)).unwrap();
+            if late_save {
+                // The guard decided to restore the file just before the save landed.
+                office.put_back_guarded(&run, &e, &key, Some(&before), Some(&theirs), GuardedAction::PutBack).unwrap();
+            } else {
+                // The last revision matches the disk, but its starting text includes the run's change.
+                office.guard_change(&run, &e, &key, Some(before), Some(&saved)).unwrap();
+            }
+            assert_eq!(office.own_page(&e.id), Some(saved));
+            let active = lock(&office.0.active);
+            assert!(active[&run.id].cards.is_empty());
+            assert_eq!(active[&run.id].needs_you, ["Ada's responsibilities changed during a background run. Review them on their profile."]);
+            drop(active);
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]

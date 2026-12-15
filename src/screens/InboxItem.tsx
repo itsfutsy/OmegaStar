@@ -8,10 +8,10 @@ import type { CardDecision, Decision, Group } from "../lib/decisions";
 import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
 import { useQuery, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
-import { navigate, openChat } from "../lib/router";
+import { navigate, openChat, openMember } from "../lib/router";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
-import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
+import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, reviewResponsibilities, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { asksWhat, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
 import { BlockedCard } from "../components/BlockedCard";
@@ -140,7 +140,9 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
       const { card } = leadOf(d.cards);
       return { title: card.message, why: card.why };
     }
-    case "flag": return { title: d.text, why: null };
+    case "flag": return reviewResponsibilities(d.text)
+      ? { title: `Review ${who}'s responsibilities`, why: "They changed during a background run. OmegaStar kept the current version to avoid overwriting another edit." }
+      : { title: d.text, why: null };
     case "proposal": return { title: `Approve ${who}'s skill changes?`, why: null };
     case "blocked":
       return {
@@ -609,7 +611,9 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       body = <div className="d-card d-card-main"><BlockedCard run={d.run} employee={e} /></div>;
       break;
     case "flag":
-      foot = archive(true);
+      foot = reviewResponsibilities(d.text)
+        ? <>{archive(true)}<button type="button" className="btn" onClick={() => openMember(e.id)}><Icon name="org" size={14} /> Open profile</button></>
+        : archive(true);
       break;
     case "proposal":
       // It waits in its thread, where a reply can correct it before you approve.

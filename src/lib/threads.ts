@@ -114,8 +114,15 @@ export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(
  *  before keys, `chore:<subject>`. Mirrors Rust `Card::topic`. */
 export const topic = (c: Card): string | null => c.key ?? (c.ask.type === "chore" ? `chore:${c.ask.subject}` : null);
 
+/** Older runs included the opening of the page and assumed you were editing it. Keep the stored report intact. */
+const responsibilitiesChanged = "'s responsibilities changed during a background run. Review them on their profile.";
+export const reviewResponsibilities = (flag: string) => flag.endsWith(responsibilitiesChanged);
+const oldResponsibilities = / changed what they own in a run nobody was watching while you were also changing it, so it was not put back: ".*" Check it on their profile\.$/;
+
 /** What needs you in a run that is not a card: flags OmegaStar raised. Mirrors Rust `Run::flags`. */
-export const flags = (r: Run): string[] => r.needsYou.filter((m) => !r.cards.some((c) => c.message === m));
+export const flags = (r: Run): string[] => r.needsYou
+  .filter((m) => !r.cards.some((c) => c.message === m))
+  .map((m) => m.replace(oldResponsibilities, responsibilitiesChanged));
 
 /** A tidy's bigger changes, waiting for your OK. */
 export const tidyAsks = (r: Run): r is Run & { proposed: string } => r.kind.type === "tidy" && !!r.proposed && !r.approvedAt && !r.archivedAt;

@@ -1082,10 +1082,9 @@ impl Office {
         // keeper changes their reference with `edit_reference`, which records it at once, and no run's guard takes that
         // change for its own. Decided by what this attempt's own calls wrote, so a change made elsewhere meanwhile is
         // never recorded as its own.
-        let mut guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
+        let guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         let mut transcript_text: Option<String> = None;
         let mut recorded: Vec<(String, String)> = vec![];
-        let mut put_back = false;
         let keys: std::collections::BTreeSet<(String, String)> = guarded_before.keys().chain(guarded_after.keys()).cloned().collect();
         for key in keys {
             let (skill, file) = (key.0.as_str(), key.1.as_str());
@@ -1095,45 +1094,14 @@ impl Office {
                 continue;
             }
             let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
-            let wrote = skills::may_have_written(text, &path, &snap.employee_dir);
-            if !ceo_watching(run) {
-                let who = (skill == own_skills::OWN).then_some(snap.employee.id.as_str());
-                let since = run.started_at.unwrap_or(run.created_at);
-                let reference = file.starts_with("references/") && skill == own_skills::COMPANY;
-                let seen = (|| -> Result<(bool, bool, Option<Option<String>>)> {
-                    let talking = self.db().ceo_conversation_running(who)?;
-                    if reference {
-                        return Ok((talking, self.reference_revised(file, since)?, Some(self.with_kept_changes(file, since, was)?)));
-                    }
-                    Ok((talking, self.db().revised_since(skill, file, who, since)?, None))
-                })();
-                // When the store cannot tell, nothing is put back: that could lose your own edit.
-                let (talking, revised, kept) = seen.unwrap_or_else(|err| {
-                    log!("run {}: could not tell whether you were changing {skill}/{file}: {err}", run.id);
-                    (true, true, None)
-                });
-                // A keeper's `edit_reference` change made since this run started is compared as part of what it found.
-                let was = kept.as_ref().map_or(was, Option::as_ref);
-                if was == is {
-                    continue;
-                }
-                // Saving the page in You writes no revision, so it is asked about here.
-                let saved = file == own_skills::COMPANY_FILE && skill == own_skills::COMPANY && self.company_saved_since(since);
-                let action = guarded::guarded_action(wrote, talking, revised || saved);
-                let putting_back = action == guarded::GuardedAction::PutBack;
-                match self.put_back_guarded(run, &snap.employee, &key, was, is, action) {
-                    Ok(()) => put_back |= putting_back,
-                    Err(err) => log!("run {}: putting back {skill}/{file} failed: {err}", run.id),
-                }
-                // A flagged change is not recorded either: undoing it would write over your own edit.
+            if !skills::may_have_written(text, &path, &snap.employee_dir) {
                 continue;
             }
-            if wrote {
+            if ceo_watching(run) {
                 recorded.push(key);
+            } else if let Err(err) = self.guard_change(run, &snap.employee, &key, was.cloned(), is) {
+                log!("run {}: putting back {skill}/{file} failed: {err}", run.id);
             }
-        }
-        if put_back {
-            guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         }
         // A run working alone made every skill edit it saw. Beside another run of the employee, an edit is its own only
         // when its own calls show it (`skills::made_change`), or OmegaStar's tools moved or retired the skill. Any
@@ -3114,6 +3082,63 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
         ran
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_due_check_or_card_reply_cannot_count_itself_as_you_editing_responsibilities() {
+        for card in [false, true] {
+            let dir = temp_path("owns-auto-reply");
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let path = office.employee_dir(&ada.id).join(own_skills::OWN_FILE);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let (before, proposed) = ("# What Ada owns\n\nOrders.\n", "# What Ada owns\n\nOrders and refunds.\n");
+            fs::write(&path, before).unwrap();
+            fake_claude(&office, &dir, &writing(&[(&path, proposed)]));
+            let root = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+            let kind = RunKind::Reply { to_run_id: root.id, label: "Orders".into(), task: false, card };
+            let run = Run { omega_wrote: true, check: (!card).then(|| "c1".into()), ..Run::new(&ada.id, kind, "Follow up.".into(), now()) };
+            assert!(office.db().insert_run(&run, &run.id).unwrap());
+            let (started, _) = office.claim_runnable().unwrap();
+            office.clone().execute(started[0].clone()).await;
+            let ran = office.run(&run.id).unwrap();
+            assert_eq!(ran.state, RunState::Succeeded);
+            assert!(ran.flags().next().is_none(), "card={card}: {:?}", ran.needs_you);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            assert_eq!(ran.cards.len(), 1);
+            assert_eq!(ran.cards[0].proposal, Some(Proposal::Owns));
+            assert_eq!(fs::read_to_string(ran.cards[0].file.as_ref().unwrap()).unwrap(), proposed);
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_that_only_read_responsibilities_leaves_your_saves_alone() {
+        let dir = temp_path("owns-check-reads");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let home = office.employee_dir(&ada.id);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(own_skills::OWN_FILE), "Orders.\n").unwrap();
+        let read = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "cat what-you-own.md" } }] } });
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, format!("cat <<'EOF'\n{read}\nEOF\n"))]));
+        let run = queue(&office, &ada, scheduled(0), None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        let going = start_holding(&office, &dir, started[0].clone()).await;
+        for text in ["Orders and refunds.\n", "Refunds.\n"] {
+            let edit = OwnEdit { base: office.own_page(&ada.id), text: text.into() };
+            office.save_profile(&ada.id, ada.draft(), ada.draft(), Some(edit)).unwrap();
+        }
+        let_go(&dir, &ada, going).await;
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        assert!(ran.needs_you.is_empty() && ran.cards.is_empty(), "{:?}", ran.needs_you);
+        assert_eq!(office.own_page(&ada.id).as_deref(), Some("Refunds.\n"));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The revisions of `e`'s that run `run_id` recorded of the shared reference forums.md, oldest first.
