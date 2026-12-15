@@ -153,7 +153,6 @@ export function useProposals(): HireProposal[] | null {
 
 // ---------------------------------------------------------------- usage limits
 
-/** Claude subscription usage, kept current by `usage:updated`. `refresh` probes now. */
 export function useUsage(): { usage: UsageLimits | null; refreshing: boolean; refresh: () => void } {
   const [usage, setUsage] = useState<UsageLimits | null>(null);
   const [refreshing, setRefreshing] = useState(false);

@@ -29,11 +29,11 @@ import tone from "./clips/tone.m4a?url";
 /** What `?preview=` can be. */
 const STATES = [
   "full", "empty", "first-run", "first-run-no-claude", "first-run-signed-out", "loading", "loading-boot", "error", "error-boot",
-  "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
+  "update-failed", "usage-limit", "rate-limit", "api-key", "mixed-api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
-  "owns-change", "codex-office", "codex-provider", "codex-missing",
+  "owns-change", "claude-office", "codex-office", "codex-provider", "codex-missing",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -83,7 +83,12 @@ function worldFor(state: State): World {
         w.usage = { ...w.usage, fiveHour: { percent: 100, resetsAt: ahead(52), resetsText: null }, sevenDay: { percent: 84, resetsAt: w.usage.sevenDay?.resetsAt ?? null, resetsText: null }, heldUntil: ahead(52) };
       }
       if (state === "rate-limit") w.usage = { ...w.usage, heldUntil: ahead(13), heldForRateLimit: true };
-      if (state === "api-key") w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false };
+      if (state === "claude-office" || state === "api-key") {
+        w.employees = w.employees.map(e => e.harness === "codex" ? { ...e, harness: null, model: null } : e);
+      }
+      if (state === "api-key" || state === "mixed-api-key") {
+        w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false, accounts: [] };
+      }
       if (state === "star-ask" || state === "phone-ask") w.update = null;
       if (state === "claude-missing") w.setup = setupStatus(w.company, false);
       if (state === "codex-office") w.settings.harness = "codex";

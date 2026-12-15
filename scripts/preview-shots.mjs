@@ -85,6 +85,11 @@ const askOnCard = (answered) => async (p) => {
 /** Opens the first notes file a reply names in the reader beside it. */
 const openNotes = (p) => p.locator(".msg-emp .md-path").first().click();
 
+const openLimits = (name) => async (p) => {
+  await p.locator(".usage-open:visible, .usage-mini:visible").click();
+  await p.getByRole("dialog", { name, exact: true }).waitFor();
+};
+
 /** area, screen, state (?preview=), route, and what to do once it has settled. */
 const S = (area, screen, state, hash, o = {}) => ({ area, screen, state, hash, ...o });
 const SHOTS = [
@@ -106,6 +111,11 @@ const SHOTS = [
   S("shell", "usage", "usage-limit", "#/inbox"),
   S("shell", "usage", "rate-limit", "#/inbox"),
   S("shell", "usage", "api-key", "#/inbox"),
+  S("shell", "limits", "full", "#/org", { act: openLimits("Usage limits") }),
+  S("shell", "limits", "claude-office", "#/org", { act: openLimits("Claude usage") }),
+  S("shell", "limits", "codex-office", "#/org", { act: openLimits("Codex usage") }),
+  S("shell", "limits", "codex-provider", "#/org", { act: openLimits("Codex usage") }),
+  S("shell", "limits", "mixed-api-key", "#/org", { act: openLimits("Usage limits") }),
   S("shell", "phone-ask", "phone-ask", "#/org", { query: "sidebar=expanded" }),
   S("shell", "phone-ask-rail", "phone-ask", "#/org", { query: "sidebar=collapsed" }),
   S("shell", "star-ask", "star-ask", "#/org", { query: "sidebar=expanded" }),
