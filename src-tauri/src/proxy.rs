@@ -75,12 +75,11 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
     let files = management(&client, p, "auth-files", None).await?;
     let files = files["files"].as_array().ok_or_else(|| failure("The CLI proxy did not list its accounts."))?;
     let (mut claude, mut codex) = (vec![], vec![]);
-    let (mut claude_count, mut codex_count) = (0, 0);
+    let mut codex_count = 0;
     for f in files.iter().filter(|f| f["disabled"] != true) {
         // The proxy fills in the account's own token for `$TOKEN$`.
         let (url, header) = match f["provider"].as_str() {
             Some("claude") => {
-                claude_count += 1;
                 (USAGE_URL, json!({ "Authorization": "Bearer $TOKEN$", "anthropic-beta": "oauth-2025-04-20" }))
             }
             Some("codex") if include_codex => {
@@ -94,23 +93,20 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
             _ => continue,
         };
         let call = json!({ "auth_index": f["auth_index"], "method": "GET", "url": url, "header": header });
-        let res = match management(&client, p, "api-call", Some(call)).await {
-            Ok(res) => res,
+        let body = match management(&client, p, "api-call", Some(call)).await {
             Err(f) if f.refused => return Err(f),
-            Err(_) => continue,
-        };
-        if !(200..300).contains(&res["status_code"].as_u64().unwrap_or(0)) {
-            continue;
-        }
-        if let Ok(u) = serde_json::from_str::<Value>(res["body"].as_str().unwrap_or("")) {
-            if f["provider"] == "claude" {
-                claude.push(account(f, &u));
-            } else if let Some(a) = codex_account(f, &u["rate_limit"]) {
-                codex.push(a);
+            Ok(res) if (200..300).contains(&res["status_code"].as_u64().unwrap_or(0)) => {
+                serde_json::from_str::<Value>(res["body"].as_str().unwrap_or("")).ok()
             }
+            _ => None,
+        };
+        if f["provider"] == "claude" {
+            claude.push(account(f, body.as_ref().unwrap_or(&Value::Null)));
+        } else if let Some(a) = body.and_then(|u| codex_account(f, &u["rate_limit"])) {
+            codex.push(a);
         }
     }
-    let claude = if claude.is_empty() && claude_count > 0 {
+    let claude = if !claude.is_empty() && claude.iter().all(|a| a.five_hour.is_none() && a.seven_day.is_none()) {
         Err(failure("The CLI proxy could not read its Claude accounts' usage."))
     } else {
         Ok(pool(claude))
@@ -211,11 +207,11 @@ fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
 /// A proxy on a free port that knows the management key `right-key` and has two enabled Claude
 /// accounts at 90% and 30% of their 5-hour window, and an enabled Codex account. Both providers also have a disabled account.
 pub(crate) async fn fake_proxy() -> String {
-    fake_proxy_with_failure(None).await
+    fake_proxy_with_failure(None, None).await
 }
 
 #[cfg(test)]
-async fn fake_proxy_with_failure(failed_url: Option<&'static str>) -> String {
+async fn fake_proxy_with_failure(failed_url: Option<&'static str>, failed_account: Option<&'static str>) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::Json;
@@ -233,7 +229,7 @@ async fn fake_proxy_with_failure(failed_url: Option<&'static str>) -> String {
         (StatusCode::OK, Json(json!({ "files": files })))
     };
     let call = move |Json(c): Json<Value>| async move {
-        if failed_url.is_some_and(|url| c["url"] == url) {
+        if failed_url.is_some_and(|url| c["url"] == url) || failed_account.is_some_and(|id| c["auth_index"] == id) {
             return Json(json!({ "status_code": 401, "body": "" }));
         }
         if c["url"] == "https://chatgpt.com/backend-api/wham/usage" && c["auth_index"] == "c"
@@ -370,14 +366,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_claude_readings_keep_their_account_without_diluting_the_average() {
+        let url = fake_proxy_with_failure(None, Some("d")).await;
+        let proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
+        let sample = usage(&proxy, false).await.unwrap().claude.unwrap();
+        assert_eq!(sample.five_hour.unwrap().percent, 90.0);
+        assert_eq!(sample.accounts.len(), 2);
+        let missing = &sample.accounts[1];
+        assert_eq!(missing.name, "d label");
+        assert!(missing.five_hour.is_none() && missing.seven_day.is_none());
+    }
+
+    #[tokio::test]
     async fn upstream_failures_leave_the_other_provider_readable() {
         let proxy = |url| ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
-        let url = fake_proxy_with_failure(Some(USAGE_URL)).await;
+        let url = fake_proxy_with_failure(Some(USAGE_URL), None).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert!(!readings.claude.unwrap_err().refused);
         assert_eq!(readings.codex.unwrap().five_hour.unwrap().percent, 34.0);
 
-        let url = fake_proxy_with_failure(Some("https://chatgpt.com/backend-api/wham/usage")).await;
+        let url = fake_proxy_with_failure(Some("https://chatgpt.com/backend-api/wham/usage"), None).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert_eq!(readings.claude.unwrap().five_hour.unwrap().percent, 60.0);
         let limits = readings.codex.unwrap();

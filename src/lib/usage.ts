@@ -14,7 +14,7 @@ export function activeProviders(employees: Pick<Employee, "harness">[], fallback
   if (active.has("claude")) {
     const limits = usage?.subscription ? usage : null;
     providers.push({
-      name: "Claude", observedAt: limits?.observedAt ?? null, note: null,
+      name: "Claude", observedAt: limits?.observedAt ?? null, note: limits?.proxyIssue ?? null,
       missing: usage?.subscription === false ? "apiKey" : limits?.observedAt ? "unreported" : "unchecked",
       fiveHour: limits?.fiveHour ?? null, sevenDay: limits?.sevenDay ?? null, accounts: limits?.accounts ?? [],
     });
@@ -74,7 +74,7 @@ function averageUsed(windows: UsageWindow[]) {
 /** Proxy totals cover only reporting accounts. A missing meter leaves the pool unknown. */
 export function limits(p: ProviderUsage, now: number): LimitRow[] {
   const rows: LimitRow[] = [];
-  const partial = p.name === "Codex" && p.accounts.length > 0 && !!p.note;
+  const partial = p.accounts.length > 0 && (!!p.note || p.accounts.some(a => !a.fiveHour && !a.sevenDay));
 
   function addRow(kind: LimitRow["kind"], label: string, total: UsageWindow | null,
     read: (account: AccountUsage) => UsageWindow | null) {

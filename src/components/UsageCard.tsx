@@ -78,7 +78,7 @@ function Tile({ meter, badge, session, now }: { meter: Meter; badge: string; ses
 function Limit({ row, ids, now }: { row: LimitRow; ids: string[]; now: number }) {
   const { label, meters, reset, gain, remaining } = row;
   const reports = meters.filter(m => m.window);
-  const single = remaining === null && reports.length === 1 ? reports[0] : null;
+  const single = !row.partial && remaining === null && reports.length === 1 ? reports[0] : null;
   let value = reading(row);
   let caption = remaining === null ? "limits" : meters.length > 1 ? "avg. left" : "left";
   if (row.partial) caption = "data";
@@ -86,7 +86,7 @@ function Limit({ row, ids, now }: { row: LimitRow; ids: string[]; now: number })
     value = ids[meters.indexOf(single)];
     caption = single.window.percent === 100 ? "at limit" : `${remainingLabel(100 - single.window.percent)} left`;
   }
-  const when = single?.window ?? reset;
+  const when = row.partial ? null : single?.window ?? reset;
   const time = when?.resetsAt && Date.parse(when.resetsAt) > now ? untilShort(when.resetsAt, now) : "";
   const change = gain && gain >= 0.05 ? `+${Math.round(gain * 10) / 10} pts` : "Resets";
   const next = time ? `${change} in ${time}` : when?.resetsText ? resetsLabel(when) : "";

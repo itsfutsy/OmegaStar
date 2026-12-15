@@ -97,3 +97,15 @@ test("a single account keeps the reported total and has no pooled gain", () => {
   assert.equal(row.reset, fiveHour);
   assert.equal(row.gain, null);
 });
+
+test("a capped Claude account cannot stand in for a missing account", () => {
+  const capped = account("A", reading(100));
+  const missing = account("B", null);
+  const [p] = activeProviders([], "claude", { subscription: true, fiveHour: capped.fiveHour, accounts: [capped, missing] });
+  const [session] = limits(p, now);
+  assert.equal(session.remaining, null);
+  assert.equal(session.gain, null);
+  assert.equal(session.partial, true);
+  assert.equal(session.meters[1].window, null);
+  assert.match(describeLimit(session), /incomplete/);
+});
