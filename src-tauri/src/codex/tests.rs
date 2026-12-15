@@ -359,7 +359,8 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
     let s = codex_snapshot(e);
     let run = Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now());
     let inv = prepare(&s, &run);
-    assert_eq!(inv.args, vec![BRIDGE_FLAG.to_string(), "/office/runs/r1/codex-bridge.json".to_string()]);
+    let config_path = s.run_dir.join("codex-bridge.json");
+    assert_eq!(inv.args, vec![BRIDGE_FLAG.to_string(), config_path.display().to_string()]);
     assert!(inv.env.is_empty(), "no Claude proxy settings reach Codex");
     assert!(inv.files.iter().any(|(p, _)| p.ends_with("CLAUDE.md")), "the handbook is written");
     assert!(inv.stdin.contains("Go."));
