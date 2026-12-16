@@ -549,6 +549,7 @@ fn a_codex_handbook_points_at_computer_use_and_its_skills() {
     assert!(h.contains("`cua_repl`") && h.contains("await cua.getState()"), "{h}");
     assert!(h.contains("Codex lists them as your skills"), "{h}");
     assert!(!h.contains("list_connected_browsers") && !h.contains("Claude Code loads them"), "{h}");
+    assert!(!h.contains("A sub-agent is done once it answers"), "Codex's sub-agents leave no helpers working: {h}");
     s.computer_use = None;
     assert!(claude::handbook(&s).contains("Computer use needs the ChatGPT app installed"));
     let run = Run::new("e1", fixtures::task("Look"), "Go.".into(), chrono::Utc::now());
