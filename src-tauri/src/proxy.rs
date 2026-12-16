@@ -347,13 +347,42 @@ mod tests {
             "primary_window": { "limit_window_seconds": 604800, "used_percent": 100, "reset_at": 2000100000 },
             "secondary_window": { "limit_window_seconds": 18000, "used_percent": 12 }
         })).unwrap();
-        assert!(!both.blocked_by_week && both.model_weeks.is_empty());
+        assert_eq!(both.five_hour.as_ref().unwrap().percent, 12.0);
         let limits = codex_limits(vec![weekly, both], 3);
-        assert_eq!(limits.five_hour.unwrap().percent, 12.0);
+        let session = limits.five_hour.unwrap();
+        assert_eq!(session.percent, 100.0);
+        assert_eq!(session.resets_at.unwrap().timestamp(), 2000100000);
+        assert!(limits.accounts[1].blocked_by_week);
         let week = limits.seven_day.unwrap();
         assert_eq!(week.percent, 70.0);
         assert_eq!(week.resets_at.unwrap().timestamp(), 2000000000);
         assert!(limits.note.is_some());
+    }
+
+    #[test]
+    fn codex_weights_only_the_reporters_of_each_window() {
+        let seat = |token: Value, used, week| codex_account(&json!({ "id_token": token }), &json!({
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": used, "reset_at": 2000000000 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": week, "reset_at": 2000100000 }
+        })).unwrap();
+        let limits = codex_limits(vec![
+            seat(json!({"plan_type": "plus", "chatgpt_plan_type": "pro"}), Some(60), 60),
+            seat(json!({"chatgpt_plan_type": "prolite"}), Some(40), 20),
+            seat(json!({"plan_type": "pro"}), Some(0), 10),
+            seat(json!({"plan_type": "other"}), None, 30),
+        ], 4);
+        assert_eq!(limits.five_hour.unwrap().percent, 10.0);
+        assert_eq!(limits.seven_day.unwrap().percent, 30.0);
+    }
+
+    #[test]
+    fn codex_waits_for_the_later_of_two_exhausted_windows() {
+        let both = codex_account(&json!({}), &json!({
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": 100, "reset_at": 2000100000 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": 100, "reset_at": 2000000000 }
+        })).unwrap();
+        let limits = codex_limits(vec![both], 1);
+        assert_eq!(limits.five_hour.unwrap().resets_at.unwrap().timestamp(), 2000100000);
     }
 
     #[test]
