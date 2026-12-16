@@ -543,15 +543,22 @@ fn old_settings_and_employees_run_on_claude() {
 }
 
 #[test]
-fn a_codex_handbook_points_at_computer_use_and_its_skills() {
+fn a_codex_handbook_checks_for_tab_access_and_lists_its_skills() {
     let mut s = codex_snapshot(Employee { browser: true, ..fixtures::employee() });
     let h = claude::handbook(&s);
     assert!(h.contains("`cua_repl`") && h.contains("await cua.getState()"), "{h}");
+    assert!(h.contains("cua.getTab") && h.contains("background tab"), "{h}");
+    assert!(h.contains("browser access host is unavailable") && !h.contains("drives Chrome as an app"), "{h}");
+    assert!(h.contains("desktop controls for browser work only when"), "{h}");
     assert!(h.contains("Codex lists them as your skills"), "{h}");
     assert!(!h.contains("list_connected_browsers") && !h.contains("Claude Code loads them"), "{h}");
     assert!(!h.contains("Tell each sub-agent to wait for any helpers it starts"), "Codex's sub-agents leave no helpers working: {h}");
     s.computer_use = None;
-    assert!(claude::handbook(&s).contains("Computer use needs the ChatGPT app installed"));
+    let missing = claude::handbook(&s);
+    assert!(missing.contains("ChatGPT") && missing.contains("browser tools are missing") && !missing.contains("cua.getTab"));
+    s.employee.browser = false;
+    let off = claude::handbook(&s);
+    assert!(off.contains("Browser control is off") && !off.contains("browser tools are missing"));
     let run = Run::new("e1", fixtures::task("Look"), "Go.".into(), chrono::Utc::now());
     assert!(claude::system_prompt(&s, &run).contains("Codex lists them as your skills."));
 }
