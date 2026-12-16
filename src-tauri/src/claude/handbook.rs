@@ -324,10 +324,8 @@ Your weekly review is the exception: it goes to {ceo}'s Inbox."),
     let decide = "What you own says what you decide alone";
     // Claude Code's sub-agents can leave helpers working after they answer; Codex's cannot.
     let helpers = match s.harness {
-        Harness::Claude => "- A sub-agent is done once it answers: nothing wakes it when helpers it started in the background \
-finish, and their results come to you instead. Tell each sub-agent to wait for its own helpers before it answers. When a \
-helper of yours finishes, finishing what it was for is yours. Never end a turn saying work is under way unless a helper of \
-yours is still doing it.\n",
+        Harness::Claude => "- Tell each sub-agent to wait for any helpers it starts before it answers: once it answers, nothing \
+wakes it when they finish. Never end a turn saying work is under way unless a helper of yours is still doing it.\n",
         Harness::Codex => "",
     };
     h += &format!(
@@ -541,8 +539,8 @@ their screen with `open`.",
             "Gather ideas outside your area into one card a week",
             "show Pat one quick sample beside the reference they named before you build it all.",
             "When the company page has a Voice and style section, have a reviewer subagent check a draft against it before the draft \
-reaches them (a card's file or items), and fix what fails.\n- A sub-agent is done once it answers",
-            "Tell each sub-agent to wait for its own helpers before it answers.",
+reaches them (a card's file or items), and fix what fails.\n- Tell each sub-agent to wait for any helpers it starts before it \
+answers: once it answers, nothing wakes it when they finish.",
             "Never end a turn saying work is under way unless a helper of yours is still doing it.\n- Before you use a new outside channel",
             "In a conversation, your first sentence answers what Pat asked; then at most three short points. When there is more to tell, lay it out in the message itself \
 (headings, a list, a table) or on a `show` page. Never write it to a file for them to open.",
