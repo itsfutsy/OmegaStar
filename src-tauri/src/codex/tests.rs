@@ -553,6 +553,11 @@ fn a_codex_handbook_checks_for_tab_access_and_lists_its_skills() {
     assert!(h.contains("Codex lists them as your skills"), "{h}");
     assert!(!h.contains("list_connected_browsers") && !h.contains("Claude Code loads them"), "{h}");
     assert!(!h.contains("Tell each sub-agent to wait for any helpers it starts"), "Codex's sub-agents leave no helpers working: {h}");
+    assert!(
+        h.contains("is this turn's to see through: wait for it here") && h.contains("Never end a turn saying work is under way. Only work that will still be running tomorrow is a `check_later`."),
+        "nothing wakes a Codex turn once it ends, so it waits for its own work: {h}"
+    );
+    assert!(!h.contains("unless a helper of yours is still doing it"), "{h}");
     s.computer_use = None;
     let missing = claude::handbook(&s);
     assert!(missing.contains("ChatGPT") && missing.contains("browser tools are missing") && !missing.contains("cua.getTab"));

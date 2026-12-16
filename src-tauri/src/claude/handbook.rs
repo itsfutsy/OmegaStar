@@ -334,11 +334,14 @@ Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
     let decide = "What you own says what you decide alone";
-    // Claude Code's sub-agents can leave helpers working after they answer; Codex's cannot.
+    // Claude Code's sub-agents can leave helpers working after they answer; Codex's cannot. Nothing wakes a Codex turn
+    // once it ends either, so work it started is waited for inside the turn, where the conversation shows it.
     let helpers = match s.harness {
         Harness::Claude => "- Tell each sub-agent to wait for any helpers it starts before it answers: once it answers, nothing \
 wakes it when they finish. Never end a turn saying work is under way unless a helper of yours is still doing it.\n",
-        Harness::Codex => "",
+        Harness::Codex => "- Work you started that is still running (a training run, a build, a test lane) is this turn's to see \
+through: wait for it here with a command that returns when it ends or after ten minutes, then look and carry on. Never end a \
+turn saying work is under way. Only work that will still be running tomorrow is a `check_later`.\n",
     };
     h += &format!(
         "## Your report\n\n\
