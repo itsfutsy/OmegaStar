@@ -530,6 +530,7 @@ export type AccountUsage = {
   fiveHourShare?: number;
   sevenDayShare?: number;
   blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
+  signedOut: boolean;       // the proxy lost its sign-in: no windows and no usable capacity until it signs in again
   modelWeeks: { model: string; window: UsageWindow }[];
 };
 

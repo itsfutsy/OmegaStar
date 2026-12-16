@@ -79,10 +79,14 @@ function averageUsed(windows: UsageWindow[]) {
   return windows.reduce((sum, w) => sum + w.percent, 0) / windows.length;
 }
 
-/** A missing duration can be part of a plan. Failed account reads still make the pool incomplete. */
+/**
+ * A missing duration can be part of a plan. Failed account reads still make the pool incomplete, but a
+ * signed-out account is known to have no usable capacity, so the rest of the pool stands without it.
+ */
 export function limits(p: ProviderUsage, now: number): LimitRow[] {
   const rows: LimitRow[] = [];
-  const partial = p.accounts.length > 0 && (!!p.note || p.accounts.some(a => !a.fiveHour && !a.sevenDay));
+  const partial = p.accounts.length > 0 && (!!p.note || p.accounts.some(a => !a.signedOut && !a.fiveHour && !a.sevenDay));
+  const usable = p.accounts.filter(a => !a.signedOut).length;
 
   function addRow(kind: LimitRow["kind"], label: string, total: UsageWindow | null,
     read: (account: AccountUsage) => UsageWindow | null) {
@@ -94,7 +98,7 @@ export function limits(p: ProviderUsage, now: number): LimitRow[] {
     const reporters = meters.filter(m => m.window !== null);
     const windows = meters.flatMap(m => m.window ? [m.window] : []);
     const allowSubset = p.name === "Codex" && kind !== "model" && reporters.length > 0;
-    const known = !partial && (allowSubset || reporters.length === meters.length);
+    const known = !partial && (allowSubset || reporters.length === usable);
     const remaining = known ? 100 - (total?.percent ?? averageUsed(windows)) : null;
     const dated = windows.filter(w => Number.isFinite(resetTime(w)));
     const reset = dated.sort((a, b) => resetTime(a) - resetTime(b))[0]
@@ -121,7 +125,7 @@ export function poolRemaining(row: LimitRow) {
 
 /** A count beside a percentage distinguishes a subset from the whole pool. */
 export function reporterScope(row: LimitRow, separator = "/") {
-  if (row.remaining === null || row.kind === "model" || poolRemaining(row) !== null) return null;
+  if (row.remaining === null || row.meters.every(m => m.window)) return null;
   return `${row.meters.filter(m => m.window).length}${separator}${row.meters.length}`;
 }
 

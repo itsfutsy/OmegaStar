@@ -153,3 +153,26 @@ test("weekly gains use reporting shares and ignore accounts without a week", () 
   accounts[1].sevenDay = reading(20, null);
   assert.equal(limits(p, now)[1].gain, null);
 });
+
+test("a signed-out Claude account leaves the rest of the pool readable", () => {
+  const a = account("A", reading(40), reading(70, later));
+  const b = account("B", reading(20), reading(50, later));
+  a.modelWeeks.push({ model: "Blue", window: reading(30, later) });
+  b.modelWeeks.push({ model: "Blue", window: reading(10, later) });
+  const out = { ...account("C", null), signedOut: true };
+  const usage = { subscription: true, fiveHour: reading(30), sevenDay: reading(60, later), accounts: [a, b, out] };
+  const [p] = activeProviders([], "claude", usage);
+  const [session, week, blue] = limits(p, now);
+  for (const row of [session, week, blue]) {
+    assert.equal(row.partial, false);
+    assert.equal(row.meters[2].window, null);
+    assert.equal(reporterScope(row), "2/3");
+    assert.equal(poolRemaining(row), null, "the figure covers only the accounts that can work");
+  }
+  assert.equal(session.remaining, 70);
+  assert.equal(week.remaining, 40);
+  assert.equal(blue.remaining, 80);
+  assert.match(describeLimit(session), /70% left on 2 of 3 accounts/);
+  const [withMissing] = activeProviders([], "claude", { ...usage, accounts: [a, account("B", null), out] });
+  assert.equal(limits(withMissing, now)[0].partial, true, "an unread account still leaves the pool unknown");
+});
