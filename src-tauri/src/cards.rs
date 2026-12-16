@@ -867,25 +867,33 @@ pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<St
 }
 
 /// The card OmegaStar raises on run `run_id` of `name`'s when Claude Code stopped `helpers` of it that were still
-/// working (`Run::loose_ends`): Resume what's left, or No, which the app shows as Dismiss. One per run, by its key.
-pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
+/// working, or `unfinished` sub-agents of it finished before helpers they started (`Run::loose_ends`): Resume what's
+/// left, or No, which the app shows as Dismiss. One per run, by its key. `helpers` empty and `unfinished` empty:
+/// Claude Code stopped helpers without saying which.
+pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>, unfinished: Vec<String>) -> Card {
     let names = quoted(&helpers);
-    let cut_off = if names.is_empty() {
-        "Claude Code stopped them before they finished, without saying which.".to_string()
+    let cut_off = if !names.is_empty() {
+        Some(format!("Claude Code stopped these before they finished: {names}."))
+    } else if unfinished.is_empty() {
+        Some("Claude Code stopped them before they finished, without saying which.".to_string())
     } else {
-        format!("Claude Code stopped these before they finished: {names}.")
+        None
     };
+    let left = (!unfinished.is_empty()).then(|| format!("{} finished before the helpers it started, so nothing collected what they found.", quoted(&unfinished)));
+    let message = if cut_off.is_some() { format!("{name}'s helpers were cut off. Resume what's left?") } else { format!("{name}'s helpers left work unfinished. Resume what's left?") };
     let mut card = Card::new(
-        &format!("{name}'s helpers were cut off. Resume what's left?"),
+        &message,
         Some(format!("Resume has {name} finish only that work, checking first what is already done.")),
         Some(format!("loose-ends:{run_id}")),
         CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0, details: vec![] },
     );
-    card.brief = vec![
-        BriefRow { label: "Cut off".into(), text: cut_off, shows: None },
-        BriefRow { label: "Resume".into(), text: format!("{name} finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice."), shows: None },
-    ];
-    card.proposal = Some(Proposal::Resume { helpers });
+    card.brief = cut_off
+        .map(|text| BriefRow { label: "Cut off".into(), text, shows: None })
+        .into_iter()
+        .chain(left.map(|text| BriefRow { label: "Unfinished".into(), text, shows: None }))
+        .chain([BriefRow { label: "Resume".into(), text: format!("{name} finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice."), shows: None }])
+        .collect();
+    card.proposal = Some(Proposal::Resume { helpers, unfinished });
     card
 }
 
@@ -970,12 +978,21 @@ pub fn edited_text(card: &Card, answer: &CardAnswer, ceo: &str) -> Option<String
 /// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
 fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {
-        (Proposal::Resume { helpers }, true) => {
+        (Proposal::Resume { helpers, unfinished }, true) => {
             let which = match quoted(helpers) {
-                n if n.is_empty() => "Claude Code stopped helpers of yours (it did not say which) before they finished.".to_string(),
-                n => format!("Claude Code stopped these helpers of yours before they finished: {n}."),
+                n if n.is_empty() && unfinished.is_empty() => Some("Claude Code stopped helpers of yours (it did not say which) before they finished.".to_string()),
+                n if n.is_empty() => None,
+                n => Some(format!("Claude Code stopped these helpers of yours before they finished: {n}.")),
             };
-            format!("{which} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
+            let left = (!unfinished.is_empty()).then(|| {
+                format!(
+                    "These sub-agents of yours finished before the helpers they started, so nothing collected what those helpers found: {}. \
+A sub-agent is done once it answers: their helpers' results came to you instead.",
+                    quoted(unfinished)
+                )
+            });
+            let said = which.into_iter().chain(left).collect::<Vec<_>>().join(" ");
+            format!("{said} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
         }
         (Proposal::Resume { .. }, false) => String::new(),
         (Proposal::CompanyLine { section, replaces, .. }, true) if !replaces.is_empty() => format!("Updated the company page under {section}."),

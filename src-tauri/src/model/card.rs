@@ -185,8 +185,13 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
-    Resume { helpers: Vec<String> },
+    /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them, and the work of the
+    /// `unfinished` sub-agents, which finished before helpers they started (`Run::loose_ends`).
+    Resume {
+        helpers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unfinished: Vec<String>,
+    },
     /// Changes the employee's own title or description (`update_profile`).
     Profile(ProfileChange),
     /// A card an older build raised, while responsibilities were kept beside what an employee owns: puts one from
@@ -436,9 +441,12 @@ mod tests {
         let with = Proposal::CompanyPage { references: vec!["forums.md".into()], id: Some("p1".into()) };
         assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" })).unwrap(), with);
-        let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
+        let resume = Proposal::Resume { helpers: vec!["Check the totals".into()], unfinished: vec![] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);
+        let unfinished = Proposal::Resume { helpers: vec![], unfinished: vec!["Score the panel".into()] };
+        assert_eq!(serde_json::to_value(&unfinished).unwrap(), json!({ "type": "resume", "helpers": [], "unfinished": ["Score the panel"] }));
+        assert_eq!(serde_json::from_value::<Proposal>(serde_json::to_value(&unfinished).unwrap()).unwrap(), unfinished);
         let profile = Proposal::Profile(ProfileChange { title: Some("Member of technical staff".into()), ..Default::default() });
         assert_eq!(serde_json::to_value(&profile).unwrap(), json!({ "type": "profile", "title": "Member of technical staff" }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "profile", "title": "Member of technical staff" })).unwrap(), profile);
