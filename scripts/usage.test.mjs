@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeProviders, describeLimit, limits, remainingLabel } from "../src/lib/usage.ts";
+import { activeProviders, describeLimit, limits, poolRemaining, remainingLabel, reporterScope } from "../src/lib/usage.ts";
 
 const now = Date.parse("2030-01-01T00:00:00Z");
 const soon = "2030-01-01T01:00:00Z";
@@ -12,17 +12,21 @@ const account = (name, fiveHour, sevenDay = null) => ({
 const provider = { name: "Codex", accounts: [], fiveHour: null, sevenDay: null,
   observedAt: null, note: null, missing: "unreported" };
 
-test("a weekly-only account leaves pooled session capacity unknown", () => {
-  const a = account("A", reading(100), reading(100, later));
+test("a session reported by one of two accounts shows its own remaining capacity", () => {
+  const a = { ...account("A", reading(100), reading(100, later)), blockedByWeek: true };
   const b = account("B", null, reading(20, later));
   const [p] = activeProviders([], "codex", {
     codex: { fiveHour: a.fiveHour, sevenDay: reading(60, later), accounts: [a, b], note: null },
   });
   const [session, week] = limits(p, now);
-  assert.deepEqual(session, {
-    label: "Session", kind: "session", partial: false, remaining: null, gain: null, reset: a.fiveHour,
-    meters: [{ account: a, window: a.fiveHour, blocked: false }, { account: b, window: null, blocked: false }],
-  });
+  assert.equal(session.remaining, 0);
+  assert.equal(session.reset, a.sevenDay);
+  assert.equal(poolRemaining(session), null);
+  assert.equal(reporterScope(session), "1/2");
+  assert.equal(poolRemaining(week), 40);
+  assert.equal(session.gain, null);
+  assert.match(describeLimit(session), /0% left.*1 of 2/);
+  assert.equal(session.meters[1].window, null);
   assert.equal(week.label, "Weekly");
   assert.equal(week.kind, "weekly");
   assert.equal(week.remaining, 40);
@@ -108,4 +112,44 @@ test("a capped Claude account cannot stand in for a missing account", () => {
   assert.equal(session.partial, true);
   assert.equal(session.meters[1].window, null);
   assert.match(describeLimit(session), /incomplete/);
+});
+
+test("weekly release restores only the usable share alongside simultaneous session resets", () => {
+  const a = { ...account("A", reading(40, later), reading(100)), blockedByWeek: true, fiveHourShare: 0.8 };
+  const b = { ...account("B", reading(20)), fiveHourShare: 0.2 };
+  const p = { ...provider, accounts: [a, b], fiveHour: reading(84) };
+  const [session] = limits(p, now);
+  assert.equal(session.gain, 52);
+  assert.equal(session.meters[0].window, a.sevenDay);
+  assert.equal(session.remaining, 16);
+  a.fiveHour = reading(40);
+  assert.equal(limits(p, now)[0].gain, 84);
+  a.fiveHour = reading(40, new Date(now - 1000).toISOString());
+  assert.equal(limits(p, now)[0].gain, null);
+  a.fiveHour = reading(40, null);
+  assert.equal(limits(p, now)[0].gain, null);
+});
+
+test("mixed weekly reporting rounds the percentage left and preserves failures", () => {
+  const accounts = [account("A", null, reading(62.5)), account("B", reading(0))];
+  const p = { ...provider, accounts, fiveHour: reading(0), sevenDay: reading(62.5) };
+  const week = limits(p, now)[1];
+  assert.match(describeLimit(week), /38% left.*1 of 2/);
+  assert.equal(limits({ ...p, note: "Incomplete" }, now)[1].remaining, null);
+});
+
+test("weekly gains use reporting shares and ignore accounts without a week", () => {
+  const accounts = [
+    { ...account("A", null, reading(80)), sevenDayShare: 0.25 },
+    { ...account("B", null, reading(20, later)), sevenDayShare: 0.75 },
+    account("C", reading(10)),
+  ];
+  const p = { ...provider, accounts, fiveHour: reading(10), sevenDay: reading(35) };
+  const week = limits(p, now)[1];
+  assert.equal(week.gain, 20);
+  assert.equal(week.remaining, 65);
+  assert.equal(reporterScope(week), "2/3");
+  assert.equal(poolRemaining(week), null);
+  accounts[1].sevenDay = reading(20, null);
+  assert.equal(limits(p, now)[1].gain, null);
 });

@@ -102,7 +102,7 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
         };
         if f["provider"] == "claude" {
             claude.push(account(f, body.as_ref().unwrap_or(&Value::Null)));
-        } else if let Some(a) = body.and_then(|u| codex_account(f, &u["rate_limit"])) {
+        } else if let Some(a) = body.and_then(|u| codex_account(f, &u)) {
             codex.push(a);
         }
     }
@@ -114,8 +114,20 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
     Ok(Readings { claude, codex: include_codex.then(|| codex_limits(codex, codex_count)) })
 }
 
+fn blocked_by_week(five_hour: &Option<UsageWindow>, seven_day: &Option<UsageWindow>) -> bool {
+    match (five_hour, seven_day) {
+        (Some(five), Some(week)) if week.percent >= 100.0 => match (five.resets_at, week.resets_at) {
+            (Some(session_reset), Some(week_reset)) => five.percent < 100.0 || week_reset >= session_reset,
+            (_, None) => true,
+            (None, Some(_)) => five.percent < 100.0,
+        },
+        _ => false,
+    }
+}
+
 /// A weekly-only plan puts the week in the primary slot.
-fn codex_account(file: &Value, limits: &Value) -> Option<AccountUsage> {
+fn codex_account(file: &Value, usage: &Value) -> Option<(AccountUsage, Option<f64>)> {
+    let limits = &usage["rate_limit"];
     let window = |seconds: u64| {
         ["primary_window", "secondary_window"].into_iter().find_map(|key| {
             let w = &limits[key];
@@ -132,10 +144,48 @@ fn codex_account(file: &Value, limits: &Value) -> Option<AccountUsage> {
     if five_hour.is_none() && seven_day.is_none() {
         return None;
     }
-    Some(AccountUsage { name: account_name(file, "Codex account"), five_hour, seven_day, blocked_by_week: false, model_weeks: vec![] })
+    let token = &file["id_token"];
+    let plan = [&usage["plan_type"], &token["plan_type"], &token["chatgpt_plan_type"]]
+        .into_iter().filter_map(Value::as_str).map(str::trim).find(|s| !s.is_empty());
+    let weight = match plan.map(str::to_ascii_lowercase).as_deref() {
+        Some("plus") => Some(1.0),
+        Some("prolite") => Some(5.0),
+        Some("pro") => Some(20.0),
+        _ => None,
+    };
+    let blocked_by_week = blocked_by_week(&five_hour, &seven_day);
+    let account = AccountUsage {
+        name: account_name(file, "Codex account"), five_hour, seven_day, blocked_by_week,
+        model_weeks: vec![], five_hour_share: None, seven_day_share: None,
+    };
+    Some((account, weight))
 }
 
-fn codex_limits(accounts: Vec<AccountUsage>, total: usize) -> CodexLimits {
+/// An unknown plan makes the weights incomparable only for windows it reports.
+fn codex_average(
+    accounts: &mut [(AccountUsage, Option<f64>)],
+    pick: fn(&mut AccountUsage) -> (&Option<UsageWindow>, &mut Option<f64>),
+) -> Option<UsageWindow> {
+    let reporters: Vec<_> = accounts.iter_mut().filter_map(|(account, weight)| {
+        let (window, share) = pick(account);
+        Some((window.as_ref()?, *weight, share))
+    }).collect();
+    if reporters.is_empty() {
+        return None;
+    }
+    let weights: Option<f64> = reporters.iter().map(|(_, weight, _)| *weight).sum();
+    let total = weights.unwrap_or(reporters.len() as f64);
+    let resets_at = reporters.iter().filter_map(|(w, _, _)| w.resets_at).min();
+    let mut used = 0.0;
+    for (window, weight, share) in reporters {
+        let weight = weights.and(weight).unwrap_or(1.0);
+        *share = Some(weight / total);
+        used += window.percent * weight;
+    }
+    Some(UsageWindow { percent: used / total, resets_at, resets_text: None })
+}
+
+fn codex_limits(mut accounts: Vec<(AccountUsage, Option<f64>)>, total: usize) -> CodexLimits {
     let note = match (accounts.len(), total) {
         (_, 0) => Some("The CLI proxy has no enabled Codex accounts.".into()),
         (0, _) => Some("The CLI proxy could not read Codex usage.".into()),
@@ -143,9 +193,11 @@ fn codex_limits(accounts: Vec<AccountUsage>, total: usize) -> CodexLimits {
         _ => None,
     };
     CodexLimits {
-        five_hour: average(&accounts, |a| &a.five_hour),
-        seven_day: average(&accounts, |a| &a.seven_day),
-        accounts,
+        five_hour: codex_average(&mut accounts, |a| {
+            (if a.blocked_by_week { &a.seven_day } else { &a.five_hour }, &mut a.five_hour_share)
+        }),
+        seven_day: codex_average(&mut accounts, |a| (&a.seven_day, &mut a.seven_day_share)),
+        accounts: accounts.into_iter().map(|(a, _)| a).collect(),
         note,
     }
 }
@@ -174,17 +226,8 @@ fn account(file: &Value, u: &Value) -> AccountUsage {
         .collect();
     let five_hour = window(&u["five_hour"], "utilization");
     let seven_day = window(&u["seven_day"], "utilization");
-    // A full week makes any remaining session allowance unusable. If both limits
-    // are full, the later reset controls availability. An unknown reset stays unknown.
-    let blocked_by_week = match (&five_hour, &seven_day) {
-        (Some(five), Some(week)) if week.percent >= 100.0 => match (five.resets_at, week.resets_at) {
-            (Some(session), Some(weekly)) => five.percent < 100.0 || weekly >= session,
-            (_, None) => true,
-            (None, Some(_)) => five.percent < 100.0,
-        },
-        _ => false,
-    };
-    AccountUsage { name: account_name(file, "Claude account"), five_hour, seven_day, blocked_by_week, model_weeks }
+    let blocked_by_week = blocked_by_week(&five_hour, &seven_day);
+    AccountUsage { name: account_name(file, "Claude account"), five_hour, seven_day, blocked_by_week, model_weeks, five_hour_share: None, seven_day_share: None }
 }
 
 fn average(accounts: &[AccountUsage], pick: fn(&AccountUsage) -> &Option<UsageWindow>) -> Option<UsageWindow> {
@@ -338,18 +381,21 @@ mod tests {
 
     #[test]
     fn codex_averages_only_reported_durations_and_keeps_the_earliest_reset() {
-        let weekly = codex_account(&json!({ "label": "weekly" }), &json!({
+        let weekly = codex_account(&json!({ "label": "weekly" }), &json!({ "rate_limit": {
             "primary_window": { "limit_window_seconds": 604800, "used_percent": 40, "reset_at": 2000000000 }
-        })).unwrap();
-        assert_eq!(weekly.name, "weekly");
-        assert!(weekly.five_hour.is_none());
-        let both = codex_account(&json!({}), &json!({
+        }})).unwrap();
+        assert_eq!(weekly.0.name, "weekly");
+        assert!(weekly.0.five_hour.is_none());
+        let both = codex_account(&json!({}), &json!({ "rate_limit": {
             "primary_window": { "limit_window_seconds": 604800, "used_percent": 100, "reset_at": 2000100000 },
             "secondary_window": { "limit_window_seconds": 18000, "used_percent": 12 }
-        })).unwrap();
-        assert!(!both.blocked_by_week && both.model_weeks.is_empty());
+        }})).unwrap();
+        assert_eq!(both.0.five_hour.as_ref().unwrap().percent, 12.0);
         let limits = codex_limits(vec![weekly, both], 3);
-        assert_eq!(limits.five_hour.unwrap().percent, 12.0);
+        let session = limits.five_hour.unwrap();
+        assert_eq!(session.percent, 100.0);
+        assert_eq!(session.resets_at.unwrap().timestamp(), 2000100000);
+        assert!(limits.accounts[1].blocked_by_week);
         let week = limits.seven_day.unwrap();
         assert_eq!(week.percent, 70.0);
         assert_eq!(week.resets_at.unwrap().timestamp(), 2000000000);
@@ -357,11 +403,40 @@ mod tests {
     }
 
     #[test]
+    fn codex_weights_only_the_reporters_of_each_window() {
+        let seat = |token: Value, plan: Option<&str>, used, week| codex_account(&json!({ "id_token": token }), &json!({ "plan_type": plan, "rate_limit": {
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": used, "reset_at": 2000000000 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": week, "reset_at": 2000100000 }
+        }})).unwrap();
+        let limits = codex_limits(vec![
+            seat(json!({"plan_type": "plus", "chatgpt_plan_type": "pro"}), None, Some(60), 60),
+            seat(json!({"chatgpt_plan_type": "prolite"}), None, Some(40), 20),
+            seat(json!({"plan_type": "plus"}), Some("pro"), Some(0), 10),
+            seat(json!({"plan_type": "pro"}), Some("other"), None, 30),
+        ], 4);
+        assert_eq!(limits.five_hour.unwrap().percent, 10.0);
+        assert_eq!(limits.seven_day.unwrap().percent, 30.0);
+        assert_eq!(limits.accounts[2].five_hour_share, Some(20.0 / 26.0));
+        assert_eq!(limits.accounts[2].seven_day_share, Some(0.25));
+        assert_eq!(limits.accounts[3].five_hour_share, None);
+    }
+
+    #[test]
+    fn codex_waits_for_the_later_of_two_exhausted_windows() {
+        let both = codex_account(&json!({}), &json!({ "rate_limit": {
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": 100, "reset_at": 2000100000 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": 100, "reset_at": 2000000000 }
+        }})).unwrap();
+        let limits = codex_limits(vec![both], 1);
+        assert_eq!(limits.five_hour.unwrap().resets_at.unwrap().timestamp(), 2000100000);
+    }
+
+    #[test]
     fn invalid_codex_windows_do_not_report_zero() {
-        assert!(codex_account(&json!({}), &json!({
+        assert!(codex_account(&json!({}), &json!({ "rate_limit": {
             "primary_window": { "limit_window_seconds": 3600, "used_percent": 10 },
             "secondary_window": { "limit_window_seconds": 604800, "used_percent": -1 }
-        })).is_none());
+        }})).is_none());
         assert!(codex_limits(vec![], 0).note.is_some());
     }
 

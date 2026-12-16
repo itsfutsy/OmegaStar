@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { UsageLimits } from "../api/types";
 import { capitalize, clockHM, initials, relTime, resetsLabel, untilShort } from "../lib/format";
 import { useNow, useOrg, useQuery, useUsage } from "../lib/hooks";
-import { activeProviders, describeLimit, limits, remainingLabel, type LimitRow, type ProviderUsage } from "../lib/usage";
+import { activeProviders, describeLimit, limits, poolRemaining, remainingLabel, reporterScope, type LimitRow, type ProviderUsage } from "../lib/usage";
 import { navigate } from "../lib/router";
 import { toast } from "../lib/toasts";
 import { Icon } from "./Icon";
@@ -24,6 +24,13 @@ function reading(row: LimitRow) {
   return row.remaining === null ? "Mixed" : remainingLabel(row.remaining);
 }
 
+function compactLabel(row: LimitRow) {
+  const scope = reporterScope(row);
+  const session = row.kind === "session";
+  if (scope) return `${session ? "5h" : "7d"} ${scope}`;
+  return session ? "5-hour" : "7-day";
+}
+
 function SidebarMeters({ provider: p }: { provider: Provider }) {
   const rows = p.rows.filter(row => row.kind !== "model");
   const units = p.accounts.length > 1 ? "Avg. left" : "Left";
@@ -32,7 +39,7 @@ function SidebarMeters({ provider: p }: { provider: Provider }) {
       <span className="usage-provider-head">{p.name}<small>{rows.length ? units : missingLabel[p.missing]}</small></span>
       {rows.map(row => (
         <span className={`usage-row ${level(row.remaining)}`} key={row.kind}>
-          <span>{row.kind === "session" ? "5-hour" : "7-day"}</span>
+          <span>{compactLabel(row)}</span>
           {row.remaining === null ? <span /> : (
             <span className="usage-bar"><span style={{ transform: `scaleX(${row.remaining / 100})` }} /></span>
           )}
@@ -81,6 +88,8 @@ function Limit({ row, ids, now }: { row: LimitRow; ids: string[]; now: number })
   const single = !row.partial && remaining === null && reports.length === 1 ? reports[0] : null;
   let value = reading(row);
   let caption = remaining === null ? "limits" : meters.length > 1 ? "avg. left" : "left";
+  const scope = reporterScope(row);
+  if (scope) caption = `left on ${scope}`;
   if (row.partial) caption = "data";
   if (single?.window) {
     value = ids[meters.indexOf(single)];
@@ -208,8 +217,10 @@ export function UsageCard() {
   }
 
   const title = mixed ? "Usage limits" : `${providers[0].name} usage`;
-  const top = providers.flatMap(provider => provider.rows.flatMap(row =>
-    row.kind !== "model" && row.remaining !== null ? [{ provider, label: row.label, left: row.remaining }] : []))
+  const top = providers.flatMap(provider => provider.rows.flatMap(row => {
+    const left = poolRemaining(row);
+    return left === null ? [] : [{ provider, label: row.label, left }];
+  }))
     .sort((a, b) => a.left - b.left)[0];
   const tip = providers.map(p => summary(p, now)).join(" · ");
   const nearest = top ? `Least left (${top.provider.name} ${top.label})` : null;

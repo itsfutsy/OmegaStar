@@ -838,6 +838,7 @@ mod tests {
         };
         let blocked = AccountUsage {
             name: "seat".into(), five_hour: old.five_hour.clone(), seven_day: window(100.0), blocked_by_week: true, model_weeks: vec![],
+            five_hour_share: None, seven_day_share: None,
         };
         let sample = claude::UsageSample { five_hour: window(100.0), seven_day: window(100.0), accounts: vec![blocked] };
         assert_eq!(merge_usage(&old, sample, true, at).five_hour.unwrap().resets_at, None);
