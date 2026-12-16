@@ -164,3 +164,42 @@ fn only_a_matching_parent_send_can_fulfil_a_pending_request() {
     assert!(capture(vec![request.clone(), begin.clone(), json!({"type":"user","parent_tool_use_id":"child","message":{"content":[reply]}})]).is_empty());
     assert_eq!(capture(vec![request, begin, end]).len(), 1);
 }
+
+/// What an attempt finds unfinished once it has seen `lines` of Claude stream-json.
+fn unfinished_after(lines: &[Value]) -> Vec<String> {
+    let mut attempt = Attempt::default();
+    for line in lines {
+        attempt.observe(&mut Harness::Claude.decode(&line.to_string(), Path::new(".")));
+    }
+    attempt.take_unfinished()
+}
+
+#[test]
+fn a_sub_agent_that_finishes_before_the_helpers_it_started_is_unfinished() {
+    let listed = |tasks: Value| json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks});
+    let panel = json!({"task_id":"a1","task_type":"local_agent","description":"Score the panel"});
+    let judge = json!({"task_id":"j1","task_type":"local_agent","description":"Judge one","parent_task_id":"a1"});
+    let started = json!({"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"t1","task_type":"local_agent","description":"Score the panel"});
+    let ended = |id: &str| json!({"type":"system","subtype":"task_notification","task_id":id,"status":"completed"});
+
+    // Its end reported, or seen as it leaves the list, while its judge works on.
+    assert_eq!(unfinished_after(&[started.clone(), listed(json!([panel, judge])), ended("a1")]), ["Score the panel"]);
+    assert_eq!(unfinished_after(&[listed(json!([panel, judge])), listed(json!([judge]))]), ["Score the panel"]);
+    // Said once, however many of its helpers outlast it.
+    let other = json!({"task_id":"j2","task_type":"local_agent","description":"Judge two","parent_task_id":"a1"});
+    assert_eq!(unfinished_after(&[listed(json!([panel, judge, other])), ended("a1"), listed(json!([judge, other])), listed(json!([other]))]), ["Score the panel"]);
+
+    // It waited for what it started, or started nothing: nothing is unfinished.
+    assert!(unfinished_after(&[listed(json!([panel, judge])), ended("j1"), listed(json!([panel])), ended("a1"), listed(json!([]))]).is_empty());
+    assert!(unfinished_after(&[started, listed(json!([panel])), ended("a1"), listed(json!([]))]).is_empty());
+    // A parent never seen working, such as one that is not a background task, is not taken to have ended.
+    assert!(unfinished_after(&[listed(json!([judge.clone()])), ended("j1")]).is_empty());
+
+    // Each is taken once, so the run sends the employee back for it once.
+    let mut attempt = Attempt::default();
+    for line in [listed(json!([panel, judge])), listed(json!([judge])), listed(json!([]))] {
+        attempt.observe(&mut Harness::Claude.decode(&line.to_string(), Path::new(".")));
+    }
+    assert_eq!(attempt.take_unfinished(), ["Score the panel"]);
+    assert!(attempt.take_unfinished().is_empty());
+}

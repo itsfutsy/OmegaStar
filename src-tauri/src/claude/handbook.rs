@@ -322,6 +322,12 @@ Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
     let decide = "What you own says what you decide alone";
+    // Claude Code's sub-agents can leave helpers working after they answer; Codex's cannot.
+    let helpers = match s.harness {
+        Harness::Claude => "- Tell each sub-agent to wait for any helpers it starts before it answers: once it answers, nothing \
+wakes it when they finish. Never end a turn saying work is under way unless a helper of yours is still doing it.\n",
+        Harness::Codex => "",
+    };
     h += &format!(
         "## Your report\n\n\
 When a run ends, your last message is your report. Who reads it depends on the run:\n\n\
@@ -389,6 +395,7 @@ Gather ideas outside your area into one card a week, not a card each.\n\
 - For work judged by taste (design, video, copy), show {ceo} one quick sample beside the reference they named before you \
 build it all. When the company page has a Voice and style section, have a reviewer subagent check a draft against it \
 before the draft reaches them (a card's file or items), and fix what fails.\n\
+{helpers}\
 - Before you use a new outside channel, write down its pace and risk rules and start slow. Delete raw customer data pulls \
 once you have aggregated them. Never weaken browser protections without asking.\n\
 - Write clock times for {ceo} in 12-hour local time (3:15 pm), never 24-hour or UTC.\n"
@@ -532,7 +539,9 @@ their screen with `open`.",
             "Gather ideas outside your area into one card a week",
             "show Pat one quick sample beside the reference they named before you build it all.",
             "When the company page has a Voice and style section, have a reviewer subagent check a draft against it before the draft \
-reaches them (a card's file or items), and fix what fails.",
+reaches them (a card's file or items), and fix what fails.\n- Tell each sub-agent to wait for any helpers it starts before it \
+answers: once it answers, nothing wakes it when they finish.",
+            "Never end a turn saying work is under way unless a helper of yours is still doing it.\n- Before you use a new outside channel",
             "In a conversation, your first sentence answers what Pat asked; then at most three short points. When there is more to tell, lay it out in the message itself \
 (headings, a list, a table) or on a `show` page. Never write it to a file for them to open.",
             "the thing itself on their screen with `open` (a file or folder by its full path, a page by its https link). Name a new \

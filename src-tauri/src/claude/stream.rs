@@ -237,7 +237,7 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                     .map(|t| Helper {
                         task_id: str_at(t, "task_id"),
                         name: clip(&one_line(&str_at(t, "description")), 80),
-                        nested: t["parent_task_id"].as_str().is_some_and(|id| !id.is_empty()),
+                        parent: t["parent_task_id"].as_str().filter(|id| !id.is_empty()).map(String::from),
                     })
                     .collect(),
             );
@@ -321,12 +321,14 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                     .collect(),
                 limit: limit_of(&v, ok),
                 notice: v["origin"]["kind"] == "task-notification",
+                before_notice: None,
             };
             p.events.push(RunEvent::Result {
                 ok: o.ok,
                 text: o.text.clone(),
                 turns: o.turns,
                 duration_ms: o.duration_ms,
+                notice: o.notice,
             });
             p.outcome = Some(o);
             if !nested {
@@ -426,6 +428,17 @@ pub fn stopped_helper_names(stderr: &str) -> Option<Vec<String>> {
             .map(|n| clip(&one_line(n), 80))
             .collect(),
     )
+}
+
+/// What OmegaStar tells an employee who stopped after sub-agents of theirs, named by `names` (never empty), answered
+/// before the helpers they started had finished: those helpers' results came to the employee, and nothing used them.
+pub fn carry_on(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    let (who, what) = match names.len() {
+        1 => (format!("{} answered before the helpers it started had finished", names[0]), "what it was for"),
+        _ => (format!("These sub-agents answered before the helpers they started had finished: {}", names.join(", ")), "what they were for"),
+    };
+    format!("OmegaStar: {who}, so their results came to you and nothing has used them yet. Finish {what} now, then give your report. If that is already done, say so in one line.")
 }
 
 /// The line a run's report gets when helpers of the run (sub-agents, monitors, shells) were stopped because they
@@ -631,7 +644,7 @@ mod tests {
     }
 
     fn outcome(text: &str, turns: u32) -> Outcome {
-        Outcome { ok: true, text: text.into(), subtype: "success".into(), turns, duration_ms: 10, denials: vec![], limit: None, notice: false }
+        Outcome { ok: true, text: text.into(), subtype: "success".into(), turns, duration_ms: 10, denials: vec![], limit: None, notice: false, before_notice: None }
     }
 
     #[test]
@@ -1051,10 +1064,24 @@ mod tests {
         let steered = Outcome { ok: false, limit: Some(Limit::Transient), ..outcome("API Error: 429", 1) };
         assert_eq!(merge_outcome(outcome(report, 3), steered).limit, Some(Limit::Transient), "a message you sent in still needs its answer");
 
+        // The answer to a later notice takes the place of the one before: that was progress, and the report stays.
+        let notice = |text: &str| Outcome { notice: true, ..outcome(text, 1) };
+        let progress = [notice("One of three judges is done."), notice("Two of three judges are done."), notice("All three agree: it reads as written by a person.")];
+        let m = progress.into_iter().fold(outcome(report, 3), merge_outcome);
+        assert_eq!((m.text.as_str(), m.turns), (format!("{report}\n\nAll three agree: it reads as written by a person.").as_str(), 6));
+        let quiet = merge_outcome(merge_outcome(outcome(report, 3), notice("One is done.")), notice(""));
+        assert_eq!(quiet.text, format!("{report}\n\nOne is done."), "an empty answer keeps the latest word");
+        let then = merge_outcome(merge_outcome(quiet, notice("Both are done.")), outcome("Sent.", 1));
+        assert_eq!(then.text, format!("{report}\n\nBoth are done.\n\nSent."), "a one-liner after it is added, as to any report");
+        let only = merge_outcome(merge_outcome(outcome("", 1), notice("One is done.")), notice("Both are done."));
+        assert_eq!(only.text, "Both are done.");
+
         let noticed = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":700,"result":"The sub-agent finished; the report above stands.\nNo changes.","permission_denials":[],"origin":{"kind":"task-notification","producer":"session-task","runId":"bg-1"},"result_index":1,"session_id":"sess-1"}"#;
         let first = MULTI_RESULT.lines().take(2).collect::<Vec<_>>().join("\n");
         let o = transcript_outcome(&format!("{first}\n{INIT}\n{noticed}"), home()).expect("an outcome");
         assert_eq!(o.text, "Report line one.\nReport line two.\n\nThe sub-agent finished; the report above stands.\nNo changes.");
+        assert!(matches!(parse_line(noticed, home()).events.last(), Some(RunEvent::Result { notice: true, .. })), "the app can tell it answered a notice");
+        assert!(matches!(parse_line(first.lines().last().unwrap(), home()).events.last(), Some(RunEvent::Result { notice: false, .. })));
     }
 
     #[test]
@@ -1132,6 +1159,14 @@ mod tests {
         assert_eq!(said(&one), "Claude Code stopped a helper that had not finished when the run ended: \"Check the totals\".");
         assert_eq!(said(&two), "Claude Code stopped 2 helpers that had not finished when the run ended: \"Draft the memo (short)\", \"npm test\".");
         assert_eq!(said(older), "Claude Code stopped helpers that had not finished when the run ended.");
+        assert_eq!(
+            carry_on(&["Score the panel".into()]),
+            "OmegaStar: \"Score the panel\" answered before the helpers it started had finished, so their results came to you and \
+nothing has used them yet. Finish what it was for now, then give your report. If that is already done, say so in one line."
+        );
+        assert!(carry_on(&["Score the panel".into(), "Run the checks".into()]).starts_with(
+            "OmegaStar: These sub-agents answered before the helpers they started had finished: \"Score the panel\", \"Run the checks\", so"
+        ));
     }
 
     #[test]
@@ -1141,10 +1176,10 @@ mod tests {
             { "task_id": "a1", "task_type": "local_agent", "description": "Check the\ntotals" },
             { "task_id": "b2", "task_type": "local_bash", "description": "tail -f server.log", "parent_task_id": "a1" },
         ]});
-        let helper = |task_id: &str, name: &str, nested| Helper { task_id: task_id.into(), name: name.into(), nested };
+        let helper = |task_id: &str, name: &str, parent: Option<&str>| Helper { task_id: task_id.into(), name: name.into(), parent: parent.map(String::from) };
         assert_eq!(
             parse_line(&line.to_string(), home()).helpers,
-            Some(vec![helper("b1", "npm test", false), helper("a1", "Check the totals", false), helper("b2", "tail -f server.log", true)])
+            Some(vec![helper("b1", "npm test", None), helper("a1", "Check the totals", None), helper("b2", "tail -f server.log", Some("a1"))])
         );
         let done = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] });
         assert_eq!(parse_line(&done.to_string(), home()).helpers, Some(vec![]), "none left");

@@ -378,7 +378,8 @@ export type RunEvent =
   | { type: "taskStarted"; taskId: string; toolUseId: string; name: string }
   | { type: "taskProgress"; taskId: string; activity: string; lastTool: string | null; toolUses: number; tokens: number; durationMs: number }
   | { type: "taskEnded"; taskId: string; outcome: TaskOutcome; toolUses: number; tokens: number; durationMs: number }
-  | { type: "result"; ok: boolean; text: string; turns: number; durationMs: number }
+  // A turn ended. notice: it answered a helper's notice that came after the run's turn, not a message.
+  | { type: "result"; ok: boolean; text: string; turns: number; durationMs: number; notice?: boolean }
   | { type: "stderr"; text: string };
 export type TaskOutcome = "done" | "failed" | "stopped";
 export type RunDetail = { run: Run; events: RunEvent[]; children: Run[] };

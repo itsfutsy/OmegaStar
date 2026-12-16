@@ -16,6 +16,9 @@ pub struct Outcome {
     pub limit: Option<Limit>,
     /// The segment answered a background task's notice that came after the run's turn, not a message.
     pub notice: bool,
+    /// When `text` ends with the answer to a notice: the text before that answer, which the answer to a later notice
+    /// is added to in its place (`merge_outcome`).
+    pub before_notice: Option<String>,
 }
 
 /// A limit that stops a run, which OmegaStar waits out instead of failing the run.
@@ -100,8 +103,15 @@ pub struct Update {
 pub struct Helper {
     pub task_id: String,
     pub name: String,
+    /// The task id of the helper that started it, when another helper did.
+    pub parent: Option<String>,
+}
+
+impl Helper {
     /// Another helper started it.
-    pub nested: bool,
+    pub fn nested(&self) -> bool {
+        self.parent.is_some()
+    }
 }
 
 /// One observation of the subscription usage windows. Both `None` means the account has none.

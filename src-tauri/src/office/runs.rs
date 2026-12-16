@@ -1050,6 +1050,8 @@ impl Office {
         let mut helpers: Vec<harness::Helper> = vec![];
         let mut stop_at: Option<tokio::time::Instant> = None;
         let mut stopped_here: Vec<String> = vec![];
+        // The id of the message that sends it back to finish a sub-agent's work, till Claude Code takes it.
+        let mut carrying_on: Option<String> = None;
         let mut flush = tokio::time::interval(EVENT_BATCH);
         loop {
             tokio::select! {
@@ -1073,6 +1075,9 @@ impl Office {
                     claude_version = parsed.claude_version.clone().or(claude_version);
                     // Its echo of a message it took from stdin is not kept: one of yours is marked heard where it went in.
                     if let Some(id) = &parsed.replayed {
+                        if carrying_on.as_ref() == Some(id) {
+                            carrying_on = None;
+                        }
                         let yours = lock(&self.0.active).get_mut(&run.id).is_some_and(|a| {
                             let before = a.waiting.len();
                             a.waiting.retain(|w| w != id);
@@ -1109,9 +1114,24 @@ impl Office {
                     if !attempt.between_turns() {
                         stop_at = None;
                     } else if helpers.is_empty() {
-                        // A message written before this point still runs, as one more turn of this run.
-                        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
-                            a.input = None;
+                        // A sub-agent that answered before the helpers it started left their results with the
+                        // employee, who stopped: it is sent back to finish that work, as you would ask it to. Its
+                        // stdin stays open till it takes that message, so the turn can use helpers of its own.
+                        let left = attempt.take_unfinished();
+                        let mut active = lock(&self.0.active);
+                        let a = active.get_mut(&run.id);
+                        if !left.is_empty() {
+                            let id = uuid::Uuid::new_v4().to_string();
+                            let line = snap.harness.message(&claude::carry_on(&left), Some(&id));
+                            if a.as_ref().and_then(|a| a.input.as_ref()).is_some_and(|i| i.send(line).is_ok()) {
+                                carrying_on = Some(id);
+                            }
+                        }
+                        if carrying_on.is_none() {
+                            // A message written before this point still runs, as one more turn of this run.
+                            if let Some(a) = a {
+                                a.input = None;
+                            }
                         }
                     } else if stop_at.is_none() {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
@@ -1124,7 +1144,7 @@ impl Office {
                         for h in &helpers {
                             let _ = input.send(claude::stop_task_line(&h.task_id));
                         }
-                        stopped_here.extend(helpers.iter().filter(|h| !h.nested).map(|h| h.name.clone()));
+                        stopped_here.extend(helpers.iter().filter(|h| !h.nested()).map(|h| h.name.clone()));
                     }
                 }
                 _ = flush.tick() => {
@@ -2009,7 +2029,7 @@ mod tests {
     }
 
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
-        Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false }
+        Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false, before_notice: None }
     }
 
     fn ended(o: Option<Outcome>, stderr: &str) -> Result<Ended> {
@@ -4512,6 +4532,52 @@ mod tests {
         assert!(fs::read_to_string(dir.join("heard.txt")).unwrap().contains("Run the linter too."));
         let ran = office.run(&run.id).unwrap();
         assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, None));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_whose_sub_agent_answered_before_its_helpers_is_sent_back_to_finish() {
+        // A panel sub-agent starts its judges in the background and answers before they finish. Each judge's notice
+        // wakes the employee, who says how many are done and stops on "being scored now", with nothing scoring it.
+        let panel = json!({ "task_id": "a1", "task_type": "local_agent", "description": "Score the panel" });
+        let judge = |id: &str| json!({ "task_id": id, "task_type": "local_agent", "description": format!("Judge {id}"), "parent_task_id": "a1" });
+        let ended = |id: &str| json!({ "type": "system", "subtype": "task_notification", "task_id": id, "status": "completed" });
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-test", "tools": [] });
+        let noticed = |text: &str| {
+            json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text, "origin": { "kind": "task-notification" } }).to_string()
+        };
+        let before = [
+            helpers_line(json!([panel])),
+            result_line("The reviews are still running."),
+            helpers_line(json!([panel, judge("j1"), judge("j2")])),
+            ended("a1").to_string(),
+            helpers_line(json!([judge("j1"), judge("j2")])),
+            ended("j1").to_string(),
+            helpers_line(json!([judge("j2")])),
+            init.to_string(),
+            noticed("One of two judges is done."),
+            ended("j2").to_string(),
+            helpers_line(json!([])),
+            init.to_string(),
+            noticed("Both judges are done, and the panel is being scored now."),
+        ];
+        let after = [init.to_string(), result_line("The panel scored the draft 7 of 10.\nBoth judges flagged the opening line.")];
+        let script = format!(
+            "read -r prompt\ncat <<'EOF'\n{}\nEOF\nread -r message\nprintf '%s\\n' \"$message\" > \"$d/heard.txt\"\nprintf '%s\\n' \"$message\" | sed 's/^{{/{{\"isReplay\":true,/'\ncat <<'EOF'\n{}\nEOF\ncat > /dev/null\n",
+            before.join("\n"),
+            after.join("\n"),
+        );
+        let (office, run, dir, ending) = talking_to("helpers-unfinished", &script).await;
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its work is finished").unwrap();
+        let heard = fs::read_to_string(dir.join("heard.txt")).unwrap();
+        assert!(heard.contains(r#"\"Score the panel\" answered before the helpers it started had finished"#), "{heard}");
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!((ran.state, ran.loose_ends, ran.cards.len()), (RunState::Succeeded, None, 0));
+        assert_eq!(ran.summary.as_deref(), Some("The panel scored the draft 7 of 10.\nBoth judges flagged the opening line."), "the report it finished with");
+        let transcript = fs::read_to_string(office.run_dir(&run.id).join(TRANSCRIPT)).unwrap();
+        assert!(!transcript.contains("answered before the helpers"), "OmegaStar's note is not a message of yours");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

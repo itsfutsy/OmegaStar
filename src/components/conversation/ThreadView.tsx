@@ -22,6 +22,7 @@ import { Turn, Waiting, WhoLine } from "./ChatTurn";
 import { WhatIChanged } from "./WhatIChanged";
 import { WorkLine } from "./WorkLine";
 import type { LiveRun } from "../../lib/runs";
+import { holds, toItems } from "../../lib/transcript";
 import "./Chat.css";
 
 /** What "Where are we?" sends as your message. */
@@ -226,15 +227,19 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
   const delegator = useQuery(() => (parentId ? call("run_detail", { runId: parentId }).then((d) => d.run.employeeId) : Promise.resolve(null)), [parentId]);
   const fromId = root.kind.type === "asked" ? root.kind.askedBy : delegator.data;
   const from = fromId ? snap?.employees.find((x) => x.id === fromId) : undefined;
+  // The report shows whole below, so what it already says is not said above it too: a text it holds as one of its
+  // blocks, as a report joined from several turns does. Progress goes with the work line.
+  const items = useMemo(() => toItems(turn.events), [turn.events]);
+  const inReport = (text: string) => !!root.summary && holds(root.summary, text);
   return (
     <div className={`turn ${earlier ? "turn-earlier" : ""}`}>
       <div className="msg-emp">
         <WhoLine e={e} run={root} from={from} label={root.state === "queued" ? "up next" : root.endedAt ? `The report · ${relTime(root.endedAt)}` : isLive(root) ? undefined : "The report"} last={isLive(root)} />
         <div className="msg-body report-body">
           <WorkLine turn={turn} e={e} />
-          {turn.events.map((ev, i) => {
-            if (ev.type === "visual") return <Visual key={i} runId={root.id} id={ev.id} title={ev.title} from={firstName(e.name)} />;
-            if (ev.type === "text" && ev.text.trim() !== root.summary?.trim() && ev.text.trim() !== root.error?.trim()) return <Markdown key={i} text={ev.text} />;
+          {items.map((it) => {
+            if (it.kind === "visual") return <Visual key={it.key} runId={root.id} id={it.id} title={it.title} from={firstName(e.name)} />;
+            if (it.kind === "text" && !inReport(it.text) && it.text.trim() !== root.error?.trim()) return <Markdown key={it.key} text={it.text} />;
             return null;
           })}
           {root.summary && root.summary !== root.error ? <Markdown text={root.summary} />

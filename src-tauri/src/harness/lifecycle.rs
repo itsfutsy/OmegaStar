@@ -1,7 +1,10 @@
 //! The same parent turn boundaries govern live runs and crash recovery.
-use super::{Outcome, Update};
+use super::{Helper, Outcome, Update};
 use crate::model::*;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Default, PartialEq)]
 enum Phase {
@@ -20,10 +23,12 @@ pub struct Attempt {
     pub context: Option<u64>,
     pub limited: Option<Ts>,
     tasks: TaskWatch,
+    orphans: Orphans,
 }
 
 impl Attempt {
     pub fn observe(&mut self, update: &mut Update) {
+        self.orphans.observe(update);
         self.context = update.context.or(self.context);
         self.limited = update.limited.or(self.limited);
         self.spent.extend(update.spend);
@@ -43,6 +48,15 @@ impl Attempt {
 
     pub fn between_turns(&self) -> bool {
         self.phase == Phase::BetweenTurns
+    }
+
+    /// The sub-agents that finished while helpers they started were still working, by name (`Orphans`), each only
+    /// the first time it is taken.
+    pub fn take_unfinished(&mut self) -> Vec<String> {
+        let o = &mut self.orphans;
+        let new = o.left[o.taken..].to_vec();
+        o.taken = o.left.len();
+        new
     }
 
     /// A restart cannot recover an exit code. Only a completed parent
@@ -85,6 +99,56 @@ impl TaskWatch {
     }
 }
 
+/// Sub-agents that finished while helpers they started were still working. A sub-agent is done once it answers, and
+/// nothing wakes it when those helpers finish: their notices go to the employee, so what they found is left unless
+/// the employee finishes the sub-agent's work itself, which the run then sends it back to do. A sub-agent never
+/// named is left out.
+#[derive(Default)]
+pub struct Orphans {
+    /// Each sub-agent's and helper's name, by task id.
+    names: HashMap<String, String>,
+    /// The helpers still working, as the latest list had them.
+    working: Vec<Helper>,
+    ended: HashSet<String>,
+    /// The sub-agents that finished first, by name, each once.
+    left: Vec<String>,
+    /// How many of `left` were taken (`Attempt::take_unfinished`).
+    taken: usize,
+}
+
+impl Orphans {
+    pub fn observe(&mut self, update: &Update) {
+        for ev in &update.events {
+            match ev {
+                RunEvent::Attempt { .. } => *self = Self::default(),
+                RunEvent::TaskStarted { task_id, name, .. } => {
+                    self.names.entry(task_id.clone()).or_insert_with(|| name.clone());
+                }
+                RunEvent::TaskEnded { task_id, .. } => {
+                    self.ended.insert(task_id.clone());
+                }
+                _ => {}
+            }
+        }
+        if let Some(helpers) = &update.helpers {
+            // One that leaves the list has ended, whether or not its end was reported.
+            let gone: Vec<String> = self.working.iter().filter(|h| !helpers.iter().any(|n| n.task_id == h.task_id)).map(|h| h.task_id.clone()).collect();
+            self.ended.extend(gone);
+            // The list's name, as the helpers Claude Code or OmegaStar stops are named.
+            for h in helpers {
+                self.names.insert(h.task_id.clone(), h.name.clone());
+            }
+            self.working = helpers.clone();
+        }
+        for h in &self.working {
+            let Some(name) = h.parent.as_ref().filter(|p| self.ended.contains(*p)).and_then(|p| self.names.get(p)) else { continue };
+            if !self.left.contains(name) {
+                self.left.push(name.clone());
+            }
+        }
+    }
+}
+
 /// Keeps only the newest `TaskProgress` of each task: they arrive many times a second and each one
 /// replaces the last.
 pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
@@ -119,8 +183,9 @@ fn one_liner(text: &str) -> bool {
 /// Joins two result segments of one run: a message steered into a working turn ends it with a result
 /// of its own, and so does a background task's notice the run answers after its turn. A trailing one-liner
 /// is added to a real report instead of replacing it, and so is what answered a notice: the report that
-/// answered you stays first. A notice that failed after the report succeeded, a limit included, leaves the run
-/// as the report left it: its work was done.
+/// answered you stays first. The answer to a later notice takes the place of the answer to an earlier one, which
+/// was progress ("two of five are done"): the report ends with the latest word. A notice that failed after the
+/// report succeeded, a limit included, leaves the run as the report left it: its work was done.
 pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
     let mut denials = prev.denials;
     denials.extend(next.denials);
@@ -128,14 +193,18 @@ pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
     if next.notice && !next.ok && prev.ok {
         return Outcome { turns, denials, limit: None, ..prev };
     }
-    let text = if next.text.trim().is_empty() {
-        prev.text
-    } else if (next.notice && !prev.text.trim().is_empty()) || (one_liner(&next.text) && !one_liner(&prev.text)) {
-        format!("{}\n\n{}", prev.text, next.text)
+    let (text, before_notice) = if next.text.trim().is_empty() {
+        (prev.text, prev.before_notice)
+    } else if next.notice {
+        let report = prev.before_notice.unwrap_or(prev.text);
+        let text = if report.trim().is_empty() { next.text } else { format!("{report}\n\n{}", next.text) };
+        (text, Some(report))
+    } else if one_liner(&next.text) && !one_liner(&prev.text) {
+        (format!("{}\n\n{}", prev.text, next.text), None)
     } else {
-        next.text
+        (next.text, None)
     };
-    Outcome { ok: next.ok, text, subtype: next.subtype, turns, duration_ms: next.duration_ms, denials, limit: next.limit, notice: next.notice }
+    Outcome { ok: next.ok, text, subtype: next.subtype, turns, duration_ms: next.duration_ms, denials, limit: next.limit, notice: next.notice, before_notice }
 }
 
 /// Rebuild the current attempt from its journal slice. Completed segments

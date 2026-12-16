@@ -642,7 +642,15 @@ pub enum RunEvent {
     /// A sub-agent's latest activity and running totals. Only the newest per task is worth keeping.
     TaskProgress { task_id: String, activity: String, last_tool: Option<String>, tool_uses: u32, tokens: u64, duration_ms: u64 },
     TaskEnded { task_id: String, outcome: TaskOutcome, tool_uses: u32, tokens: u64, duration_ms: u64 },
-    Result { ok: bool, text: String, turns: u32, duration_ms: u64 },
+    /// A turn ended. `notice`: it answered a background task's notice that came after the run's turn, not a message.
+    Result {
+        ok: bool,
+        text: String,
+        turns: u32,
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notice: bool,
+    },
     Stderr { text: String },
 }
 

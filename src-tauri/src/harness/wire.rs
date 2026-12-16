@@ -114,7 +114,7 @@ impl Frame {
             }
             Self::Finished { ok, text, turns, duration_ms, limit, tokens } => {
                 p.tokens = tokens;
-                p.events.push(RunEvent::Result { ok, text: text.clone(), turns, duration_ms });
+                p.events.push(RunEvent::Result { ok, text: text.clone(), turns, duration_ms, notice: false });
                 p.outcome = Some(Outcome {
                     ok,
                     text,
@@ -123,6 +123,7 @@ impl Frame {
                     limit,
                     denials: vec![],
                     notice: false,
+                    before_notice: None,
                     subtype: if ok { "success" } else { "error_during_execution" }.into(),
                 });
             }
