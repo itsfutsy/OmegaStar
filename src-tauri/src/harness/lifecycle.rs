@@ -50,9 +50,13 @@ impl Attempt {
         self.phase == Phase::BetweenTurns
     }
 
-    /// The sub-agents that finished while helpers they started were still working, by name (`Orphans`).
-    pub fn unfinished(&self) -> &[String] {
-        &self.orphans.left
+    /// The sub-agents that finished while helpers they started were still working, by name (`Orphans`), each only
+    /// the first time it is taken.
+    pub fn take_unfinished(&mut self) -> Vec<String> {
+        let o = &mut self.orphans;
+        let new = o.left[o.taken..].to_vec();
+        o.taken = o.left.len();
+        new
     }
 
     /// A restart cannot recover an exit code. Only a completed parent
@@ -97,7 +101,8 @@ impl TaskWatch {
 
 /// Sub-agents that finished while helpers they started were still working. A sub-agent is done once it answers, and
 /// nothing wakes it when those helpers finish: their notices go to the employee, so what they found is left unless
-/// the employee finishes the sub-agent's work itself. A sub-agent never named is left out.
+/// the employee finishes the sub-agent's work itself, which the run then sends it back to do. A sub-agent never
+/// named is left out.
 #[derive(Default)]
 pub struct Orphans {
     /// Each sub-agent's and helper's name, by task id.
@@ -107,6 +112,8 @@ pub struct Orphans {
     ended: HashSet<String>,
     /// The sub-agents that finished first, by name, each once.
     left: Vec<String>,
+    /// How many of `left` were taken (`Attempt::take_unfinished`).
+    taken: usize,
 }
 
 impl Orphans {

@@ -430,14 +430,15 @@ pub fn stopped_helper_names(stderr: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The line a run's report gets when sub-agents of the run finished while helpers they started were still working,
-/// naming each sub-agent by `names` (never empty).
-pub fn unfinished_helpers(names: &[String]) -> String {
+/// What OmegaStar tells an employee who stopped after sub-agents of theirs, named by `names` (never empty), answered
+/// before the helpers they started had finished: those helpers' results came to the employee, and nothing used them.
+pub fn carry_on(names: &[String]) -> String {
     let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-    match names.len() {
-        1 => format!("{} finished before the helpers it started, so nothing collected what they found.", names[0]),
-        n => format!("{n} sub-agents finished before the helpers they started, so nothing collected what they found: {}.", names.join(", ")),
-    }
+    let (who, what) = match names.len() {
+        1 => (format!("{} answered before the helpers it started had finished", names[0]), "what it was for"),
+        _ => (format!("These sub-agents answered before the helpers they started had finished: {}", names.join(", ")), "what they were for"),
+    };
+    format!("OmegaStar: {who}, so their results came to you and nothing has used them yet. Finish {what} now, then give your report. If that is already done, say so in one line.")
 }
 
 /// The line a run's report gets when helpers of the run (sub-agents, monitors, shells) were stopped because they
@@ -1158,11 +1159,14 @@ mod tests {
         assert_eq!(said(&one), "Claude Code stopped a helper that had not finished when the run ended: \"Check the totals\".");
         assert_eq!(said(&two), "Claude Code stopped 2 helpers that had not finished when the run ended: \"Draft the memo (short)\", \"npm test\".");
         assert_eq!(said(older), "Claude Code stopped helpers that had not finished when the run ended.");
-        assert_eq!(unfinished_helpers(&["Score the panel".into()]), "\"Score the panel\" finished before the helpers it started, so nothing collected what they found.");
         assert_eq!(
-            unfinished_helpers(&["Score the panel".into(), "Run the checks".into()]),
-            "2 sub-agents finished before the helpers they started, so nothing collected what they found: \"Score the panel\", \"Run the checks\"."
+            carry_on(&["Score the panel".into()]),
+            "OmegaStar: \"Score the panel\" answered before the helpers it started had finished, so their results came to you and \
+nothing has used them yet. Finish what it was for now, then give your report. If that is already done, say so in one line."
         );
+        assert!(carry_on(&["Score the panel".into(), "Run the checks".into()]).starts_with(
+            "OmegaStar: These sub-agents answered before the helpers they started had finished: \"Score the panel\", \"Run the checks\", so"
+        ));
     }
 
     #[test]

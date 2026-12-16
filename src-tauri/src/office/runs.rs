@@ -721,7 +721,7 @@ impl Office {
         let loose_ends = match &ended {
             Ok(e) => {
                 let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
-                flag_loose_ends(&mut run, e.stopped.clone(), e.unfinished.clone(), &name).map(|card| (name, card))
+                flag_loose_ends(&mut run, e.stopped.clone(), &name).map(|card| (name, card))
             }
             Err(_) => None,
         };
@@ -1050,6 +1050,8 @@ impl Office {
         let mut helpers: Vec<harness::Helper> = vec![];
         let mut stop_at: Option<tokio::time::Instant> = None;
         let mut stopped_here: Vec<String> = vec![];
+        // The id of the message that sends it back to finish a sub-agent's work, till Claude Code takes it.
+        let mut carrying_on: Option<String> = None;
         let mut flush = tokio::time::interval(EVENT_BATCH);
         loop {
             tokio::select! {
@@ -1073,6 +1075,9 @@ impl Office {
                     claude_version = parsed.claude_version.clone().or(claude_version);
                     // Its echo of a message it took from stdin is not kept: one of yours is marked heard where it went in.
                     if let Some(id) = &parsed.replayed {
+                        if carrying_on.as_ref() == Some(id) {
+                            carrying_on = None;
+                        }
                         let yours = lock(&self.0.active).get_mut(&run.id).is_some_and(|a| {
                             let before = a.waiting.len();
                             a.waiting.retain(|w| w != id);
@@ -1109,9 +1114,24 @@ impl Office {
                     if !attempt.between_turns() {
                         stop_at = None;
                     } else if helpers.is_empty() {
-                        // A message written before this point still runs, as one more turn of this run.
-                        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
-                            a.input = None;
+                        // A sub-agent that answered before the helpers it started left their results with the
+                        // employee, who stopped: it is sent back to finish that work, as you would ask it to. Its
+                        // stdin stays open till it takes that message, so the turn can use helpers of its own.
+                        let left = attempt.take_unfinished();
+                        let mut active = lock(&self.0.active);
+                        let a = active.get_mut(&run.id);
+                        if !left.is_empty() {
+                            let id = uuid::Uuid::new_v4().to_string();
+                            let line = snap.harness.message(&claude::carry_on(&left), Some(&id));
+                            if a.as_ref().and_then(|a| a.input.as_ref()).is_some_and(|i| i.send(line).is_ok()) {
+                                carrying_on = Some(id);
+                            }
+                        }
+                        if carrying_on.is_none() {
+                            // A message written before this point still runs, as one more turn of this run.
+                            if let Some(a) = a {
+                                a.input = None;
+                            }
                         }
                     } else if stop_at.is_none() {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
@@ -1139,7 +1159,6 @@ impl Office {
         let stderr = stderr_task.await.unwrap_or_default();
         let waiting = lock(&self.0.active).get(&run.id).is_some_and(|a| !a.waiting.is_empty());
         let outcome = attempt.finish(exit, waiting);
-        let unfinished = attempt.unfinished().to_vec();
         let harness::Attempt { spent, tokens, limited, context, .. } = attempt;
         // A resumed session's running total starts from its earlier turns, which only matters when a result
         // reports no cost of its own.
@@ -1163,9 +1182,6 @@ impl Office {
         }
         let stopped = helpers_stopped(&stderr, stopped_here);
         omega_notes.extend(stopped.as_deref().map(claude::stopped_helpers));
-        // A sub-agent that was itself stopped is cut off, said above, not left unfinished.
-        let unfinished: Vec<String> = unfinished.into_iter().filter(|n| !stopped.as_ref().is_some_and(|s| s.contains(n))).collect();
-        omega_notes.extend((!unfinished.is_empty()).then(|| claude::unfinished_helpers(&unfinished)));
         if let RunKind::Tidy { reason, .. } = &run.kind {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
             // already put back, so it is a line in the Archive rather than something for you to do.
@@ -1266,7 +1282,7 @@ impl Office {
         let denied = outcome.as_ref().map(|o| o.denials.clone()).unwrap_or_default();
         let (blocks, mut notes) = signals.sort_denials(denied, |d| covered(&snap.employee, &rules, d), !run.kind.is_conversation());
         notes.extend(omega_notes);
-        Ok(Ended { outcome, exit, stderr, stopped, unfinished, changes, limited, blocks, notes, context, claude_version, cost, tokens })
+        Ok(Ended { outcome, exit, stderr, stopped, changes, limited, blocks, notes, context, claude_version, cost, tokens })
     }
 
     /// The session's running cost total before this attempt, as Claude Code last reported it: in an earlier attempt
@@ -1446,8 +1462,6 @@ struct Ended {
     stderr: String,
     /// Its helpers that were stopped because they were still working at its end, by name; `None` when none were.
     stopped: Option<Vec<String>>,
-    /// Its sub-agents that finished while helpers they started were still working, by name (`harness::Orphans`).
-    unfinished: Vec<String>,
     /// The skill changes it saw, its own and others'.
     changes: Vec<Seen>,
     /// The usage limit stopped it; it resets then.
@@ -1698,17 +1712,16 @@ fn helpers_stopped(stderr: &str, here: Vec<String>) -> Option<Vec<String>> {
     Some(all)
 }
 
-/// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), or sub-agents
-/// of it finished before helpers they started (`Ended::unfinished`), and puts on it the one card that offers to
-/// resume that work, unless it has that card already. Returns the card's message when it is new, for the desktop
-/// notification. A run that failed reaches you anyway, so it is left as it is. Pure.
-fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, unfinished: Vec<String>, name: &str) -> Option<String> {
-    if run.state != RunState::Succeeded || (stopped.is_none() && unfinished.is_empty()) {
+/// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), and puts on
+/// it the one card that offers to resume them, unless it has that card already. Returns the card's message when it
+/// is new, for the desktop notification. A run that failed reaches you anyway, so it is left as it is. Pure.
+fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
+    if run.state != RunState::Succeeded {
         return None;
     }
-    let helpers = stopped.unwrap_or_default();
-    run.loose_ends = Some(helpers.iter().chain(&unfinished).cloned().collect());
-    let card = cards::loose_ends_card(name, &run.id, helpers, unfinished);
+    let helpers = stopped?;
+    run.loose_ends = Some(helpers.clone());
+    let card = cards::loose_ends_card(name, &run.id, helpers);
     if run.cards.iter().any(|c| c.key == card.key) {
         return None;
     }
@@ -2020,7 +2033,7 @@ mod tests {
     }
 
     fn ended(o: Option<Outcome>, stderr: &str) -> Result<Ended> {
-        Ok(Ended { outcome: o, exit: Some(1), stderr: stderr.into(), stopped: claude::stopped_helper_names(stderr), unfinished: vec![], changes: vec![], limited: None, blocks: vec![], notes: vec![], context: None, claude_version: None, cost: None, tokens: vec![] })
+        Ok(Ended { outcome: o, exit: Some(1), stderr: stderr.into(), stopped: claude::stopped_helper_names(stderr), changes: vec![], limited: None, blocks: vec![], notes: vec![], context: None, claude_version: None, cost: None, tokens: vec![] })
     }
 
     #[test]
@@ -4118,7 +4131,7 @@ mod tests {
             if question {
                 r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0, details: vec![] })];
             }
-            flag_loose_ends(&mut r, claude::stopped_helper_names(CUT_OFF), vec![], &e.name);
+            flag_loose_ends(&mut r, claude::stopped_helper_names(CUT_OFF), &e.name);
             assert!(db.insert_run(&r, &r.id).unwrap());
             r
         };
@@ -4332,16 +4345,16 @@ mod tests {
     #[test]
     fn a_run_whose_helpers_were_stopped_finishes_with_loose_ends_and_one_card() {
         let mut run = succeeded();
-        let message = flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), vec![], "Ada").expect("a new card to notify about");
+        let message = flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), "Ada").expect("a new card to notify about");
         assert_eq!(run.state, RunState::Succeeded, "a flag, not a new state");
         assert_eq!(run.loose_ends, Some(vec!["Check the totals".to_string(), "npm test".to_string()]));
-        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), vec![], "Ada"), None, "its end processed again raises nothing more");
+        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), "Ada"), None, "its end processed again raises nothing more");
         assert_eq!(run.cards.len(), 1);
         let card = &run.cards[0];
         assert_eq!((card.message.as_str(), message.as_str()), ("Ada's helpers were cut off. Resume what's left?", card.message.as_str()));
         assert_eq!(card.key, Some(format!("loose-ends:{}", run.id)));
         assert_eq!(card.ask, CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0, details: vec![] });
-        assert_eq!(card.proposal, Some(Proposal::Resume { helpers: vec!["Check the totals".into(), "npm test".into()], unfinished: vec![] }));
+        assert_eq!(card.proposal, Some(Proposal::Resume { helpers: vec!["Check the totals".into(), "npm test".into()] }));
         assert!(card.brief.iter().any(|r| r.text.contains("\"Check the totals\"") && r.text.contains("\"npm test\"")), "{:?}", card.brief);
         assert_eq!(run.needs_you, vec![message]);
     }
@@ -4350,18 +4363,18 @@ mod tests {
     fn a_run_without_stopped_helpers_or_that_failed_anyway_is_left_as_it_was() {
         let mut run = succeeded();
         let before = run.clone();
-        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names("warning: a slow disk"), vec![], "Ada"), None);
+        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names("warning: a slow disk"), "Ada"), None);
         assert_eq!(run, before);
         let mut failed = succeeded();
         failed.state = RunState::Failed;
         let before = failed.clone();
-        assert_eq!(flag_loose_ends(&mut failed, claude::stopped_helper_names(CUT_OFF), vec![], "Ada"), None, "its failure reaches you already");
+        assert_eq!(flag_loose_ends(&mut failed, claude::stopped_helper_names(CUT_OFF), "Ada"), None, "its failure reaches you already");
         assert_eq!(failed, before);
     }
 
     /// An office in `dir` whose queue never starts, holding `run` of `e` with its loose ends flagged.
     async fn loose_office(dir: &Path, e: &Employee, run: &mut Run) -> Office {
-        flag_loose_ends(run, claude::stopped_helper_names(CUT_OFF), vec![], &e.name);
+        flag_loose_ends(run, claude::stopped_helper_names(CUT_OFF), &e.name);
         run.employee_id = e.id.clone();
         run.started_at = Some(run.created_at);
         run.ended_at = Some(now());
@@ -4525,6 +4538,52 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_run_whose_sub_agent_answered_before_its_helpers_is_sent_back_to_finish() {
+        // A panel sub-agent starts its judges in the background and answers before they finish. Each judge's notice
+        // wakes the employee, who says how many are done and stops on "being scored now", with nothing scoring it.
+        let panel = json!({ "task_id": "a1", "task_type": "local_agent", "description": "Score the panel" });
+        let judge = |id: &str| json!({ "task_id": id, "task_type": "local_agent", "description": format!("Judge {id}"), "parent_task_id": "a1" });
+        let ended = |id: &str| json!({ "type": "system", "subtype": "task_notification", "task_id": id, "status": "completed" });
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-test", "tools": [] });
+        let noticed = |text: &str| {
+            json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text, "origin": { "kind": "task-notification" } }).to_string()
+        };
+        let before = [
+            helpers_line(json!([panel])),
+            result_line("The reviews are still running."),
+            helpers_line(json!([panel, judge("j1"), judge("j2")])),
+            ended("a1").to_string(),
+            helpers_line(json!([judge("j1"), judge("j2")])),
+            ended("j1").to_string(),
+            helpers_line(json!([judge("j2")])),
+            init.to_string(),
+            noticed("One of two judges is done."),
+            ended("j2").to_string(),
+            helpers_line(json!([])),
+            init.to_string(),
+            noticed("Both judges are done, and the panel is being scored now."),
+        ];
+        let after = [init.to_string(), result_line("The panel scored the draft 7 of 10.\nBoth judges flagged the opening line.")];
+        let script = format!(
+            "read -r prompt\ncat <<'EOF'\n{}\nEOF\nread -r message\nprintf '%s\\n' \"$message\" > \"$d/heard.txt\"\nprintf '%s\\n' \"$message\" | sed 's/^{{/{{\"isReplay\":true,/'\ncat <<'EOF'\n{}\nEOF\ncat > /dev/null\n",
+            before.join("\n"),
+            after.join("\n"),
+        );
+        let (office, run, dir, ending) = talking_to("helpers-unfinished", &script).await;
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its work is finished").unwrap();
+        let heard = fs::read_to_string(dir.join("heard.txt")).unwrap();
+        assert!(heard.contains(r#"\"Score the panel\" answered before the helpers it started had finished"#), "{heard}");
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!((ran.state, ran.loose_ends, ran.cards.len()), (RunState::Succeeded, None, 0));
+        assert_eq!(ran.summary.as_deref(), Some("The panel scored the draft 7 of 10.\nBoth judges flagged the opening line."), "the report it finished with");
+        let transcript = fs::read_to_string(office.run_dir(&run.id).join(TRANSCRIPT)).unwrap();
+        assert!(!transcript.contains("answered before the helpers"), "OmegaStar's note is not a message of yours");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_run_whose_helpers_outlast_the_wait_stops_them_and_says_so() {
         let tasks = helpers_line(json!([
             { "task_id": "b1", "task_type": "local_bash", "description": "npm test" },
@@ -4542,63 +4601,6 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, Some(vec!["npm test".to_string()])), "the helper a helper started is not named");
         assert!(ran.summary.as_deref().unwrap_or_default().contains("\"npm test\""), "{:?}", ran.summary);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_sub_agent_that_finishes_before_the_helpers_it_started_leaves_loose_ends() {
-        // The pattern of a real run: a panel sub-agent starts its judges in the background and answers before they
-        // finish. Each judge's notice wakes the employee, who says how many are done and ends on "being scored now".
-        let panel = json!({ "task_id": "a1", "task_type": "local_agent", "description": "Score the panel" });
-        let judge = |id: &str| json!({ "task_id": id, "task_type": "local_agent", "description": format!("Judge {id}"), "parent_task_id": "a1" });
-        let started = json!({ "type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "toolu_a1", "task_type": "local_agent", "description": "Score the panel" });
-        let ended = |id: &str| json!({ "type": "system", "subtype": "task_notification", "task_id": id, "status": "completed" });
-        let init = json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-test", "tools": [] });
-        let noticed = |text: &str| {
-            json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text, "origin": { "kind": "task-notification" } }).to_string()
-        };
-        let lines = [
-            started.to_string(),
-            helpers_line(json!([panel])),
-            result_line("The reviews are still running."),
-            helpers_line(json!([panel, judge("j1"), judge("j2")])),
-            ended("a1").to_string(),
-            helpers_line(json!([judge("j1"), judge("j2")])),
-            ended("j1").to_string(),
-            helpers_line(json!([judge("j2")])),
-            init.to_string(),
-            noticed("One of two judges is done."),
-            ended("j2").to_string(),
-            helpers_line(json!([])),
-            init.to_string(),
-            noticed("Both judges are done, and the panel is being scored now."),
-        ];
-        let script = format!("read -r prompt\ncat <<'EOF'\n{}\nEOF\ncat > /dev/null\n", lines.join("\n"));
-        let (office, run, dir, ending) = talking_to("helpers-unfinished", &script).await;
-        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its helpers are done").unwrap();
-        let ran = office.run(&run.id).unwrap();
-        assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, Some(vec!["Score the panel".to_string()])));
-        assert_eq!(
-            ran.summary.as_deref(),
-            Some(
-                "The reviews are still running.\n\nBoth judges are done, and the panel is being scored now.\n\n\
-\"Score the panel\" finished before the helpers it started, so nothing collected what they found."
-            ),
-            "the earlier notice's answer was progress"
-        );
-        assert_eq!(ran.cards.len(), 1);
-        let card = &ran.cards[0];
-        assert_eq!(card.message, "Ada's helpers left work unfinished. Resume what's left?");
-        assert_eq!(card.proposal, Some(Proposal::Resume { helpers: vec![], unfinished: vec!["Score the panel".into()] }));
-        assert_eq!(card.brief.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Unfinished", "Resume"]);
-        let told = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
-        assert_eq!(told.len(), 1);
-        for said in ["\"Score the panel\"", "finished before the helpers they started", "Finish only their work"] {
-            assert!(told[0].prompt.contains(said), "{said} in {}", told[0].prompt);
-        }
-        assert!(!told[0].prompt.contains("Claude Code stopped"), "{}", told[0].prompt);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

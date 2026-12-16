@@ -243,7 +243,7 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
-  | { type: "resume"; helpers: string[]; unfinished?: string[] }
+  | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
@@ -309,7 +309,7 @@ export type Run = {
   limited: boolean;            // it failed on the usage limit, which OmegaStar waits out itself
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
-  looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working, or these sub-agents finished before helpers they started (empty: it named none)
+  looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
   work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };

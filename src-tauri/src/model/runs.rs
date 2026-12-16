@@ -410,9 +410,9 @@ pub struct Run {
     /// For a delegated or asked run: its report waits at the top of the asker's next run and starts none, unless it failed.
     #[serde(default)]
     pub quiet: bool,
-    /// It succeeded, but Claude Code stopped helpers of it (sub-agents, monitors, shells) that were still working, or
-    /// sub-agents of it finished before helpers they started, so it finished with loose ends: their names, empty when
-    /// Claude Code stopped some but named none. None when there were none.
+    /// It succeeded, but Claude Code stopped helpers of it (sub-agents, monitors, shells) that were still working, so
+    /// it finished with loose ends: their names as Claude Code gave them, empty when it named none. None when it
+    /// stopped none.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
     /// For a delegated or asked run: follow-ups that ended while its asker's run still worked, in the order they ended.

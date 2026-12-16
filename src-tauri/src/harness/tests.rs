@@ -171,7 +171,7 @@ fn unfinished_after(lines: &[Value]) -> Vec<String> {
     for line in lines {
         attempt.observe(&mut Harness::Claude.decode(&line.to_string(), Path::new(".")));
     }
-    attempt.unfinished().to_vec()
+    attempt.take_unfinished()
 }
 
 #[test]
@@ -193,5 +193,13 @@ fn a_sub_agent_that_finishes_before_the_helpers_it_started_is_unfinished() {
     assert!(unfinished_after(&[listed(json!([panel, judge])), ended("j1"), listed(json!([panel])), ended("a1"), listed(json!([]))]).is_empty());
     assert!(unfinished_after(&[started, listed(json!([panel])), ended("a1"), listed(json!([]))]).is_empty());
     // A parent never seen working, such as one that is not a background task, is not taken to have ended.
-    assert!(unfinished_after(&[listed(json!([judge])), ended("j1")]).is_empty());
+    assert!(unfinished_after(&[listed(json!([judge.clone()])), ended("j1")]).is_empty());
+
+    // Each is taken once, so the run sends the employee back for it once.
+    let mut attempt = Attempt::default();
+    for line in [listed(json!([panel, judge])), listed(json!([judge])), listed(json!([]))] {
+        attempt.observe(&mut Harness::Claude.decode(&line.to_string(), Path::new(".")));
+    }
+    assert_eq!(attempt.take_unfinished(), ["Score the panel"]);
+    assert!(attempt.take_unfinished().is_empty());
 }
