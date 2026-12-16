@@ -25,7 +25,11 @@ const keys = {
   delegate: (childRunId: string) => `d:${childRunId}`,
   visual: (runId: string, id: string) => `v:${runId}:${id}`,
   skill: (runId: string, skill: string, file: string) => `s:${runId}:${skill}:${file}`,
+  said: (runId: string, key: string) => `n:${runId}:${key}`,
 };
+
+/** A row for something the employee said along the way (progress a later word stands in for), not a step. */
+const isSaid = (r: WorkRow) => r.key.startsWith("n:");
 
 /** Elapsed time in minutes, never ticking seconds: "<1 min", "3 min", "1 h 5 min". */
 export function minutes(ms: number): string {
@@ -92,6 +96,11 @@ export function rowsOf(turn: LiveRun, employees: EmployeeView[], part?: Part): W
       case "visual":
         out.push({ key: keys.visual(id, it.id), icon: "image", verb: "Showed", object: it.title, code: false, state: "ok", runId: id });
         break;
+      case "progress": {
+        const line = firstLine(it.text);
+        out.push({ key: keys.said(id, it.key), icon: "chat", verb: "Said", object: line, code: false, state: null, detail: it.text.trim() !== line ? it.text.trim() : undefined, runId: id });
+        break;
+      }
       case "skill": {
         const w = skillWords(it.skill, it.file, it.change);
         out.push({ key: keys.skill(id, it.skill, it.file), icon: "teach", verb: w.verb, object: w.object, code: false, state: it.change === "added" ? null : "ok", tag: it.change === "added" ? "New" : undefined, runId: id, skill: { skill: it.skill, file: it.file } });
@@ -162,7 +171,7 @@ export function nowOf(rows: WorkRow[], turn: LiveRun): { key: string; verb: stri
 export function summaryOf(rows: WorkRow[], ms: number | null): string {
   const people = [...new Set(rows.flatMap((r) => (r.key.startsWith("d:") && r.avatar ? [firstName(r.avatar.name)] : [])))];
   const skills = rows.filter((r) => r.skill);
-  const steps = rows.length;
+  const steps = rows.filter((r) => !isSaid(r)).length;
   let s = ms !== null ? `Worked for ${took(ms)}` : `${steps} ${steps === 1 ? "step" : "steps"}`;
   if (people.length) s += `, with ${listNames(people)}`;
   if (skills.length) s += ` · ${skills.some((r) => r.tag === "New") ? "wrote" : "updated"} ${skills.length === 1 ? "a skill" : `${skills.length} skills`}`;

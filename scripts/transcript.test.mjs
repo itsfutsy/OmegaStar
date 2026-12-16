@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyEvents, emptyLiveRun, liveRunOf } from "../src/lib/runs.ts";
-import { closingOf, diagnosticsOf, partsOf, toItems } from "../src/lib/transcript.ts";
+import { closingOf, diagnosticsOf, holds, partsOf, toItems, unsaid } from "../src/lib/transcript.ts";
 
 const start = { type: "taskStarted", taskId: "child", name: "Totals", toolUseId: "agent" };
 const tool = { type: "toolCall", tool: "Bash", id: "call", brief: "check" };
@@ -58,4 +58,49 @@ test("a failure is shown once alongside a distinct partial report", () => {
   const two = closingOf(items, "Draft saved", "Disconnected");
   assert.equal(two.report, "Draft saved");
   assert.equal(two.error, null);
+});
+
+test("answers to helpers' notices are progress once a later one follows, and the report says only what is new", () => {
+  const init = { type: "init", model: "test", skills: [] };
+  const said = (text) => ({ type: "text", text });
+  const ended = (text, notice = false, ok = true) => ({ type: "result", ok, text, turns: 1, durationMs: 1, notice });
+  const events = [
+    init, said("Drafted it. Two reviews are running."), ended("Drafted it. Two reviews are running."),
+    init, said("Revised it with the first review's fixes."), ended("Revised it with the first review's fixes.", true),
+    init, said("One of two judges is done."), ended("One of two judges is done.", true),
+    init, ended("", true),
+    init, said("Both judges are done."), ended("Both judges are done.", true),
+  ];
+  const items = toItems(events);
+  const words = (list) => list.filter((i) => i.kind === "text" || i.kind === "progress");
+  assert.deepEqual(words(items).map((i) => [i.kind, i.text]), [
+    ["text", "Drafted it. Two reviews are running."],
+    ["progress", "Revised it with the first review's fixes."],
+    ["progress", "One of two judges is done."],
+    ["text", "Both judges are done."],
+  ]);
+  const note = "\"Score the panel\" finished before the helpers it started, so nothing collected what they found.";
+  // As the run reports it now, and as an older build joined every answer: either way only OmegaStar's note is new.
+  for (const summary of [
+    `Drafted it. Two reviews are running.\n\nBoth judges are done.\n\n${note}`,
+    `Drafted it. Two reviews are running.\n\nRevised it with the first review's fixes.\n\nOne of two judges is done.\n\nBoth judges are done.\n\n${note}`,
+  ]) assert.equal(closingOf(items, summary, null).report, note);
+  assert.equal(closingOf(items, "Drafted it. Two reviews are running.\n\nBoth judges are done.", null).report, null);
+
+  // A message's answer ends the run of notices: what came before it stays in the reply.
+  const steered = toItems([...events.slice(0, 6), { type: "user", text: "Send it." }, said("Sent."), ended("Sent.")]);
+  assert.deepEqual(steered.filter((i) => i.kind === "progress"), []);
+  // While the latest answer is all there is, it is the reply.
+  assert.deepEqual(words(toItems(events.slice(0, 6))).map((i) => i.kind), ["text", "text"]);
+  // A failed answer to a notice stands in for nothing.
+  assert.deepEqual(toItems([...events.slice(0, 6), init, ended("API Error: 529", true, false)]).filter((i) => i.kind === "progress"), []);
+});
+
+test("a report is cut only at whole blocks it shares with what was said", () => {
+  assert.equal(holds("Done.\n\nThe totals match.", "The totals match."), true);
+  assert.equal(holds("Done. The totals match.", "The totals match."), false, "part of a sentence is not a block");
+  assert.equal(holds("Done.", ""), false);
+  assert.equal(unsaid("Done.\n\nChrome did not load.", ["Done."]), "Chrome did not load.");
+  assert.equal(unsaid("Done. The totals match.", ["Done."]), "Done. The totals match.");
+  assert.equal(unsaid("Report.\n\nMore.\n\nReport.", ["Report.", "More."]), null);
 });
