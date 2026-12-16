@@ -414,6 +414,11 @@ pub struct AccountUsage {
     pub seven_day: Option<UsageWindow>,
     /// The all-model weekly limit determines this account's effective 5-hour usage and reset.
     pub blocked_by_week: bool,
+    /// Fraction of each reported window's pool used to project a reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_hour_share: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seven_day_share: Option<f64>,
     /// Weekly limits on one model, such as Fable, beside the 7-day limit on all of them.
     pub model_weeks: Vec<ModelWeek>,
 }

@@ -525,6 +525,9 @@ export type CodexLimits = Pick<UsageLimits, "fiveHour" | "sevenDay" | "accounts"
 /** One CLI proxy account's own windows; `modelWeeks` are weekly limits on one model, such as Fable. */
 export type AccountUsage = {
   name: string; fiveHour: UsageWindow | null; sevenDay: UsageWindow | null;
+  /** Normalized shares of the reporting accounts for each pooled window. */
+  fiveHourShare?: number;
+  sevenDayShare?: number;
   blockedByWeek: boolean;   // the 7-day limit determines the effective 5-hour usage and reset
   modelWeeks: { model: string; window: UsageWindow }[];
 };

@@ -3,7 +3,7 @@ import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, Harness, Run } from "../../api/types";
 import { firstName, heldLabel, threadTitle, timeOrDay, dateLong } from "../../lib/format";
 import { useNow, useOrg, useProposals, useQuery, useUsage } from "../../lib/hooks";
-import { codexProvider, limits } from "../../lib/usage";
+import { codexProvider, limits, poolRemaining } from "../../lib/usage";
 import { toast } from "../../lib/toasts";
 import type { LiveRun } from "../../lib/runs";
 import { navigate, openMember, openRun } from "../../lib/router";
@@ -164,7 +164,7 @@ export function Waiting({ run, e, pinned }: { run: Run; e: EmployeeView; pinned?
   const working = others.filter((r) => r.state === "running");
   const ahead = others.filter((r) => r.state === "queued" && r.createdAt < run.createdAt);
   const resets = codex ? limits(codexProvider(usage?.codex), now).flatMap(row =>
-    row.remaining === 0 && row.reset?.resetsAt ? [row.reset.resetsAt] : []) : [];
+    poolRemaining(row) === 0 && row.reset?.resetsAt ? [row.reset.resetsAt] : []) : [];
   const until = codex ? resets.sort().pop() : usage?.heldUntil;
   const held = until && Date.parse(until) > now ? until : null;
   const why = held ? `${heldLabel(held, !codex && !!usage?.heldForRateLimit, new Date(now))}.`
