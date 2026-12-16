@@ -210,13 +210,25 @@ for a reply you record. `my_requests` lists what you are waiting on.\n\n"
     let browser = match (e.browser, s.harness, &s.computer_use) {
         (false, _, _) => "Browser control is off. Use available non-browser tools and do not request a Chrome reconnection.",
         (true, Harness::Claude, _) => {
-            "Use Claude in Chrome for browser work. Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself."
+            "Use the tab tools in Claude in Chrome. Leave the user's active tab and focus alone. Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself. \
+             If Chrome stays disconnected and OmegaStar hasn't already asked, ask the user to check that Claude in Chrome is enabled and signed in to the same Claude account."
         }
         (true, Harness::Codex, Some(_)) => {
-            "Use the computer use tool `cua_repl` for browser work: it drives Chrome as an app. Start with `await cua.getState()` to see the apps open, Chrome among them."
+            "In `cua_repl`, start with `await cua.getState()`. Look under `browsers`. An entry under `apps` alone gives no access to tabs. \
+             Use `cua.getTab` with the browser and tab IDs or `cua.createBrowserTab` for a new background tab if the browser supports it. Leave the user's active tab and focus alone. \
+             If the browser access host is unavailable, report that this Codex run cannot connect to tabs. That error alone tells you nothing about installed extensions. \
+             If the tool reports a missing or disconnected Chrome extension, ask the user to check the ChatGPT extension in that Chrome profile."
         }
-        (true, Harness::Codex, None) => "Computer use needs the ChatGPT app installed; until then use non-browser tools.",
+        (true, Harness::Codex, None) => {
+            "If you need a browser, report that the Codex browser tools are missing. Ask the user to check the ChatGPT desktop app and its computer use plugin."
+        }
     };
+    h += &format!("## Browser control\n\n{browser}\n\n");
+    if e.browser {
+        h += &format!(
+            "Use desktop controls for browser work only when {ceo} explicitly asks. If tab access fails, explain what's blocked and continue the work you can do without a browser.\n\n"
+        );
+    }
     let watch = if e.clearance == Clearance::Autonomous {
         "For a frequent watch of your own, use a read-only `condition` so a run starts only when it prints something or fails."
     } else {
@@ -240,7 +252,7 @@ A schedule never gives you new permission.\n\
 notification. Give `choices` (1 to 4 ways to go ahead; mark the one you recommend), `items` for a list they approve one by one, \
 `chore` for help signing in or reconnecting (its page in `url`), `task` for a to-do only they can do (`steps` and a `url`), \
 `question: true` for a fact only they know, or `news: true` for something material that needs no decision, such as spend \
-stopped or something shipped. {browser} The card is all they read, so it stands alone:\n\
+stopped or something shipped. The card is all they read, so it stands alone:\n\
   - `message`: the question, at most 80 characters, e.g. \"Merge PR #12, the pricing page?\"\n\
   - `why`: one line, at most 140 characters: what it changes or costs.\n\
   - `key`: what it is about, e.g. `pr:12`. Use the same key whenever you or a colleague ask about the same thing: {ceo} sees \
@@ -685,6 +697,8 @@ it in your report.\n";
             "Track a piece of work with `track_work` when it involves a colleague, a wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write those down.",
             "When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
+            "Claude in Chrome is enabled and signed in to the same Claude account",
+            "Use desktop controls for browser work only when Pat explicitly asks.",
             "Before a Chrome chore, call `list_connected_browsers` and try again for up to a minute: the extension often reconnects by itself.",
         ] {
             assert!(h.contains(want), "{want}: {h}");
