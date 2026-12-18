@@ -28,8 +28,9 @@ export const employeeItems = (items: Item[], employeeId: string): Item[] =>
 /**
  * Which conversation opening an employee lands on, so it arrives on what matters: when their last run needs you, the
  * thread that holds it; else the first of their live work that is a conversation; else a thread of theirs that needs
- * you; else the newest of their open conversations; else null, a new conversation. `items` is null while the office's
- * conversations load.
+ * you; else what they are working on that has no conversation (a due check, a routine), which opens as its own thread
+ * and is listed nowhere else while it runs; else the newest of their open conversations; else null, a new
+ * conversation. `items` is null while the office's conversations load.
  */
 export function conversationFor(e: EmployeeView, items: Item[] | null): string | null {
   const mine = items ? employeeItems(items, e.id) : [];
@@ -42,8 +43,9 @@ export function conversationFor(e: EmployeeView, items: Item[] | null): string |
   }
   const live = e.live.map(conversationOf).find((r) => r !== null);
   if (live) return threadFocus(live);
-  const first = waiting[0] ?? mine[0];
-  return first ? threadFocus(first.thread.root.id) : null;
+  const working = e.live.find((r) => r.state === "running");
+  const first = waiting[0]?.thread.root.id ?? working?.id ?? mine[0]?.thread.root.id;
+  return first ? threadFocus(first) : null;
 }
 
 /** Now, kept current at the next snooze's end. */

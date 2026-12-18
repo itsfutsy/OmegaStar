@@ -1178,7 +1178,8 @@ export function ownsChangeOffice(): World {
 
 /** More live work for conversations: three runs going at once on Juniper's thread (her reply, Otto's billing check
  *  and Mae's help-centre update, both delegated), and a finished answer of Otto's with 22 steps. Otto's check finishes a
- *  few seconds after the page loads (the transport times it). */
+ *  few seconds after the page loads (the transport times it). Otto is also looking again at something he said he
+ *  would (`chk-6`): that run has no conversation, so his page's list of checks is where it shows. */
 export function liveMoreOffice(): World {
   const w = fullOffice();
   const help = mk("help-1", "mae", { type: "delegated", parentRunId: "plan-2" }, "Update the three help-centre articles that quote $29 so they say $34 from 1 March.", { state: "running", end: ago(1) });
@@ -1193,6 +1194,11 @@ export function liveMoreOffice(): World {
     steps.push(...tool(`s${i}`, name, brief, result));
   }
   w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...steps, said(slow.summary ?? ""), done(slow)];
+  const what = "Whether the staging database upgrade finished cleanly";
+  w.checks.push({ id: "chk-6", employeeId: "otto", what, how: "Read the upgrade job's log and compare the row counts", dueAt: ago(14), state: "open", createdAt: onDay(-1, 16), runId: "slow-1", closedAt: null, result: null });
+  const recheck = mk("upgrade-check", "otto", { type: "scheduled", scheduleId: "check:chk-6", slot: ago(14), label: `Check: ${what}`, quiet: true }, `It is time to look again: ${what.toLowerCase()}.`, { state: "running", end: ago(4) });
+  w.runs.unshift(recheck);
+  w.events[recheck.id] = [init(8), said("Reading the upgrade job's log."), ...tool("u1", "Bash", "kubectl logs job/staging-db-upgrade --tail=200", "200 lines")];
   return w;
 }
 
