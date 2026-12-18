@@ -186,6 +186,9 @@ fn one_liner(text: &str) -> bool {
 /// answered you stays first. The answer to a later notice takes the place of the answer to an earlier one, which
 /// was progress ("two of five are done"): the report ends with the latest word. A notice that failed after the
 /// report succeeded, a limit included, leaves the run as the report left it: its work was done.
+///
+/// A segment that failed stays the run's failure through a later one with nothing to say, such as a notice Claude
+/// Code closes unanswered: that is no report. And what it said is its error, never the start of a later report.
 pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
     let mut denials = prev.denials;
     denials.extend(next.denials);
@@ -193,14 +196,19 @@ pub fn merge_outcome(prev: Outcome, next: Outcome) -> Outcome {
     if next.notice && !next.ok && prev.ok {
         return Outcome { turns, denials, limit: None, ..prev };
     }
+    let recovered = next.ok && !prev.ok;
+    if recovered && next.text.trim().is_empty() {
+        return Outcome { turns, denials, ..prev };
+    }
+    let (said, before) = if recovered { (String::new(), None) } else { (prev.text, prev.before_notice) };
     let (text, before_notice) = if next.text.trim().is_empty() {
-        (prev.text, prev.before_notice)
+        (said, before)
     } else if next.notice {
-        let report = prev.before_notice.unwrap_or(prev.text);
+        let report = before.unwrap_or(said);
         let text = if report.trim().is_empty() { next.text } else { format!("{report}\n\n{}", next.text) };
         (text, Some(report))
-    } else if one_liner(&next.text) && !one_liner(&prev.text) {
-        (format!("{}\n\n{}", prev.text, next.text), None)
+    } else if one_liner(&next.text) && !one_liner(&said) {
+        (format!("{said}\n\n{}", next.text), None)
     } else {
         (next.text, None)
     };
