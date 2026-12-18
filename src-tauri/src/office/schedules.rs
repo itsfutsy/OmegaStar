@@ -243,14 +243,22 @@ impl Office {
                 }
                 checks.push(c);
             }
-            let (mut busy, mut departed) = (HashSet::new(), HashSet::new());
+            let (mut busy, mut departed, mut going) = (HashSet::new(), HashSet::new(), HashSet::new());
             for id in checks.iter().map(|c| &c.employee_id).collect::<HashSet<_>>() {
                 if db.employee(id)?.is_none() {
                     departed.insert(id.clone());
-                } else if db.active_runs_of(id)?.iter().any(|r| holds_check_slot(r, now)) {
+                    continue;
+                }
+                let active = db.active_runs_of(id)?;
+                if active.iter().any(|r| holds_check_slot(r, now)) {
                     busy.insert(id.clone());
                 }
+                going.extend(active.iter().filter_map(|r| r.check_id().map(String::from)));
             }
+            // A check its own run set again comes due while that run is still at work. Its next run cannot start
+            // beside the first, and waiting in the queue it would hold the check slot from every other check of
+            // theirs. It stays due, and runs once the first has ended.
+            checks.retain(|c| !going.contains(&c.id));
             for run in due_check_runs(checks, &busy, &departed, &ceo_of(&db)?, now, &tz) {
                 let (run, session) = match run.kind.check_id().and_then(|id| into.get(id)) {
                     Some(t) => {
@@ -2401,6 +2409,46 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert_eq!(got[0].check_id(), Some(second.id.as_str()));
         office.tick(now()).unwrap();
         assert_eq!(runs().len(), 2, "the new one holds the slot in turn");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_set_again_by_its_own_long_run_waits_for_it_and_holds_no_other_check() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let mut nightly = check(&ada.id, "Has the nightly import finished?", now() - chrono::Duration::hours(2));
+        let other = check(&ada.id, "Is the invoice batch ready to send?", now() - chrono::Duration::minutes(5));
+        office.db().save_check(&nightly).unwrap();
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        office.tick(now()).unwrap();
+        let mut doing = runs().remove(0);
+        assert_eq!(doing.check_id(), Some(nightly.id.as_str()));
+
+        // The run is long, and has set its own check to look again: that time comes while it is still at work.
+        doing.state = RunState::Running;
+        doing.started_at = Some(now() - chrono::Duration::minutes(CHECK_SLOT_MINUTES + 5));
+        office.db().save_run(&doing).unwrap();
+        nightly.due_at = now() - chrono::Duration::minutes(10);
+        office.db().save_check(&nightly).unwrap();
+        office.db().save_check(&other).unwrap();
+        office.tick(now()).unwrap();
+        let got = runs();
+        assert_eq!(got.iter().map(|r| r.check_id()).collect::<Vec<_>>(), vec![Some(other.id.as_str()), Some(nightly.id.as_str())], "the other check starts, though the import's is due first");
+        assert_eq!(got[1].id, doing.id, "the import's check got no second run");
+
+        // Both runs end: the import's check is still due, and runs now.
+        for mut r in got {
+            (r.state, r.ended_at) = (RunState::Succeeded, Some(now()));
+            office.db().save_run(&r).unwrap();
+        }
+        office.tick(now()).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!((got[0].check_id(), got[0].state), (Some(nightly.id.as_str()), RunState::Queued));
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
