@@ -264,8 +264,8 @@ pub(crate) async fn fake_proxy() -> String {
     fake_proxy_with(None, None, 34).await
 }
 
-#[cfg(test)]
-/// `fake_proxy` with its Codex account's 5-hour window used up.
+#[cfg(all(test, unix))]
+/// `fake_proxy` with its Codex account's 5-hour window used up. Unix only, as the one test that asks for it is.
 pub(crate) async fn fake_proxy_out_of_codex() -> String {
     fake_proxy_with(None, None, 100).await
 }
