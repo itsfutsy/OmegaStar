@@ -749,6 +749,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_turn_is_not_made_a_report_by_what_follows_it() {
+        let error = "API Error: 500 the model could not be reached.\nThis is a server-side issue, usually temporary.";
+        let failed = || Outcome { ok: false, ..outcome(error, 4) };
+        let notice = |text: &str| Outcome { notice: true, ..outcome(text, 0) };
+
+        // A notice Claude Code closes unanswered says nothing: the turn still failed, and a limit still waits.
+        let m = merge_outcome(failed(), notice(""));
+        assert_eq!((m.ok, m.text.as_str(), m.turns), (false, error, 4));
+        let m = merge_outcome(Outcome { limit: Some(Limit::Transient), ..failed() }, notice(""));
+        assert_eq!((m.ok, m.limit), (false, Some(Limit::Transient)));
+        let m = merge_outcome(merge_outcome(failed(), notice("")), Outcome { ok: false, ..notice(error) });
+        assert!(!m.ok, "a later notice that fails too leaves it failed");
+        assert!(!merge_outcome(failed(), outcome("", 1)).ok, "so does a message's answer with nothing in it");
+
+        // The employee carried on and reported: the report is theirs alone, without the error before it.
+        let report = "Both fixes are in one pull request.\nThe card to merge it is in the Inbox.";
+        let m = merge_outcome(failed(), notice(report));
+        assert_eq!((m.ok, m.text.as_str()), (true, report));
+        let m = merge_outcome(m, notice("It merged."));
+        assert_eq!(m.text, "It merged.", "the answer to a later notice still takes the earlier one's place");
+        assert_eq!(merge_outcome(failed(), outcome("Sent.", 1)).text, "Sent.", "a one-liner is not added to an error");
+        let both = merge_outcome(failed(), Outcome { ok: false, ..outcome("", 1) });
+        assert_eq!((both.ok, both.text.as_str()), (false, error), "two failures keep what the first said");
+
+        // As Claude Code writes them: the turn fails, then a background task's notice ends with no turns and no text.
+        let lost = r#"{"type":"result","subtype":"success","is_error":true,"num_turns":15,"duration_ms":900,"result":"API Error: 500 the model could not be reached.","permission_denials":[],"api_error_status":500,"terminal_reason":"api_error","result_index":0,"session_id":"sess-1"}"#;
+        let unanswered = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_ms":6,"result":"","permission_denials":[],"origin":{"kind":"task-notification","producer":"session-task","runId":"bg-1"},"result_index":1,"session_id":"sess-1"}"#;
+        let o = transcript_outcome(&format!("{INIT}\n{lost}\n{INIT}\n{unanswered}"), home()).expect("an outcome");
+        assert_eq!((o.ok, o.text.as_str(), o.turns), (false, "API Error: 500 the model could not be reached.", 15));
+    }
+
+    #[test]
     fn transcript_outcome_needs_a_final_result() {
         let o = transcript_outcome(MULTI_RESULT, home()).expect("an outcome");
         assert_eq!(o.turns, 5);

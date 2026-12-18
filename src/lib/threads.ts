@@ -160,6 +160,13 @@ export const threadFocus = (rootId: string): string => `thread~${rootId}`;
 export const parseThreadFocus = (focus: string | null): string | null =>
   focus && focus.startsWith("thread~") ? focus.slice("thread~".length) : null;
 
+/** The check `r` does: a due check's own run (a scheduled run whose schedule is `check:<check id>`), or its turn in the
+ *  conversation it was set in. Null for any other run. */
+export function checkOf(r: Run): string | null {
+  const own = r.kind.type === "scheduled" && r.kind.scheduleId.startsWith("check:") ? r.kind.scheduleId.slice("check:".length) : null;
+  return own ?? r.check;
+}
+
 /** The first run of the conversation `r` is a turn of: a conversation you started, the thread a reply is in, or the
  *  conversation an answer came back into. Null for anything else, an older build's chat included. */
 export function conversationOf(r: Run): string | null {

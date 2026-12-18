@@ -260,6 +260,67 @@ fn an_interrupted_turn_stopped() {
     assert_eq!(o.text, "Stopped.");
 }
 
+/// Codex's notice that it will retry a request, as it sends one for a refusal with HTTP `status`.
+fn retrying(thread: &str, turn: &str, status: u64) -> (&'static str, Value) {
+    let error = json!({ "message": "Reconnecting... 1/5", "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": status } }, "additionalDetails": "exceeded retry limit, last status: 429 Too Many Requests" });
+    ("error", json!({ "threadId": thread, "turnId": turn, "error": error, "willRetry": true }))
+}
+
+#[test]
+fn a_wait_on_a_limit_the_bridge_gave_up_on_ends_the_turn_as_that_limit() {
+    let mut tr = Translator::new(setup());
+    assert!(lines(&mut tr, &[started(), retrying("thr-1", "turn-1", 429)]).len() == 1, "the notice itself writes nothing");
+    assert!(tr.waiting());
+    assert!(tr.give_up() && !tr.waiting());
+    let o = outcome(&lines(&mut tr, &[("turn/completed", completed("interrupted", Value::Null))]));
+    assert!(!o.ok);
+    assert_eq!((o.limit, o.text.as_str()), (Some(Limit::Transient), "exceeded retry limit, last status: 429 Too Many Requests"));
+    assert!(tr.abandoned().is_none(), "Codex ended the turn itself");
+
+    // Codex never ends the turn: the bridge ends it with the same limit.
+    let mut tr = Translator::new(setup());
+    let usage = json!({ "threadId": "thr-1", "turnId": "turn-1", "error": { "message": "Reconnecting... 1/5", "codexErrorInfo": "usageLimitExceeded" }, "willRetry": true });
+    lines(&mut tr, &[started(), ("error", usage)]);
+    assert!(tr.give_up());
+    let o = outcome(&[tr.abandoned().unwrap()]);
+    assert_eq!((o.ok, o.limit, o.text.as_str()), (false, Some(Limit::Usage), "Reconnecting... 1/5"));
+}
+
+#[test]
+fn a_turn_that_moves_again_is_no_longer_waiting() {
+    let mut tr = Translator::new(setup());
+    let command = json!({ "type": "commandExecution", "id": "call-1", "command": "ls", "status": "inProgress" });
+    let output = json!({ "threadId": "thr-1", "turnId": "turn-1", "itemId": "call-0", "delta": "still building" });
+    let helper = json!({ "type": "subAgentActivity", "id": "a1", "kind": "started", "agentThreadId": "thr-2", "agentPath": "/root/helper" });
+    let built = json!({ "type": "commandExecution", "id": "call-0", "command": "make", "status": "completed", "exitCode": 0 });
+    let quiet = [("item/commandExecution/outputDelta", output), ("item/completed", item(built)), ("item/started", item(helper))];
+    lines(&mut tr, &[started(), retrying("thr-1", "turn-1", 529)]);
+    lines(&mut tr, &quiet);
+    assert!(tr.waiting(), "a running command's output and end, and a sub-agent's news, are not the model answering");
+    lines(&mut tr, &[("item/started", item(command))]);
+    assert!(!tr.waiting(), "the retry went through");
+    assert!(!tr.give_up());
+    let o = outcome(&lines(&mut tr, &[("turn/completed", completed("interrupted", Value::Null))]));
+    assert_eq!((o.limit, o.text.as_str()), (None, "Stopped."), "you stopped it, no limit did");
+
+    // A dropped connection is Codex's to retry, and another turn's notice is not this turn's.
+    let mut tr = Translator::new(setup());
+    lines(&mut tr, &[started(), retrying("thr-1", "turn-1", 502), retrying("thr-1", "turn-0", 429), retrying("thr-9", "turn-9", 429)]);
+    assert!(!tr.waiting());
+}
+
+#[test]
+fn a_sub_agent_waiting_on_a_limit_is_the_turns_wait_until_it_moves() {
+    let mut tr = Translator::new(setup());
+    let child = |method: &'static str, turn: Value| (method, json!({ "threadId": "thr-2", "turn": turn }));
+    lines(&mut tr, &[started(), child("turn/started", json!({ "id": "turn-2", "rootTurnId": "turn-1" })), retrying("thr-2", "turn-2", 429)]);
+    assert!(tr.waiting());
+    lines(&mut tr, &[retrying("thr-1", "turn-1", 502), ("item/completed", item(json!({ "type": "agentMessage", "id": "m1", "text": "Still here." })))]);
+    assert!(tr.waiting(), "the turn's own work says nothing about the sub-agent's wait");
+    lines(&mut tr, &[child("turn/completed", json!({ "id": "turn-2", "status": "completed" }))]);
+    assert!(!tr.waiting());
+}
+
 #[test]
 fn a_resumed_thread_counts_only_its_new_tokens() {
     let mut tr = Translator::new(setup());

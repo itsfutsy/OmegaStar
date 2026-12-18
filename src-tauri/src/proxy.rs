@@ -202,6 +202,17 @@ fn codex_limits(mut accounts: Vec<(AccountUsage, Option<f64>)>, total: usize) ->
     }
 }
 
+/// When a pool of Codex accounts that has run out has room again: each account waits for the later of its full
+/// windows, and the pool for its soonest account. `None` while an account still has room, when a full window names
+/// no reset, or when that time has passed by `now`. Pure.
+pub fn codex_pool_reset(accounts: &[AccountUsage], now: crate::model::Ts) -> Option<crate::model::Ts> {
+    let back = |a: &AccountUsage| {
+        let full = [&a.five_hour, &a.seven_day].into_iter().flatten().filter(|w| w.percent >= 100.0);
+        full.map(|w| w.resets_at).collect::<Option<Vec<_>>>()?.into_iter().max()
+    };
+    accounts.iter().map(back).collect::<Option<Vec<_>>>()?.into_iter().min().filter(|t| *t > now)
+}
+
 fn account_name(file: &Value, fallback: &str) -> String {
     ["email", "label", "name"].iter().filter_map(|k| file[k].as_str()).find(|n| !n.is_empty()).unwrap_or(fallback).to_string()
 }
@@ -250,11 +261,22 @@ fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
 /// A proxy on a free port that knows the management key `right-key` and has two enabled Claude
 /// accounts at 90% and 30% of their 5-hour window, and an enabled Codex account. Both providers also have a disabled account.
 pub(crate) async fn fake_proxy() -> String {
-    fake_proxy_with_failure(None, None).await
+    fake_proxy_with(None, None, 34).await
+}
+
+#[cfg(all(test, unix))]
+/// `fake_proxy` with its Codex account's 5-hour window used up. Unix only, as the one test that asks for it is.
+pub(crate) async fn fake_proxy_out_of_codex() -> String {
+    fake_proxy_with(None, None, 100).await
 }
 
 #[cfg(test)]
 async fn fake_proxy_with_failure(failed_url: Option<&'static str>, failed_account: Option<&'static str>) -> String {
+    fake_proxy_with(failed_url, failed_account, 34).await
+}
+
+#[cfg(test)]
+async fn fake_proxy_with(failed_url: Option<&'static str>, failed_account: Option<&'static str>, codex_used: u64) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::Json;
@@ -279,7 +301,7 @@ async fn fake_proxy_with_failure(failed_url: Option<&'static str>, failed_accoun
             && c["method"] == "GET" && c["header"]["Content-Type"] == "application/json"
             && c["header"]["Chatgpt-Account-Id"] == "seat" && c["header"]["Authorization"] == "Bearer $TOKEN$" {
             let body = json!({ "rate_limit": {
-                "primary_window": { "used_percent": 34, "limit_window_seconds": 18000, "reset_at": 2000000000 },
+                "primary_window": { "used_percent": codex_used, "limit_window_seconds": 18000, "reset_at": 2000000000 },
                 "secondary_window": { "used_percent": 51, "limit_window_seconds": 604800, "reset_at": 2000100000 }
             } });
             return Json(json!({ "status_code": 200, "body": body.to_string() }));
@@ -429,6 +451,21 @@ mod tests {
         }})).unwrap();
         let limits = codex_limits(vec![both], 1);
         assert_eq!(limits.five_hour.unwrap().resets_at.unwrap().timestamp(), 2000100000);
+    }
+
+    #[test]
+    fn a_codex_pool_that_ran_out_has_room_again_at_its_soonest_accounts_reset() {
+        let seat = |session: u64, session_reset: u64, week: u64| codex_account(&json!({}), &json!({ "rate_limit": {
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": session, "reset_at": session_reset },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": week, "reset_at": 2000500000 }
+        }})).unwrap().0;
+        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap();
+        let out = [seat(100, 2000100000, 40), seat(100, 2000050000, 100)];
+        assert_eq!(codex_pool_reset(&out, at(2000000000)), Some(at(2000100000)), "the second seat waits for its week");
+        assert_eq!(codex_pool_reset(&out, at(2000100000)), None, "that time has come");
+        assert_eq!(codex_pool_reset(&[seat(100, 2000100000, 40), seat(99, 2000050000, 40)], at(2000000000)), None, "a seat has room");
+        assert_eq!(codex_pool_reset(&[seat(100, 0, 40)], at(2000000000)), None, "its full window names no reset");
+        assert_eq!(codex_pool_reset(&[], at(2000000000)), None);
     }
 
     #[test]
