@@ -67,6 +67,11 @@ impl Children {
         }
     }
 
+    /// Whether `turn` is a sub-agent's turn on `thread` that has started and not ended.
+    pub fn live(&self, thread: &str, turn: &str) -> bool {
+        self.turns.get(turn).is_some_and(|c| c.thread == thread && !c.ended)
+    }
+
     pub fn handle(&mut self, root: &str, method: &str, p: &Value, thread: &str, turn: &str) -> Vec<Frame> {
         if method == "turn/started" && p["turn"]["rootTurnId"] == root && !self.turns.contains_key(turn) {
             self.turns.insert(turn.into(), Child { thread: thread.into(), ..Child::default() });

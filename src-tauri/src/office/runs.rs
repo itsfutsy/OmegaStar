@@ -650,12 +650,18 @@ impl Office {
         }
         // Held before the run is saved back to the queue, so no pump claims it straight into the limit,
         // and held too when it is out of retries, so other queued runs do not start into it.
-        let limit = hit_limit(cancelled, &ended);
+        let mut limit = hit_limit(cancelled, &ended);
         // A limit holds only the employees on the harness that met it.
         let codex = harness.unwrap_or_else(|| self.harness_of(&run.employee_id)) == Harness::Codex;
+        let mut reset = ended.as_ref().ok().and_then(|e| e.limited);
+        // Behind a proxy Codex names no reset time, and a guessed one starts the run into the same limit again.
+        if codex && limit.is_some() && reset.is_none() {
+            reset = self.codex_pool_reset().await;
+            limit = Some(codex_limit(reset));
+        }
         match limit {
             Some(Limit::Usage) => {
-                let reset = ended.as_ref().ok().and_then(|e| e.limited).unwrap_or_else(|| now() + chrono::Duration::minutes(15));
+                let reset = reset.unwrap_or_else(|| now() + chrono::Duration::minutes(15));
                 if codex {
                     self.hold_codex_until(reset, Limit::Usage);
                 } else {
@@ -1563,6 +1569,13 @@ fn hit_limit(cancelled: bool, ended: &Result<Ended>) -> Option<Limit> {
         },
         _ => None,
     }
+}
+
+/// A Codex limit that named no reset time, as the office waits it out: until `pool_reset`, when its proxy's accounts
+/// have room again, as the usage limit; with none known, as a rate limit, longer each time, since a wait that is
+/// only guessed at has to be tried again. Pure.
+fn codex_limit(pool_reset: Option<Ts>) -> Limit {
+    if pool_reset.is_some() { Limit::Usage } else { Limit::Transient }
 }
 
 /// Times a run goes back to the queue for the usage limit, and, counted apart, for a rate limit.
@@ -2802,6 +2815,19 @@ mod tests {
             e.limited = Some(now() + chrono::Duration::hours(2));
         }
         assert_eq!(hit_limit(false, &older), Some(Limit::Usage));
+    }
+
+    #[test]
+    fn a_codex_limit_with_no_reset_time_is_waited_out_as_a_rate_limit_unless_its_pool_names_one() {
+        let mut run = Run::new("e1", RunKind::Manual, "go".into(), now());
+        assert_eq!(codex_limit(Some(now() + chrono::Duration::hours(4))), Limit::Usage, "held until the pool has room");
+        // With no time to wait for, three tries a quarter of an hour apart would fail it long before a limit of hours ends.
+        for _ in 0..TRANSIENT_RETRIES {
+            assert_eq!(requeue_for_limit(Some(codex_limit(None)), &run), Some(Limit::Transient));
+            reset_for_requeue(&mut run, &[], Limit::Transient);
+        }
+        assert_eq!(requeue_for_limit(Some(codex_limit(None)), &run), None);
+        assert!((0..TRANSIENT_RETRIES).map(|n| rate_wait(n, None).num_minutes()).sum::<i64>() >= 5 * 60, "its waits outlast a 5-hour window");
     }
 
     #[test]

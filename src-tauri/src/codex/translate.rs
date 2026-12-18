@@ -199,6 +199,58 @@ pub fn rate_limit_line(snapshot: &Value) -> Option<Frame> {
     (five_hour.is_some() || seven_day.is_some()).then_some(Frame::Quota { five_hour, seven_day, reset })
 }
 
+/// The limit a turn's `error` names, if it is one: the usage limit, or a request turned away for now (a rate limit,
+/// an overload, or HTTP 429 or 529 under any other name). Pure.
+fn limit_of(error: &Value) -> Option<Limit> {
+    let info = &error["codexErrorInfo"];
+    let kind = info.as_str().or_else(|| info.as_object().and_then(|o| o.keys().next().map(String::as_str))).unwrap_or("");
+    let http = info.as_object().and_then(|o| o.values().next()).and_then(|v| v["httpStatusCode"].as_u64());
+    match (kind, http) {
+        ("usageLimitExceeded", _) => Some(Limit::Usage),
+        ("rateLimitExceeded" | "serverOverloaded", _) | (_, Some(429 | 529)) => Some(Limit::Transient),
+        _ => None,
+    }
+}
+
+/// A retry Codex is waiting on inside a turn because a limit turned its request away. Codex waits as long as the
+/// limit's server says, hours for a usage limit, and writes nothing meanwhile.
+#[derive(Debug, Clone, PartialEq)]
+struct Wait {
+    /// The thread that waits: the turn's own, or one of its sub-agents'.
+    thread: String,
+    limit: Limit,
+    /// What turned the request away, in Codex's words.
+    text: String,
+}
+
+/// Whether a notification shows the model answering again, or the turn over. A command still running, a message
+/// you sent meanwhile and news of a sub-agent can all reach a turn whose own request is still waiting.
+fn answers(method: &str, params: &Value) -> bool {
+    let item = params["item"]["type"].as_str().unwrap_or("");
+    match method {
+        // The model asks for every call, so one starting is its answer. One ending is only the call's.
+        "item/started" => !matches!(item, "subAgentActivity" | "userMessage"),
+        "item/completed" => matches!(item, "agentMessage" | "reasoning" | "plan"),
+        "turn/completed" | "thread/tokenUsage/updated" => true,
+        _ => ["item/agentMessage/", "item/reasoning/", "item/plan/"].iter().any(|kind| method.starts_with(kind)),
+    }
+}
+
+/// Keeps `waiting` current for one notification from a live turn on `thread`: a retry Codex announces for a limit
+/// starts the wait, and that thread's model answering again ends it (`answers`).
+fn watch(waiting: &mut Option<Wait>, method: &str, params: &Value, thread: &str) {
+    if method == "error" && params["willRetry"] == true {
+        let error = &params["error"];
+        if let Some(limit) = limit_of(error) {
+            // The message is only "Reconnecting... 1/5"; the details name the refusal.
+            let said = [&error["additionalDetails"], &error["message"]].into_iter().filter_map(Value::as_str).map(str::trim).find(|t| !t.is_empty());
+            *waiting = Some(Wait { thread: thread.into(), limit, text: clip(&one_line(said.unwrap_or("Codex is waiting on a limit.")), 600) });
+        }
+    } else if answers(method, params) && waiting.as_ref().is_some_and(|w| w.thread == thread) {
+        *waiting = None;
+    }
+}
+
 /// What the bridge was set up with that the lines it writes carry.
 #[derive(Debug, Clone, Default)]
 pub struct TurnSetup {
@@ -228,6 +280,10 @@ pub struct Translator {
     streaming: Option<String>,
     error: Option<Value>,
     rejected: Option<Frame>,
+    /// The retry Codex is waiting on now (`Wait`), which the bridge times.
+    waiting: Option<Wait>,
+    /// The wait the bridge gave up on: the turn it interrupts ends as that limit, not as one you stopped.
+    gave_up: Option<Wait>,
 }
 
 impl Translator {
@@ -257,6 +313,23 @@ impl Translator {
         self.active.as_deref()
     }
 
+    /// Whether Codex is waiting to retry a request a limit turned away, with nothing else done since.
+    pub fn waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// The wait has lasted too long, so the bridge interrupts the turn. Returns whether there was a wait to give up.
+    pub fn give_up(&mut self) -> bool {
+        self.gave_up = self.waiting.take();
+        self.gave_up.is_some()
+    }
+
+    /// The line that ends a turn the bridge gave up on and Codex never ended itself: the limit it waited on.
+    pub fn abandoned(&mut self) -> Option<Frame> {
+        let wait = self.gave_up.take()?;
+        Some(self.cut_short(wait.text, Some(wait.limit)))
+    }
+
     /// Only a successful reply to our turn/start can bind a turn. Notifications are
     /// multiplexed and may even arrive before that reply.
     pub fn begin(&mut self, thread: &str, turn: &str) -> Frame {
@@ -267,6 +340,7 @@ impl Translator {
         self.children = Children::default();
         self.usage = Usage::default();
         (self.last_text, self.streaming, self.calls, self.error) = (None, None, 0, None);
+        (self.waiting, self.gave_up) = (None, None);
         let servers = self.servers.iter().filter(|(id, _, _)| id.as_ref().is_none_or(|id| id == thread))
             .map(|(_, name, status)| (name.clone(), status.clone())).collect();
         Frame::Started {
@@ -289,9 +363,13 @@ impl Translator {
             let (Some(thread), Some(turn)) = (params["threadId"].as_str(), id.as_str()) else { return vec![] };
             if thread.is_empty() || turn.is_empty() { return vec![]; }
             if thread != self.thread {
+                if self.children.live(thread, turn) {
+                    watch(&mut self.waiting, method, params, thread);
+                }
                 return self.children.handle(active, method, params, thread, turn);
             }
             if turn != active { return vec![]; }
+            watch(&mut self.waiting, method, params, thread);
         }
         match method {
             "mcpServer/startupStatus/updated" => {
@@ -395,25 +473,20 @@ impl Translator {
     fn result(&mut self, turn: &Value) -> Vec<Frame> {
         let status = turn["status"].as_str().unwrap_or("unknown");
         let error = if turn["error"].is_object() { turn["error"].clone() } else { self.error.take().unwrap_or(Value::Null) };
+        // The bridge's own interrupt, which ended a wait on a limit: the turn ends as that limit.
+        let gave_up = self.gave_up.take().filter(|_| status == "interrupted");
         let ok = status == "completed" && error.is_null() && self.last_text.is_some();
         let text = match (&self.last_text, error["message"].as_str()) {
-            _ if status == "interrupted" => "Stopped.".to_string(),
+            _ if status == "interrupted" => gave_up.as_ref().map_or_else(|| "Stopped.".to_string(), |w| w.text.clone()),
             (_, Some(e)) if !ok => one_line(e),
             (Some(t), _) if ok => t.clone(),
             _ => "Codex stopped without an answer.".to_string(),
         };
         let mut out = vec![];
-        let info = &error["codexErrorInfo"];
-        let kind = info.as_str().or_else(|| info.as_object().and_then(|o| o.keys().next().map(String::as_str))).unwrap_or("");
-        let http = info.as_object().and_then(|o| o.values().next()).and_then(|v| v["httpStatusCode"].as_u64());
-        let limit = match (kind, http) {
-            ("usageLimitExceeded", _) => {
-                out.extend(self.rejected.take());
-                Some(Limit::Usage)
-            }
-            ("rateLimitExceeded" | "serverOverloaded", _) | (_, Some(429 | 529)) => Some(Limit::Transient),
-            _ => None,
-        };
+        let limit = gave_up.map(|w| w.limit).or_else(|| limit_of(&error));
+        if limit == Some(Limit::Usage) {
+            out.extend(self.rejected.take());
+        }
         let mut tokens = vec![];
         self.usage.add_to(&mut tokens, &self.setup.model);
         out.extend(self.children.finish(&mut tokens, &self.setup.model));
@@ -422,12 +495,17 @@ impl Translator {
     }
 
     pub fn failure(&self, why: &str) -> Frame {
+        self.cut_short(clip(&one_line(why), 600), None)
+    }
+
+    /// The line that ends a turn the bridge ends itself, with what it used so far.
+    fn cut_short(&self, text: String, limit: Option<Limit>) -> Frame {
         let mut tokens = vec![];
         if self.active.is_some() {
             self.usage.add_to(&mut tokens, &self.setup.model);
             self.children.finish(&mut tokens, &self.setup.model);
         }
-        Frame::Finished { ok: false, text: clip(&one_line(why), 600), turns: self.calls.max(1), duration_ms: 0, limit: None, tokens }
+        Frame::Finished { ok: false, text, turns: self.calls.max(1), duration_ms: 0, limit, tokens }
     }
 }
 

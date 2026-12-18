@@ -6,6 +6,16 @@ use std::collections::VecDeque;
 use std::io::Write;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+/// How long Codex may wait inside a turn for a limit to ease. It waits as long as the limit's server says, hours for
+/// a usage limit, and writes nothing meanwhile, so the run looks busy and the office starts more Codex work into the
+/// same limit. Past this the turn ends as that limit and the office waits instead: it shows the wait and holds the
+/// other Codex work. Long enough for the short retries of a busy moment, and for a slow first word after one.
+const RETRY_GRACE: Duration = Duration::from_secs(120);
+
+/// How long Codex has to end a turn the bridge interrupted before the bridge ends it itself.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(15);
 
 /// Runs the bridge with the settings at `config_path` and returns its exit code.
 pub fn main(config_path: &str) -> i32 {
@@ -135,9 +145,53 @@ struct Bridge {
     interrupt: bool,
     deferred: Option<Frame>,
     threads: PathBuf,
+    /// When the bridge stops waiting: for Codex's retry of a limit (`RETRY_GRACE`), or, once it has interrupted the
+    /// turn for that (`giving_up`), for Codex to end it (`INTERRUPT_GRACE`).
+    deadline: Option<Instant>,
+    giving_up: bool,
 }
 
 impl Bridge {
+    /// Times Codex's wait on a limit from the notice that started it, and stops once the turn moves again or ends.
+    fn time_wait(&mut self) {
+        if self.tr.active().is_none() {
+            // However the turn ended, an interrupt that crossed its last word included, nothing is left to time.
+            (self.giving_up, self.deadline) = (false, None);
+        } else if !self.giving_up {
+            match (self.tr.waiting(), self.deadline) {
+                (true, None) => self.deadline = Some(Instant::now() + RETRY_GRACE),
+                (false, Some(_)) => self.deadline = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The deadline passed. A wait on a limit that lasted this long has the turn interrupted, to end as that limit.
+    /// A turn Codex has still not ended by the next deadline ends here: returns the bridge's exit code.
+    fn out_of_time(&mut self) -> Option<i32> {
+        if self.giving_up {
+            eprintln!("codex bridge: Codex did not end the turn it was told to stop");
+            return Some(self.end("Codex did not stop the turn".into()));
+        }
+        self.deadline = None;
+        if self.tr.give_up() {
+            eprintln!("codex bridge: Codex is still waiting on a limit, so the turn ends and the office waits instead");
+            (self.giving_up, self.interrupt) = (true, true);
+            self.deadline = Some(Instant::now() + INTERRUPT_GRACE);
+        }
+        None
+    }
+
+    /// Ends a turn the bridge cannot finish: as the limit it gave up waiting on, or else as a failure for `why`.
+    fn end(&mut self, why: String) -> i32 {
+        let line = self.tr.abandoned().unwrap_or_else(|| {
+            eprintln!("codex bridge: {why}");
+            self.tr.failure(&why)
+        });
+        emit(&line);
+        1
+    }
+
     async fn pump(&mut self) -> std::result::Result<(), String> {
         if self.interrupt {
             if let Some(t) = self.tr.active() {
@@ -372,6 +426,8 @@ async fn run(c: BridgeConfig) -> i32 {
         interrupt: false,
         deferred: None,
         threads: c.threads,
+        deadline: None,
+        giving_up: false,
     };
     emit(&Frame::Ready { resumed });
     let mut input = read_stdin();
@@ -383,14 +439,21 @@ async fn run(c: BridgeConfig) -> i32 {
         if !stdin_open && b.tr.active().is_none() && b.queue.is_empty() && b.pending.is_none() {
             return 0;
         }
+        b.time_wait();
+        let deadline = b.deadline;
         tokio::select! {
             line = b.server.lines.next_line() => match line {
                 Ok(Some(line)) => match b.server_line(&line).await {
                     Ok(true) => {}
                     Ok(false) => return 1,
-                    Err(e) => return fail(&b.tr, e),
+                    Err(e) => return b.end(e),
                 },
-                _ => return fail(&b.tr, "Codex stopped before the turn ended".into()),
+                _ => return b.end("Codex stopped before the turn ended".into()),
+            },
+            _ = async { tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)).await }, if deadline.is_some() => {
+                if let Some(code) = b.out_of_time() {
+                    return code;
+                }
             },
             line = input.recv(), if stdin_open => match line {
                 // EOF without CLOSE means the office died. Stop the entire server
@@ -446,6 +509,8 @@ mod tests {
             interrupt: false,
             deferred: None,
             threads,
+            deadline: None,
+            giving_up: false,
         };
         b.pump().await.unwrap();
         b.server.lines.next_line().await.unwrap();
@@ -472,6 +537,63 @@ mod tests {
         let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "turn/interrupt");
         assert_eq!(request["params"], json!({"threadId":"p","turnId":"next"}));
+        std::fs::remove_dir_all(b.threads).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_wait_on_a_limit_interrupts_the_turn_and_a_short_one_does_not() {
+        let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
+        let mut tr = Translator::default();
+        tr.begin("p", "current");
+        let mut b = Bridge {
+            server,
+            tr,
+            thread: "p".into(),
+            effort: None,
+            pending: None,
+            queue: VecDeque::new(),
+            session: "s".into(),
+            role: None,
+            wait_for_end: false,
+            interrupt: false,
+            deferred: None,
+            threads: crate::fixtures::temp_dir("bridge-wait"),
+            deadline: None,
+            giving_up: false,
+        };
+        let retrying = r#"{"method":"error","params":{"threadId":"p","turnId":"current","willRetry":true,"error":{"message":"Reconnecting... 1/5","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":429}}}}}"#;
+        let moving = r#"{"method":"item/started","params":{"threadId":"p","turnId":"current","item":{"type":"reasoning","id":"r1"}}}"#;
+        b.server_line(retrying).await.unwrap();
+        b.time_wait();
+        let first = b.deadline.expect("the wait is timed");
+        assert!(first > Instant::now() + RETRY_GRACE - Duration::from_secs(5));
+        b.server_line(retrying).await.unwrap();
+        b.time_wait();
+        assert_eq!(b.deadline, Some(first), "a second notice does not start the time again");
+        b.server_line(moving).await.unwrap();
+        b.time_wait();
+        assert_eq!(b.deadline, None, "the retry went through");
+        assert_eq!(b.out_of_time(), None);
+        assert!(!b.interrupt && !b.giving_up, "nothing to give up");
+
+        b.server_line(retrying).await.unwrap();
+        b.time_wait();
+        assert_eq!(b.out_of_time(), None);
+        assert!(b.interrupt && b.giving_up && b.deadline.is_some(), "Codex has a short while to end the turn");
+        b.pump().await.unwrap();
+        let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(request["method"], "turn/interrupt");
+        assert_eq!(request["params"], json!({"threadId":"p","turnId":"current"}));
+        b.time_wait();
+        assert!(b.deadline.is_some(), "the interrupt keeps its own deadline");
+        assert_eq!(b.out_of_time(), Some(1), "Codex never ended the turn, so the bridge does");
+
+        let done = r#"{"method":"turn/completed","params":{"threadId":"p","turn":{"id":"current","status":"completed"}}}"#;
+        b.server_line(done).await.unwrap();
+        b.time_wait();
+        assert!(!b.giving_up && b.deadline.is_none(), "a turn that ended leaves nothing to time");
         std::fs::remove_dir_all(b.threads).unwrap();
     }
 }

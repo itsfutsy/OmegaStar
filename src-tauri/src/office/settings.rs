@@ -8,6 +8,9 @@ const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// How long a backup may take before OmegaStar gives up on it, so a folder the system holds up fails loudly.
 const BACKUP_LIMIT: Duration = Duration::from_secs(30 * 60);
 
+/// How long a run that met a Codex limit waits for the proxy's reading of its accounts before it goes on without one.
+const POOL_READ_LIMIT: Duration = Duration::from_secs(45);
+
 impl Office {
     pub async fn setup_status(&self, background: bool) -> Result<SetupStatus> {
         let settings = self.settings()?;
@@ -653,6 +656,18 @@ impl Office {
         self.sink().usage_updated(&next);
     }
 
+    /// When the office proxy's Codex accounts have room again, from a reading taken now: behind a proxy Codex names
+    /// no reset time itself. `None` when Codex is not on the proxy's accounts, when one of them still has room (the
+    /// limit is a passing one), or when the proxy cannot say.
+    pub(super) async fn codex_pool_reset(&self) -> Option<Ts> {
+        let pooled = self.usage_limits().codex.is_some_and(|c| !c.accounts.is_empty());
+        if !pooled || self.0.proxy_refused.load(Ordering::Relaxed) {
+            return None;
+        }
+        let usage = tokio::time::timeout(POOL_READ_LIMIT, self.refresh_usage()).await.ok()?;
+        proxy::codex_pool_reset(&usage.codex?.accounts, now())
+    }
+
     /// Asks Codex for its limits, when the office default or any employee runs on it.
     async fn probe_codex_usage(&self, settings: &AppSettings) -> Option<codex::Limits> {
         let in_use = settings.harness == Harness::Codex || self.db().employees().is_ok_and(|es| es.iter().any(|e| e.harness == Some(Harness::Codex)));
@@ -868,14 +883,10 @@ mod tests {
         Account { logged_in, email: email.map(String::from), org_name: None, plan: None }
     }
 
+    /// A `codex` at `program` that is signed in to nothing and sends its requests to the provider at `base`.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn codex_using_the_office_proxy_reports_its_own_windows() {
+    fn codex_on_provider(program: &Path, base: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("codex-proxy");
-        let office = open_office(&dir).await;
-        let url = proxy::fake_proxy().await;
-        let program = dir.join("codex");
         let script = r#"#!/bin/sh
 read -r init
 echo '{"id":1,"result":{}}'
@@ -885,13 +896,29 @@ echo '{"id":2,"error":{"message":"account authentication required"}}'
 read -r config
 echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"router":{"base_url":"PROXY/v1/"}}}}}'
 "#;
-        fs::write(&program, script.replace("PROXY", &url)).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(program, script.replace("PROXY", base)).unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// The office runs Codex, the one at `program`, through the proxy at `url`.
+    #[cfg(unix)]
+    fn run_codex_through(office: &Office, program: &Path, url: String) {
         let mut settings = office.settings().unwrap();
         settings.harness = Harness::Codex;
         settings.codex_path = Some(program.to_string_lossy().into_owned());
         settings.proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
         office.db().set_settings(&settings).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_using_the_office_proxy_reports_its_own_windows() {
+        let dir = temp_dir("codex-proxy");
+        let office = open_office(&dir).await;
+        let url = proxy::fake_proxy().await;
+        let program = dir.join("codex");
+        codex_on_provider(&program, &url);
+        run_codex_through(&office, &program, url);
         let usage = office.refresh_usage().await;
         let codex = usage.codex.unwrap();
         assert_eq!(codex.five_hour.map(|w| w.percent), Some(34.0), "{:?}", codex.note);
@@ -903,10 +930,30 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(pooled.accounts.len(), 1);
         assert_eq!(pooled.five_hour.unwrap().percent, 34.0);
 
-        fs::write(&program, script.replace("PROXY", "https://other.example.org")).unwrap();
+        assert_eq!(office.codex_pool_reset().await, None, "the account has room, so the limit is a passing one");
+
+        codex_on_provider(&program, "https://other.example.org");
         let other = office.refresh_usage().await.codex.unwrap();
         assert!(other.accounts.is_empty() && other.five_hour.is_none() && other.seven_day.is_none());
         assert!(other.note.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_limit_behind_the_proxy_waits_for_its_accounts_to_have_room() {
+        let dir = temp_dir("codex-pool-reset");
+        let office = open_office(&dir).await;
+        let program = dir.join("codex");
+        let url = proxy::fake_proxy_out_of_codex().await;
+        codex_on_provider(&program, &url);
+        run_codex_through(&office, &program, url);
+        assert_eq!(office.codex_pool_reset().await, None, "no reading yet says Codex is on the proxy's accounts");
+        assert_eq!(office.usage_limits().observed_at, None, "so the proxy was not asked");
+        office.refresh_usage().await;
+        assert_eq!(office.codex_pool_reset().await.map(|t| t.timestamp()), Some(2000000000), "its only account's 5-hour window resets then");
+        office.0.proxy_refused.store(true, Ordering::Relaxed);
+        assert_eq!(office.codex_pool_reset().await, None, "a refused key is not tried again");
         let _ = fs::remove_dir_all(&dir);
     }
 
