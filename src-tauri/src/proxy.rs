@@ -1,8 +1,9 @@
 //! The usage limits of a CLI proxy's (CLIProxyAPI) Claude and Codex accounts, read through its management API.
 
 use crate::claude::UsageSample;
-use crate::model::{AccountUsage, CodexLimits, ModelWeek, ProxySettings, UsageWindow};
+use crate::model::{AccountUsage, CodexLimits, ModelWeek, ProxySettings, Ts, UsageWindow};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -101,11 +102,12 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
             _ => None,
         };
         if f["provider"] == "claude" {
-            claude.push(account(f, body.as_ref().unwrap_or(&Value::Null)));
+            claude.push((f, body));
         } else if let Some(a) = body.and_then(|u| codex_account(f, &u)) {
             codex.push(a);
         }
     }
+    let claude = claude_accounts(&claude, chrono::Utc::now());
     let claude = if !claude.is_empty() && claude.iter().all(|a| a.five_hour.is_none() && a.seven_day.is_none()) {
         Err(failure("The CLI proxy could not read its Claude accounts' usage."))
     } else {
@@ -155,7 +157,7 @@ fn codex_account(file: &Value, usage: &Value) -> Option<(AccountUsage, Option<f6
     };
     let blocked_by_week = blocked_by_week(&five_hour, &seven_day);
     let account = AccountUsage {
-        name: account_name(file, "Codex account"), five_hour, seven_day, blocked_by_week,
+        name: account_name(file, "Codex account"), five_hour, seven_day, blocked_by_week, signed_out: false,
         model_weeks: vec![], five_hour_share: None, seven_day_share: None,
     };
     Some((account, weight))
@@ -237,8 +239,93 @@ fn account(file: &Value, u: &Value) -> AccountUsage {
         .collect();
     let five_hour = window(&u["five_hour"], "utilization");
     let seven_day = window(&u["seven_day"], "utilization");
+    claude_account(file, five_hour, seven_day, model_weeks)
+}
+
+fn claude_account(file: &Value, five_hour: Option<UsageWindow>, seven_day: Option<UsageWindow>, model_weeks: Vec<ModelWeek>) -> AccountUsage {
     let blocked_by_week = blocked_by_week(&five_hour, &seven_day);
-    AccountUsage { name: account_name(file, "Claude account"), five_hour, seven_day, blocked_by_week, model_weeks, five_hour_share: None, seven_day_share: None }
+    AccountUsage {
+        name: account_name(file, "Claude account"), five_hour, seven_day, blocked_by_week, signed_out: false, model_weeks,
+        five_hour_share: None, seven_day_share: None,
+    }
+}
+
+/// Each Claude account's usage from its auth file and the usage API's answer, if any. The usage API turns many
+/// reads away (HTTP 429), so the rate-limit headers the proxy kept from the account's last answer stand in for a
+/// failed one: every request the office makes with the account goes through the proxy.
+fn claude_accounts(read: &[(&Value, Option<Value>)], now: Ts) -> Vec<AccountUsage> {
+    let names: HashMap<&str, &str> = read.iter()
+        .flat_map(|(_, u)| u.iter().flat_map(|u| u["limits"].as_array().into_iter().flatten()))
+        .filter_map(|l| Some((l["scope_key"].as_str()?, l["scope"]["model"]["display_name"].as_str()?)))
+        .collect();
+    read.iter().map(|(file, u)| {
+        if needs_sign_in(file) {
+            return AccountUsage { signed_out: true, ..claude_account(file, None, None, vec![]) };
+        }
+        let a = account(file, u.as_ref().unwrap_or(&Value::Null));
+        if a.five_hour.is_some() || a.seven_day.is_some() { a } else { observed(file, &names, now).unwrap_or(a) }
+    }).collect()
+}
+
+/// The proxy cannot use an account whose sign-in it lost until someone signs in to it again.
+fn needs_sign_in(file: &Value) -> bool {
+    file["requires_sign_in"] == true
+        || file["unavailable"] == true && file["status_message"].as_str().is_some_and(|m| m.starts_with("unauthorized"))
+}
+
+/// A rate-limit header the proxy kept, whatever its case.
+fn signal<'a>(signals: &'a Value, name: &str) -> Option<&'a str> {
+    signals.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))?.1.as_str()
+}
+
+/// A window from a header reading (`used` 0-1) taken at some point before `now`. A window that has since run out
+/// has not started again: a request after it would have left newer headers.
+fn observed_window(used: f64, resets_at: Option<Ts>, now: Ts) -> UsageWindow {
+    match resets_at {
+        Some(t) if t <= now => UsageWindow { percent: 0.0, resets_at: None, resets_text: None },
+        _ => UsageWindow { percent: ((used * 10_000.0).round() / 100.0).clamp(0.0, 100.0), resets_at, resets_text: None },
+    }
+}
+
+fn unix(t: Option<i64>) -> Option<Ts> {
+    t.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+}
+
+/// An account's windows from the rate-limit headers of its last answer through the proxy (`quota`). A weekly
+/// limit on one model is a usage scope named only by an id; the model whose request claimed it gives its name,
+/// as the usage API's `scope_key` does (`names` maps those keys to display names).
+fn observed(file: &Value, names: &HashMap<&str, &str>, now: Ts) -> Option<AccountUsage> {
+    let signals = &file["quota"]["signals"];
+    let header = |window: &str| {
+        let field = |name: &str| signal(signals, &format!("anthropic-ratelimit-unified-{window}-{name}"));
+        let used = field("utilization")?.parse::<f64>().ok()?;
+        Some(observed_window(used, unix(field("reset").and_then(|t| t.parse().ok())), now))
+    };
+    let (five_hour, seven_day) = (header("5h"), header("7d"));
+    if five_hour.is_none() && seven_day.is_none() {
+        return None;
+    }
+    let scopes = |signals: &Value| -> Value {
+        signal(signals, "anthropic-ratelimit-unified-usage-scopes").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
+    };
+    let claimers: HashMap<String, &str> = file["model_quotas"].as_object().into_iter().flatten()
+        .filter_map(|(model, q)| Some((scopes(&q["signals"])["claimed"]["usage_scope"].as_str()?.to_string(), model.as_str())))
+        .collect();
+    let latest = scopes(signals);
+    let claimed = latest["claimed"]["usage_scope"].as_str().map(|id| (id, &latest["claimed"]));
+    let others = latest["others"].as_object().into_iter().flatten().map(|(id, s)| (id.as_str(), s));
+    let model_weeks = claimed.into_iter().chain(others).filter_map(|(id, s)| {
+        let family = claimers.get(id)?.strip_prefix("claude-")?.split('-').next()?;
+        let model = match names.get(family) {
+            Some(name) => name.to_string(),
+            None => {
+                let mut letters = family.chars();
+                letters.next()?.to_uppercase().chain(letters).collect()
+            }
+        };
+        Some(ModelWeek { model, window: observed_window(s["utilization"].as_f64()?, unix(s["resets_at"].as_i64()), now) })
+    }).collect();
+    Some(claude_account(file, five_hour, seven_day, model_weeks))
 }
 
 fn average(accounts: &[AccountUsage], pick: fn(&AccountUsage) -> &Option<UsageWindow>) -> Option<UsageWindow> {
@@ -399,6 +486,81 @@ mod tests {
         assert_eq!((a.model_weeks[0].model.as_str(), a.model_weeks[0].window.percent), ("Fable", 95.0));
         assert!(a.model_weeks[0].window.resets_at.is_some());
         assert_eq!(a.seven_day, None);
+    }
+
+    /// An auth file as the proxy lists it, with the rate-limit headers of the account's last answer.
+    fn kept_headers(five: &str, five_reset: i64, week: &str, scopes: Value) -> Value {
+        json!({
+            "email": "spare@example.com",
+            "quota": { "signals": {
+                "Anthropic-Ratelimit-Unified-5h-Utilization": five, "Anthropic-Ratelimit-Unified-5h-Reset": five_reset.to_string(),
+                "Anthropic-Ratelimit-Unified-7d-Utilization": week, "Anthropic-Ratelimit-Unified-7d-Reset": "2000100000",
+                "Anthropic-Ratelimit-Unified-Usage-Scopes": scopes.to_string(),
+            } },
+            "model_quotas": {
+                "claude-blue-9-1": { "signals": { "Anthropic-Ratelimit-Unified-Usage-Scopes":
+                    json!({ "claimed": { "usage_scope": "a1b2", "utilization": 0.3, "resets_at": 2000100000 }, "others": {} }).to_string() } },
+                "claude-green-9-1": { "signals": { "Anthropic-Ratelimit-Unified-Usage-Scopes":
+                    json!({ "others": { "a1b2": { "utilization": 0.3, "resets_at": 2000100000 } } }).to_string() } },
+            },
+        })
+    }
+
+    #[test]
+    fn a_turned_away_read_falls_back_to_the_headers_the_proxy_kept() {
+        let now = chrono::DateTime::from_timestamp(1_999_990_000, 0).unwrap();
+        let scopes = json!({ "others": { "a1b2": { "utilization": 0.42, "resets_at": 2000100000 }, "ffff": { "utilization": 0.9 } } });
+        let file = kept_headers("0.28", 2_000_000_000, "0.57", scopes);
+        let read = [(&file, None)];
+        let [a] = claude_accounts(&read, now).try_into().unwrap();
+        assert_eq!(a.name, "spare@example.com");
+        let five = a.five_hour.unwrap();
+        assert_eq!((five.percent, five.resets_at.unwrap().timestamp()), (28.0, 2_000_000_000));
+        assert_eq!(a.seven_day.unwrap().percent, 57.0);
+        assert!(!a.signed_out);
+        assert_eq!(a.model_weeks.len(), 1, "a scope no model claimed has no name");
+        assert_eq!((a.model_weeks[0].model.as_str(), a.model_weeks[0].window.percent), ("Blue", 42.0));
+
+        let answered = json!({ "five_hour": { "utilization": 5 }, "limits": [
+            { "kind": "weekly_scoped", "percent": 10, "scope_key": "blue", "scope": { "model": { "display_name": "Blue Max" } } },
+        ] });
+        let read = [(&file, None), (&file, Some(answered))];
+        let accounts = claude_accounts(&read, now);
+        assert_eq!(accounts[0].model_weeks[0].model, "Blue Max", "the usage API names the scope where it can");
+        assert_eq!(accounts[1].five_hour.as_ref().unwrap().percent, 5.0, "an answer outranks the kept headers");
+    }
+
+    #[test]
+    fn a_kept_window_that_has_run_out_starts_empty() {
+        let now = chrono::DateTime::from_timestamp(2_000_050_000, 0).unwrap();
+        let file = kept_headers("0.95", 2_000_000_000, "0.6", json!({}));
+        let [a] = claude_accounts(&[(&file, None)], now).try_into().unwrap();
+        assert_eq!(a.five_hour.unwrap(), UsageWindow { percent: 0.0, resets_at: None, resets_text: None });
+        assert_eq!(a.seven_day.unwrap().percent, 60.0);
+        let bare = json!({ "email": "bare@example.com" });
+        let [a] = claude_accounts(&[(&bare, None)], now).try_into().unwrap();
+        assert!(a.five_hour.is_none() && a.seven_day.is_none() && !a.signed_out, "no headers, no reading");
+    }
+
+    #[test]
+    fn an_account_that_must_sign_in_again_is_signed_out_whatever_it_last_reported() {
+        let now = chrono::DateTime::from_timestamp(1_999_990_000, 0).unwrap();
+        let mut lost = kept_headers("0.59", 2_000_000_000, "0.69", json!({}));
+        lost["unavailable"] = json!(true);
+        lost["status_message"] = json!("unauthorized (refresh token invalid)");
+        let mut flagged = kept_headers("0.1", 2_000_000_000, "0.1", json!({}));
+        flagged["requires_sign_in"] = json!(true);
+        let mut capped = kept_headers("0.1", 2_000_000_000, "1.0", json!({}));
+        capped["unavailable"] = json!(true);
+        capped["status_message"] = json!("{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}");
+        let answered = json!({ "five_hour": { "utilization": 5 } });
+        let read = [(&lost, Some(answered)), (&flagged, None), (&capped, None)];
+        let accounts = claude_accounts(&read, now);
+        for a in &accounts[..2] {
+            assert!(a.signed_out && a.five_hour.is_none() && a.seven_day.is_none() && a.model_weeks.is_empty());
+        }
+        assert!(!accounts[2].signed_out, "a capped account is still signed in");
+        assert_eq!(accounts[2].seven_day.as_ref().unwrap().percent, 100.0);
     }
 
     #[test]

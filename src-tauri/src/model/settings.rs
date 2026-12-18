@@ -414,6 +414,9 @@ pub struct AccountUsage {
     pub seven_day: Option<UsageWindow>,
     /// The all-model weekly limit determines this account's effective 5-hour usage and reset.
     pub blocked_by_week: bool,
+    /// The proxy lost the account's sign-in, so it has no usable capacity and reports no windows until
+    /// someone signs in to it again.
+    pub signed_out: bool,
     /// Fraction of each reported window's pool used to project a reset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_hour_share: Option<f64>,

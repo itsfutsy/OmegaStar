@@ -67,10 +67,12 @@ const hueOf = (name: string) => [...name].reduce((h, c) => (h * 31 + c.charCodeA
 
 function Tile({ meter, badge, session, now }: { meter: Meter; badge: string; session: boolean; now: number }) {
   const { account, window: w, blocked } = meter;
-  const missing = session && account.sevenDay ? "Weekly only" : "Not reported";
+  const missing = account.signedOut ? "Signed out" : session && account.sevenDay ? "Weekly only" : "Not reported";
   const remaining = w ? remainingLabel(100 - w.percent) : missing;
   const reset = w ? resetsLabel(w, new Date(now)) : "";
-  const detail = blocked && account.fiveHour ? `Weekly cap reached. ${remainingLabel(100 - account.fiveHour.percent)} left on the session limit` : w ? `${remaining} left` : missing;
+  const detail = blocked && account.fiveHour ? `Weekly cap reached. ${remainingLabel(100 - account.fiveHour.percent)} left on the session limit`
+    : w ? `${remaining} left`
+    : account.signedOut ? "Signed out. Sign in to it again in the CLI proxy to use it" : missing;
   const tip = [`${account.name}: ${detail}`, reset].filter(Boolean).join(" · ");
   const timer = blocked ? "Weekly cap" : w?.resetsAt && Date.parse(w.resetsAt) > now ? untilShort(w.resetsAt, now) : "";
   return (
