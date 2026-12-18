@@ -12,6 +12,8 @@ use std::path::Path;
 /// The chore of reconnecting Claude in Chrome.
 pub const CHROME: &str = "chrome";
 const SIGN_IN: &str = "sign-in:";
+/// What starts the key of the card OmegaStar raises when a run's helpers were cut off (`loose_ends_card`).
+const LOOSE_ENDS: &str = "loose-ends:";
 /// A card's question, as the Inbox item's title.
 const QUESTION_CHARS: usize = 80;
 /// The one line under the question.
@@ -110,6 +112,16 @@ pub fn ask_key(raw: &str) -> Result<String> {
 /// A key as the employee named it, without the prefix it is stored under.
 pub fn key_label(key: &str) -> &str {
     key.strip_prefix(ASK).unwrap_or(key)
+}
+
+/// The stored key `close_ask` closes for `raw`: the loose-ends card OmegaStar raised on one of the employee's runs as it
+/// is stored, any other as the employee's own (`ask_key`). Both are listed to them under their label, so either closes.
+pub fn close_key(raw: &str) -> Result<String> {
+    let k = ask_key(raw)?;
+    Ok(match key_label(&k) {
+        l if l.starts_with(LOOSE_ENDS) => l.to_string(),
+        _ => k,
+    })
 }
 
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
@@ -878,7 +890,7 @@ pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
     let mut card = Card::new(
         &format!("{name}'s helpers were cut off. Resume what's left?"),
         Some(format!("Resume has {name} finish only that work, checking first what is already done.")),
-        Some(format!("loose-ends:{run_id}")),
+        Some(format!("{LOOSE_ENDS}{run_id}")),
         CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0, details: vec![] },
     );
     card.brief = vec![

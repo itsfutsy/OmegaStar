@@ -4470,6 +4470,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn closing_loose_ends_with_close_ask_starts_no_run() {
+        let dir = temp_dir("loose-close-ask");
+        let ada = fixtures::employee();
+        let mut run = succeeded();
+        let office = loose_office(&dir, &ada, &mut run).await;
+        let key = format!("loose-ends:{}", run.id);
+        assert_eq!(office.close_ask_tool(&ada, &key, "A later run did it.").unwrap()["closed"], 1);
+        let stored = office.run(&run.id).unwrap();
+        assert_eq!(stored.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Withdrawn));
+        assert!(!stored.has_open_card(), "the card is closed");
+        assert_eq!(runs_of(&office, &ada), 1, "no resume run");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Runs `kind` for Ada to its end on a Claude Code that reports "Done." and prints `stderr`: the run as it was
     /// saved, and the desktop notifications it sent.
     #[cfg(unix)]

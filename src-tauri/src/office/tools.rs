@@ -851,10 +851,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     }
 
     /// Closes the caller's cards about `key` still waiting on you (`Card::waiting`), ones put off with Later too: it was
-    /// settled without you, so they never come back. Rows left with nothing open leave your Inbox, news you have not
-    /// seen aside.
+    /// settled without you, so they never come back. That takes in the loose-ends card OmegaStar raised on one of their
+    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let closed = self.withdraw(caller, &cards::ask_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        let closed = self.withdraw(caller, &cards::close_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
         if closed == 0 {
             let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
             let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
@@ -1576,6 +1576,23 @@ mod tests {
         office.close_ask_tool(&ada, "venue", "Asked it wrongly.").unwrap();
         assert_eq!(office.notify_tool(&later.id, &ada, &venue("Cheapest in July.")).unwrap()["notified"], false, "soon after closing it");
         assert_eq!(told.0.lock().unwrap().clone(), vec!["Merge these?".to_string(), "Book the hall?".to_string()]);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn close_ask_closes_the_loose_ends_card_omegastar_raised_on_your_run() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let mut run = saved_run(&o.db, &ada, RunKind::Manual, "Make the podcast.", RunState::Succeeded, 30, None);
+        run.cards.push(cards::loose_ends_card("Ada", &run.id, vec!["Episode 3".into()]));
+        o.db.save_run(&run).unwrap();
+        let (office, _) = told_office(&o).await;
+        let key = format!("loose-ends:{}", run.id);
+        let err = office.close_ask_tool(&ada, "pr:1", "No such card.").unwrap_err().message;
+        assert_eq!(err, format!("You have no open card about 'pr:1'. Your open cards: {key}."), "listed under the key that closes it");
+        assert_eq!(office.close_ask_tool(&ada, &key, "Every episode went out.").unwrap()["closed"], 1);
+        let card = saved(&o.db, &run.id).cards.remove(0);
+        assert_eq!(card.answer.map(|a| (a.how, a.text)), Some((AnswerHow::Withdrawn, "Every episode went out.".to_string())));
         drop(office);
     }
 
