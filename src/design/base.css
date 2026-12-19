@@ -1,5 +1,3 @@
-/* The base every screen builds on: the page, type, controls, status, loading and empty patterns, and the shared motion.
-   src/design/README.md lists each class and what it is for. */
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body {

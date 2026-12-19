@@ -1,6 +1,5 @@
 // The browser preview's Office: every command and event of src/api/types.ts, answered from the invented office in
 // office.ts. Loaded by src/api/client.ts only under `npm run dev` outside Tauri, so production never contains it.
-// The URL picks what it shows; README.md beside this file lists every option.
 import type { Transport } from "../api/client";
 import type {
   Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,

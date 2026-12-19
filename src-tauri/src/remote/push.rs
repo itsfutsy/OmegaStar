@@ -1,5 +1,4 @@
-//! Phone pushes through the relay's `POST /v1/push` (section 10 of `docs/mobile-companion.md`). Only the title leaves
-//! the computer; the relay adds the body. A push that fails is logged and dropped: there is no retry queue.
+//! Only the title goes to the relay. The relay adds the body. Failed pushes are logged and dropped.
 
 use super::store::PushTarget;
 use crate::log::log;

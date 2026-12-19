@@ -27,7 +27,7 @@
 
 **Keep the agent you trust. OmegaStar adds the company around it.**
 
-By default, each AI employee runs Claude Code in the background (`claude -p`) under your login. After setup you can also select Codex for the office or for individual employees. See [how the two providers work](docs/harnesses.md). Give them a job in conversation. They can turn repeatable work into skills, maintain routines and coordinate with people on your org chart.
+By default, each AI employee runs Claude Code in the background (`claude -p`) under your login. After setup you can also select Codex for the office or for individual employees. Give them a job in conversation. They can turn repeatable work into skills, maintain routines and coordinate with people on your org chart.
 
 ## See it work
 
@@ -218,7 +218,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 ```
 
-`npm run dev` on its own opens every screen in a plain browser, with an invented office standing in for the backend (see [src/preview](src/preview/README.md)). Screenshots for a pull request come from there too: `scripts/pr-shots.sh <pr number> <image>...` uploads them and prints the lines for the description. The shared styles and parts are described in [src/design](src/design/README.md).
+`npm run dev` opens the browser preview with an invented office.
 
 Your office lives in the app data directory: `~/Library/Application Support/OmegaStar` on macOS, `%APPDATA%\OmegaStar` on Windows and `~/.local/share/OmegaStar` on Linux. A dev or dogfood build uses `OmegaStar-dev` or `OmegaStar-dogfood` beside it, so it never touches your real office. Set `OMEGASTAR_DATA_DIR` to use another folder. Errors are logged to `omega.log` there.
 

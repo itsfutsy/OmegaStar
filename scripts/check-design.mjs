@@ -1,4 +1,3 @@
-// Checks the design rules a script can hold (src/design/README.md), so they need no prose. Run by `npm run lint`.
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";

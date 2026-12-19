@@ -1,6 +1,4 @@
-//! The phone link: pairing, the connection to the relay, and phone sessions (section 12 of
-//! `docs/mobile-companion.md`). `Remote` is a handle of channels, made before the office; `start` runs its task once
-//! the office is open, and the task alone owns the connection, the saved pairing and the session keys.
+//! The remote task owns the relay connection, saved pairing and session keys.
 
 pub mod api;
 #[cfg(test)]

@@ -9,7 +9,7 @@
    (and each state's -soft) --font-ui --font-mono --r-card --r-inner defined, with the same meaning, in light and dark.
 
    The dark set appears twice: once for [data-theme="dark"] and once for prefers-color-scheme when no theme is chosen.
-   Keep the two identical. src/design/README.md says what each token is for. */
+   Keep the two identical. */
 :root {
   color-scheme: light;
   --side: #1745d6;         /* ultramarine: the brand, and the team's home */
