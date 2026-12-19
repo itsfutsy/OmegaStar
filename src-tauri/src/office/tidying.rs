@@ -1784,6 +1784,10 @@ mod tests {
         assert_eq!(office.tidy_tick(day(29)).unwrap(), 0, "it waits 29 days");
         let queued = ticked(&office, &ada, day(30)).expect("30 days after the tidy that kept the copy, a rewording starts one");
         assert_eq!(queued.prompt, PAGE_PROMPT);
+
+        brief_and_end(&office, &ada, queued, false);
+        let queued = ticked(&office, &ada, day(37)).expect("a failed tidy's copy is not the one compared against, so the change starts another a week on");
+        assert_eq!(queued.prompt, PAGE_PROMPT);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
