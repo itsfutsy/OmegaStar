@@ -35,30 +35,8 @@ const ASK_LIMIT: Duration = Duration::from_secs(20);
 // ---------------------------------------------------------------------------------------------
 // Locating Codex
 
-fn fallback_locations() -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    if cfg!(windows) {
-        let mut v = vec![home.join(".local/bin/codex.exe")];
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            v.push(PathBuf::from(appdata).join("npm").join("codex.cmd"));
-        }
-        v
-    } else {
-        vec![home.join(".local/bin/codex"), PathBuf::from("/opt/homebrew/bin/codex"), PathBuf::from("/usr/local/bin/codex")]
-    }
-}
-
-/// Where Codex is: the path set in Settings, else the login shell's PATH, else where installers put it.
 pub fn locate(override_path: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
-        let p = PathBuf::from(p);
-        return p.is_file().then_some(p);
-    }
-    let found = match claude::child_path() {
-        Some(path) => which::which_in("codex", Some(path), std::env::current_dir().unwrap_or_default()).ok(),
-        None => which::which("codex").ok(),
-    };
-    found.or_else(|| fallback_locations().into_iter().find(|p| p.is_file()))
+    crate::harness::launch::locate_cli("codex", override_path)
 }
 
 /// Resolve once in the office process, then pass the absolute directory through

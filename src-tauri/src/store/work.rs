@@ -143,10 +143,15 @@ impl Store {
         }
     }
 
+    /// Later turns of one thread, newest first, using the index on its root id.
+    pub fn turns_of(&self, root: &str) -> Result<Vec<Run>> {
+        self.runs_where(TURNS_OF_CLAUSE, &[&root])
+    }
+
     /// The piece of work the next turn of the conversation that starts with run `root` joins: `default_work_of` its
     /// turns, newest first, the first run last. Reads only this conversation's turns.
     fn conversation_work(&self, root: &str) -> Result<Option<String>> {
-        let mut turns = self.runs_where(TURNS_OF_CLAUSE, &[&root])?;
+        let mut turns = self.turns_of(root)?;
         turns.extend(self.run(root)?.map(|r| r.run));
         self.default_work_of(&turns)
     }

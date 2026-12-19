@@ -56,7 +56,8 @@ pub async fn models(office: O<'_>, harness: Harness) -> Result<Vec<ModelOption>>
 
 #[tauri::command]
 pub async fn org(office: O<'_>) -> Result<OrgSnapshot> {
-    office.org()
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.org()).await.map_err(|e| AppError::internal(format!("reading org: {e}")))?
 }
 
 #[tauri::command]
@@ -249,13 +250,26 @@ pub async fn week_reviews(office: O<'_>) -> Result<Vec<Run>> {
 }
 
 #[tauri::command]
-pub async fn team_stats(office: O<'_>) -> Result<TeamStats> {
-    office.team_stats()
+pub async fn queue_hold(office: O<'_>, run_id: String) -> Result<Option<QueueHold>> {
+    office.queue_hold(&run_id)
+}
+
+#[tauri::command]
+pub async fn usage_week(office: O<'_>, starts: [Ts; 7]) -> Result<UsageWeek> {
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.usage_week(starts)).await.map_err(|e| AppError::internal(format!("reading usage: {e}")))?
+}
+
+#[tauri::command]
+pub async fn team_stats(office: O<'_>, include_numbers: Option<bool>) -> Result<TeamStats> {
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.team_stats(include_numbers.unwrap_or(true))).await.map_err(|e| AppError::internal(format!("reading team stats: {e}")))?
 }
 
 #[tauri::command]
 pub async fn run_detail(office: O<'_>, run_id: String) -> Result<RunDetail> {
-    office.run_detail(&run_id)
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.run_detail(&run_id)).await.map_err(|e| AppError::internal(format!("reading transcript: {e}")))?
 }
 
 #[tauri::command]
@@ -265,7 +279,8 @@ pub async fn archived(office: O<'_>) -> Result<Archive> {
 
 #[tauri::command]
 pub async fn conversations(office: O<'_>) -> Result<Conversations> {
-    office.conversations()
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.conversations()).await.map_err(|e| AppError::internal(format!("reading conversations: {e}")))?
 }
 
 #[tauri::command]
@@ -502,8 +517,8 @@ pub async fn settings(office: O<'_>) -> Result<AppSettings> {
 }
 
 #[tauri::command]
-pub async fn save_settings(office: O<'_>, settings: AppSettings) -> Result<AppSettings> {
-    office.save_settings(settings)
+pub async fn save_settings(office: O<'_>, settings: AppSettings, keep_paused: Option<bool>) -> Result<AppSettings> {
+    office.save_settings_edit(settings, keep_paused.unwrap_or(false))
 }
 
 /// Rust-side, so the webview's opener ACL can stay limited to URLs.

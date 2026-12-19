@@ -56,14 +56,23 @@ impl Office {
         c.arg("-c").arg(condition).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         c.process_group(0);
-        let mut child = match c.spawn() {
-            Ok(child) => child,
-            Err(e) => return failed(format!("it could not start: {e}")),
+        // Shutdown takes this lock to collect child IDs. Either it sees
+        // this child or we see Quit and leave the command unstarted.
+        let mut child = {
+            let mut polling = lock(&self.0.polling);
+            if self.0.closing.load(Ordering::SeqCst) {
+                return failed("the office is closing".into());
+            }
+            let child = match c.spawn() {
+                Ok(child) => child,
+                Err(e) => return failed(format!("it could not start: {e}")),
+            };
+            if let Some(p) = polling.get_mut(schedule_id) {
+                *p = child.id();
+            }
+            child
         };
         let pid = child.id();
-        if let Some(p) = lock(&self.0.polling).get_mut(schedule_id) {
-            *p = pid;
-        }
         let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
             return failed("its output could not be read".into());
         };
@@ -81,9 +90,9 @@ impl Office {
         }
     }
 
-    /// Queues the held run with what its condition came to, unless it printed nothing, Quit has begun, or the routine
-    /// was turned off or deleted meanwhile; then frees the routine for its next slot. What the condition came to is
-    /// added to the routine's record when it acted on it: a slot it saved, or a run it queued. Never what it printed.
+    /// Queues the held run with what its condition came to, unless it printed nothing, Quit has begun, the condition
+    /// changed, or the routine was turned off or deleted meanwhile. Then frees the routine for its next slot.
+    /// Records a slot saved or a run queued, without keeping the command's output.
     fn settle(&self, h: Held, polled: Polled) {
         let (outcome, failure, note) = match polled {
             Polled::Nothing => (ConditionOutcome::Nothing, None, None),
@@ -102,26 +111,37 @@ it again. {out}",
                 (ConditionOutcome::Failed, Some(claude::clip(&why, FAILURE_CAP)), Some(note))
             }
         };
-        let due = note.is_some();
-        let queued = note.filter(|_| !self.0.closing.load(Ordering::SeqCst)).and_then(|note| {
-            let mut run = h.run;
-            run.prompt = format!("{}\n\n{note}", run.prompt);
+        let result = {
             let db = self.db();
-            let live = matches!(db.schedule(&h.schedule_id), Ok(Some((s, _))) if s.enabled);
-            match live.then(|| db.insert_run(&run, &run.id)) {
-                Some(Ok(true)) => Some(run),
-                Some(Err(e)) => {
-                    log!("queueing the run for routine {} failed: {e}", h.schedule_id);
-                    None
+            db.tx(|| {
+                if !db.finish_poll(&h.schedule_id, &h.run.id)? {
+                    return Ok(None);
                 }
-                _ => None,
-            }
+                let Some((s, _)) = db.schedule(&h.schedule_id)? else { return Ok(None) };
+                if !s.enabled || s.employee_id != h.run.employee_id || s.condition.as_ref() != Some(&h.condition) {
+                    return Ok(None);
+                }
+                let queued = if let Some(note) = note {
+                    if self.0.closing.load(Ordering::SeqCst) {
+                        return Ok(None);
+                    }
+                    let mut run = h.run;
+                    run.prompt = format!("{}\n\n{note}", run.prompt);
+                    if !db.insert_run(&run, &run.id)? {
+                        return Ok(None);
+                    }
+                    Some(run)
+                } else {
+                    None
+                };
+                db.record_condition(&h.schedule_id, &h.condition, now(), outcome, failure.as_deref())?;
+                Ok(queued)
+            })
+        };
+        let queued = result.unwrap_or_else(|e| {
+            log!("settling the condition for routine {} failed: {e}", h.schedule_id);
+            None
         });
-        if due == queued.is_some() {
-            if let Err(e) = self.db().record_condition(&h.schedule_id, &h.condition, now(), outcome, failure.as_deref()) {
-                log!("recording what routine {}'s condition came to failed: {e}", h.schedule_id);
-            }
-        }
         lock(&self.0.polling).remove(&h.schedule_id);
         if let Some(run) = queued {
             self.sink().run_updated(&run);

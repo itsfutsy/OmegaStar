@@ -6,7 +6,7 @@ import { Icon } from "../../components/Icon";
 import { Row, SaveButton, Swap, dots, useRowSave, type Change, type Saves } from "./rows";
 import { ProxyRows } from "./Proxy";
 
-export const INSTALL = "Installation";
+const INSTALL = "Installation";
 
 /** The Claude Code group's line: its version (or that it is missing), then whose account runs use. */
 export function claudeSummary(st: SetupStatus, proxyOn: boolean): string {

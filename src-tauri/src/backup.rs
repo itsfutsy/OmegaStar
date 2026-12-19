@@ -36,7 +36,7 @@ const BULK_DIRS: [&str; 12] = ["node_modules", "target", ".gradle", "DerivedData
 const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup, unless an employee keeps them as a record.";
 const GB: u64 = 1024 * 1024 * 1024;
 pub const RESTORE_STEPS: &str = "Quit OmegaStar from the tray, replace the contents of the office folder with the contents \
-of this zip, then start OmegaStar.";
+of this zip, then start OmegaStar. If you excluded proxy keys, enter them again in Settings.";
 
 impl From<zip::result::ZipError> for AppError {
     fn from(e: zip::result::ZipError) -> Self {
@@ -118,7 +118,7 @@ pub fn validate_dir(dir: &str, data_dir: &Path) -> Result<PathBuf> {
 /// folder backups now go to: a new folder, or a deleted zip, needs a fresh backup.
 pub fn up_to_date(st: &BackupStatus, fingerprint: &str, dir: &str, data_dir: &Path) -> bool {
     let in_place = |f: &Path| f.is_file() && validate_dir(dir, data_dir).is_ok_and(|d| f.parent() == Some(d.as_path()));
-    st.last_error.is_none() && st.fingerprint.as_deref() == Some(fingerprint) && st.last_file.as_deref().map(Path::new).is_some_and(in_place)
+    st.skipped == 0 && st.last_error.is_none() && st.fingerprint.as_deref() == Some(fingerprint) && st.last_file.as_deref().map(Path::new).is_some_and(in_place)
 }
 
 /// The alert for automatic backups that keep failing: up once the office's last good backup is older than the
@@ -318,21 +318,19 @@ fn walk<W: Write + std::io::Seek>(root: &Path, dir: &Path, whole: bool, zip: &mu
 /// Whether anything worth backing up has changed: a hash of the size and modified time of every file
 /// a backup would hold (never their content), and of every database row. The backup status in `meta`
 /// and the log are ignored, so a backup or a check never changes it.
-pub fn fingerprint(data_dir: &Path) -> String {
+/// If the database cannot be read, force a fresh archive instead of comparing two read errors.
+pub fn fingerprint(data_dir: &Path) -> Option<String> {
     let mut h = DefaultHasher::new();
     hash_files(data_dir, data_dir, false, &mut h);
-    if let Err(e) = hash_db(&data_dir.join(DB_FILE), &mut h) {
-        e.to_string().hash(&mut h);
-    }
-    format!("{:016x}", h.finish())
+    hash_db(&data_dir.join(DB_FILE), &mut h).ok()?;
+    Some(format!("{:016x}", h.finish()))
 }
 
 fn hash_files(root: &Path, dir: &Path, whole: bool, h: &mut DefaultHasher) {
     for item in items(root, dir, whole).unwrap_or_default() {
         match item {
             Item::Dir { path, whole, .. } => hash_files(root, &path, whole, h),
-            Item::File { name, path, .. } if !(dir == root && name == LOG) => {
-                let meta = fs::metadata(&path).ok();
+            Item::File { name, meta, .. } if !(dir == root && name == LOG) => {
                 name.hash(h);
                 meta.as_ref().map(|m| m.len()).hash(h);
                 meta.and_then(|m| m.modified().ok()).hash(h);
@@ -357,39 +355,97 @@ pub(crate) fn each_kept_file(dir: &Path, visit: &mut impl FnMut(&Path, &fs::Meta
 
 /// Through its own read-only connection, so the store's lock is never taken (WAL allows it).
 fn hash_db(path: &Path, h: &mut DefaultHasher) -> rusqlite::Result<()> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    let names = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('meta') AND name NOT LIKE 'sqlite_%' ORDER BY name")?
+    use rusqlite::types::ValueRef;
+
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let tx = conn.transaction()?;
+    let names = tx
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let tables = names.into_iter().map(|name| {
-        let sql = format!("SELECT CAST(rowid AS TEXT), data FROM \"{name}\" ORDER BY rowid");
-        (name, sql)
-    });
-    let meta = ("meta".to_string(), format!("SELECT key, value FROM meta WHERE key <> '{BACKUP_STATUS}' ORDER BY key"));
-    for (name, sql) in tables.chain([meta]) {
+    // Some tables have no JSON column. Even on those that do, departures, read markers
+    // and schedule slots change independently. Read every column from the same snapshot.
+    for name in names {
         name.hash(h);
-        if let Err(e) = hash_rows(&conn, &sql, h) {
-            e.to_string().hash(h);
+        let sql = if name == "meta" {
+            format!("SELECT key, value FROM meta WHERE key <> '{BACKUP_STATUS}' ORDER BY key")
+        } else {
+            format!("SELECT * FROM \"{}\" ORDER BY rowid", name.replace('"', "\"\""))
+        };
+        let mut st = tx.prepare(&sql)?;
+        let columns = st.column_count();
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            for column in 0..columns {
+                let value = row.get_ref(column)?;
+                std::mem::discriminant(&value).hash(h);
+                match value {
+                    ValueRef::Null => {}
+                    ValueRef::Integer(n) => n.hash(h),
+                    ValueRef::Real(n) => n.to_bits().hash(h),
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.hash(h),
+                }
+            }
         }
+    }
+    tx.commit()
+}
+
+/// Scrub only the private snapshot. Read its own policy so a concurrent settings
+/// change cannot put newer credentials in an archive under an older policy.
+pub(crate) fn prepare_snapshot(path: &Path) -> Result<()> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
+    let removed = db.execute(
+        "UPDATE meta SET value = json_remove(value, '$.proxy.apiKey', '$.proxy.managementKey')
+         WHERE key = 'settings' AND json_extract(value, '$.backup.includeProxyKeys') = 0
+         AND (coalesce(json_extract(value, '$.proxy.apiKey'), '') <> ''
+              OR coalesce(json_extract(value, '$.proxy.managementKey'), '') <> '')", [],
+    )?;
+    if removed != 0 {
+        // Rewrite the snapshot so deleted text cannot survive in free space.
+        db.execute_batch("VACUUM")?;
     }
     Ok(())
 }
 
-fn hash_rows(conn: &Connection, sql: &str, h: &mut DefaultHasher) -> rusqlite::Result<()> {
-    let mut st = conn.prepare(sql)?;
-    let mut rows = st.query([])?;
-    while let Some(r) = rows.next()? {
-        r.get::<_, String>(0)?.hash(h);
-        r.get::<_, String>(1)?.hash(h);
+/// A readable ZIP with missing files is useful for recovery, but must never
+/// replace the last complete backup or advance the successful-backup clock.
+pub(crate) fn finish_archive(partial: &Path, file: &Path, skipped: u32) -> Result<()> {
+    if skipped == 0 {
+        fs::rename(partial, file)?;
+        return Ok(());
     }
-    Ok(())
+    let incomplete = file.with_extension("incomplete.zip");
+    fs::rename(partial, &incomplete)?;
+    // Repeated failures keep a single recovery copy without displacing a complete one.
+    if let Some(dir) = file.parent() {
+        if let Ok((_, unfinished)) = backups(dir) {
+            for name in unfinished.into_iter().filter(|name| name.ends_with(".incomplete.zip")) {
+                let path = dir.join(name);
+                if path != incomplete {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+    Err(AppError::internal(format!(
+        "The backup skipped {skipped} unreadable entries. An incomplete copy is at {}. Check file access and try again.",
+        incomplete.display()
+    )))
 }
 
 /// Writes a new zip at `dest`: the database snapshot as `office.db`, everything else in `data_dir`
 /// except the live database, links and bulk, and `backup.json` (the manifest plus the counts).
 pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manifest: serde_json::Value) -> Result<Summary> {
-    let mut zip = ZipWriter::new(BufWriter::new(File::create_new(dest)?));
+    let mut options_file = fs::OpenOptions::new();
+    options_file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options_file.mode(0o600);
+    }
+    let mut zip = ZipWriter::new(BufWriter::new(options_file.open(dest)?));
     let mut s = Summary::default();
     let mut db = File::open(db_snapshot)?;
     zip.start_file(DB_FILE, options(db.metadata().ok().as_ref()))?;
@@ -473,7 +529,9 @@ fn backups(dir: &Path) -> Result<(Vec<Finished>, Vec<String>)> {
         let name = e.file_name().to_string_lossy().into_owned();
         if let Some(at) = taken_at(&name) {
             done.push((at, name));
-        } else if name.strip_suffix(PARTIAL).is_some_and(is_backup_name) {
+        } else if name.strip_suffix(PARTIAL).is_some_and(is_backup_name)
+            || name.strip_suffix(".incomplete.zip").is_some_and(|stem| is_backup_name(&format!("{stem}.zip")))
+        {
             partial.push(name);
         }
     }
@@ -740,6 +798,7 @@ mod tests {
             assert!(!names.contains(&gone), "{gone} left out: {names:?}");
         }
 
+        Store::open(&office.join(DB_FILE)).unwrap();
         let fp = fingerprint(&office);
         put(&e1.join("records/2026-03-14-lease/build/scan.pdf"), "a rescan");
         assert_ne!(fingerprint(&office), fp, "a change inside records is noticed");
@@ -872,20 +931,100 @@ mod tests {
     }
 
     #[test]
+    fn fingerprints_cover_columns_outside_json_and_tables_without_data() {
+        let office = temp_office("columns");
+        let path = office.join(DB_FILE);
+        assert_eq!(fingerprint(&office), None, "a missing database is never considered unchanged");
+        let db = Store::open(&path).unwrap();
+        let e = crate::fixtures::employee();
+        db.save_employee(&e).unwrap();
+        let before = fingerprint(&office);
+        db.depart_employee(&e.id, chrono::Utc::now()).unwrap();
+        assert_ne!(fingerprint(&office), before, "departed_at changes without rewriting data");
+
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("INSERT INTO runs(id, employee_id, lane, state, session, created_at, data) VALUES ('r','e','work','queued','s',1,'{}')", []).unwrap();
+        for change in [
+            "INSERT INTO run_execution VALUES ('r','{}',1)",
+            "UPDATE run_execution SET attempts = 2",
+            "INSERT INTO skill_use VALUES ('e','review',1)",
+            "INSERT INTO reference_keepers VALUES ('notes','e',1)",
+            "INSERT INTO condition_results(schedule_id, condition, last_at, last_outcome) VALUES ('s','check',1,'nothing')",
+            "INSERT INTO size_decisions VALUES ('e','review','notes',1,'keep','brief','r',1)",
+        ] {
+            let before = fingerprint(&office);
+            conn.execute(change, []).unwrap();
+            assert_ne!(fingerprint(&office), before, "{change}");
+        }
+        drop((db, conn));
+        let _ = fs::remove_dir_all(&office);
+    }
+
+    #[test]
     fn a_backup_then_a_check_both_skip() {
         let office = temp_office("check");
         let db = Store::open(&office.join("office.db")).unwrap();
         put(&office.join("employees/e1/notes.md"), "notes");
         let at = chrono::Utc::now();
-        let mut st = BackupStatus { last_at: Some(at), fingerprint: Some(fingerprint(&office)), ..Default::default() };
+        let mut st = BackupStatus { last_at: Some(at), fingerprint: fingerprint(&office), ..Default::default() };
         db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint.as_deref(), Some(fingerprint(&office).as_str()), "recording the backup changes nothing");
+        assert_eq!(st.fingerprint, fingerprint(&office), "recording the backup changes nothing");
         st.checked_at = Some(at + Duration::hours(1));
         db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint.as_deref(), Some(fingerprint(&office).as_str()), "recording the check changes nothing");
+        assert_eq!(st.fingerprint, fingerprint(&office), "recording the check changes nothing");
 
         drop(db);
         let _ = fs::remove_dir_all(&office);
+    }
+
+    #[test]
+    fn incomplete_backups_do_not_displace_a_good_copy() {
+        let dir = temp_office("incomplete");
+        let good = dir.join("OmegaStar-backup-20260101-090000.zip");
+        let next = dir.join("OmegaStar-backup-20260102-090000.zip");
+        let writing = next.with_extension("zip.partial");
+        let other = dir.join("my.incomplete.zip");
+        put(&good, "good");
+        put(&other, "unrelated");
+        put(&writing, "partial");
+        assert!(finish_archive(&writing, &next, 2).is_err());
+        assert!(next.with_extension("incomplete.zip").is_file());
+        assert!(!next.exists());
+        assert_eq!(backups(&dir).unwrap().0.len(), 1);
+        assert!(good.is_file());
+        put(&writing, "complete");
+        finish_archive(&writing, &next, 0).unwrap();
+        prune(&dir, 1).unwrap();
+        assert!(next.is_file() && other.is_file());
+        assert!(!next.with_extension("incomplete.zip").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn snapshot_redaction_preserves_the_source_and_removes_key_bytes() {
+        let dir = temp_office("redaction");
+        let db = Store::open(&dir.join(DB_FILE)).unwrap();
+        let mut settings = AppSettings::default();
+        settings.proxy.api_key = "synthetic-proxy-secret".into();
+        settings.proxy.management_key = "synthetic-management-secret".into();
+        settings.proxy.url = "https://proxy.example".into();
+        for include in [false, true] {
+            settings.backup.include_proxy_keys = Some(include);
+            db.set_settings(&settings).unwrap();
+            let file = dir.join(format!("{include}.db"));
+            db.snapshot_to(&file).unwrap();
+            prepare_snapshot(&file).unwrap();
+            let bytes = fs::read(&file).unwrap();
+            for key in [&settings.proxy.api_key, &settings.proxy.management_key] {
+                assert_eq!(bytes.windows(key.len()).any(|w| w == key.as_bytes()), include);
+            }
+            let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
+            assert_eq!(saved.proxy.url, settings.proxy.url);
+            assert_eq!(saved.proxy.api_key.is_empty(), !include);
+            assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
+        }
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -897,6 +1036,7 @@ mod tests {
         let dir = dest.to_string_lossy().into_owned();
         let st = BackupStatus { fingerprint: Some("fp".into()), last_file: Some(zip.to_string_lossy().into_owned()), ..Default::default() };
         assert!(up_to_date(&st, "fp", &dir, &office));
+        assert!(!up_to_date(&BackupStatus { skipped: 1, ..st.clone() }, "fp", &dir, &office));
         assert!(!up_to_date(&st, "other", &dir, &office), "the office changed");
         let moved = office.parent().unwrap().join(format!("elsewhere-{}", uuid::Uuid::new_v4()));
         assert!(!up_to_date(&st, "fp", &moved.to_string_lossy(), &office), "a new folder");
@@ -919,7 +1059,7 @@ mod tests {
     fn backups_alert_once_failing_outlasts_the_copies_kept() {
         let now: Ts = "2026-03-10T09:00:00Z".parse().unwrap();
         let error = "The backup folder is read-only";
-        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3 };
+        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3, include_proxy_keys: Some(false) };
         let failing = |last_at: Option<Ts>| BackupStatus {
             last_at,
             last_attempt_at: Some(now - Duration::hours(1)),

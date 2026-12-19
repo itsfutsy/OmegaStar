@@ -37,7 +37,7 @@ impl Office {
         Ok(out)
     }
 
-    pub(super) fn presence(db: &Store, e: &Employee, now: Ts, paused: bool) -> Result<EmployeeView> {
+    pub(super) fn presence(db: &Store, e: &Employee, now: Ts, settings: &AppSettings) -> Result<EmployeeView> {
         // Talking to them is how you usually start work, so a conversation in flight counts as working just like
         // background work does. Running first; the sort is stable, so each keeps the oldest first.
         let mut live = db.active_runs_of(&e.id)?;
@@ -63,11 +63,11 @@ impl Office {
             Presence::Idle
         };
         // Nothing runs while schedules are paused, checks included. A routine kept to business hours runs inside them.
-        let settings = db.settings()?.unwrap_or_default();
-        let (tz, hours) = (settings.zone(), settings.watch.hours);
+        let paused = settings.paused;
+        let (tz, hours) = (settings.zone(), &settings.watch.hours);
         let routines = if paused { vec![] } else { db.schedules(&e.id)? };
         let slots: Vec<Dated> =
-            routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, &hours, now, &tz)?, text: s.label.clone() })).collect();
+            routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, hours, now, &tz)?, text: s.label.clone() })).collect();
         let next_fire = slots.iter().map(|d| d.at).min();
         let check = if paused { None } else { db.checks(&e.id, Some(CheckState::Open))?.into_iter().next() };
         let check = check.map(|c| {
@@ -95,16 +95,23 @@ impl Office {
     }
 
     pub fn org(&self) -> Result<OrgSnapshot> {
-        let db = self.db();
-        let paused = db.settings()?.map(|s| s.paused).unwrap_or(false);
+        self.read_snapshot(Self::org_in)
+    }
+
+    fn org_in(db: &Store) -> Result<OrgSnapshot> {
+        let settings = db.settings()?.unwrap_or_default();
         let company = db.company()?.unwrap_or_else(Company::unset);
         let now = now();
-        let employees = db.employees()?.iter().map(|e| Self::presence(&db, e, now, paused)).collect::<Result<_>>()?;
+        let employees = db.employees()?.iter().map(|e| Self::presence(db, e, now, &settings)).collect::<Result<_>>()?;
         let open = db.requests(&RequestFilter { state: Some(RequestState::Open), ..Default::default() })?;
+        let mut counts = HashMap::new();
+        for request in &open {
+            *counts.entry(&request.person_id).or_insert(0u32) += 1;
+        }
         let people = db
             .people()?
             .into_iter()
-            .map(|p| PersonView { open_requests: open.iter().filter(|r| r.person_id == p.id).count() as u32, person: p })
+            .map(|p| PersonView { open_requests: counts.get(&p.id).copied().unwrap_or_default(), person: p })
             .collect();
         Ok(OrgSnapshot { company, employees, people, asks: db.due_asks()? })
     }
@@ -665,16 +672,16 @@ mod tests {
         saved_run(&db, &ada, RunKind::Manual, "go", RunState::Succeeded, 60, None);
         saved_run(&db, &bo, RunKind::Manual, "go", RunState::Succeeded, 10, None);
 
-        let v = Office::presence(&db, &ada, now(), false).unwrap();
+        let v = Office::presence(&db, &ada, now(), &AppSettings::default()).unwrap();
         let ids: Vec<&str> = v.live.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, [&running_old.id, &running_new.id, &queued_old.id, &queued_new.id]);
         assert_eq!((v.presence, v.working), (Presence::Working, 2));
 
-        let idle = Office::presence(&db, &bo, now(), false).unwrap();
+        let idle = Office::presence(&db, &bo, now(), &AppSettings::default()).unwrap();
         assert!(idle.live.is_empty());
         assert_eq!(idle.presence, Presence::Idle);
         saved_run(&db, &bo, RunKind::Manual, "go", RunState::Queued, 1, None);
-        assert_eq!(Office::presence(&db, &bo, now(), false).unwrap().presence, Presence::Queued);
+        assert_eq!(Office::presence(&db, &bo, now(), &AppSettings::default()).unwrap().presence, Presence::Queued);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -898,7 +905,7 @@ mod tests {
         use chrono::TimeZone;
         // On the office's clock (UTC until set), away from Monday's weekly review. 4 November 2026 is a Wednesday.
         let t = Utc.with_ymd_and_hms(2026, 11, 4, 10, 15, 0).unwrap();
-        assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status, EmployeeStatus::default());
+        assert_eq!(Office::presence(&db, &ada, t, &AppSettings::default()).unwrap().status, EmployeeStatus::default());
 
         let schedule = |id: &str, label: &str, cron: &str, review: bool| Schedule {
             id: id.into(),
@@ -934,7 +941,7 @@ mod tests {
         report.summary = Some("\n**Paused** both `campaigns`.\n- More below.".into());
         assert!(db.insert_run(&report, &report.id).unwrap());
 
-        let v = Office::presence(&db, &ada, t, false).unwrap();
+        let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
         let hour = schedules::next_slot(&schedule("s1", "Inbox sweep", "0 * * * *", false), &BusinessHours::default(), t, &Utc).unwrap();
         assert_eq!(v.status.number.as_deref(), Some("Signups 42 (+3)"));
         assert_eq!(v.status.score.as_ref().map(|s| (s.metric.as_str(), s.value.as_str(), s.change.as_str())), Some(("Signups", "42", "+3")));
@@ -944,13 +951,13 @@ mod tests {
         let due = t - chrono::Duration::hours(1);
         let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None, work: None };
         db.save_check(&c).unwrap();
-        assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Check: Did the fix hold?".into(), at: due }), "a check due sooner");
+        assert_eq!(Office::presence(&db, &ada, t, &AppSettings::default()).unwrap().status.next, Some(Dated { text: "Check: Did the fix hold?".into(), at: due }), "a check due sooner");
         let chase = due - chrono::Duration::hours(1);
         let w = Check { id: "w1".into(), what: "Reply from Northwind".into(), due_at: chase, wait: Some(Wait::default()), ..c.clone() };
         db.save_check(&w).unwrap();
-        assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
+        assert_eq!(Office::presence(&db, &ada, t, &AppSettings::default()).unwrap().status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
 
-        let paused = Office::presence(&db, &ada, t, true).unwrap();
+        let paused = Office::presence(&db, &ada, t, &AppSettings { paused: true, ..Default::default() }).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");
         assert_eq!(paused.status.number.as_deref(), Some("Signups 42 (+3)"));
         let _ = fs::remove_dir_all(&dir);

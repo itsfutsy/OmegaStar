@@ -3,6 +3,7 @@ import { call, errorMessage } from "../../api/client";
 import type { AppSettings, BackupFrequency, BackupSettings, BackupStatus } from "../../api/types";
 import type { Query } from "../../lib/hooks";
 import { plural, relTime } from "../../lib/format";
+import { Switch } from "../../components/ui";
 import { Icon } from "../../components/Icon";
 import { FailLine, Row, States, Stepper, Swap, dots, sentence, useRowSave, whenAt, type Change, type Saves } from "./rows";
 
@@ -151,6 +152,13 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
           </button>
         </div>
       </Row>
+      {s.proxy.apiKey || s.proxy.managementKey ? (
+        <Row title="Include proxy keys" desc={b.includeProxyKeys
+          ? "Backup ZIPs include your saved proxy keys without encryption. Keep the backup folder private."
+          : "New backups omit saved proxy keys. Enter them again after restoring. Older ZIPs are unchanged."}>
+          <Switch checked={b.includeProxyKeys} onChange={(v) => setBackup("Include proxy keys", { includeProxyKeys: v })} label="Include proxy keys in backups" />
+        </Row>
+      ) : null}
       <Row title="Backup folder" desc={<Swap on={b.dir}><span className="mono">{b.dir}</span></Swap>}>
         <button className="btn" onClick={() => void choose()}>Choose…</button>
         <button className="btn" onClick={() => void open()}><Icon name="folder" size={13} /> Open</button>

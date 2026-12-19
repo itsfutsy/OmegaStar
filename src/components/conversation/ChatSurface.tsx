@@ -210,7 +210,9 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   useLayoutEffect(() => {
     const el = scroller.current, inner = el?.firstElementChild;
     if (!el || !inner) return;
+    let frame = 0;
     const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
       const k = kept.current;
       if (k?.el.isConnected) {
         el.scrollTop += k.el.getBoundingClientRect().top - k.top;
@@ -219,10 +221,13 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
       }
       if (!stick.current || easing.current) return;
       if (touched.current) { el.scrollTop = el.scrollHeight; return; }
-      landWhole();
+      // The spacer changes the observed height. Write it outside resize delivery.
+      frame = requestAnimationFrame(() => {
+        if (stick.current && !easing.current && !kept.current) landWhole();
+      });
     });
     ro.observe(inner);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); cancelAnimationFrame(frame); };
   }, [landWhole, pin]);
 
   useLayoutEffect(() => {

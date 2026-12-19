@@ -55,6 +55,21 @@ fn ids(runs: &[Run]) -> BTreeSet<String> {
 }
 
 #[test]
+fn a_failed_commit_rolls_back_and_leaves_the_connection_usable() {
+    let db = Store::open(Path::new(":memory:")).unwrap();
+    db.conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA defer_foreign_keys = ON;").unwrap();
+    let result = db.tx(|| {
+        db.conn.execute("INSERT INTO run_execution VALUES ('missing','{}',1)", [])?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(db.conn.is_autocommit());
+    assert_eq!(db.conn.query_row("SELECT count(*) FROM run_execution", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    db.tx(|| db.set_company(&fixtures::acme())).unwrap();
+    assert!(db.conn.is_autocommit());
+}
+
+#[test]
 fn the_opening_note_queries() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
@@ -131,8 +146,8 @@ fn an_unreadable_row_is_left_out() {
     assert_eq!(ids(&db.open_cards(&ada.id).unwrap()), ids(&[]));
     assert!(db.open_topic_runs("chore:chrome").unwrap().is_empty());
     // The Inbox's other queries read the JSON in SQL too.
-    assert!(db.reply_runs(None).unwrap().is_empty());
-    assert!(db.open_tasks(&ada.id).unwrap().is_empty());
+    assert!(db.reply_runs().unwrap().is_empty());
+    assert!(db.open_tasks().unwrap().is_empty());
     assert!(db.archived_tasks(10).unwrap().is_empty());
     assert!(db.conversation_runs().unwrap().is_empty());
     // So do the reply watch and Tidy.
@@ -1218,6 +1233,35 @@ fn sweep(id: &str, label: &str, quiet: bool, review: bool, slot: Ts) -> RunKind 
 }
 
 #[test]
+fn usage_week_respects_local_days_and_latest_routine_metadata() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    db.save_employee(&ada).unwrap();
+    let at = Utc::now();
+    let mut starts = std::array::from_fn(|i| at - chrono::Duration::hours(24 * i as i64));
+    starts[1] += chrono::Duration::hours(1);
+    for (day, label, quiet, cost) in [(6, "Zebra", true, 1.0), (1, "Beta", true, 2.0), (0, "Alpha", false, 3.0)] {
+        let mut r = run(&ada, sweep("s1", label, quiet, false, starts[day]), RunState::Succeeded);
+        r.created_at = starts[day];
+        r.cost_usd = Some(cost);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+    }
+    let usage = db.usage_week(starts).unwrap();
+    assert_eq!(usage.costs, [3., 2., 0., 0., 0., 0., 1.]);
+    assert_eq!(usage.today, db.employee_usage(starts[0]).unwrap());
+    assert_eq!(usage.week.employees, db.employee_usage(starts[6]).unwrap());
+    assert_eq!(usage.week.routines[0].label, "Alpha");
+    assert!(!usage.week.routines[0].quiet);
+    assert_eq!(usage.week.routines[0].runs, 3);
+    db.depart_employee(&ada.id, at).unwrap();
+    assert_eq!(db.usage_week(starts).unwrap().costs, [0.; 7]);
+    assert!(db.usage_week([at; 7]).is_err());
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn usage_counts_what_runs_did_and_cost() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
@@ -1453,7 +1497,7 @@ fn team_stats_lists_each_card_that_asked_you_who_asked_it_and_whether_you_answer
     working.cards = vec![Card::new("Which one?", None, None, CardAsk::Choices { choices: vec!["A".into()], recommended: 0, details: vec![] })];
     assert!(db.insert_run(&working, &working.id).unwrap());
 
-    let s = db.team_stats().unwrap();
+    let s = db.team_stats(true).unwrap();
     let seen: Vec<_> = s.asks.iter().map(|a| (a.employee_id.as_str(), a.at, a.answered_at, a.open)).collect();
     assert_eq!(
         seen,
@@ -1496,7 +1540,7 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
         made.push(r.created_at);
     }
 
-    let s = db.team_stats().unwrap();
+    let s = db.team_stats(true).unwrap();
     let ms = |t: Ts| Ts::from_timestamp_millis(t.timestamp_millis()).unwrap();
     let seen: Vec<_> = s.numbers.iter().map(|n| (n.employee_id.as_str(), n.at, n.metric.as_str(), n.value.as_str(), n.change.as_str())).collect();
     assert_eq!(
@@ -1653,7 +1697,7 @@ fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
     assert!(db.insert_run(&working, &working.id).unwrap());
     assert!(db.insert_run(&run(&bo, RunKind::Manual, RunState::Succeeded), "old").unwrap());
 
-    let s = db.team_stats().unwrap();
+    let s = db.team_stats(true).unwrap();
     let day = |t: Ts| t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
     let mut seen: Vec<_> = s.tokens.iter().map(|t| (t.day.clone(), t.employee_id.as_str(), t.tokens)).collect();
     seen.sort();

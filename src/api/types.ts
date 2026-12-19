@@ -1,4 +1,4 @@
-// The frontend/backend contract. Mirrors the Rust types in src-tauri/src/model.rs.
+// The frontend/backend contract. Mirrors the Rust types in src-tauri/src/model/.
 
 export type Company = {
   name: string; ceoName: string;
@@ -472,7 +472,7 @@ export type BusinessHours = { startMinute: number; endMinute: number; days: IsoW
 export type WatchSettings = { hours: BusinessHours; frequency: CheckFrequency; nudgeAfterDays: number; giveUpAfterDays: number };
 
 export type BackupFrequency = "off" | "hourly" | "daily" | "weekly";
-export type BackupSettings = { frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
+export type BackupSettings = { includeProxyKeys: boolean; frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
 export type BackupStatus = {
   running: boolean;
   lastAt: string | null;          // the last successful backup
@@ -571,7 +571,9 @@ export type Commands = {
   run_usage: { args: { since: string }; ret: RunUsage };
   /** Each routine of one employee, or with no id everyone's, and what its runs did since it began. */
   routine_lines: { args: { employeeId?: string }; ret: RoutineLine[] };
-  team_stats: { args: Record<string, never>; ret: TeamStats };
+  queue_hold: { args: { runId: string }; ret: { until: string; rateLimit: boolean } | null };
+  usage_week: { args: { starts: string[] }; ret: { today: EmployeeUsage[]; week: RunUsage; costs: number[] } };
+  team_stats: { args: { includeNumbers?: boolean }; ret: TeamStats };
   /** Weekly reviews from the last eight days, oldest first. */
   week_reviews: { args: Record<string, never>; ret: Run[] };
   run_detail: { args: { runId: string }; ret: RunDetail };
@@ -645,7 +647,7 @@ export type Commands = {
   ask_hire: { args: { want: string }; ret: Run | null };
   hire_ask: { args: { runId: string }; ret: HireAsk };
   settings: { args: Record<string, never>; ret: AppSettings };
-  save_settings: { args: { settings: AppSettings }; ret: AppSettings };
+  save_settings: { args: { settings: AppSettings; keepPaused?: boolean }; ret: AppSettings };
   open_data_dir: { args: Record<string, never>; ret: null };
   backup_status: { args: Record<string, never>; ret: BackupStatus };
   backup_now: { args: Record<string, never>; ret: BackupStatus };
@@ -674,6 +676,7 @@ export type CommandName = keyof Commands;
 /** Every event: its payload. */
 export type Events = {
   "org:changed": null;
+  "settings:paused": null;
   "run:updated": Run;
   "run:event": { runId: string; events: RunEvent[] };
   "request:updated": HumanRequest;

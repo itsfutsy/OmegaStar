@@ -1,5 +1,4 @@
-//! The remote API (section 9 of `docs/mobile-companion.md`): the only commands a phone may send, and the `match` that
-//! runs each through the same `Office` methods the desktop's own commands use (`commands.rs`).
+//! Phone commands use the same Office methods as their desktop counterparts.
 
 use super::wire;
 use crate::error::{AppError, ErrorCode};

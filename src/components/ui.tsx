@@ -498,7 +498,7 @@ export function MenuButton({ items, label }: { items: MenuItem[]; label: string 
 
 /** Something failed. Inline, it is one line. With a `title` it is the full pattern: what happened (title), what happens
  *  next (text), and one way to act. */
-export function ErrorNote({ text, title, onRetry }: { text: string; title?: string; onRetry?: () => void }) {
+export function ErrorNote({ text, title, onRetry, action }: { text: string; title?: string; onRetry?: () => void; action?: ReactNode }) {
   const retry = onRetry ? <button className="btn btn-sm" onClick={onRetry}><Icon name="refresh" size={12} /> Try again</button> : null;
   if (title) {
     return (
@@ -508,7 +508,7 @@ export function ErrorNote({ text, title, onRetry }: { text: string; title?: stri
           <div className="error-note-title">{title}</div>
           <div className="error-note-text">{text}</div>
         </div>
-        {retry}
+        {action ?? retry}
       </div>
     );
   }

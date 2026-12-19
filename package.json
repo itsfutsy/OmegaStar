@@ -36,9 +36,12 @@
     "globals": "^17.13.0",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.1",
-    "vite": "^8.0.16"
+    "vite": "^8.3.7"
   },
   "overrides": {
     "minimatch": "^11.0.8"
+  },
+  "allowScripts": {
+    "fsevents": false
   }
 }

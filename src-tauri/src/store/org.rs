@@ -108,6 +108,12 @@ impl Store {
         Ok(())
     }
 
+    /// A new office time zone anchors all routines at the same instant.
+    pub fn reset_schedule_slots(&self, at: Ts) -> Result<()> {
+        self.conn.execute("UPDATE schedules SET last_slot = ?", [ms(at)])?;
+        Ok(())
+    }
+
     /// Puts the last slot of `schedule_id` back to `last` while it is still `slot`, so a slot whose run could not be
     /// made is due again. An edit or a later slot saved since stands.
     pub fn unspend_slot(&self, schedule_id: &str, slot: Ts, last: Ts) -> Result<()> {
@@ -129,6 +135,10 @@ impl Store {
         self.tx(|| {
             self.conn.execute(
                 "DELETE FROM condition_results WHERE schedule_id IN (SELECT id FROM schedules WHERE employee_id = ?)",
+                [employee_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM meta WHERE key IN (SELECT 'pending_poll/' || id FROM schedules WHERE employee_id = ?)",
                 [employee_id],
             )?;
             self.conn.execute("DELETE FROM schedules WHERE employee_id = ?", [employee_id])?;
@@ -186,7 +196,48 @@ impl Store {
     }
 
     /// Forgets what routine `schedule_id`'s condition came to, so its count starts again.
+    /// The slot and this marker commit together before starting the command.
+    /// Save the planned run, never shell output. No schema migration is needed.
+    pub fn begin_poll(&self, id: &str, condition: &str, run: &Run) -> Result<()> {
+        // A failed settlement can leave evidence of the last slot. Preserve
+        // that run before claiming another slot in the same transaction.
+        self.recover_poll(id, run.created_at)?;
+        self.set_meta(&format!("pending_poll/{id}"), &(condition, run))
+    }
+
+    pub fn finish_poll(&self, id: &str, run_id: &str) -> Result<bool> {
+        let removed = self.conn.execute(
+            "DELETE FROM meta WHERE key = ? AND json_extract(value, '$[1].id') = ?",
+            params![format!("pending_poll/{id}"), run_id],
+        )?;
+        Ok(removed == 1)
+    }
+
+    /// A command may already have had external effects. Show the interrupted
+    /// slot in history and let the user decide whether to run the work again.
+    pub fn recover_polls(&self, at: Ts) -> Result<()> {
+        let mut st = self.conn.prepare("SELECT key FROM meta WHERE key GLOB 'pending_poll/*'")?;
+        let keys = st.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in keys {
+            self.tx(|| self.recover_poll(&key["pending_poll/".len()..], at))?;
+        }
+        Ok(())
+    }
+
+    fn recover_poll(&self, id: &str, at: Ts) -> Result<()> {
+        let Some((condition, mut run)) = self.meta::<(String, Run)>(&format!("pending_poll/{id}"))? else { return Ok(()) };
+        if self.schedule(id)?.is_some_and(|(s, _)| s.enabled && s.employee_id == run.employee_id && s.condition.as_ref() == Some(&condition)) {
+            run.state = RunState::Lost;
+            run.ended_at = Some(at);
+            run.error = Some("The routine's condition was interrupted. Check what the command did before retrying this work.".into());
+            self.insert_run(&run, &run.id)?;
+        }
+        self.finish_poll(id, &run.id)?;
+        Ok(())
+    }
+
     pub fn forget_condition(&self, schedule_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM meta WHERE key = ?", [format!("pending_poll/{schedule_id}")])?;
         self.conn.execute("DELETE FROM condition_results WHERE schedule_id = ?", [schedule_id])?;
         Ok(())
     }

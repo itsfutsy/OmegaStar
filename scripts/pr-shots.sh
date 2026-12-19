@@ -14,7 +14,7 @@ usage() { echo "usage: scripts/pr-shots.sh <pr number> <image>..." >&2; exit 1; 
 [ $# -ge 2 ] || usage
 pr=$1; shift
 case $pr in ''|*[!0-9]*) usage ;; esac
-branch=pr-screenshots
+branch="pr-screenshots"
 
 # The name a file gets on the branch: its own, with anything a link can't carry (a space, a #) turned into a dash.
 name() { basename "$1" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-'; }
@@ -30,9 +30,9 @@ same=$(for img in "$@"; do name "$img"; done | sort | uniq -d)
 repo=$(git remote get-url origin | sed -E 's#^(git@|ssh://git@|https://)github\.com[:/]##; s#\.git$##')
 
 # The commit is built in an index of its own, on top of the branch as it is on origin.
-GIT_INDEX_FILE=$(mktemp -u)
-export GIT_INDEX_FILE
-trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+index_dir=$(mktemp -d)
+trap 'rm -rf "$index_dir"' EXIT
+export GIT_INDEX_FILE="$index_dir/index"
 
 head=
 if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then

@@ -188,10 +188,3 @@ export const inInbox = <T extends Placed>(items: T[]): Decision<T>[] => decision
  *  parked are listed apart, by run. */
 export const inLater = <T extends Placed>(items: T[]): Decision<T>[] =>
   decisions(items.filter((i) => i.status.state === "snoozed").sort((a, b) => a.status.snoozedUntil!.localeCompare(b.status.snoozedUntil!)));
-
-/** The id of the entry in `ds` that holds the open cards of run `runId`: its own, or the one its question joined.
- *  Null when none does. */
-export function cardEntry<T>(ds: Decision<T>[], runId: string): string | null {
-  const d = ds.find((x) => x.type === "card" && (x.run.id === runId || x.also.some((r) => r.id === runId) || x.differ.some((c) => c.run.id === runId)));
-  return d?.id ?? null;
-}

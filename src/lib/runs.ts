@@ -61,18 +61,37 @@ export function applyEvents(lr: LiveRun, events: RunEvent[]): LiveRun {
 }
 
 /** A newer copy of the run itself. Streaming text ends with the run. */
-export const applyRun = (lr: LiveRun, run: Run): LiveRun => ({ ...lr, run, live: run.state === "running" ? lr.live : "" });
+const applyRun = (lr: LiveRun, run: Run): LiveRun => ({ ...lr, run, live: run.state === "running" ? lr.live : "" });
 
 /** A run with nothing recorded yet. */
 export const emptyLiveRun = (run: Run): LiveRun => ({ run, events: [], live: "", children: [], tasks: [] });
 
 /** A run handing work to `child` (a delegated or asked run) gains or updates it. */
-export function applyChild(lr: LiveRun, child: Run): LiveRun {
+function applyChild(lr: LiveRun, child: Run): LiveRun {
   const exists = lr.children.some((c) => c.id === child.id);
   return { ...lr, children: exists ? lr.children.map((c) => (c.id === child.id ? child : c)) : [...lr.children, child] };
 }
 
-export const isChildOf = (r: Run, runId: string) => (r.kind.type === "delegated" || r.kind.type === "asked") && r.kind.parentRunId === runId;
+const isChildOf = (r: Run, runId: string) => (r.kind.type === "delegated" || r.kind.type === "asked") && r.kind.parentRunId === runId;
 
 /** A run's stored events, as `run_detail` returns them. */
 export const liveRunOf = (d: RunDetail): LiveRun => applyEvents({ ...emptyLiveRun(d.run), children: d.children }, d.events);
+
+/** Bound simultaneous transcript reads and preserve the thread's turn order. */
+export async function loadTurns(ids: string[], read: (id: string) => Promise<LiveRun>): Promise<LiveRun[]> {
+  const turns: LiveRun[] = [];
+  for (let i = 0; i < ids.length; i += 4) {
+    turns.push(...await Promise.all(ids.slice(i, i + 4).map(read)));
+  }
+  return turns;
+}
+
+/** A run update can join a thread, revise an existing turn or change a delegated child. */
+export function updateTurn(turns: LiveRun[], root: string, r: Run): LiveRun[] {
+  const i = turns.findIndex((x) => x.run.id === r.id);
+  if (i >= 0) return turns.map((x, j) => j === i ? applyRun(x, r) : x);
+  if (r.id === root || (r.kind.type === "reply" && r.kind.toRunId === root) || (r.kind.type === "answered" && r.kind.thread === root)) {
+    return [...turns, emptyLiveRun(r)];
+  }
+  return turns.some((x) => isChildOf(r, x.run.id)) ? turns.map((x) => isChildOf(r, x.run.id) ? applyChild(x, r) : x) : turns;
+}

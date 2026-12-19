@@ -165,13 +165,21 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
     events.reverse();
 }
 
-/// Replays a stored transcript into the events the UI shows.
-pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
+/// Replay a line at a time. A partial final record is ignored by the parser.
+pub fn replay_reader(reader: impl std::io::BufRead, home: &Path) -> std::io::Result<Vec<RunEvent>> {
     let mut watch = TaskWatch::default();
-    let mut events: Vec<RunEvent> =
-        transcript.lines().flat_map(|l| super::read_record(l, home).events).filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)).collect();
+    let mut events = vec![];
+    for line in reader.lines() {
+        let record = super::read_record(&line?, home);
+        events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
+    }
     coalesce_progress(&mut events);
-    events
+    Ok(events)
+}
+
+#[cfg(test)]
+pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
+    replay_reader(transcript.as_bytes(), home).unwrap()
 }
 
 /// One line of at most 200 characters.

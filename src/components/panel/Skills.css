@@ -14,7 +14,6 @@
 .skill-row-desc { grid-area: desc; min-width: 0; font-size: var(--t-sm); color: var(--muted); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .skill-row-meta { grid-area: meta; font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
 .skill-other { margin: 0; font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }
-.tab-empty { font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }
 
 .timeline { list-style: none; padding: 0; margin: 0; position: relative; }
 .timeline::before { content: ""; position: absolute; left: 5px; top: 10px; bottom: 10px; width: 1px; background: var(--line); }

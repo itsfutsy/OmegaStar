@@ -1,9 +1,8 @@
 import { Fragment, useMemo, type ReactNode } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { EmployeeView, Harness, Run } from "../../api/types";
-import { firstName, heldLabel, threadTitle, timeOrDay, dateLong } from "../../lib/format";
-import { useNow, useOrg, useProposals, useQuery, useUsage } from "../../lib/hooks";
-import { codexProvider, limits, poolRemaining } from "../../lib/usage";
+import type { EmployeeView, Run } from "../../api/types";
+import { firstName, threadTitle, timeOrDay, dateLong } from "../../lib/format";
+import { useHeld, useOrg, useProposals, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import type { LiveRun } from "../../lib/runs";
 import { navigate, openMember, openRun } from "../../lib/router";
@@ -22,7 +21,7 @@ import "./Chat.css";
 const isImage = (name: string) => /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(name);
 
 /** A name in a conversation that opens that employee's page, where their conversations lead. */
-export function WhoName({ e }: { e: EmployeeView }) {
+function WhoName({ e }: { e: EmployeeView }) {
   return <button type="button" className="who-name" onClick={() => openMember(e.id)} data-tip={`Open ${firstName(e.name)}'s page`}>{firstName(e.name)}</button>;
 }
 
@@ -68,7 +67,6 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
   const failed = didNotFinish(turn.run);
   const { report, error, showResult } = closingOf(items, turn.run.summary, failed ? turn.run.error ?? "This reply didn't finish." : null);
   const showReport = !running && !!report;
-  const attempt = turn.events.find((ev) => ev.type === "attempt");
   // A colleague's report or answer that came back, or a check that came due: OmegaStar wrote the prompt, so it is not
   // shown as yours.
   const came = turn.run.kind.type === "answered" ? turn.run.kind : null;
@@ -127,7 +125,7 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
                       {/* The caret sits against the last letter: a chunk's trailing space is not shown. */}
                       {turn.live.trim() ? <Markdown text={turn.live.replace(/\s+$/, "")} className="md-live" /> : null}
                       {showReport ? <Markdown text={report} /> : null}
-                      {queued ? <Waiting run={turn.run} e={e} pinned={attempt?.harness} /> : null}
+                      {queued ? <Waiting run={turn.run} e={e} /> : null}
                       {error ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{error}</span></p> : null}
                       {footer}
                       <WhatIChanged run={turn.run} />
@@ -152,22 +150,16 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
 
 /** A run that has not started: what it waits for (the usage limit, the runs ahead of it, a free slot), and what is ahead
  *  of it in its employee's line, each opening its run. */
-export function Waiting({ run, e, pinned }: { run: Run; e: EmployeeView; pinned?: Harness }) {
-  const { usage } = useUsage();
+export function Waiting({ run, e }: { run: Run; e: EmployeeView }) {
   const { snap } = useOrg();
-  const now = useNow(60_000);
   const settings = useQuery(() => call("settings"), []).data;
-  const codex = (pinned ?? e.harness ?? settings?.harness) === "codex";
+  const held = useHeld(run.id);
   const lanes = settings?.maxConcurrentRuns ?? 1; // also each employee's limit
   const name = firstName(e.name);
   const others = e.live.filter((r) => r.id !== run.id);
   const working = others.filter((r) => r.state === "running");
   const ahead = others.filter((r) => r.state === "queued" && r.createdAt < run.createdAt);
-  const resets = codex ? limits(codexProvider(usage?.codex), now).flatMap(row =>
-    poolRemaining(row) === 0 && row.reset?.resetsAt ? [row.reset.resetsAt] : []) : [];
-  const until = codex ? resets.sort().pop() : usage?.heldUntil;
-  const held = until && Date.parse(until) > now ? until : null;
-  const why = held ? `${heldLabel(held, !codex && !!usage?.heldForRateLimit, new Date(now))}.`
+  const why = held ? `${held}.`
     : working.length >= lanes ? `${name} starts this once ${working.length === 1 ? "the run below" : "one of the runs below"} finishes.`
     : ahead.length ? `${name} starts this after ${ahead.length === 1 ? "the run" : `the ${ahead.length} runs`} ahead of it.`
     : `${name} starts this as soon as there's room.`;

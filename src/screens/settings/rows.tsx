@@ -109,7 +109,8 @@ export function useSettingsSaves(query: Query<AppSettings>, saves: Saves): { vie
     busy.current = true;
     const later = () => queue.current.some((j) => j.row === job.row);
     try {
-      const saved = await call("save_settings", { settings: job.apply(base) });
+      const settings = job.apply(base);
+      const saved = await call("save_settings", { settings, keepPaused: settings.paused === base.paused });
       confirmed.current = saved;
       queue.current.shift();
       query.set(saved);

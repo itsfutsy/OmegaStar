@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS employees(id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, departed_at INTEGER, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, removed_at INTEGER, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, last_slot INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS schedules_by_employee ON schedules(employee_id);
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY,
   employee_id TEXT NOT NULL,
@@ -360,18 +361,18 @@ impl Store {
     /// Runs `f` as one unit: every write it makes lands, or none does. A savepoint, so units nest.
     pub fn tx<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.execute_batch("SAVEPOINT tx")?;
-        match f() {
-            Ok(v) => {
-                self.conn.execute_batch("RELEASE tx")?;
-                Ok(v)
-            }
-            Err(e) => {
-                if let Err(undo) = self.conn.execute_batch("ROLLBACK TO tx; RELEASE tx") {
-                    log!("rolling back a failed write failed: {undo}");
-                }
-                Err(e)
+        // Releasing the outermost savepoint commits. A failed commit can leave
+        // the transaction open just like a failed write inside the closure.
+        let result = f().and_then(|v| {
+            self.conn.execute_batch("RELEASE tx")?;
+            Ok(v)
+        });
+        if result.is_err() && !self.conn.is_autocommit() {
+            if let Err(undo) = self.conn.execute_batch("ROLLBACK TO tx; RELEASE tx") {
+                log!("rolling back a failed write failed: {undo}");
             }
         }
+        result
     }
 
     // ---- meta ----

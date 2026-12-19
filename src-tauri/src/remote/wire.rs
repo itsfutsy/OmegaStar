@@ -1,5 +1,4 @@
-//! What crosses the relay: hello frames, the session keys they lead to, and sealed frames, as section 7 of
-//! `docs/mobile-companion.md` sets out. Pure: randomness comes in as a parameter wherever a test needs it fixed.
+//! Relay handshake and sealed frames. Tests can supply deterministic randomness.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -10,7 +9,7 @@ use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
-/// The remote API version this computer speaks (section 8).
+/// The remote API version this computer speaks.
 pub const API: u32 = 1;
 /// The type byte of a hello frame.
 pub const HELLO: u8 = 0x01;
@@ -27,7 +26,7 @@ pub fn random_bytes() -> [u8; 32] {
     out
 }
 
-/// 32 random bytes as base64url without padding: every room id, key and nonce (section 4).
+/// 32 random bytes as base64url without padding: every room id, key and nonce.
 pub fn random_id() -> String {
     encode(&random_bytes())
 }

@@ -31,33 +31,54 @@ done
 command -v sqlite3 >/dev/null || die "needs sqlite3"
 [ -f "$src/office.db" ] || die "no office at $src"
 
-# Compare real paths, ignoring case (macOS and Windows file systems usually do).
-real() { python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]).lower())' "$1"; }
-case "$(real "$dest")/" in "$(real "$src")"/*) die "$dest is the release office" ;; esac
+# A replacement must never remove the source, even through a link or a parent folder.
+python3 -I - "$src" "$dest" <<'PYTHON'
+import os, sys
+source, dest = (os.path.realpath(p).lower() for p in sys.argv[1:])
+if os.path.commonpath((source, dest)) in (source, dest):
+    sys.exit("office-copy: the destination and the release office must be separate folders")
+PYTHON
 
 if [ -e "$dest" ]; then
-  if [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
+  contents=$(ls -A "$dest") || die "cannot inspect $dest"
+  if [ -n "$contents" ]; then
     [ "$replace" = 1 ] || die "$dest is not empty (use --replace to overwrite a sandbox copy)"
     [ -f "$dest/omega.sandbox" ] || die "$dest is not a sandbox copy, so it stays: delete it yourself if you mean to"
     rm -rf "$dest"
   fi
 fi
+umask 077
 mkdir -p "$dest"
-
-# Everything, cloned where the disk allows (cp -c on APFS), less the log, the running marker, the phone pairing (its
-# key would let whoever holds the copy act as your phone in the release office) and the database, which is put back as
-# a consistent snapshot read from the source read-only, so a running OmegaStar is never blocked or changed. The pairing
-# goes however this script ends, so a copy that fails or is stopped part-way does not keep it either.
-trap 'rm -f "$dest"/remote.json{,.partial}' EXIT
-cp -cR "$src/" "$dest" 2>/dev/null || cp -R "$src/" "$dest"
-rm -f "$dest"/office.db{,-wal,-shm,-journal} "$dest/omega.log" "$dest/omega.running"
-sqlite3 "file:$src/office.db?mode=ro" ".backup '$dest/office.db'"
-
-# Belt and braces for builds that predate the sandbox: schedules paused, backups off.
-sqlite3 "$dest/office.db" \
-  "UPDATE meta SET value = json_set(value, '$.paused', json('true'), '$.backup.frequency', 'off') WHERE key = 'settings';"
-
+# Mark it before copying anything. Even an interrupted copy must stay a sandbox.
 printf 'Copied from %s on %s. This office never starts Claude Code, backs up or watches anyone.\n' \
   "$src" "$(date '+%Y-%m-%d %H:%M')" > "$dest/omega.sandbox"
+
+# Leave the pairing, the live database and session files at the source. A consistent
+# database snapshot comes from SQLite below, even if the source is running.
+shopt -s dotglob nullglob nocasematch
+items=()
+for item in "$src"/*; do
+  case ${item##*/} in
+    remote.json|remote.json.partial|omega.log|omega.running|omega.sandbox|office.db|office.db-wal|office.db-shm|office.db-journal) continue ;;
+  esac
+  items+=("$item")
+done
+if [ "${#items[@]}" -gt 0 ]; then
+  cp -cR "${items[@]}" "$dest" 2>/dev/null || cp -R "${items[@]}" "$dest"
+fi
+# Stage the SQLite copy in a private temporary folder. Never publish proxy
+# credentials in a sandbox, even if scrubbing fails partway through.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+(cd "$scratch" && sqlite3 -readonly "$src/office.db" '.backup office.db')
+sqlite3 -bail "$scratch/office.db" >/dev/null <<'SQL'
+PRAGMA journal_mode=DELETE;
+PRAGMA secure_delete=ON;
+INSERT OR IGNORE INTO meta(key, value) VALUES ('settings', '{}');
+UPDATE meta SET value = json_set(json_remove(value, '$.proxy'), '$.paused', json('true'), '$.backup.frequency', 'off')
+WHERE key = 'settings';
+VACUUM;
+SQL
+mv "$scratch/office.db" "$dest/office.db"
 
 echo "Copied $src to $dest (sandbox: runs, backups and watching are off)."

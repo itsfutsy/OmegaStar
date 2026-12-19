@@ -188,7 +188,10 @@ fn build_tray(app: &tauri::App, office: Office, sink: &TauriSink) -> tauri::Resu
         "open" => show_main(app),
         "pause" => {
             if let Ok(s) = office.settings() {
-                let _ = office.set_paused(!s.paused);
+                match office.set_paused(!s.paused) {
+                    Ok(_) => { let _ = app.emit("settings:paused", ()); }
+                    Err(e) => log!("could not change the schedule pause: {e}"),
+                }
             }
         }
         "quit" => {
@@ -507,6 +510,8 @@ pub fn run() {
             commands::runs,
             commands::search_runs,
             commands::run_usage,
+            commands::usage_week,
+            commands::queue_hold,
             commands::routine_lines,
             commands::team_stats,
             commands::week_reviews,

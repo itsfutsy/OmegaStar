@@ -11,6 +11,27 @@ const BACKUP_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How long a run that met a Codex limit waits for the proxy's reading of its accounts before it goes on without one.
 const POOL_READ_LIMIT: Duration = Duration::from_secs(45);
 
+/// Existing addresses may still be saved unchanged, including on private networks.
+fn validate_proxy_url(address: &str) -> Result<()> {
+    if address.is_empty() {
+        return Ok(());
+    }
+    let invalid = || AppError::invalid("Use a proxy URL with a host and no credentials, query string or fragment.");
+    let url = reqwest::Url::parse(address).map_err(|_| invalid())?;
+    let host = url.host_str().ok_or_else(invalid)?;
+    if !address.starts_with("https://") && !address.starts_with("http://")
+        || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        || address.contains('\\') || address.chars().any(char::is_whitespace)
+    {
+        return Err(invalid());
+    }
+    let local = host == "localhost" || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    if url.scheme() == "http" && !local {
+        return Err(AppError::invalid("Use HTTPS for a remote proxy. HTTP is only allowed on this computer."));
+    }
+    Ok(())
+}
+
 impl Office {
     pub async fn setup_status(&self, background: bool) -> Result<SetupStatus> {
         let settings = self.settings()?;
@@ -100,11 +121,19 @@ impl Office {
 
     pub fn settings(&self) -> Result<AppSettings> {
         let mut s = self.db().settings()?.unwrap_or_default();
+        s.backup.include_proxy_keys.get_or_insert(!s.proxy.api_key.is_empty() || !s.proxy.management_key.is_empty());
         s.data_dir = self.0.data_dir.to_string_lossy().into_owned();
         Ok(s)
     }
 
-    pub fn save_settings(&self, mut s: AppSettings) -> Result<AppSettings> {
+    #[cfg(test)]
+    pub fn save_settings(&self, s: AppSettings) -> Result<AppSettings> {
+        self.save_settings_edit(s, false)
+    }
+
+    /// Settings saves the whole form. Only an explicit edit of Pause can override
+    /// a tray action that happened after the form opened.
+    pub fn save_settings_edit(&self, mut s: AppSettings, keep_paused: bool) -> Result<AppSettings> {
         s.max_concurrent_runs = s.max_concurrent_runs.clamp(1, 16);
         s.claude_path = s.claude_path.filter(|p| !p.trim().is_empty());
         s.codex_path = s.codex_path.filter(|p| !p.trim().is_empty());
@@ -120,13 +149,16 @@ impl Office {
         p.url = p.url.trim().trim_end_matches('/').to_string();
         p.api_key = p.api_key.trim().to_string();
         p.management_key = p.management_key.trim().to_string();
-        if !p.url.is_empty() && !p.url.starts_with("http://") && !p.url.starts_with("https://") {
-            return Err(AppError::invalid("the CLI proxy address must start with http:// or https://"));
+        let prev = self.settings()?;
+        if p.url != prev.proxy.url {
+            validate_proxy_url(&p.url)?;
+        }
+        if s.backup.include_proxy_keys.is_none() {
+            s.backup.include_proxy_keys = prev.backup.include_proxy_keys;
         }
         if !p.management_key.is_empty() && p.management_key == p.api_key {
             return Err(AppError::invalid("the management key is the proxy's management secret, not one of its API keys"));
         }
-        let prev = self.settings()?;
         s.time_zone = match s.time_zone.as_deref().map(str::trim) {
             None | Some("") => prev.time_zone.clone(),
             Some(z) => Some(z.parse::<chrono_tz::Tz>().map_err(|_| AppError::invalid(format!("{z} is not a time zone")))?.name().to_string()),
@@ -140,16 +172,20 @@ impl Office {
         }
         {
             let db = self.db();
-            db.set_settings(&s)?;
-            // Every schedule counts its slots from now in the new zone, so none fires for a slot it only now passed.
-            if s.time_zone != prev.time_zone {
-                for (schedule, _) in db.all_schedules()? {
-                    db.set_last_slot(&schedule.id, now())?;
+            db.tx(|| {
+                let current = db.settings()?.unwrap_or_default();
+                if keep_paused {
+                    s.paused = current.paused;
                 }
-            }
+                db.set_settings(&s)?;
+                if s.time_zone != current.time_zone {
+                    db.reset_schedule_slots(now())?;
+                }
+                Ok(())
+            })?;
         }
         self.sink().settings_changed(&s);
-        if s.time_zone != prev.time_zone {
+        if s.time_zone != prev.time_zone || s.paused != prev.paused || s.harness != prev.harness {
             self.sink().org_changed();
         }
         if s.backup != old {
@@ -170,8 +206,16 @@ impl Office {
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<AppSettings> {
-        let s = self.settings()?;
-        self.save_settings(AppSettings { paused, ..s })
+        let s = {
+            let db = self.db();
+            let s = AppSettings { paused, ..db.settings()?.unwrap_or_default() };
+            db.set_settings(&s)?;
+            s
+        };
+        self.sink().settings_changed(&s);
+        self.sink().org_changed();
+        self.pump();
+        Ok(s)
     }
 
     // ------------------------------------------------------------------ backups
@@ -215,9 +259,13 @@ impl Office {
         let fingerprint = tokio::task::spawn_blocking(move || backup::fingerprint(&dir))
             .await
             .map_err(|e| AppError::internal(format!("backup check: {e}")))?;
-        // Read again: a backup by hand may have finished since.
+        // A manual backup could have finished before we acquired the lock, or
+        // the user could have changed the backup settings during the scan.
         let mut st = self.db().backup_status()?.unwrap_or_default();
-        if backup::up_to_date(&st, &fingerprint, &settings.dir, self.data_dir()) {
+        if self.settings()?.backup != settings || !backup::is_due(settings.frequency, &st, at) {
+            return Ok(());
+        }
+        if fingerprint.is_some_and(|fp| backup::up_to_date(&st, &fp, &settings.dir, self.data_dir())) {
             st.checked_at = Some(at);
             self.db().set_backup_status(&st)?;
             self.sink().backup_updated(&self.status_of_backups(false)?);
@@ -239,8 +287,12 @@ impl Office {
         let up_before = backup::alert(&self.settings()?.backup, &prev, prev.last_attempt_at.unwrap_or(at)).is_some();
         self.sink().backup_updated(&self.status_of_backups(true)?);
         let office = self.clone();
+        // Both sides must finish before another backup starts. The writer can
+        // outlive a timeout, and the caller still has to persist the result.
+        let backing_up = Arc::new(backing_up);
+        let writer = Arc::clone(&backing_up);
         let write = tokio::task::spawn_blocking(move || {
-            let _backing_up = backing_up;
+            let _guard = writer;
             office.write_backup(at)
         });
         let result = match tokio::time::timeout(limit, write).await {
@@ -259,12 +311,13 @@ impl Office {
                 st.last_bytes = Some(sum.bytes);
                 st.skipped = sum.skipped;
                 st.left_out = sum.left_out;
-                st.fingerprint = Some(fingerprint.clone());
+                st.fingerprint = fingerprint.clone();
                 st.last_error = None;
             }
             Err(e) => st.last_error = Some(e.message.clone()),
         }
         self.db().set_backup_status(&st)?;
+        drop(backing_up);
         let st = self.backup_status()?;
         self.sink().backup_updated(&st);
         self.sink().alerts_updated();
@@ -278,14 +331,14 @@ impl Office {
 
     /// Writes the zip beside older backups, then prunes. Returns the zip's path, and the office's
     /// fingerprint, taken before the snapshot so a change during the backup is caught next time.
-    fn write_backup(&self, at: Ts) -> Result<(String, backup::Summary, String)> {
+    fn write_backup(&self, at: Ts) -> Result<(String, backup::Summary, Option<String>)> {
         let settings = self.settings()?.backup;
         let dir = backup::validate_dir(&settings.dir, self.data_dir())?;
         backup::make_dir(&dir)?;
         let last_bytes = self.db().backup_status()?.unwrap_or_default().last_bytes;
         backup::make_room(&dir, settings.keep, last_bytes, free_bytes, backup::on_disk)?;
         let mut stamp = at.with_timezone(&Local);
-        while dir.join(backup::file_name(stamp)).exists() {
+        while dir.join(backup::file_name(stamp)).exists() || dir.join(backup::file_name(stamp)).with_extension("incomplete.zip").exists() {
             stamp += chrono::Duration::seconds(1);
         }
         let file = dir.join(backup::file_name(stamp));
@@ -297,15 +350,26 @@ impl Office {
             "restore": backup::RESTORE_STEPS,
         });
         let fingerprint = backup::fingerprint(self.data_dir());
-        let snapshot = std::env::temp_dir().join(format!("omegastar-snapshot-{}.db", uuid::Uuid::new_v4()));
+        let mut scratch = tempfile::Builder::new();
+        scratch.prefix("omegastar-snapshot-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            scratch.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let scratch = scratch.tempdir()?;
+        let snapshot = scratch.path().join("office.db");
         let partial = PathBuf::from(format!("{}{}", file.display(), backup::PARTIAL));
         // Its own statement, so the store is free again before the zip goes to a folder that may hang.
         let snapped = self.db().snapshot_to(&snapshot);
         let written = snapped
+            .and_then(|_| backup::prepare_snapshot(&snapshot))
             .and_then(|_| backup::write_archive(self.data_dir(), &snapshot, &partial, manifest))
             .and_then(|sum| backup::check_archive(&partial, self.data_dir()).map(|_| sum));
-        let _ = fs::remove_file(&snapshot);
-        let done = written.and_then(|sum| Ok(fs::rename(&partial, &file).map(|_| sum)?));
+        let done = written.and_then(|sum| {
+            backup::finish_archive(&partial, &file, sum.skipped)?;
+            Ok(sum)
+        });
         if done.is_err() {
             let _ = fs::remove_file(&partial);
         }
@@ -627,6 +691,7 @@ impl Office {
         if let Err(e) = self.db().set_codex_hold(h) {
             log!("could not save the Codex hold: {e}");
         }
+        self.sink().usage_updated(&self.usage_limits());
     }
 
     fn release_codex_hold(&self, now: Ts) -> bool {
@@ -990,6 +1055,23 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
     }
 
     #[tokio::test]
+    async fn a_tray_pause_survives_an_unrelated_settings_edit_and_expired_holds_clear() {
+        let dir = temp_dir("tray");
+        let office = open_office(&dir).await;
+        let edit = AppSettings { max_concurrent_runs: 5, ..office.settings().unwrap() };
+        office.set_paused(true).unwrap();
+        assert!(office.save_settings_edit(edit.clone(), true).unwrap().paused);
+        assert_eq!(office.settings().unwrap().max_concurrent_runs, 5);
+        let until = now() + chrono::Duration::hours(1);
+        office.hold_until(until, Limit::Usage);
+        office.tick(until).unwrap();
+        assert!(office.usage_limits().held_until.is_none());
+        assert!(!office.save_settings_edit(edit, false).unwrap().paused, "an explicit resume still works");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn quiet_hours_start_and_end_at_different_times() {
         let dir = temp_dir("quiet");
         let office = open_office(&dir).await;
@@ -1036,6 +1118,36 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(expired(&runs, cutoff), old, "finished before the cutoff, and only those");
     }
 
+    #[test]
+    fn new_proxy_addresses_require_a_secure_remote_origin() {
+        for url in ["", "http://127.0.0.2:8317", "http://[::1]", "http://localhost", "https://proxy.example/base"] {
+            assert!(validate_proxy_url(url).is_ok(), "{url}");
+        }
+        for url in ["http://", "http://proxy.example", "http://localhost.example", "https://name@proxy.example",
+                    "https://proxy.example?a=1", "https://proxy.example#frag", "ftp://proxy.example", "http://[::2]"] {
+            assert!(validate_proxy_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_proxy_settings_still_save_and_restore_until_the_user_opts_out() {
+        let dir = temp_dir("proxy-compat");
+        let office = open_office(&dir).await;
+        let mut old = office.settings().unwrap();
+        old.proxy.url = "http://proxy.example".into();
+        old.proxy.api_key = "legacy-test-key".into();
+        old.backup.include_proxy_keys = None;
+        office.db().set_settings(&old).unwrap();
+        let mut settings = office.settings().unwrap();
+        assert_eq!(settings.backup.include_proxy_keys, Some(true));
+        settings.max_concurrent_runs = 2;
+        office.save_settings(settings.clone()).unwrap();
+        settings.proxy.url = "http://another.example".into();
+        assert!(office.save_settings(settings).is_err());
+        drop(office);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_backup_restores_to_an_office_that_opens() {
         let (dir, backups, restored) = (temp_dir("restore-from"), temp_dir("restore-zips"), temp_dir("restore-to"));
@@ -1049,7 +1161,10 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         fs::write(&skill, "# Books\n").unwrap();
         let backup = BackupSettings { dir: backups.to_string_lossy().into_owned(), ..BackupSettings::default() };
         office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
-        let zip = PathBuf::from(office.backup_now().await.unwrap().last_file.unwrap());
+        let status = office.backup_now().await.unwrap();
+        assert!(!status.running);
+        assert_eq!(status.last_file, office.backup_status().unwrap().last_file);
+        let zip = PathBuf::from(status.last_file.unwrap());
         drop(office);
 
         // Restored as the Restoring steps say: the zip's contents in place of the office folder's.
@@ -1095,7 +1210,7 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let blocked = backups.join("taken");
         fs::write(&blocked, "").unwrap();
         let backup_to = |to: &Path| {
-            let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: to.to_string_lossy().into_owned(), keep: 3 };
+            let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: to.to_string_lossy().into_owned(), keep: 3, include_proxy_keys: Some(false) };
             office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
         };
         let told_of = || told.0.lock().unwrap().clone();
@@ -1140,7 +1255,7 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         let blocked = backups.join("taken");
         fs::write(&blocked, "").unwrap();
-        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: blocked.to_string_lossy().into_owned(), keep: 3 };
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: blocked.to_string_lossy().into_owned(), keep: 3, include_proxy_keys: Some(false) };
         office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
         // The copies kept stopped covering the last good backup half an hour ago.
         let line = Utc::now() - chrono::Duration::minutes(30);

@@ -192,7 +192,7 @@ function ageLong(iso: string | null): string {
 export type RowContext = { employees: EmployeeView[]; people: PersonView[]; routines?: CardRoutine[] };
 
 /** What a row shows in the list: who, the title, the line under it, its word (or, in Later, the parked tag) and its age. */
-export type RowView = { title: string; meta: string; avatar: ReactNode; word: Word | "Parked" | null; side: string; sideTip: string; unread: boolean };
+type RowView = { title: string; meta: string; avatar: ReactNode; word: Word | "Parked" | null; side: string; sideTip: string; unread: boolean };
 
 export function rowView(row: Row, { employees, people, routines = [] }: RowContext): RowView {
   if (row.kind === "alert") {

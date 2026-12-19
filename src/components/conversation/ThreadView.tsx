@@ -243,7 +243,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
             return null;
           })}
           {root.summary && root.summary !== root.error ? <Markdown text={root.summary} />
-            : root.state === "queued" ? <><p className="task-ask">{root.prompt}</p><Waiting run={root} e={e} pinned={turn.events.find((ev) => ev.type === "attempt")?.harness} /></>
+            : root.state === "queued" ? <><p className="task-ask">{root.prompt}</p><Waiting run={root} e={e} /></>
             : root.state === "running" ? <p className="task-ask">{root.prompt}</p>
             : failed ? null : <p className="muted">No report.</p>}
           {failed && !streak ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{root.error ?? "This run didn't finish."}</span></p> : null}

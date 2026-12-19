@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyEvents, emptyLiveRun, liveRunOf } from "../src/lib/runs.ts";
+import { applyEvents, emptyLiveRun, liveRunOf, loadTurns, updateTurn } from "../src/lib/runs.ts";
 import { closingOf, diagnosticsOf, holds, partsOf, toItems, unsaid } from "../src/lib/transcript.ts";
 
 const start = { type: "taskStarted", taskId: "child", name: "Totals", toolUseId: "agent" };
@@ -103,4 +103,28 @@ test("a report is cut only at whole blocks it shares with what was said", () => 
   assert.equal(unsaid("Done.\n\nChrome did not load.", ["Done."]), "Chrome did not load.");
   assert.equal(unsaid("Done. The totals match.", ["Done."]), "Done. The totals match.");
   assert.equal(unsaid("Report.\n\nMore.\n\nReport.", ["Report.", "More."]), null);
+});
+
+test("transcript reads stay bounded and preserve reply order", async () => {
+  const ids = Array.from({ length: 13 }, (_, i) => String(i));
+  let active = 0, peak = 0;
+  const turns = await loadTurns(ids, async (id) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 4 - Number(id) % 4));
+    active--;
+    return emptyLiveRun({ id });
+  });
+  assert.deepEqual(turns.map((t) => t.run.id), ids);
+  assert.equal(peak, 4);
+  await assert.rejects(loadTurns(ids, async () => { throw new Error("unreadable"); }), /unreadable/);
+});
+
+test("turns arriving during loading join once and keep their children", () => {
+  const reply = { id: "b", kind: { type: "reply", toRunId: "a" }, state: "running" };
+  const child = { id: "c", kind: { type: "asked", parentRunId: "b" } };
+  let turns = [emptyLiveRun({ id: "a" })];
+  for (const run of [reply, child, reply, child]) turns = updateTurn(turns, "a", run);
+  assert.deepEqual(turns.map((t) => t.run.id), ["a", "b"]);
+  assert.deepEqual(turns[1].children, [child]);
+  assert.equal(updateTurn(turns, "a", { ...reply, id: "d", kind: { type: "reply", toRunId: "z" } }), turns);
 });

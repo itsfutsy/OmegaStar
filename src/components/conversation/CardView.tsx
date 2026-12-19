@@ -471,7 +471,7 @@ function Attachment({ unless, ...p }: { runId: string; index: number; slot: stri
  *  `slot`: which of the card's files (`file`, `files/<n>` or `item/<n>`). `label`: what it is, in place of its name,
  *  such as "Before" or the version a proposal would put in place. `unless`: text already shown, so a file that says
  *  just that (trimmed) shows nothing. */
-export function CardFile({ runId, index, path, label, slot = "file", unless, editable = false, edited = false }: {
+function CardFile({ runId, index, path, label, slot = "file", unless, editable = false, edited = false }: {
   runId: string; index: number; path: string; label?: string; slot?: string; unless?: string; editable?: boolean; edited?: boolean;
 }) {
   const file = useQuery(() => call("card_file", { runId, card: index, slot }), [runId, index, slot, path], ["run:updated"]);

@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EmployeeView, PersonView, Run } from "../api/types";
-import { duration, elapsedMs, firstName, heldLabel, runStateLabel, runStateTone, shortAge, unmark, whenShort } from "../lib/format";
-import { useNow, useUsage } from "../lib/hooks";
+import { duration, elapsedMs, runStateLabel, runStateTone, shortAge, unmark, whenShort } from "../lib/format";
+import { useHeld, useNow } from "../lib/hooks";
 import { rollAnimations } from "../lib/motion";
 import { openRun } from "../lib/router";
 import { kindNames, workLabel } from "../lib/workTitle";
 import { Icon, type IconName } from "./Icon";
-import { Avatar, StatePill } from "./ui";
+import { StatePill } from "./ui";
 import "./RunRow.css";
 
 /** Who handed a delegated run over, as its second line says it: "From Juniper". */
@@ -90,7 +90,7 @@ function StatusTrack({ status }: { status: Status | null }) {
 }
 
 /** A list age ("4m", "3h") that rolls up when it moves on, as time only goes one way. */
-export function Age({ at, now }: { at: string | null; now: number }) {
+function Age({ at, now }: { at: string | null; now: number }) {
   const value = shortAge(at, now);
   const [roll, setRoll] = useState<{ value: string; from: string | null }>({ value, from: null });
   if (roll.value !== value) setRoll({ value, from: roll.value });
@@ -110,41 +110,28 @@ export function Age({ at, now }: { at: string | null; now: number }) {
   );
 }
 
-/** While the office waits out a limit, when a queued run starts. `on`: only a queued run asks. */
-function useHeld(on: boolean): string | null {
-  const { usage } = useUsage();
-  const now = useNow(60_000, on && !!usage?.heldUntil);
-  if (!on || !usage?.heldUntil || Date.parse(usage.heldUntil) <= now) return null;
-  return heldLabel(usage.heldUntil, usage.heldForRateLimit, new Date(now));
+/** Only queued rows need a usage subscription. */
+function QueuedDetail({ runId, detail }: { runId: string; detail: string }) {
+  return useHeld(runId) ?? detail;
 }
 
 const HOUR_MS = 3_600_000;
 
-/**
- * One run as a list row, on the one grid every run list shares: who (or the kind of run), what it was about over what came
- * of it, its state as a word in a fixed track (empty for a plain success), and its age in a fixed track. Opens its
- * conversation.
- */
-export function RunRow({ run, employee, employees, people }: {
-  run: Run; employee?: EmployeeView; employees: EmployeeView[]; people: PersonView[];
+/** A past or current run under a schedule. Opens its conversation. */
+export function RunRow({ run, employees, people }: {
+  run: Run; employees: EmployeeView[]; people: PersonView[];
 }) {
   const at = run.startedAt ?? run.createdAt;
   // Ages move by the minute for the last hour; older ones change so rarely that the next reload keeps them right.
   const now = useNow(60_000, Date.now() - Date.parse(at) < HOUR_MS || run.state === "running");
-  const held = useHeld(run.state === "queued");
   const label = workLabel(run, employees, people);
-  const detail = held ?? (detailOf(run, label) || handedBy(run, employees, people) || "");
+  const detail = detailOf(run, label) || handedBy(run, employees, people) || "";
   const took = run.endedAt ? duration(elapsedMs(run)) : "";
   return (
     <button className="runrow" data-state={run.state} onClick={() => openRun(run.id)} title={took ? `${whenShort(run.createdAt)} · took ${took}` : whenShort(run.createdAt)}>
-      {employee ? <Avatar name={employee.name} hue={employee.hue} image={employee.image} size={28} className="runrow-lead" /> : (
-        <span className="runrow-lead runrow-icon"><Icon name={kindIcon(run)} size={14} /></span>
-      )}
-      <span className="runrow-title">
-        {employee ? <b>{firstName(employee.name)}</b> : null}
-        <span className="runrow-label">{label}</span>
-      </span>
-      <span className="runrow-detail">{detail}</span>
+      <span className="runrow-lead runrow-icon"><Icon name={kindIcon(run)} size={14} /></span>
+      <span className="runrow-title">{label}</span>
+      <span className="runrow-detail">{run.state === "queued" ? <QueuedDetail runId={run.id} detail={detail} /> : detail}</span>
       <StatusTrack status={statusOf(run)} />
       <Age at={at} now={now} />
     </button>
