@@ -374,12 +374,39 @@ impl Office {
         let dir = self.run_dir(&run.id);
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(PAGE_COPY), &now)?;
-        let tidies = self.db().tidy_runs(employee_id)?;
-        let before = tidies.iter().filter(|r| r.id != run.id && r.state == RunState::Succeeded).find_map(|r| fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok());
-        Ok(before.map(|before| {
+        Ok(self.kept_page(employee_id, &run.id)?.map(|(before, _)| {
             let (new, gone) = super::guarded::changed_lines(&before, &now);
             claude::PageChanges { gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect() }
         }))
+    }
+
+    /// The copy of the company page kept by the newest succeeded tidy of `employee_id`'s, other than `except`, that
+    /// kept one, and when that tidy started (when it was queued, if it has no start time). None before any tidy kept one.
+    fn kept_page(&self, employee_id: &str, except: &str) -> Result<Option<(String, Ts)>> {
+        Ok(self
+            .db()
+            .tidy_runs(employee_id)?
+            .into_iter()
+            .filter(|r| r.id != except && r.state == RunState::Succeeded)
+            .find_map(|r| Some((fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok()?, r.started_at.unwrap_or(r.created_at)))))
+    }
+
+    /// Whether the company page starts a tidy for `employee_id` as of `at`: at once when a line was added or removed, or
+    /// replaced by one that may say something else, since their last tidy kept a copy of it; when every change only
+    /// rewords or re-signs a line (`guarded::only_rewordings`), once that tidy started `REWORDING_WAIT_DAYS` ago. A line
+    /// moved, or a change only to blank lines or headings, is no change, and before any tidy kept a copy the page
+    /// starts none: their next tidy checks the whole page.
+    fn page_changed(&self, employee_id: &str, at: Ts) -> Result<bool> {
+        let Some((before, since)) = self.kept_page(employee_id, "")? else {
+            return Ok(false);
+        };
+        let now = self.company_page()?.text;
+        let (new, gone) = super::guarded::changed_lines(&before, &now);
+        if new.is_empty() && gone.is_empty() {
+            return Ok(false);
+        }
+        let hunk = claude::ReferenceHunk { headings: vec![], gone: gone.into_iter().map(String::from).collect(), new: new.into_iter().map(String::from).collect() };
+        Ok(at - since >= chrono::Duration::days(REWORDING_WAIT_DAYS) || !super::guarded::only_rewordings(&[hunk], &super::guarded::signers(&self.db())?))
     }
 
     /// The routines of `e` that could run on a condition (`upgrade::conditional_command`): their own, enabled, with no
@@ -582,8 +609,9 @@ impl Office {
                     Some(Run { kind: RunKind::Tidy { signature, .. }, state: RunState::Succeeded, .. }) => signature.clone(),
                     _ => vec![],
                 };
-                // Changed references wait out the week like any finding, so they are compared only once one may start.
+                // Changed references and a changed company page wait out the week like any finding, so they are compared only once one may start.
                 let references = if paced { self.references_changed(&e, at)? } else { vec![] };
+                let page_changed = paced && self.page_changed(&e.id, at)?;
                 let situation = tidy::Situation {
                     now: at,
                     findings: &findings,
@@ -594,6 +622,7 @@ impl Office {
                     slug: &e.slug,
                     sizes: &sizes,
                     references: &references,
+                    page_changed,
                 };
                 tidy::due(&situation).map(|why| if due.is_empty() { why } else { UPGRADE.to_string() })
             };
@@ -1706,8 +1735,8 @@ mod tests {
         }
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "nothing changed since those tidies");
 
-        office.save_company_page("# Company page\n\n## What we sell\n\n- Garden tools for small and tiny gardens.\n", None).unwrap();
-        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a page wording change starts no tidy anywhere");
+        office.save_company_page("# Company page\n\n## What we sell\n\n- Garden tools for small home gardens.\n", None).unwrap();
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "a reworded page line starts no tidy anywhere at once");
 
         reference(&office, "public-copy.md", "---\nkeeper: kofi\n---\n# Public copy\n\n\n-   Say café,  never cafe   (Kofi, 9 Dec 2026)\n\n- Prices are in euros and pounds.\n");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "spacing and front matter are not a change, and a new attribution waits for the next tidy");
@@ -1716,6 +1745,45 @@ mod tests {
         let queued = ticked(&office, &ada, now()).expect("a line changed in a reference Ada uses");
         assert_eq!(queued.prompt, "Tidy your skills and notes: the shared reference public-copy.md you use changed since your last tidy.");
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const PAGE_PROMPT: &str = "Tidy your skills and notes: the company page changed since your last tidy.";
+
+    #[tokio::test]
+    async fn a_company_page_line_added_starts_a_tidy_a_week_on_and_a_reworded_one_thirty_days_on() {
+        let dir = temp_path("tidy-page-tick");
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let office = held(&dir, &ada, &[]).await;
+        role_skill(&office, &ada, "- Answer the phone by the third ring.");
+        let page = |lines: &str| office.save_company_page(&format!("# Company page\n\n## What we sell\n\n{lines}"), None).unwrap();
+        let day = |n| now() + chrono::Duration::days(n);
+        page("- Garden tools for small gardens.\n- Say café, never cafe (Ada, 3 Nov 2026)\n");
+
+        let mut old = tidy_from(&office, &ada, 9);
+        old.state = RunState::Succeeded;
+        office.db().save_run(&old).unwrap();
+        page("- Garden tools for small gardens.\n- Say café, never cafe (Ada, 3 Nov 2026)\n- Orders ship from Lyon on Mondays.\n");
+        assert_eq!(office.tidy_tick(now()).unwrap(), 0, "with no copy kept, a page change starts nothing, as before: the next tidy checks the whole page");
+
+        let first = tidy_from(&office, &ada, 0);
+        brief_and_end(&office, &ada, first, true);
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 0, "nothing changed since that tidy kept a copy, however long ago");
+        office.save_company_page("# Company page\n\n## Where we ship\n\n- Orders ship from Lyon on Mondays.\n\n## What we sell\n\n- Say café, never cafe (Ada, 3 Nov 2026)\n- Garden tools for small gardens.\n", None).unwrap();
+        assert_eq!(office.tidy_tick(day(30)).unwrap(), 0, "lines moved and a heading added are no change");
+
+        page("- Garden tools for small gardens.\n- Say café, never cafe (Ada, 3 Nov 2026)\n- Orders ship from Lyon on Mondays.\n- Never ship on Sundays.\n");
+        assert_eq!(office.tidy_tick(day(6)).unwrap(), 0, "a line added waits out the week since the last tidy");
+        let queued = ticked(&office, &ada, day(7)).expect("a line added to the page starts a tidy a week on");
+        assert_eq!(queued.prompt, PAGE_PROMPT);
+
+        brief_and_end(&office, &ada, queued, true);
+        page("- Garden tools for small home gardens.\n- Say café, never cafe (Ada, 9 Dec 2026)\n- Orders ship from Lyon on Mondays.\n- Never ship on Sundays.\n");
+        assert_eq!(office.tidy_tick(day(8)).unwrap(), 0, "a reworded or re-signed line starts no tidy a week on");
+        assert_eq!(office.tidy_tick(day(29)).unwrap(), 0, "it waits 29 days");
+        let queued = ticked(&office, &ada, day(30)).expect("30 days after the tidy that kept the copy, a rewording starts one");
+        assert_eq!(queued.prompt, PAGE_PROMPT);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
