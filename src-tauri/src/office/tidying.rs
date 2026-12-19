@@ -380,8 +380,8 @@ impl Office {
         }))
     }
 
-    /// The copy of the company page kept by the newest succeeded tidy of `employee_id`'s, other than `except`, that
-    /// kept one, and when that tidy started (when it was queued, if it has no start time). None before any tidy kept one.
+    /// The company page copy kept by `employee_id`'s newest succeeded tidy other than `except` that kept one, and when
+    /// that tidy started.
     fn kept_page(&self, employee_id: &str, except: &str) -> Result<Option<(String, Ts)>> {
         Ok(self
             .db()
@@ -391,11 +391,11 @@ impl Office {
             .find_map(|r| Some((fs::read_to_string(self.run_dir(&r.id).join(PAGE_COPY)).ok()?, r.started_at.unwrap_or(r.created_at)))))
     }
 
-    /// Whether the company page starts a tidy for `employee_id` as of `at`: at once when a line was added or removed, or
-    /// replaced by one that may say something else, since their last tidy kept a copy of it; when every change only
-    /// rewords or re-signs a line (`guarded::only_rewordings`), once that tidy started `REWORDING_WAIT_DAYS` ago. A line
-    /// moved, or a change only to blank lines or headings, is no change, and before any tidy kept a copy the page
-    /// starts none: their next tidy checks the whole page.
+    /// Whether the company page starts a tidy for `employee_id` as of `at`, against the copy their last tidy kept: at
+    /// once for a line added, removed or replaced by one that may say something else; for changes that only reword or
+    /// re-sign lines (`guarded::only_rewordings`), once that tidy started `REWORDING_WAIT_DAYS` ago. Moved lines and
+    /// headings are no change (`guarded::changed_lines`). False before any tidy kept a copy: their next tidy checks the
+    /// whole page.
     fn page_changed(&self, employee_id: &str, at: Ts) -> Result<bool> {
         let Some((before, since)) = self.kept_page(employee_id, "")? else {
             return Ok(false);

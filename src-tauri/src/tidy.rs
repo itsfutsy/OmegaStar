@@ -206,7 +206,7 @@ pub struct Situation<'a> {
     pub sizes: &'a BTreeMap<String, usize>,
     /// The shared references their skills point to in which a line changed since their last tidy kept a copy.
     pub references: &'a [String],
-    /// Whether a line on the company page changed since their last tidy kept a copy of it, in a way that starts a tidy now.
+    /// Whether the company page changed since their last tidy kept a copy, in a way that starts a tidy now.
     pub page_changed: bool,
 }
 
@@ -237,7 +237,7 @@ fn outgrown(s: &Situation) -> Option<String> {
 /// start another: a long runbook the employee rightly kept whole is not a reason to tidy every day,
 /// unless it grew a lot since (`outgrown`). An overdue check never starts one either: a due check is
 /// work of its own, not something to tidy. A line changed in a shared reference starts one only for those whose
-/// skills point to it, and like any finding waits out the week. So does a line changed on the company page.
+/// skills point to it, a line changed on the company page for anyone, and both wait out the week like any finding.
 pub fn due(s: &Situation) -> Option<String> {
     if let Some(why) = outgrown(s) {
         return Some(why);
