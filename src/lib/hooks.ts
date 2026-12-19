@@ -14,18 +14,21 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: Event
   const [result, setResult] = useState<{ key: string; data?: T; error: string | null; loading: boolean }>({
     key: depKey, error: null, loading: true,
   });
-  const fnRef = useRef(fn);
-  fnRef.current = fn;
+  const latest = useRef({ fn, depKey });
+  latest.current = { fn, depKey };
   const seq = useRef(0);
   const load = useCallback(() => {
+    if (latest.current.depKey !== depKey) return;
     const n = ++seq.current;
     setResult((r) => r.key === depKey ? { ...r, loading: true } : { key: depKey, loading: true, error: null });
-    fnRef.current().then(
+    latest.current.fn().then(
       (data) => { if (n === seq.current) setResult({ key: depKey, data, error: null, loading: false }); },
       (e) => { if (n === seq.current) setResult((r) => ({ ...r, error: errorMessage(e), loading: false })); },
     );
   }, [depKey]);
   const set = useCallback((data: T) => {
+    // A delayed save from a previous selection must not cancel the new read.
+    if (latest.current.depKey !== depKey) return;
     seq.current++;
     setResult({ key: depKey, data, error: null, loading: false });
   }, [depKey]);
@@ -302,8 +305,10 @@ export function useThread(rootId: string): Conversation {
       setSnapshot({ root: rootId, turns, error: null });
       if (changed.size) reconcile();
     }
-    void read().catch(fail);
-    return () => { active = false; offRun(); offEv(); window.clearTimeout(timer); };
+    const stop = () => { active = false; offRun(); offEv(); window.clearTimeout(timer); };
+    // Stop buffering office events if the initial snapshot failed. Reload resubscribes.
+    void read().catch((e) => { fail(e); stop(); });
+    return stop;
   }, [rootId, attempt]);
 
   const current = snapshot.root === rootId;

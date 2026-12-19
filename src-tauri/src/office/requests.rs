@@ -724,16 +724,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_watched_request_keeps_to_business_hours_on_the_office_clock() {
-        // Friday 6 November 2026 at 5:30 pm in Sydney, after hours there, though inside them in UTC.
-        let sent: Ts = "2026-11-06T06:30:00Z".parse().unwrap();
-        let locator = Locator::Other { text: "Asked in the supplier thread".into() };
-        let delivery = Delivery::new(watch::Sent { locator, sender_id: None, sent_at: sent, via: "send".into() }, DeliverySource::Employee, RequestKind::Question);
-        let r = HumanRequest {
+    fn question(employee: &str, sent: Ts) -> HumanRequest {
+        HumanRequest {
             id: "q1".into(),
             person_id: "p1".into(),
-            employee_id: "e1".into(),
+            employee_id: employee.into(),
             run_id: None,
             kind: RequestKind::Question,
             message: "When does the supplier order ship?".into(),
@@ -743,8 +738,41 @@ mod tests {
             response: None,
             created_at: sent,
             resolved_at: None,
-            delivery: Some(delivery),
-        };
+            delivery: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_follow_up_keeps_the_request_open_for_one_retry() {
+        use crate::office::fixtures::{employee, held_office, office};
+        let o = office();
+        let e = employee(&o.db, "Reed", None);
+        let office = held_office(&o).await;
+        let request = question(&e.id, now());
+        o.db.save_request(&request).unwrap();
+        let conn = rusqlite::Connection::open(o.dir.join("office.db")).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_follow_up BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        let answer = || office.resolve_request(&request.id, RequestState::Answered, Some("Tomorrow".into()), None);
+        assert!(answer().is_err());
+        let saved = o.db.request(&request.id).unwrap().unwrap();
+        assert_eq!(saved.state, RequestState::Open);
+        assert!(saved.response.is_none());
+
+        conn.execute_batch("DROP TRIGGER fail_follow_up").unwrap();
+        answer().unwrap();
+        answer().unwrap();
+        let runs = o.db.recent_runs(Some(&e.id), 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(runs[0].kind, RunKind::FollowUp { .. }));
+    }
+
+    #[test]
+    fn a_watched_request_keeps_to_business_hours_on_the_office_clock() {
+        // Friday 6 November 2026 at 5:30 pm in Sydney, after hours there, though inside them in UTC.
+        let sent: Ts = "2026-11-06T06:30:00Z".parse().unwrap();
+        let locator = Locator::Other { text: "Asked in the supplier thread".into() };
+        let delivery = Delivery::new(watch::Sent { locator, sender_id: None, sent_at: sent, via: "send".into() }, DeliverySource::Employee, RequestKind::Question);
+        let r = HumanRequest { delivery: Some(delivery), ..question("e1", sent) };
         let next_check = |zone: &str| {
             let mut r = r.clone();
             Office::present_with(&AppSettings { time_zone: Some(zone.into()), ..AppSettings::default() }, &mut r);
