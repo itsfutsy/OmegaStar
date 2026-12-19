@@ -1,4 +1,4 @@
-import type { Run, RunKind, RunState, SkillChange, UsageWindow } from "../api/types";
+import type { Run, RunKind, RunState, UsageWindow } from "../api/types";
 
 const DAY_MS = 86_400_000;
 const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -11,8 +11,8 @@ export const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  if (parts.length === 1) return [...parts[0]].slice(0, 2).join("").toUpperCase();
+  return ([...parts[0]][0] + [...parts[parts.length - 1]][0]).toUpperCase();
 }
 
 export function firstName(name: string): string {
@@ -34,13 +34,9 @@ export const usd = (n: number) => `$${dollars(n)}`;
 /** The text with its first letter a capital: "due today" reads "Due today". */
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** A weekly change in words: "+31" is "up 31", "-3" is "down 3". */
-export function changeWords(change: string): string {
-  const c = change.trim();
-  if (!c || /^[+±-]?0+(\.0+)?$/.test(c)) return "no change";
-  if (c.startsWith("+")) return `up ${c.slice(1)}`;
-  if (c.startsWith("-") || c.startsWith("−")) return `down ${c.slice(1)}`;
-  return c;
+/** A literal percent sign or an incomplete escape in a link must not stop navigation. */
+export function decoded(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
 }
 
 export function relTime(isoStr: string | null, now = Date.now()): string {
@@ -69,13 +65,13 @@ function clock(d: Date): string {
   return clockHM(d.getHours(), d.getMinutes());
 }
 
-/** `d`'s day and clock time in `zone` (an IANA name), as a Date on this computer's clock that reads the same; `d`
- *  itself without a zone. */
-function onClockOf(d: Date, zone?: string): Date {
-  if (!zone) return d;
+/** Keep the wall time separate from the calendar date. A time in the office can fall in
+ *  a daylight-saving gap on this computer, where constructing a local Date would move it. */
+function onClockOf(d: Date, zone?: string): { day: Date; time: string } {
+  if (!zone) return { day: d, time: clock(d) };
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(d);
   const p = Object.fromEntries(parts.map((x) => [x.type, Number(x.value)]));
-  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute);
+  return { day: new Date(p.year, p.month - 1, p.day), time: clockHM(p.hour, p.minute) };
 }
 
 /** The office's time zone and the city that names it ("Sydney" for Australia/Sydney), for labelling times read on
@@ -87,15 +83,14 @@ export function officeClock(zone: string | null | undefined): { zone: string; ci
 
 /** Whether `isoStr` falls on the same day as `now`, on the clock of `zone` when one is given. */
 export function sameDay(isoStr: string, now = new Date(), zone?: string): boolean {
-  return startOfDay(onClockOf(new Date(isoStr), zone)) === startOfDay(onClockOf(now, zone));
+  return startOfDay(onClockOf(new Date(isoStr), zone).day) === startOfDay(onClockOf(now, zone).day);
 }
 
 /** "Mon 9:00 am", "Today 2:30 pm", "Tomorrow 8:00 am"; on the clock of `zone` when one is given. */
 export function whenShort(isoStr: string | null, now = new Date(), zone?: string): string {
   if (!isoStr) return "";
-  const d = onClockOf(new Date(isoStr), zone);
-  now = onClockOf(now, zone);
-  const time = clock(d);
+  const { day: d, time } = onClockOf(new Date(isoStr), zone);
+  now = onClockOf(now, zone).day;
   const days = Math.round((startOfDay(d) - startOfDay(now)) / DAY_MS);
   if (days === 0) return `Today ${time}`;
   if (days === 1) return `Tomorrow ${time}`;
@@ -294,16 +289,6 @@ export function recordedName(skill: string): string {
     case "@own": return "what they own";
     default: return skill;
   }
-}
-
-/** What a run did to the employee's skills, by skill rather than by file: "Changed hazel-inbox-watch". A tidy's notes are "notes". */
-export function skillsChanged(changes: SkillChange[]): { label: string; title: string } {
-  const names = [...new Set(changes.map((c) => c.skill))];
-  const skills = names.filter((n) => recordedName(n) === n);
-  const parts = skills.length <= 2 ? skills : [`${skills.length} skills`];
-  parts.push(...names.filter((n) => recordedName(n) !== n).map(recordedName));
-  const verb = changes.every((c) => c.change === "added") ? "Created" : changes.every((c) => c.change === "removed") ? "Removed" : "Changed";
-  return { label: `${verb} ${parts.join(" and ")}`, title: names.map(recordedName).join(", ") };
 }
 
 export function hueFromName(name: string): number {

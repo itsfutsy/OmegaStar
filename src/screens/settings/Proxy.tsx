@@ -1,3 +1,4 @@
+import { proxyAddressError } from "../../lib/proxy";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ProxySettings } from "../../api/types";
 import { ms, reducedMotion } from "../../lib/motion";
@@ -67,7 +68,8 @@ export function ProxyRows({ confirmed, setup, onClose, onEdit, onSave }: {
   const submit = () => {
     const next = { url: draft.url.trim().replace(/\/+$/, ""), apiKey: draft.apiKey.trim(), managementKey: draft.managementKey.trim() };
     const found: ProxyErrors = {};
-    if (next.url && !/^https?:\/\//.test(next.url)) found.url = "The CLI proxy address must start with http:// or https://.";
+    const problem = next.url !== confirmed.url && proxyAddressError(next.url);
+    if (problem) found.url = problem;
     if (next.managementKey && next.managementKey === next.apiKey) found.managementKey = "The management key is the proxy's management secret, not one of its API keys.";
     setErrs(found);
     if (found.url) return address.current?.focus();
@@ -100,7 +102,7 @@ export function ProxyRows({ confirmed, setup, onClose, onEdit, onSave }: {
           desc={<Swap on={confirmed.url}>{on ? `Runs go through ${confirmed.url}. Claude in Chrome and claude.ai connectors still use Claude Code's own sign-in.` : "Send every run through a CLIProxyAPI server, so employees share its pool of Claude accounts."}</Swap>}
         />
         <form ref={form} onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate>
-          <Row title="Address" desc={on ? "Leave empty to turn the proxy off." : undefined} mark={false} fail={false}>
+          <Row title="Address" desc={on ? "Use HTTPS for a remote proxy. Leave empty to turn it off." : "Use HTTPS for a remote proxy."} mark={false} fail={false}>
             {field("url", "CLI proxy address", { placeholder: "http://127.0.0.1:8317" })}
           </Row>
           <Row title="API key" desc="One of the keys in the proxy's config." mark={false} fail={false}>

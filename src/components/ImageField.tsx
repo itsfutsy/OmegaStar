@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { DEFAULT_AVATARS } from "../lib/defaultAvatars";
 import { toast } from "../lib/toasts";
 import { Avatar } from "./ui";
 import "./ImageField.css";
@@ -11,14 +10,17 @@ const IMAGE_SIDE = 128;
  *  write WebP). Rejects a file that is not a picture. */
 async function displayImage(file: File): Promise<string> {
   const bmp = await createImageBitmap(file);
-  const side = Math.min(bmp.width, bmp.height);
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = IMAGE_SIDE;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("No canvas");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, IMAGE_SIDE, IMAGE_SIDE);
-  bmp.close();
+  try {
+    const side = Math.min(bmp.width, bmp.height);
+    canvas.width = canvas.height = IMAGE_SIDE;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("No canvas");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, IMAGE_SIDE, IMAGE_SIDE);
+  } finally {
+    bmp.close();
+  }
   return canvas.toDataURL("image/webp", 0.9);
 }
 
@@ -32,6 +34,23 @@ export function ImageField({ name, hue, image, person = false, you = false, onCh
   const request = useRef(0);
   const choicesId = useId();
   const [expanded, setExpanded] = useState(false);
+  const [avatars, setAvatars] = useState<typeof import("../lib/defaultAvatars").DEFAULT_AVATARS>();
+
+  // Each avatar is a data URL that becomes part of the saved profile. Only load
+  // the collection when someone opens the picker.
+  useEffect(() => {
+    if (!expanded || avatars) return;
+    let active = true;
+    import("../lib/defaultAvatars").then(
+      (m) => { if (active) setAvatars(m.DEFAULT_AVATARS); },
+      () => {
+        if (!active) return;
+        setExpanded(false);
+        toast("Could not load the avatars. Try again.", "err");
+      },
+    );
+    return () => { active = false; };
+  }, [expanded, avatars]);
 
   useEffect(() => () => { request.current++; }, [image]);
 
@@ -70,8 +89,8 @@ export function ImageField({ name, hue, image, person = false, you = false, onCh
         <input ref={picker} type="file" accept="image/*" hidden onChange={(ev) => { void pick(ev.target.files?.[0]); ev.target.value = ""; }} />
       </div>
       {expanded ? (
-        <div id={choicesId} className="image-field-choices" role="group" aria-label="Default avatars">
-          {DEFAULT_AVATARS.map((avatar) => (
+        <div id={choicesId} className="image-field-choices" role="group" aria-label="Default avatars" aria-busy={!avatars}>
+          {avatars?.map((avatar) => (
             <button key={avatar.id} type="button" className="image-field-choice" aria-label={`Use ${avatar.name} avatar`} aria-pressed={image === avatar.image} title={avatar.name}
               onClick={() => { change(avatar.image); close(); }}>
               <img src={avatar.image} alt="" width={48} height={48} draggable={false} />

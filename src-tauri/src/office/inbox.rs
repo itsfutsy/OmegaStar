@@ -92,7 +92,7 @@ impl Office {
         let mut out: Vec<Thread> = rows.into_iter().filter_map(|r| threads::present(r, view)).collect();
         if view == View::Archive {
             // A conversation you started is never filed into a row: once done, it is a line of its own.
-            let mut replies = threads::group(db.reply_runs(None)?);
+            let mut replies = threads::group(db.reply_runs()?);
             out.extend(db.archived_tasks(ARCHIVE_ROWS)?.into_iter().map(|root| {
                 let turns = replies.remove(&root.id).unwrap_or_default();
                 Thread::new(root, turns)
@@ -148,7 +148,12 @@ impl Office {
             Some(id) => db.run(id)?.map(|r| r.run).ok_or_else(|| AppError::not_found("the report this reply answers is gone"))?,
             None => run,
         };
-        let replies = threads::group(db.reply_runs(Some(&root.employee_id))?).remove(&root.id).unwrap_or_default();
+        let mut replies = db.turns_of(&root.id)?;
+        replies.retain(|r| r.employee_id == root.employee_id && r.reply_to() == Some(&root.id));
+        // The index returns newest first. Preserve insertion order on ties and
+        // compare full timestamps, as threads::group does for the Inbox.
+        replies.reverse();
+        replies.sort_by_key(|r| r.created_at);
         Ok(Thread::new(root, replies))
     }
 
@@ -2372,7 +2377,7 @@ mod tests {
         let mut out = vec![];
         for t in tables {
             let mut st = c.prepare(&format!("SELECT * FROM {t} ORDER BY rowid")).unwrap();
-            let names: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+            let names: Vec<String> = st.column_names().map(String::from).collect();
             let rows = st
                 .query_map([], |r| {
                     let mut cols = vec![];

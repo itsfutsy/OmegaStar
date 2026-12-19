@@ -43,6 +43,14 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - name: Check shell scripts
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/*.sh
+
+      - name: Exercise the sandbox copy in a temporary home
+        if: runner.os == 'macOS'
+        run: bash scripts/office-copy.test.sh
+
       - run: npm ci
 
       - run: npm run lint

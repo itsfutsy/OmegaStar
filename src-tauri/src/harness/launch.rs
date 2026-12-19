@@ -4,6 +4,49 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+/// A configured path is authoritative, even when missing. Otherwise try the
+/// login shell's PATH, then the provider's usual installer locations.
+pub(crate) fn locate_cli(name: &str, override_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(path) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let found = match crate::claude::child_path() {
+        Some(path) => which::which_in(
+            name,
+            Some(path),
+            std::env::current_dir().unwrap_or_default(),
+        )
+        .ok(),
+        None => which::which(name).ok(),
+    };
+    found.or_else(|| {
+        let home = dirs::home_dir().unwrap_or_default();
+        let executable = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        let mut paths = vec![home.join(".local/bin").join(&executable)];
+        if cfg!(windows) {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                paths.push(
+                    PathBuf::from(appdata)
+                        .join("npm")
+                        .join(format!("{name}.cmd")),
+                );
+            }
+        } else {
+            paths.push(PathBuf::from("/opt/homebrew/bin").join(name));
+            paths.push(PathBuf::from("/usr/local/bin").join(name));
+        }
+        if name == "claude" {
+            paths.push(home.join(".claude/local").join(executable));
+        }
+        paths.into_iter().find(|p| p.is_file())
+    })
+}
+
 pub struct Report {
     pub name: String,
     pub slug: String,

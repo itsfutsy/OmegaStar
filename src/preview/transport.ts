@@ -7,6 +7,7 @@ import type {
   RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
+import { heldUntil } from "../lib/usage";
 import { unmark } from "../lib/format";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
@@ -674,6 +675,23 @@ export function previewTransport(): Transport {
       const q = query.toLowerCase();
       return w.runs.filter((r) => [r.prompt, r.summary ?? "", ...r.cards.map((c) => c.message)].some((t) => t.toLowerCase().includes(q))).slice(0, limit);
     },
+    queue_hold: ({ runId }) => {
+      const r = need(runId);
+      const provider = w.employees.find((e) => e.id === r.employeeId)?.harness ?? w.settings.harness;
+      const until = heldUntil(provider, w.usage, Date.now());
+      return until ? { until, rateLimit: provider === "claude" && w.usage.heldForRateLimit } : null;
+    },
+    usage_week: async ({ starts }) => {
+      const [today, week] = await Promise.all([h.run_usage({ since: starts[0] }), h.run_usage({ since: starts[6] })]);
+      const costs = starts.map(() => 0);
+      const current = new Set(w.employees.map((e) => e.id));
+      for (const r of w.runs) {
+        if (!r.endedAt || !current.has(r.employeeId)) continue;
+        const i = starts.findIndex((since) => Date.parse(r.createdAt) >= Date.parse(since));
+        if (i >= 0) costs[i] += r.costUsd ?? 0;
+      }
+      return { today: today.employees, week, costs };
+    },
     run_usage: ({ since }) => {
       const done = w.runs.filter((r) => r.endedAt && r.createdAt >= since);
       const handedOn = (r: Run) => w.runs.filter((x) => (x.kind.type === "delegated" || x.kind.type === "asked") && x.kind.parentRunId === r.id).length;
@@ -723,7 +741,7 @@ export function previewTransport(): Transport {
     // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you
     // less as their skills grow, with two asks still waiting on you. Stable from load to load (no randomness).
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    team_stats: () => {
+    team_stats: ({ includeNumbers }) => {
       const now = Date.now(), today = new Date();
       const asks: TeamStats["asks"] = [];
       const tokens: TeamStats["tokens"] = [];
@@ -751,7 +769,7 @@ export function previewTransport(): Transport {
       return {
         staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, departedAt: null })),
         asks: asks.sort((a, b) => a.at.localeCompare(b.at)),
-        numbers: weeklyNumbers(w.runs, w.employees),
+        numbers: includeNumbers === false ? [] : weeklyNumbers(w.runs, w.employees),
         tokens: tokens.sort((a, b) => a.day.localeCompare(b.day)),
       };
     },
@@ -1018,11 +1036,11 @@ export function previewTransport(): Transport {
       return p;
     },
     settings: () => w.settings,
-    save_settings: ({ settings }) => {
-      w.settings = settings;
+    save_settings: ({ settings, keepPaused }) => {
+      w.settings = keepPaused ? { ...settings, paused: w.settings.paused } : settings;
       changed();
       emit("alerts:updated", null);
-      return settings;
+      return w.settings;
     },
     open_data_dir: () => null,
     backup_status: () => w.backup,

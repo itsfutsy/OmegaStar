@@ -59,18 +59,9 @@ impl Office {
             "notYet" => None,
             _ => return Err(AppError::invalid("verdict must be found or notYet")),
         };
-        {
-            let mut active = lock(&self.0.active);
-            let a = active.get_mut(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
-            if a.verdict {
-                return Err(AppError::conflict("you already recorded what you found in this run"));
-            }
-            a.verdict = true;
-        }
-        let note = {
-            let db = self.db();
+        let note = self.record_verdict(caller_run, |db| {
             let Some(mut c) = db.check(&check_id)?.filter(Check::waiting) else {
-                return Ok(json!({ "note": "Nothing changed: the wait was already handed over or closed. Send nothing; end now with one line." }));
+                return Ok("Nothing changed: the wait was already handed over or closed. Send nothing; end now with one line.");
             };
             let note = match found {
                 Some(found) => {
@@ -85,8 +76,8 @@ impl Office {
                 }
             };
             db.save_check(&c)?;
-            note
-        };
+            Ok(note)
+        })?;
         self.sink().org_changed();
         Ok(json!({ "note": note }))
     }
@@ -316,6 +307,26 @@ mod tests {
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_verdict_can_be_retried_once() {
+        let ada = employee_named("Ada");
+        let (office, dir) = office_with(&[&ada], false).await;
+        save(&office, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
+        office.watch_tick(monday(0, 10)).await.unwrap();
+        let look = looks(&office, &ada).remove(0);
+        working(&office, &look);
+        let conn = rusqlite::Connection::open(dir.join("office.db")).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_check BEFORE INSERT ON checks BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        let args = json!({ "verdict": "notYet" });
+        assert!(office.look_result_tool(&look.id, &args).is_err());
+        conn.execute_batch("DROP TRIGGER fail_check").unwrap();
+        office.look_result_tool(&look.id, &args).unwrap();
+        assert!(office.look_result_tool(&look.id, &args).is_err());
+        drop(conn);
+        drop(office);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

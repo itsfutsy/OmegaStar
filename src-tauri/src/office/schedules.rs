@@ -187,11 +187,14 @@ impl Office {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
         }
-        let (mut created, held, office_due) = {
-            let db = self.db();
+        // Claim slots and queue their runs together. A later failure must not spend
+        // an earlier slot or leave a condition registered that will never start.
+        let db = self.db();
+        let (mut created, held, office_due) = db.tx(|| {
             let settings = db.settings()?.unwrap_or_default();
             if settings.paused {
-                return Ok(());
+                // Existing conversations still need the hold and queue checks below.
+                return Ok((vec![], vec![], vec![]));
             }
             let tz = settings.zone();
             let (mut created, mut held, mut office_due) = (vec![], vec![], vec![]);
@@ -201,12 +204,16 @@ impl Office {
                 }
                 let Ok(cron) = schedule::parse(&s.cron) else { continue };
                 let Some(slot) = schedule::due_slot(&cron, last, now, &tz) else { continue };
-                db.set_last_slot(&s.id, slot)?;
+                let context = |mut error: AppError| {
+                    error.message = format!("Routine {} at {slot}: {}", s.id, error.message);
+                    error
+                };
+                db.set_last_slot(&s.id, slot).map_err(context)?;
                 // Kept to business hours: a slot outside them is skipped, never caught up later.
                 if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &tz) {
                     continue;
                 }
-                if db.schedule_has_queued_run(&s.id)? || lock(&self.0.polling).contains_key(&s.id) {
+                if db.schedule_has_queued_run(&s.id).map_err(context)? || lock(&self.0.polling).contains_key(&s.id) {
                     continue;
                 }
                 let Some(e) = db.employee(&s.employee_id)? else { continue };
@@ -218,16 +225,16 @@ impl Office {
                     office_due.push((s, slot, last));
                     continue;
                 }
-                let prompt = slot_prompt(&db, &s, &e, slot)?;
+                let prompt = slot_prompt(&db, &s, &e, slot).map_err(context)?;
                 let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot, label: s.label.clone(), quiet: s.quiet, model: s.model.clone(), effort: s.effort, review: s.review, office: s.office };
                 let run = Run::new(&s.employee_id, kind, prompt, now);
                 let may_poll = e.clearance == Clearance::Autonomous && !self.0.sandbox && !self.0.closing.load(Ordering::SeqCst);
                 match s.condition.filter(|_| may_poll) {
                     Some(condition) => {
-                        lock(&self.0.polling).insert(s.id.clone(), None);
+                        db.begin_poll(&s.id, &condition, &run).map_err(context)?;
                         held.push(conditions::Held { schedule_id: s.id, run, condition, home: self.employee_dir(&e.id) });
                     }
-                    None if db.insert_run(&run, &run.id)? => created.push(run),
+                    None if db.insert_run(&run, &run.id).map_err(context)? => created.push(run),
                     None => {}
                 }
             }
@@ -276,8 +283,10 @@ impl Office {
                     created.push(run);
                 }
             }
-            (created, held, office_due)
-        };
+            Ok((created, held, office_due))
+        })?;
+        lock(&self.0.polling).extend(held.iter().map(|h| (h.schedule_id.clone(), None)));
+        drop(db);
         for (s, slot, last) in office_due {
             match self.office_run(&s, slot, now) {
                 Ok(run) => created.extend(run),
@@ -2614,6 +2623,58 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[tokio::test]
+    async fn interrupted_polls_are_reported_once_without_repeating_the_command() {
+        let (office, dir, ada) = watch("echo ran > polls.txt").await;
+        let s = office.schedules(&ada.id).unwrap().remove(0);
+        let kind = RunKind::Scheduled { schedule_id: s.id.clone(), slot: nine(), label: s.label, quiet: false,
+            model: None, effort: None, review: false, office: false };
+        let run = Run::new(&ada.id, kind, "Review changes".into(), nine());
+        office.db().begin_poll(&s.id, s.condition.as_ref().unwrap(), &run).unwrap();
+        drop(office);
+        let office = open_office(&dir).await;
+        office.db().recover_polls(now()).unwrap();
+        let lost = office.run(&run.id).unwrap();
+        assert_eq!(lost.state, RunState::Lost);
+        assert!(lost.error.unwrap().contains("interrupted"));
+        assert!(!office.employee_dir(&ada.id).join("polls.txt").exists());
+        assert!(!office.db().finish_poll(&s.id, &run.id).unwrap());
+        drop(office);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_settlement_is_visible_before_the_next_slot() {
+        let (office, dir, ada) = watch("echo ready").await;
+        let conn = rusqlite::Connection::open(dir.join("office.db")).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty());
+        conn.execute_batch("DROP TRIGGER fail_queue").unwrap();
+        office.tick(nine() + chrono::Duration::days(1)).unwrap();
+        office.polled().await;
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[1].state, RunState::Lost);
+        drop((office, conn));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn quitting_before_a_pending_poll_starts_does_not_launch_its_command() {
+        let (office, dir, ada) = watch("echo ran > polls.txt").await;
+        office.tick(nine()).unwrap();
+        // The current-thread runtime has not yielded to the spawned task yet.
+        assert!(lock(&office.0.polling).contains_key("s1"));
+        office.shutdown();
+        office.polled().await;
+        assert!(!office.employee_dir(&ada.id).join("polls.txt").exists());
+        assert_eq!(log_of(&office, &ada), None);
+        drop(office);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn a_condition_that_prints_nothing_starts_no_run_and_spends_its_slot() {
         let (office, dir, ada) = watch("echo ran >> polls.txt; printf ' \\n\\t\\n'").await;
         office.tick(nine()).unwrap();
@@ -2724,6 +2785,27 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[tokio::test]
+    async fn a_failed_tick_spends_no_slots_and_leaves_no_condition_waiting() {
+        let (office, dir, ada) = watch("echo ready").await;
+        let last = nine() - chrono::Duration::hours(1);
+        let other = Schedule { id: "s2".into(), ..routine(&ada.id, "0 9 * * *") };
+        office.db().save_schedule(&other, last).unwrap();
+        let conn = rusqlite::Connection::open(dir.join("office.db")).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        assert!(office.tick(nine()).unwrap_err().message.contains("Routine s2"));
+        assert!(lock(&office.0.polling).is_empty());
+        for id in ["s1", "s2"] {
+            assert_eq!(office.db().schedule(id).unwrap().unwrap().1, last);
+        }
+        conn.execute_batch("DROP TRIGGER fail_queue").unwrap();
+        office.tick(nine()).unwrap();
+        office.polled().await;
+        assert_eq!(office.db().recent_runs(Some(&ada.id), 10).unwrap().len(), 2);
+        drop((office, conn));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_condition_that_prints_nothing_counts_each_run_it_saved() {
         let (office, dir, ada) = watch("printf ' \\n'").await;
         assert_eq!(log_of(&office, &ada), None, "it has not run yet");
@@ -2824,25 +2906,27 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[cfg(unix)]
     #[tokio::test]
     async fn a_condition_that_settles_after_its_routine_changed_records_nothing() {
-        for change in ["condition", "disabled", "deleted"] {
-            let (office, dir, ada) = watch("cat gate >/dev/null").await;
+        let changes = ["condition", "disabled", "deleted"];
+        for (change, output) in changes.into_iter().flat_map(|change| [(change, ""), (change, "old")]) {
+            let (office, dir, ada) = watch("cat gate").await;
             let gate = office.employee_dir(&ada.id).join("gate");
             assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
             office.tick(nine()).unwrap();
             let draft = office.schedules(&ada.id).unwrap().remove(0).draft();
             match change {
-                "condition" => drop(office.save_schedule(ScheduleDraft { condition: Some("cat gate".into()), ..draft }).unwrap()),
+                "condition" => drop(office.save_schedule(ScheduleDraft { condition: Some("cat gate >/dev/null".into()), ..draft }).unwrap()),
                 "disabled" => drop(office.save_schedule(ScheduleDraft { enabled: false, ..draft }).unwrap()),
                 _ => office.delete_schedule("s1").unwrap(),
             }
-            let release = std::thread::spawn(move || fs::write(gate, b"").unwrap());
+            let release = std::thread::spawn(move || fs::write(gate, output).unwrap());
             office.polled().await;
             release.join().unwrap();
+            assert!(office.db().recent_runs(Some(&ada.id), 1).unwrap().is_empty(), "{change}: stale output must not queue a run");
             let kept = office.db().schedule("s1").unwrap().is_some();
             let left = if kept { log_of(&office, &ada) } else { None };
             assert_eq!(left, None, "{change}: what the old condition came to is not counted");
             if change == "deleted" {
-                office.db().save_schedule(&Schedule { condition: Some("cat gate >/dev/null".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
+                office.db().save_schedule(&Schedule { condition: Some("cat gate".into()), ..routine(&ada.id, "0 9 * * *") }, nine()).unwrap();
                 assert_eq!(log_of(&office, &ada), None, "nothing was kept for the deleted routine");
             }
 

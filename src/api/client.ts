@@ -22,6 +22,7 @@ function getTransport(): Promise<Transport> {
       // `npm run dev` in a plain browser: the invented office in src/preview. Vite drops this from builds.
       : import.meta.env.DEV ? import("../preview/transport").then((m) => m.previewTransport())
       : Promise.reject(new OfficeError({ code: "unavailable", message: "OmegaStar runs in its desktop app." }));
+    void transport.catch(() => { transport = null; });
   }
   return transport;
 }
@@ -58,7 +59,33 @@ export async function call<K extends CommandName>(
 
 type Handler<E extends EventName> = (payload: Events[E]) => void;
 const subscribers: { [E in EventName]?: Set<Handler<E>> } = {};
-const attached = new Set<EventName>();
+const attached = new Map<EventName, Promise<void>>();
+
+/** Keep one listener per event, including during retry. Callers that load an
+ *  initial snapshot can wait until its listener is in place. */
+export function listening<E extends EventName>(name: E): Promise<void> {
+  const existing = attached.get(name);
+  if (existing) return existing;
+  const ready = (async () => {
+    for (const delay of [0, 250, 1000]) {
+      if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+      try {
+        const t = await getTransport();
+        await t.listen(name, (payload) => {
+          const current = subscribers[name] as Set<Handler<E>> | undefined;
+          current?.forEach((h) => h(payload));
+        });
+        return;
+      } catch {
+        // A transient listener failure should not permanently silence a mounted screen.
+      }
+    }
+    attached.delete(name);
+    console.warn(`Could not subscribe to ${name}`);
+  })();
+  attached.set(name, ready);
+  return ready;
+}
 
 /** Subscribe to an Office event. Returns a synchronous unsubscribe. One IPC listener per event name. */
 export function subscribe<E extends EventName>(name: E, handler: Handler<E>): () => void {
@@ -68,15 +95,7 @@ export function subscribe<E extends EventName>(name: E, handler: Handler<E>): ()
     (subscribers as Record<EventName, Set<Handler<E>>>)[name] = set;
   }
   set.add(handler);
-  if (!attached.has(name)) {
-    attached.add(name);
-    void getTransport().then((t) =>
-      t.listen(name, (payload) => {
-        const current = subscribers[name] as Set<Handler<E>> | undefined;
-        current?.forEach((h) => h(payload));
-      }),
-    );
-  }
+  void listening(name);
   return () => {
     set.delete(handler);
   };

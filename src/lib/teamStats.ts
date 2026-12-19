@@ -1,7 +1,7 @@
 import type { TeamStats } from "../api/types";
 
 /** The team's last seven days, for the foot of the Usage page: what it used and how it went with what it asked you. */
-export type TeamWeek = {
+type TeamWeek = {
   /** Tokens the team used this week. */
   tokens: number;
   /** Cards that asked you something this week. */

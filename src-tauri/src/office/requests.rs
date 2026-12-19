@@ -71,70 +71,81 @@ impl Office {
     /// the requester recorded it (`recorded_by`): that run already holds the reply and carries on itself.
     /// The follow-up resumes the run that made the request when it can (`origin_session`).
     pub fn resolve_request(&self, request_id: &str, target: RequestState, response: Option<String>, recorded_by: Option<&str>) -> Result<HumanRequest> {
+        let (req, follow_up) = {
+            let db = self.db();
+            db.tx(|| Self::resolve_request_in(&db, request_id, target, response, recorded_by))?
+        };
+        self.announce_resolution(&req, follow_up);
+        Ok(req)
+    }
+
+    /// Save the reply and enqueue its follow-up in the caller's transaction.
+    pub(super) fn resolve_request_in(
+        db: &Store, request_id: &str, target: RequestState, response: Option<String>, recorded_by: Option<&str>,
+    ) -> Result<(HumanRequest, Option<Run>)> {
         if target == RequestState::Open {
             return Err(AppError::invalid("a request cannot be reopened"));
         }
-        let (req, follow_up) = {
-            let db = self.db();
-            let mut r = db.request(request_id)?.ok_or_else(|| AppError::not_found("request not found"))?;
-            if r.kind == RequestKind::Info {
-                return Err(AppError::invalid("an FYI needs no reply, so it cannot be answered or closed"));
-            }
-            let had_reply = matches!(r.state, RequestState::Answered | RequestState::Done) && r.response.is_some();
-            let by_requester = recorded_by == Some(r.employee_id.as_str());
-            let terminal = matches!(r.state, RequestState::Done | RequestState::Cancelled);
-            if terminal && r.state != target {
-                return Err(AppError::conflict(format!("request is already {}", r.state.as_str())));
-            }
-            if let Some(resp) = response.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                r.response = Some(resp);
-            }
-            if r.state != target {
-                r.state = target;
-                r.resolved_at = Some(now());
-            }
-            db.save_request(&r)?;
-            let replied = matches!(r.state, RequestState::Answered | RequestState::Done) && r.response.is_some();
-            let resume = replied && !had_reply && !by_requester;
-            let follow_up = match (resume, db.employee(&r.employee_id)?, db.person(&r.person_id)?) {
-                (true, Some(_), person) => {
-                    let who = person.map(|p| p.name).unwrap_or_else(|| "A person".into());
-                    let ceo = ceo_of(&db)?;
-                    let kind = r.kind.as_str();
-                    let mut run = Run::new(&r.employee_id, RunKind::FollowUp { request_id: r.id.clone(), person_id: r.person_id.clone() }, String::new(), now());
-                    let (session, quote) = Self::origin_session(&db, r.run_id.as_deref(), &run.id)?;
-                    let heard = r.delivery.as_ref().and_then(|d| d.watch.as_ref()).and_then(|w| w.heard.as_ref());
-                    let judged = heard.filter(|h| matches!(h.verdict, Verdict::Answered | Verdict::Done | Verdict::AskedBack));
-                    let mut read = String::new();
-                    if let Some(h) = judged.filter(|h| !h.note.trim().is_empty()) {
-                        read += &format!("\n\nOmegaStar read their reply as: {}", h.note.trim());
-                    }
-                    if judged.is_some_and(|h| h.verdict == Verdict::AskedBack) {
-                        read += "\n\nThey asked something back: answer it on the same thread, then record a new request and `sent` for what you still need.";
-                    }
-                    let origin = quote.map(|q| format!("You were talking with {ceo}, whose message was:\n\n{q}\n\n")).unwrap_or_default();
-                    run.prompt = format!(
-                        "{who} replied to your {kind} (request `{}`, asked {}).\n\nYour original ask:\n{}\n\nTheir response:\n{}{read}\n\n{origin}\
+        let mut r = db.request(request_id)?.ok_or_else(|| AppError::not_found("request not found"))?;
+        if r.kind == RequestKind::Info {
+            return Err(AppError::invalid("an FYI needs no reply, so it cannot be answered or closed"));
+        }
+        let had_reply = matches!(r.state, RequestState::Answered | RequestState::Done) && r.response.is_some();
+        let by_requester = recorded_by == Some(r.employee_id.as_str());
+        let terminal = matches!(r.state, RequestState::Done | RequestState::Cancelled);
+        if terminal && r.state != target {
+            return Err(AppError::conflict(format!("request is already {}", r.state.as_str())));
+        }
+        if let Some(resp) = response.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            r.response = Some(resp);
+        }
+        if r.state != target {
+            r.state = target;
+            r.resolved_at = Some(now());
+        }
+        db.save_request(&r)?;
+        let replied = matches!(r.state, RequestState::Answered | RequestState::Done) && r.response.is_some();
+        let resume = replied && !had_reply && !by_requester;
+        let follow_up = match (resume, db.employee(&r.employee_id)?, db.person(&r.person_id)?) {
+            (true, Some(_), person) => {
+                let who = person.map(|p| p.name).unwrap_or_else(|| "A person".into());
+                let ceo = ceo_of(db)?;
+                let kind = r.kind.as_str();
+                let mut run = Run::new(&r.employee_id, RunKind::FollowUp { request_id: r.id.clone(), person_id: r.person_id.clone() }, String::new(), now());
+                let (session, quote) = Self::origin_session(db, r.run_id.as_deref(), &run.id)?;
+                let heard = r.delivery.as_ref().and_then(|d| d.watch.as_ref()).and_then(|w| w.heard.as_ref());
+                let judged = heard.filter(|h| matches!(h.verdict, Verdict::Answered | Verdict::Done | Verdict::AskedBack));
+                let mut read = String::new();
+                if let Some(h) = judged.filter(|h| !h.note.trim().is_empty()) {
+                    read += &format!("\n\nOmegaStar read their reply as: {}", h.note.trim());
+                }
+                if judged.is_some_and(|h| h.verdict == Verdict::AskedBack) {
+                    read += "\n\nThey asked something back: answer it on the same thread, then record a new request and `sent` for what you still need.";
+                }
+                let origin = quote.map(|q| format!("You were talking with {ceo}, whose message was:\n\n{q}\n\n")).unwrap_or_default();
+                run.prompt = format!(
+                    "{who} replied to your {kind} (request `{}`, asked {}).\n\nYour original ask:\n{}\n\nTheir response:\n{}{read}\n\n{origin}\
 Continue the work that was waiting on this within your standing rules, then report. If a rule says {ceo} \
 has to start that work, hand it back with what they need to start it instead of doing it.",
-                        r.id,
-                        r.created_at.format("%Y-%m-%d"),
-                        r.message,
-                        r.response.as_deref().unwrap_or("")
-                    );
-                    db.insert_run(&run, &session)?.then_some(run)
-                }
-                _ => None,
-            };
-            (r, follow_up)
+                    r.id,
+                    r.created_at.format("%Y-%m-%d"),
+                    r.message,
+                    r.response.as_deref().unwrap_or("")
+                );
+                db.insert_run(&run, &session)?.then_some(run)
+            }
+            _ => None,
         };
-        self.announce(&req);
+        Ok((r, follow_up))
+    }
+
+    pub(super) fn announce_resolution(&self, req: &HumanRequest, follow_up: Option<Run>) {
+        self.announce(req);
         if let Some(run) = follow_up {
             self.sink().run_updated(&run);
             self.pump();
         }
         self.sink().org_changed();
-        Ok(req)
     }
 
     // ------------------------------------------------------------------ watching requests for replies

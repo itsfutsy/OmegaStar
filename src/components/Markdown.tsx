@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { call, errorMessage } from "../api/client";
+import { decoded } from "../lib/format";
 import { ReaderContext, textFile } from "../lib/reader";
 import { toast } from "../lib/toasts";
 import { Lightbox, loadImage, type Shot } from "./Lightbox";
@@ -25,15 +26,6 @@ const imageCode = (path: string, alt = "") =>
 // DOMPurify drops file: and C:\ hrefs and a bare /Users/... href would resolve inside the webview.
 const OPEN_PATH = new RegExp(String.raw`^${ROOT}\S+$`);
 const pathAttrs = (path: string) => `class="md-path" data-open-path="${esc(path)}" title="Open"`;
-// A file URL is percent-encoded (a space is %20), and so is a path in a markdown link or image, by its writer or by
-// marked. A path that does not decode is taken as written.
-const decoded = (s: string) => {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-};
 const LOCAL = new RegExp(`^${ROOT}`);
 /** The local path a link points at, or null for a web link. A file URL of a drive path (`file:///C:/notes.md`) loses
  *  the slash before its drive, which Windows does not take as part of a path. */

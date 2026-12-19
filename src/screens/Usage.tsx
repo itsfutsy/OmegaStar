@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { call } from "../api/client";
-import type { EmployeeUsage, RoutineLine, RunUsage } from "../api/types";
+import type { EmployeeUsage, RoutineLine } from "../api/types";
 import { dollars, firstName, officeClock, plural } from "../lib/format";
 import { refreshOrg, useNow, useOrg, useQuery } from "../lib/hooks";
 import { openMember } from "../lib/router";
@@ -60,13 +60,13 @@ export function UsageScreen() {
   const today = dayStart(now);
   // What was used since each of the last seven midnights: today's numbers are the first, the week's the last.
   const starts = useMemo(() => Array.from({ length: 7 }, (_, i) => dayStart(Date.parse(today), i)), [today]);
-  const usage = useQuery((): Promise<RunUsage[]> => Promise.all(starts.map((since) => call("run_usage", { since }))), [starts], ["run:updated"]);
+  const usage = useQuery(() => call("usage_week", { starts }), [starts], ["run:updated"]);
   const reviews = useQuery(() => call("week_reviews"), [], ["run:updated"]);
   const lines = useQuery(() => call("routine_lines", {}), [], ["run:updated", "org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
   const zone = officeClock(settings.data?.timeZone)?.zone;
-  const stats = useQuery(() => call("team_stats"), [], ["org:changed", "run:updated"]);
-  const team = useMemo(() => (stats.data ? teamWeek(stats.data) : null), [stats.data]);
+  const stats = useQuery(() => call("team_stats", { includeNumbers: false }), [], ["org:changed", "run:updated"]);
+  const team = useMemo(() => (stats.data ? teamWeek(stats.data, new Date(today)) : null), [stats.data, today]);
   const [span, setSpanNow] = useState<Span>("today");
   // The notes change with the span; they fade into place once it has changed, never on the first paint.
   const [moved, setMoved] = useState(false);
@@ -75,10 +75,10 @@ export function UsageScreen() {
   const main = useScrollFade<HTMLDivElement>();
 
   const employees = snap?.employees ?? [];
-  const week = usage.data?.[6];
-  const shown = usage.data ? (span === "today" ? usage.data[0] : usage.data[6]) : undefined;
+  const week = usage.data?.week;
+  const shown = span === "today" ? usage.data?.today : week?.employees;
   const rows = employees.filter((e) => week?.employees.some((y) => y.employeeId === e.id)).map((e) => {
-    const x = shown?.employees.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
+    const x = shown?.find((y) => y.employeeId === e.id) ?? NO_USAGE(e.id);
     const mine = (lines.data ?? []).filter((l) => l.employeeId === e.id);
     const ran: ScheduleRow[] = (week?.routines ?? []).filter((r) => r.employeeId === e.id)
       .map((r) => ({ scheduleId: r.scheduleId, label: r.label, runs: r.runs, costUsd: r.costUsd, line: mine.find((l) => l.scheduleId === r.scheduleId) }));
@@ -102,9 +102,7 @@ export function UsageScreen() {
   const total = rows.reduce((s, r) => s + r.x.costUsd, 0);
   const runsTotal = rows.reduce((s, r) => s + r.x.runs, 0);
   const people = rows.filter((r) => r.x.runs > 0).length;
-  // What each day used, from the cumulative totals: a day is what its midnight saw less what the next one did.
-  const spent = (d: number) => (usage.data?.[d]?.employees ?? []).reduce((s, x) => s + x.costUsd, 0);
-  const days = usage.data ? starts.map((at, i) => ({ at, cost: Math.max(0, spent(i) - (i ? spent(i - 1) : 0)) })).reverse() : null;
+  const days = usage.data?.costs.map((cost, i) => ({ at: starts[i], cost })).reverse() ?? null;
   const toggle = (id: string) => setClosed((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   let list: ReactNode;

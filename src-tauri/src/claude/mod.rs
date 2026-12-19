@@ -45,11 +45,7 @@ pub fn child_path() -> Option<OsString> {
         #[cfg(unix)]
         {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-            let mut c = std::process::Command::new(shell);
-            leave_appimage(&mut c);
-            let out = c.args(["-lc", "printf %s \"$PATH\""]).output().ok()?;
-            let p = String::from_utf8(out.stdout).ok()?;
-            (!p.trim().is_empty()).then(|| OsString::from(p.trim()))
+            login_path(OsStr::new(&shell), Duration::from_secs(5))
         }
         #[cfg(not(unix))]
         {
@@ -59,33 +55,47 @@ pub fn child_path() -> Option<OsString> {
     .clone()
 }
 
-fn fallback_locations() -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let mut v = vec![];
-    if cfg!(windows) {
-        v.push(home.join(".local/bin/claude.exe"));
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            v.push(PathBuf::from(appdata).join("npm").join("claude.cmd"));
+/// A startup script may print a greeting or block. A private file avoids
+/// waiting for EOF from background processes that inherit the shell's stdout.
+#[cfg(unix)]
+fn login_path(shell: &OsStr, limit: Duration) -> Option<OsString> {
+    use std::io::{Read, Seek};
+    use std::os::unix::{ffi::OsStringExt, process::CommandExt};
+
+    let mut output = tempfile::tempfile().ok()?;
+    let mut command = std::process::Command::new(shell);
+    leave_appimage(&mut command);
+    let mut child = command
+        .args(["-lc", r#"printf '\000%s\000' "$PATH""#])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn().ok()?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                kill_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
-    } else {
-        v.push(home.join(".local/bin/claude"));
-        v.push(PathBuf::from("/opt/homebrew/bin/claude"));
-        v.push(PathBuf::from("/usr/local/bin/claude"));
     }
-    v.push(home.join(".claude/local").join(if cfg!(windows) { "claude.exe" } else { "claude" }));
-    v
+    output.rewind().ok()?;
+    let mut bytes = Vec::new();
+    output.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+    let mut parts = bytes.split(|b| *b == 0);
+    let path = parts.nth(1)?;
+    (!path.is_empty() && parts.next().is_some()).then(|| OsString::from_vec(path.to_vec()))
 }
 
 pub fn locate(override_path: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
-        let p = PathBuf::from(p);
-        return p.is_file().then_some(p);
-    }
-    let found = match child_path() {
-        Some(path) => which::which_in("claude", Some(path), std::env::current_dir().unwrap_or_default()).ok(),
-        None => which::which("claude").ok(),
-    };
-    found.or_else(|| fallback_locations().into_iter().find(|p| p.is_file()))
+    crate::harness::launch::locate_cli("claude", override_path)
 }
 
 /// A child process with no console window, the login shell's PATH and none of the inherited
@@ -520,6 +530,19 @@ pub async fn probe_usage(program: &Path, cwd: &Path) -> Option<UsageSample> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn login_path_ignores_greetings_and_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("shell");
+        std::fs::write(&shell, "#!/bin/sh\necho hello\nPATH='/first dir:/second'\neval \"$2\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(login_path(shell.as_os_str(), Duration::from_secs(3)), Some(OsString::from("/first dir:/second")));
+        std::fs::write(&shell, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        assert!(login_path(shell.as_os_str(), Duration::from_millis(50)).is_none());
+    }
+
     use super::*;
     use crate::claude::fixtures::*;
     use crate::fixtures::{self, scheduled};

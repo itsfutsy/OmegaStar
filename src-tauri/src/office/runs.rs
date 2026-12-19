@@ -140,6 +140,36 @@ impl Office {
         Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
     }
 
+    /// Resolve a queued retry against its captured provider, even if the
+    /// employee has changed providers since the original claim.
+    pub fn queue_hold(&self, run_id: &str) -> Result<Option<QueueHold>> {
+        let harness = {
+            let db = self.db();
+            let Some(r) = db.run(run_id)?.filter(|r| r.run.state == RunState::Queued) else { return Ok(None) };
+            if let Some(pinned) = db.execution(run_id)? {
+                pinned.harness
+            } else {
+                let Some(e) = db.employee(&r.run.employee_id)? else { return Ok(None) };
+                harness_for(&e, &db.settings()?.unwrap_or_default())
+            }
+        };
+        let (until, rate_limit) = match harness {
+            Harness::Claude => {
+                let u = lock(&self.0.usage);
+                (u.held_until, u.held_for_rate_limit)
+            }
+            Harness::Codex => {
+                let hold = lock(&self.0.codex_hold);
+                (hold.until, hold.rate)
+            }
+        };
+        Ok(until.filter(|t| *t > now()).map(|until| QueueHold { until, rate_limit }))
+    }
+
+    pub fn usage_week(&self, starts: [Ts; 7]) -> Result<UsageWeek> {
+        self.read_snapshot(|db| db.usage_week(starts))
+    }
+
     /// Each routine of `employee_id` (with `None`, everyone's) and what its runs did since it began, for the one
     /// sentence under it on the employee's page.
     pub fn routine_lines(&self, employee_id: Option<&str>) -> Result<Vec<RoutineLine>> {
@@ -154,8 +184,10 @@ impl Office {
     }
 
     /// How the team grew and what it got done, day by day, for the Usage page.
-    pub fn team_stats(&self) -> Result<TeamStats> {
-        self.db().team_stats()
+    pub fn team_stats(&self, include_numbers: bool) -> Result<TeamStats> {
+        // The all-time aggregates scan the run history. Keep them off the
+        // writer lock and read the tables from a single WAL snapshot.
+        self.read_snapshot(|db| db.team_stats(include_numbers))
     }
 
     pub fn run(&self, run_id: &str) -> Result<Run> {
@@ -164,9 +196,13 @@ impl Office {
 
     pub fn run_detail(&self, run_id: &str) -> Result<RunDetail> {
         let run = self.run(run_id)?;
-        let transcript = fs::read_to_string(self.transcript_path(run_id)).unwrap_or_default();
+        let events = match File::open(self.transcript_path(run_id)) {
+            Ok(file) => harness::replay_reader(std::io::BufReader::new(file), &self.employee_dir(&run.employee_id))?,
+            // Retention can remove transcripts, and queued runs have no file yet.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
         let children = self.db().children(run_id)?;
-        let events = harness::replay(&transcript, &self.employee_dir(&run.employee_id));
         Ok(RunDetail { events, run, children })
     }
 
@@ -330,6 +366,11 @@ impl Office {
                     dropped.push(r);
                     continue;
                 };
+                // A slot may have been queued before Pause, or its condition may
+                // have completed since. Manual runs and ordinary replies still start.
+                if settings.paused && (matches!(r.kind, RunKind::Scheduled { .. }) || r.check.is_some()) {
+                    continue;
+                }
                 let config = pinned.unwrap_or_else(|| harness::Execution::capture(employee, &settings, &r.kind));
                 let codex = config.harness == Harness::Codex;
                 let (held, account_ok) = if codex { (codex_held, true) } else { (held, account_ok) };
@@ -2357,6 +2398,47 @@ mod tests {
         let mut s = office.settings().unwrap();
         s.max_concurrent_runs = cap;
         office.db().set_settings(&s).unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_retries_show_the_pinned_providers_transient_hold() {
+        let dir = temp_path("queue-hold");
+        let mut e = fixtures::employee();
+        e.harness = Some(Harness::Codex);
+        let office = claiming_office(&dir, &[&e]).await;
+        let r = queue(&office, &e, RunKind::Manual, None, RunState::Queued);
+        let pinned = harness::Execution::capture(&e, &office.settings().unwrap(), &r.kind);
+        office.db().claim_execution(&r.id, &pinned).unwrap();
+        e.harness = Some(Harness::Claude);
+        office.db().save_employee(&e).unwrap();
+        let until = now() + chrono::Duration::hours(1);
+        office.hold_codex_until(until, Limit::Transient);
+        let hold = office.queue_hold(&r.id).unwrap().unwrap();
+        assert!(hold.rate_limit);
+        assert_eq!(hold.until, until);
+        let new = queue(&office, &e, RunKind::Manual, None, RunState::Queued);
+        assert!(office.queue_hold(&new.id).unwrap().is_none());
+        drop(office);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pausing_holds_queued_schedules_but_allows_manual_work() {
+        let dir = temp_path("pause");
+        let e = fixtures::employee();
+        let office = claiming_office(&dir, &[&e]).await;
+        office.set_paused(true).unwrap();
+        let routine = queue(&office, &e, scheduled(0), None, RunState::Queued);
+        let manual = queue(&office, &e, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.iter().map(|r| &r.id).collect::<Vec<_>>(), [&manual.id]);
+        assert_eq!(office.run(&routine.id).unwrap().state, RunState::Queued);
+        let settings = AppSettings { paused: false, ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.iter().map(|r| &r.id).collect::<Vec<_>>(), [&routine.id]);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

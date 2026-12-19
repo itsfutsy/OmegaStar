@@ -700,6 +700,23 @@ pub struct RunUsage {
     pub routines: Vec<RoutineUsage>,
 }
 
+/// A provider hold which currently prevents the queue from claiming a run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueHold {
+    pub until: Ts,
+    pub rate_limit: bool,
+}
+
+/// Today, the last seven days, and costs by local calendar day, newest first.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWeek {
+    pub today: Vec<EmployeeUsage>,
+    pub week: RunUsage,
+    pub costs: [f64; 7],
+}
+
 /// What the Usage page reads, all time: who works here, what each person asked you, every weekly number they
 /// reported and the tokens they used. Days are this computer's local dates.
 #[derive(Debug, Clone, Serialize, PartialEq)]

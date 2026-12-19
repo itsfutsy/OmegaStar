@@ -361,6 +361,9 @@ impl Office {
             log!("could not write {RUNNING_MARKER}: {e}");
         }
         let store = Store::open(&data_dir.join(crate::store::DB_FILE))?;
+        if !crate::sandbox::is_sandbox(&data_dir) {
+            store.recover_polls(now())?;
+        }
         seed_zone(&store, crate::model::detect_zone());
         seed_keepers(&store, &data_dir.join("employees"));
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
@@ -578,6 +581,12 @@ impl Office {
                 }
             }
         });
+    }
+
+    /// Run a multi-query view from one read-only WAL snapshot.
+    fn read_snapshot<T>(&self, read: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let reader = Store::reader(&self.data_dir().join(crate::store::DB_FILE))?;
+        reader.tx(|| read(&reader))
     }
 
     fn db(&self) -> MutexGuard<'_, Store> {

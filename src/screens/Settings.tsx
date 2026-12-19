@@ -36,7 +36,7 @@ function timeZones(current: string): string[] {
  *  each opening its rows in place, one at a time. `group`: the one open as the page opens. */
 export function SettingsScreen({ group = null }: { group?: string | null }) {
   const status = useQuery(() => call("setup_status"), []);
-  const settings = useQuery(() => call("settings"), []);
+  const settings = useQuery(() => call("settings"), [], ["settings:paused"]);
   const remote = useQuery(() => call("remote_status"), [], ["remote:updated"]);
   const backup = useQuery(() => call("backup_status"), [], ["backup:updated"]);
   const update = useUpdateCheck();

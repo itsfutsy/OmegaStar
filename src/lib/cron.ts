@@ -1,5 +1,5 @@
 // Plain-words descriptions for 5-field cron schedules (the Office runs them with croner).
-import { clockHM } from "./format";
+import { clockHM } from "./format.ts";
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -13,8 +13,8 @@ export function describeCron(expr: string, city?: string): string | null {
   const simpleTime = /^\d+$/.test(mi) && /^\d+$/.test(h);
   const time = simpleTime ? `${clockHM(Number(h), Number(mi))}${city ? ` ${city} time` : ""}` : "";
   if (dom === "*" && mon === "*") {
-    if (h === "*" && /^\d+$/.test(mi)) return mi === "0" ? "Every hour" : `Every hour at :${pad(Number(mi))}`;
-    if (/^\*\/\d+$/.test(mi) && h === "*") return `Every ${mi.slice(2)} minutes`;
+    if (dow === "*" && h === "*" && /^\d+$/.test(mi)) return mi === "0" ? "Every hour" : `Every hour at :${pad(Number(mi))}`;
+    if (/^\*\/\d+$/.test(mi) && h === "*" && dow === "*") return `Every ${mi.slice(2)} minutes`;
     if (simpleTime) {
       if (dow === "*") return `Every day at ${time}`;
       if (dow === "1-5") return `Every weekday at ${time}`;

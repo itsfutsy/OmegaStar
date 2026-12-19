@@ -102,14 +102,7 @@ function NeedsALook({ e, run }: { e: EmployeeView; run: Run }) {
     : run.error ?? "It stopped before it finished.";
   return (
     <section className="psec needs-look">
-      <div className="error-note error-note-block" role="alert">
-        <Icon name="alert" size={15} />
-        <div className="grow">
-          <div className="error-note-title">{title}</div>
-          <div className="error-note-text">{text}</div>
-        </div>
-        <button className="btn btn-sm" onClick={() => openRun(run.id)}>Open conversation</button>
-      </div>
+      <ErrorNote title={title} text={text} action={<button className="btn btn-sm" onClick={() => openRun(run.id)}>Open conversation</button>} />
     </section>
   );
 }

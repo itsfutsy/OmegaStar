@@ -123,6 +123,17 @@ export function poolRemaining(row: LimitRow) {
   return row.kind === "model" || row.meters.some(m => !m.window) ? null : row.remaining;
 }
 
+/** A queued run waits on its own provider. Both Codex windows must have capacity. */
+export function heldUntil(harness: Harness, usage: UsageLimits | null, now: number): string | null {
+  if (harness === "claude") return usage?.heldUntil && Date.parse(usage.heldUntil) > now ? usage.heldUntil : null;
+  let until: string | null = null;
+  for (const row of limits(codexProvider(usage?.codex), now)) {
+    const reset = row.reset?.resetsAt;
+    if (poolRemaining(row) === 0 && reset && Date.parse(reset) > (until ? Date.parse(until) : now)) until = reset;
+  }
+  return until;
+}
+
 /** A count beside a percentage distinguishes a subset from the whole pool. */
 export function reporterScope(row: LimitRow, separator = "/") {
   if (row.remaining === null || row.meters.every(m => m.window)) return null;

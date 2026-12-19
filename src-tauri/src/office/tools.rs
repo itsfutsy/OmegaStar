@@ -38,13 +38,14 @@ impl Office {
     pub fn team(&self, caller: &Employee) -> Result<Value> {
         let db = self.db();
         let now = now();
-        let today = day_start(now, &office_zone(&db)?);
+        let settings = db.settings()?.unwrap_or_default();
+        let today = day_start(now, &settings.zone());
         let reports: Vec<Value> = db
             .employees()?
             .iter()
             .filter(|e| e.reports_to(&caller.id))
             .map(|e| {
-                let v = Self::presence(&db, e, now, false)?;
+                let v = Self::presence(&db, e, now, &settings)?;
                 Ok(json!({
                     "id": e.id, "name": e.name, "slug": e.slug, "title": e.title, "description": e.description,
                     "presence": v.presence,
@@ -61,6 +62,7 @@ impl Office {
     pub fn colleagues(&self, caller: &Employee) -> Result<Value> {
         let db = self.db();
         let now = now();
+        let settings = db.settings()?.unwrap_or_default();
         let employees = db.employees()?;
         let people = db.people()?;
         let manager_name = |id: &Option<String>| {
@@ -72,7 +74,7 @@ impl Office {
             .iter()
             .filter(|e| e.id != caller.id)
             .map(|e| {
-                let v = Self::presence(&db, e, now, false)?;
+                let v = Self::presence(&db, e, now, &settings)?;
                 Ok(json!({
                     "id": e.id, "name": e.name, "slug": e.slug, "title": e.title,
                     "description": e.description,
@@ -176,6 +178,24 @@ impl Office {
         Ok(json!({ "request": self.present(r), "note": note }))
     }
 
+    /// The store serializes verdicts. Claim the run only after its transaction
+    /// commits so a failed save can be retried without duplicating a follow-up.
+    pub(super) fn record_verdict<T>(&self, caller_run: &str, save: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let db = self.db();
+        {
+            let active = lock(&self.0.active);
+            let a = active.get(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
+            if a.verdict {
+                return Err(AppError::conflict("you already recorded what you found in this run"));
+            }
+        }
+        let result = db.tx(|| save(&db))?;
+        if let Some(a) = lock(&self.0.active).get_mut(caller_run) {
+            a.verdict = true;
+        }
+        Ok(result)
+    }
+
     /// What a reply check or a nudge found about its own request, recorded once per run. A reply
     /// resolves the request as recorded by nobody, so the employee's one follow-up run starts. On a
     /// Teams chat, a finding that keeps watching leaves the native reader's cursor where it was: the
@@ -190,21 +210,12 @@ impl Office {
         if !matches!(&kind, RunKind::ReplyCheck { request_id, .. } | RunKind::Nudge { request_id, .. } if *request_id == id) {
             return Err(AppError::invalid("check_result is only for a reply check or a nudge that OmegaStar started, about its own request"));
         }
-        {
-            let mut active = lock(&self.0.active);
-            let a = active.get_mut(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
-            if a.verdict {
-                return Err(AppError::conflict("you already recorded what you found in this run"));
-            }
-            a.verdict = true;
-        }
         let at = now();
         let (words, note) = (text("response"), text("note"));
-        let (applied, r) = {
-            let db = self.db();
+        let (applied, r, follow_up) = self.record_verdict(caller_run, |db| {
             let mut r = db.request(&id)?.ok_or_else(|| AppError::not_found("request not found"))?;
             let said = if !words.is_empty() { words.clone() } else if !note.is_empty() { note.clone() } else { text("verdict") };
-            let heard = Heard { at, from: Self::person_name(&db, &r.person_id)?, text: said.clone(), verdict, note };
+            let heard = Heard { at, from: Self::person_name(db, &r.person_id)?, text: said.clone(), verdict, note };
             let chat = matches!(r.delivery, Some(Delivery { locator: Locator::TeamsChat { .. }, .. }));
             let seen = watch_of(&mut r).and_then(|w| w.seen.clone());
             let applied = watch::apply_verdict(&mut r, &Seen { id: caller_run.to_string(), at }, heard, &said);
@@ -216,8 +227,15 @@ impl Office {
             if applied != Applied::Stale {
                 db.save_request(&r)?;
             }
-            (applied, r)
-        };
+            let follow_up = if let Applied::Resolve { state, response } = &applied {
+                let (resolved, follow_up) = Self::resolve_request_in(db, &id, *state, Some(response.clone()), None)?;
+                r = resolved;
+                follow_up
+            } else {
+                None
+            };
+            Ok((applied, r, follow_up))
+        })?;
         let next = match (&applied, verdict) {
             (Applied::Stale, _) => "Nothing changed: the request was already answered or is no longer watched. Send nothing; end now with one line.",
             (Applied::Kept, Verdict::NoReply) if nudging => "Recorded: no reply yet. Send the reminder now, as your instructions say.",
@@ -225,11 +243,10 @@ impl Office {
             (Applied::Kept, _) => "Recorded. OmegaStar keeps watching. End now with one line.",
             (Applied::Resolve { .. }, _) => "Recorded. A follow-up run carries on with their reply. Send nothing; end now with one line.",
         };
-        if applied != Applied::Stale {
-            self.announce(&r);
-        }
-        if let Applied::Resolve { state, response } = applied {
-            self.resolve_request(&id, state, Some(response), None)?;
+        match applied {
+            Applied::Resolve { .. } => self.announce_resolution(&r, follow_up),
+            Applied::Kept => self.announce(&r),
+            Applied::Stale => {}
         }
         Ok(json!({ "recorded": verdict, "note": next }))
     }

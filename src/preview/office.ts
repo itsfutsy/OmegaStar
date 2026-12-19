@@ -115,7 +115,7 @@ const CODEX: CodexStatus = {
 const SETTINGS: AppSettings = {
   harness: "claude", codexPath: null,
   maxConcurrentRuns: 3, claudePath: null, dataDir: `${HOME}/Library/Application Support/OmegaStar`, paused: false,
-  backup: { frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
+  backup: { includeProxyKeys: false, frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
   watch: { hours: { startMinute: 9 * 60, endMinute: 17 * 60 + 30, days: [1, 2, 3, 4, 5] }, frequency: "normal", nudgeAfterDays: 2, giveUpAfterDays: 5 },
   proxy: { url: "", apiKey: "", managementKey: "" },
   transcriptDays: 90,
@@ -235,7 +235,7 @@ export const ownsSection = (r: Responsibility, label: (id: string) => string = (
   r.skills.length ? `Skills: ${r.skills.join(", ")}` : "", r.routines.length ? `Schedules: ${r.routines.map(label).join(", ")}` : "",
 ].filter(Boolean).join("\n\n");
 /** Mae's one section, every line set; the owns-change preview proposes a change to it. */
-export const MAE_SUPPORT = duty("support-inbox", "Support inbox", "Every studio gets a clear answer within a day.", -46, {
+const MAE_SUPPORT = duty("support-inbox", "Support inbox", "Every studio gets a clear answer within a day.", -46, {
   measure: "Answered within a day", skills: ["ticket-triage", "refunds"], routines: ["m-triage"],
   decides: "Refunds up to $50.", asksFirst: "Anything about a chargeback." });
 

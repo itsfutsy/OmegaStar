@@ -22,7 +22,7 @@ export function changeWords(change: string): string {
 }
 
 /** A routine and its owner. */
-export type Routine = { label: string; owner: EmployeeView };
+type Routine = { label: string; owner: EmployeeView };
 
 /** The routine a review's card is about, as the computer picked it for both apps (`threads::review_routines`), with
  *  its owner. Null when the card names none or its owner no longer works here. */

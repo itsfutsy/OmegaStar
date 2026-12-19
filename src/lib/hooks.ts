@@ -1,35 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, errorMessage, subscribe } from "../api/client";
+import { call, errorMessage, listening, subscribe } from "../api/client";
 import type { Conversations, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
-import { applyChild, applyEvents, applyRun, emptyLiveRun, isChildOf, liveRunOf, type LiveRun } from "./runs";
+import { applyEvents, liveRunOf, loadTurns, updateTurn, type LiveRun } from "./runs";
+import { heldLabel } from "./format";
 import { toast } from "./toasts";
 
 export type Query<T> = { data: T | undefined; error: string | null; loading: boolean; reload: () => void; set: (v: T) => void };
 
 /** Fetch with `fn` whenever `deps` (plain values) change, refetching (debounced, keeping stale data) when any of `events` fires. */
 export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: EventName[] = []): Query<T> {
-  const [data, setData] = useState<T | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const depKey = JSON.stringify(deps);
+  const [result, setResult] = useState<{ key: string; data?: T; error: string | null; loading: boolean }>({
+    key: depKey, error: null, loading: true,
+  });
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const seq = useRef(0);
-
   const load = useCallback(() => {
     const n = ++seq.current;
-    setLoading(true);
+    setResult((r) => r.key === depKey ? { ...r, loading: true } : { key: depKey, loading: true, error: null });
     fnRef.current().then(
-      (v) => { if (n === seq.current) { setData(v); setError(null); setLoading(false); } },
-      (e) => { if (n === seq.current) { setError(errorMessage(e)); setLoading(false); } },
+      (data) => { if (n === seq.current) setResult({ key: depKey, data, error: null, loading: false }); },
+      (e) => { if (n === seq.current) setResult((r) => ({ ...r, error: errorMessage(e), loading: false })); },
     );
-  }, []);
+  }, [depKey]);
+  const set = useCallback((data: T) => {
+    seq.current++;
+    setResult({ key: depKey, data, error: null, loading: false });
+  }, [depKey]);
 
-  const depKey = JSON.stringify(deps);
-  useEffect(() => {
-    setData(undefined);
-    load();
-  }, [depKey, load]);
+  useEffect(load, [load]);
 
   const evKey = events.join(",");
   useEffect(() => {
@@ -40,7 +41,8 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: Event
     return () => { window.clearTimeout(t); offs.forEach((o) => o()); };
   }, [evKey, load]);
 
-  return { data, error, loading, reload: load, set: setData };
+  const current = result.key === depKey;
+  return { data: current ? result.data : undefined, error: current ? result.error : null, loading: !current || result.loading, reload: load, set };
 }
 
 // ---------------------------------------------------------------- models
@@ -139,11 +141,32 @@ let proposalsWired = false;
 function wireProposals() {
   if (proposalsWired) return;
   proposalsWired = true;
-  call("proposals").then(proposals.set, () => {});
   subscribe("proposal:updated", (p) => {
     const cur = proposals.get() ?? [];
     proposals.set(cur.some((x) => x.id === p.id) ? cur.map((x) => (x.id === p.id ? p : x)) : [p, ...cur]);
   });
+  void loadProposals();
+}
+
+async function loadProposals() {
+  await listening("proposal:updated");
+  for (const delay of [0, 500, 2000]) {
+    if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+    try {
+      const rows = await call("proposals");
+      // Updates received while loading take precedence over the initial snapshot.
+      const updates = new Map(proposals.get()?.map((p) => [p.id, p]));
+      const merged = rows.map((p) => {
+        const latest = updates.get(p.id);
+        updates.delete(p.id);
+        return latest ?? p;
+      });
+      proposals.set([...updates.values(), ...merged]);
+      return;
+    } catch (e) {
+      if (delay === 2000) toast(errorMessage(e), "err");
+    }
+  }
 }
 /** Every hire proposal, newest first, kept current by `proposal:updated`. `null` until loaded. */
 export function useProposals(): HireProposal[] | null {
@@ -169,80 +192,122 @@ export function useUsage(): { usage: UsageLimits | null; refreshing: boolean; re
   return { usage, refreshing, refresh };
 }
 
+/** The wait shown on a queued run, both in its conversation and under its schedule. */
+export function useHeld(runId: string): string | null {
+  const { data } = useQuery(() => call("queue_hold", { runId }), [runId], ["usage:updated", "org:changed"]);
+  const now = useNow(60_000);
+  return data && Date.parse(data.until) > now ? heldLabel(data.until, data.rateLimit, new Date(now)) : null;
+}
+
 // ---------------------------------------------------------------- live runs
-
-type LiveRuns = { runs: LiveRun[] | null; error: string | null; reload: () => void; appendRun: (r: Run) => void };
-
-/**
- * Runs with their transcripts, kept current by `run:updated` and `run:event`. `load` lists them; `belongs`
- * admits runs that arrive later, so a new turn of a conversation joins as soon as it is created.
- */
-function useLiveRuns(load: () => Promise<LiveRun[]>, belongs: (r: Run) => boolean, deps: unknown[]): LiveRuns {
-  const [runs, setRuns] = useState<LiveRun[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const seq = useRef(0);
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  const belongsRef = useRef(belongs);
-  belongsRef.current = belongs;
-
-  const reload = useCallback(() => {
-    const n = ++seq.current;
-    loadRef.current().then(
-      (rs) => { if (n === seq.current) { setRuns(rs); setError(null); } },
-      (e) => { if (n === seq.current) setError(errorMessage(e)); },
-    );
-  }, []);
-
-  const depKey = JSON.stringify(deps);
-  useEffect(() => {
-    setRuns(null);
-    setError(null);
-    reload();
-  }, [depKey, reload]);
-
-  const appendRun = useCallback((r: Run) => {
-    setRuns((rs) => (rs && !rs.some((x) => x.run.id === r.id) ? [...rs, emptyLiveRun(r)] : rs));
-  }, []);
-
-  useEffect(() => {
-    const offRun = subscribe("run:updated", (r) => {
-      setRuns((rs) => {
-        if (!rs) return rs;
-        const i = rs.findIndex((x) => x.run.id === r.id);
-        if (i >= 0) return rs.map((x, j) => (j === i ? applyRun(x, r) : x));
-        if (belongsRef.current(r)) return [...rs, emptyLiveRun(r)];
-        return rs.some((x) => isChildOf(r, x.run.id)) ? rs.map((x) => (isChildOf(r, x.run.id) ? applyChild(x, r) : x)) : rs;
-      });
-    });
-    const offEv = subscribe("run:event", (p) => {
-      setRuns((rs) => (rs && rs.some((x) => x.run.id === p.runId) ? rs.map((x) => (x.run.id === p.runId ? applyEvents(x, p.events) : x)) : rs));
-    });
-    return () => { offRun(); offEv(); };
-  }, []);
-
-  return { runs, error, reload, appendRun };
-}
-
-const details = (ids: string[]) => Promise.all(ids.map((runId) => call("run_detail", { runId }).then(liveRunOf)));
-
-/** One run with its live transcript, sub-agents and the runs it handed work to. */
-export function useRunDetail(runId: string): LiveRun | null {
-  const { runs } = useLiveRuns(() => details([runId]), () => false, [runId]);
-  return runs?.[0] ?? null;
-}
 
 export type Conversation = { turns: LiveRun[] | null; error: string | null; reload: () => void; appendRun: (r: Run) => void };
 
-/** A thread as a conversation: the report (or your first message) first, then every reply, and every answer a
- *  colleague brought back into it. A turn that comes later joins as it is created. */
+const detail = (runId: string) => call("run_detail", { runId }).then(liveRunOf);
+
+/** Subscribe before reading the thread. If streaming overlaps a snapshot, read
+ *  just the affected turns again once quiet. Replaying the same event batch on
+ *  top of a transcript can duplicate tool calls and messages. */
 export function useThread(rootId: string): Conversation {
-  const { runs, ...rest } = useLiveRuns(
-    () => call("thread", { runId: rootId }).then((t) => details([t.root.id, ...t.replies.map((r) => r.id)])),
-    (r) => r.id === rootId || (r.kind.type === "reply" && r.kind.toRunId === rootId) || (r.kind.type === "answered" && r.kind.thread === rootId),
-    [rootId],
-  );
-  return { turns: runs, ...rest };
+  const [snapshot, setSnapshot] = useState<{ root: string; turns: LiveRun[] | null; error: string | null }>({
+    root: rootId, turns: null, error: null,
+  });
+  const [attempt, setAttempt] = useState(0);
+  const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const appendRun = useCallback((run: Run) => {
+    setSnapshot((s) => s.root === rootId && s.turns && !s.turns.some((x) => x.run.id === run.id) ? { ...s, turns: updateTurn(s.turns, rootId, run) } : s);
+  }, [rootId]);
+
+  useEffect(() => {
+    let active = true;
+    let loading = true;
+    let timer: number | undefined;
+    const arrivals = new Map<string, Run>();
+    const changed = new Set<string>();
+    const streaming = new Map<string, string>();
+    let revision = 0;
+    const fail = (e: unknown) => {
+      if (active) setSnapshot((s) => ({ root: rootId, turns: s.root === rootId ? s.turns : null, error: errorMessage(e) }));
+    };
+    const reconcile = () => {
+      const ticket = ++revision;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void loadTurns([...changed], detail).then((fresh) => {
+          if (!active || ticket !== revision) return;
+          changed.clear();
+          const byId = new Map(fresh.map((r) => [r.run.id, r]));
+          setSnapshot((s) => {
+            if (!s.turns || s.root !== rootId) return s;
+            return { ...s, turns: s.turns.map((r) => {
+              const saved = byId.get(r.run.id);
+              if (!saved) return r;
+              // Live deltas are intentionally absent from on-disk replay.
+              return saved.run.state === "running" ? { ...saved, live: r.live } : saved;
+            }) };
+          });
+        }, (e) => { if (ticket === revision) fail(e); });
+      }, 250);
+    };
+    const offRun = subscribe("run:updated", (r) => {
+      if (loading) {
+        arrivals.set(r.id, r);
+        changed.add(r.id);
+        return;
+      }
+      if (changed.size) {
+        const parent = r.kind.type === "delegated" || r.kind.type === "asked" ? r.kind.parentRunId : r.id;
+        if (changed.has(r.id) || changed.has(parent)) reconcile();
+      }
+      setSnapshot((s) => {
+        if (!s.turns || s.root !== rootId) return s;
+        const turns = updateTurn(s.turns, rootId, r);
+        return turns === s.turns ? s : { ...s, turns };
+      });
+    });
+    const offEv = subscribe("run:event", ({ runId, events }) => {
+      if (loading) {
+        changed.add(runId);
+        for (const event of events) {
+          if (event.type === "textDelta") streaming.set(runId, (streaming.get(runId) ?? "") + event.text);
+          if (event.type === "text" || event.type === "result" || event.type === "attempt") streaming.delete(runId);
+        }
+        return;
+      }
+      if (changed.has(runId)) reconcile();
+      setSnapshot((s) => {
+        if (!s.turns || s.root !== rootId || !s.turns.some((r) => r.run.id === runId)) return s;
+        return { ...s, turns: s.turns.map((r) => r.run.id === runId ? applyEvents(r, events) : r) };
+      });
+    });
+    async function read() {
+      await Promise.all([listening("run:updated"), listening("run:event")]);
+      if (!active) return;
+      const thread = await call("thread", { runId: rootId });
+      if (!active) return;
+      let turns = await loadTurns([thread.root.id, ...thread.replies.map((r) => r.id)], detail);
+      if (!active) return;
+      for (const r of arrivals.values()) turns = updateTurn(turns, rootId, r);
+      arrivals.clear();
+      const relevant = new Set(turns.map((t) => t.run.id));
+      for (const id of changed) if (!relevant.has(id)) changed.delete(id);
+      turns = turns.map((t) => {
+        // A running turn may already include a batch the backend has yet to emit.
+        if (t.run.state !== "running") return t;
+        changed.add(t.run.id);
+        return { ...t, live: streaming.get(t.run.id) ?? "" };
+      });
+      streaming.clear();
+      loading = false;
+      setSnapshot({ root: rootId, turns, error: null });
+      if (changed.size) reconcile();
+    }
+    void read().catch(fail);
+    return () => { active = false; offRun(); offEv(); window.clearTimeout(timer); };
+  }, [rootId, attempt]);
+
+  const current = snapshot.root === rootId;
+  return { turns: current ? snapshot.turns : null, error: current ? snapshot.error : null, reload, appendRun };
 }
 
 // ---------------------------------------------------------------- forms

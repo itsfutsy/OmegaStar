@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeProviders, describeLimit, limits, poolRemaining, remainingLabel, reporterScope } from "../src/lib/usage.ts";
+import { activeProviders, describeLimit, heldUntil, limits, poolRemaining, remainingLabel, reporterScope } from "../src/lib/usage.ts";
 
 const now = Date.parse("2030-01-01T00:00:00Z");
 const soon = "2030-01-01T01:00:00Z";
@@ -11,6 +11,15 @@ const account = (name, fiveHour, sevenDay = null) => ({
 });
 const provider = { name: "Codex", accounts: [], fiveHour: null, sevenDay: null,
   observedAt: null, note: null, missing: "unreported" };
+
+test("queued work shows only its own provider's unexpired hold", () => {
+  const usage = { heldUntil: soon, codex: { fiveHour: reading(100), sevenDay: reading(100, later) } };
+  assert.equal(heldUntil("claude", usage, now), soon);
+  assert.equal(heldUntil("codex", usage, now), later);
+  assert.equal(heldUntil("claude", usage, Date.parse(soon)), null);
+  assert.equal(heldUntil("codex", usage, Date.parse(later)), null);
+  assert.equal(heldUntil("codex", { heldUntil: soon }, now), null);
+});
 
 test("a session reported by one of two accounts shows its own remaining capacity", () => {
   const a = { ...account("A", reading(100), reading(100, later)), blockedByWeek: true };

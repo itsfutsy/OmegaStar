@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 impl Office {
     /// Every conversation, for the Inbox, its badge and the sidebar.
     pub fn conversations(&self) -> Result<Conversations> {
-        Self::conversations_in(&self.db())
+        self.read_snapshot(Self::conversations_in)
     }
 
     /// `conversations` over a store. An Inbox row stands for every thread filed under it, so those
@@ -20,11 +20,8 @@ impl Office {
         let mut open = Self::rows(db, threads::View::Inbox)?;
         let inbox: Vec<String> = open.iter().map(|t| t.root.id.clone()).collect();
         let mut filed: HashSet<String> = open.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).map(|t| t.root.id.clone()).collect();
-        let mut grouped = threads::group(db.reply_runs(None)?);
-        let mut roots: Vec<Run> = vec![];
-        for e in &employees {
-            roots.extend(db.open_tasks(&e.id)?);
-        }
+        let mut grouped = threads::group(db.open_replies()?);
+        let mut roots = db.open_tasks()?;
         let replied: Vec<String> = grouped.keys().cloned().collect();
         roots.extend(db.runs_by_id(&replied)?.into_iter().filter(|r| r.archived_at.is_none()));
         for state in [RunState::Queued, RunState::Running] {
@@ -54,6 +51,29 @@ impl Office {
 mod tests {
     use super::*;
     use crate::fixtures::{employee_named, saved_run, task, temp_dir};
+
+    #[tokio::test]
+    async fn thread_reads_only_its_turns_including_same_time_replies_in_order() {
+        let o = crate::office::fixtures::office();
+        let e = crate::office::fixtures::employee(&o.db, "Reed", None);
+        let root = saved_run(&o.db, &e, task("Plan"), "go", RunState::Succeeded, 10, None);
+        let other = saved_run(&o.db, &e, task("Other"), "go", RunState::Succeeded, 9, None);
+        let at = now();
+        let reply = |to: &Run| {
+            let kind = RunKind::Reply { to_run_id: to.id.clone(), label: "Plan".into(), task: true, card: false };
+            let r = Run::new(&e.id, kind, "Reply".into(), at);
+            o.db.insert_run(&r, &to.id).unwrap();
+            r
+        };
+        let first = reply(&root);
+        reply(&other);
+        let last = reply(&root);
+        let office = crate::office::fixtures::held_office(&o).await;
+        let thread = office.thread(&last.id).unwrap();
+        assert_eq!(thread.root.id, root.id);
+        assert_eq!(thread.replies.iter().map(|r| &r.id).collect::<Vec<_>>(), [&first.id, &last.id]);
+        assert_eq!(office.team_stats(false).unwrap().staff.len(), 1);
+    }
 
     #[test]
     fn conversations_gather_every_open_thread_once() {

@@ -16,7 +16,7 @@ export const COMPACT: ChartMetrics = { w: 208, gapX: 28, gapY: 28, stackGap: 10,
 type LayoutInput = { id: string; parentId: string | null; h: number }[];
 type Box = { id: string; x: number; y: number; w: number; h: number; depth: number };
 type Edge = { id: string; d: string };
-export type Layout = { boxes: Map<string, Box>; edges: Edge[]; width: number; height: number };
+type Layout = { boxes: Map<string, Box>; edges: Edge[]; width: number; height: number };
 
 type Node = { id: string; h: number; children: Node[] };
 type Pt = [number, number];

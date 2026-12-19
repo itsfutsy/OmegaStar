@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Run } from "../api/types";
+import { decoded } from "./format";
 import { YOU_ID } from "./org";
 import { conversationOf, threadFocus } from "./threads";
 
@@ -29,7 +30,7 @@ export type Route =
 const TABS: PanelTab[] = ["work", "skills", "profile"];
 
 function parseHash(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decoded);
   switch (parts[0]) {
     case "inbox": return { page: "inbox", view: INBOX_VIEWS.find((v) => v === parts[1]) ?? "inbox", item: parts[2] ?? null };
     // Old links: the Activity page's numbers and the Analytics page are the Usage page now.

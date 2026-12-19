@@ -350,24 +350,39 @@ impl Store {
 
     // ---- threads ----
 
-    /// Every later turn of a thread (Reply runs, and answers that came back into a conversation), of one
-    /// employee or of everyone, oldest first. Threads are built from them.
-    pub fn reply_runs(&self, employee_id: Option<&str>) -> Result<Vec<Run>> {
+    /// Later turns across the office, oldest first, for grouping into threads.
+    pub fn reply_runs(&self) -> Result<Vec<Run>> {
         self.runs_where(
-            "WHERE json_valid(data) AND (?1 IS NULL OR employee_id = ?1)
+            "WHERE json_valid(data)
                AND (json_extract(data, '$.kind.type') = 'reply'
                     OR (json_extract(data, '$.kind.type') = 'answered' AND json_extract(data, '$.kind.thread') IS NOT NULL))
              ORDER BY created_at, rowid",
-            &[&employee_id],
+            &[],
         )
     }
 
-    /// An employee's conversations you started and have not archived, oldest first.
-    pub fn open_tasks(&self, employee_id: &str) -> Result<Vec<Run>> {
+    /// Only open roots can join the live conversation list. Filter in SQLite
+    /// before deserializing the reply history of archived tasks and former staff.
+    pub fn open_replies(&self) -> Result<Vec<Run>> {
         self.runs_where(
-            "WHERE employee_id = ? AND json_valid(data) AND json_extract(data, '$.kind.type') = 'task' AND json_extract(data, '$.archivedAt') IS NULL
+            "WHERE json_valid(data) AND json_extract(data, '$.kind.type') IN ('reply', 'answered')
+             AND EXISTS (
+                SELECT 1 FROM runs root JOIN employees e ON root.employee_id = e.id
+                WHERE root.id = coalesce(json_extract(runs.data, '$.kind.toRunId'), json_extract(runs.data, '$.kind.thread'))
+                  AND e.departed_at IS NULL AND json_valid(root.data)
+                  AND json_extract(root.data, '$.archivedAt') IS NULL)
              ORDER BY created_at, rowid",
-            &[&employee_id],
+            &[],
+        )
+    }
+
+    /// Conversations you started with current employees and have not archived, oldest first.
+    pub fn open_tasks(&self) -> Result<Vec<Run>> {
+        self.runs_where(
+            "WHERE employee_id IN (SELECT id FROM employees WHERE departed_at IS NULL)
+               AND json_valid(data) AND json_extract(data, '$.kind.type') = 'task' AND json_extract(data, '$.archivedAt') IS NULL
+             ORDER BY created_at, rowid",
+            &[],
         )
     }
 

@@ -150,7 +150,7 @@ impl Fixture {
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();
         db.save_employee(&ada).unwrap();
         db.save_person(&person()).unwrap();
-        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3 };
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3, include_proxy_keys: Some(false) };
         db.set_settings(&AppSettings { backup, ..AppSettings::default() }).unwrap();
         let last_at = chrono::Utc::now() - chrono::Duration::days(4);
         let error = "The drive Travel isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves.";

@@ -203,3 +203,14 @@ fn a_sub_agent_that_finishes_before_the_helpers_it_started_is_unfinished() {
     assert_eq!(attempt.take_unfinished(), ["Score the panel"]);
     assert!(attempt.take_unfinished().is_empty());
 }
+
+#[test]
+fn both_providers_honor_explicit_cli_paths_without_falling_back() {
+    let exe = std::env::current_exe().unwrap();
+    let path = format!("  {}  ", exe.display());
+    let missing = exe.with_file_name("missing-test-cli");
+    for locate in [claude::locate, codex::locate] {
+        assert_eq!(locate(Some(&path)).as_ref(), Some(&exe));
+        assert_eq!(locate(missing.to_str()), None);
+    }
+}
