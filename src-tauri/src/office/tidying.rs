@@ -640,13 +640,17 @@ impl Office {
     }
 
     /// The bigger changes a tidy proposes, recorded on its run for you to approve. From a reply in the thread of a
-    /// tidy whose changes still wait, the plan given replaces the one you see, at once.
+    /// tidy whose changes still wait, the plan given replaces the one you see, at once. A line it would reword or remove
+    /// must be quoted in full: the safety net puts back a taught rule that an approved plan does not quote.
     pub fn propose_changes_tool(&self, caller_run: &str, plan: &str) -> Result<Value> {
         let plan = plan.trim();
         if plan.is_empty() {
             return Err(AppError::invalid("plan is empty"));
         }
         let caller = self.run(caller_run)?;
+        if let Some(line) = tidy::misquoted(plan, &own_skills::snapshot(&self.skills_dir(&caller.employee_id))) {
+            return Err(AppError::invalid(format!("None of your skills holds \"{}\" word for word. After \"Now:\", quote the whole line as it stands, then call this again.", claude::clip(line, 200))));
+        }
         if let RunKind::Reply { to_run_id, .. } = &caller.kind {
             return self.revise_proposal(caller_run, to_run_id, plan);
         }
@@ -667,7 +671,7 @@ impl Office {
 
     /// Lets a tidy replace the taught `rule` with your newer word `by` (`tidy::supersede`), judged against its skills as
     /// it found them, what you told the employee and the company page. An accepted rule is left out of the safety net,
-    /// so it is not put back. Only for a tidy you have not approved: an approved one prunes what its plan names.
+    /// so it is not put back. Only for a tidy you have not approved: an approved one may drop the rules its plan quotes.
     pub fn supersede_rule_tool(&self, caller_run: &str, rule: &str, by: &str) -> Result<Value> {
         let caller = self.run(caller_run)?;
         if !matches!(caller.kind, RunKind::Tidy { reason, .. } if reason != TidyReason::Approved) {

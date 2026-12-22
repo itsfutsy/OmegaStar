@@ -613,6 +613,23 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
+/// The lines a proposed `plan` would reword or remove, as it quotes them after `Now:`. Pure.
+fn quoted(plan: &str) -> impl Iterator<Item = &str> {
+    plan.lines().filter_map(|l| l.split_once(':')).filter(|(label, _)| words(label).last() == Some(&"Now")).map(|(_, line)| line.trim_matches([' ', '*']))
+}
+
+/// The taught lines of `snap` that `plan` quotes in full to reword or remove: once you approve the plan, these may
+/// go. Pure.
+pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
+    taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
+pub fn misquoted<'a>(plan: &'a str, snap: &Snapshot) -> Option<&'a str> {
+    let held = |q: &str| !in_order(q).is_empty() && snap.values().flat_map(|t| t.lines()).any(|l| in_order(l) == in_order(q));
+    quoted(plan).find(|q| !held(q))
+}
+
 /// A rule line as a run wrote it, in the skill and file it wrote it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
@@ -622,10 +639,10 @@ pub struct Written {
 }
 
 /// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
-/// may remove: the ones the person's newer word replaced (`superseded`, word for word, wherever they are), and
-/// unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in the file the run wrote
-/// them to, so a copy a run made never lets the person's own line go.
-pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unattended: &[Written]) -> Vec<Taught> {
+/// may remove: the ones the person's newer word replaced or a plan they approved quotes (`replaced`, word for word,
+/// wherever they are), and unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in
+/// the file the run wrote them to, so a copy a run made never lets the person's own line go.
+pub fn dropped(before: &Snapshot, after: &Snapshot, replaced: &[String], unattended: &[Written]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -634,7 +651,7 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unatt
         }
         for (heading, line) in taught_lines(text) {
             let written_here = unattended.iter().any(|w| w.skill == *skill && w.file == *file && w.line == line);
-            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) && !written_here {
+            if !family.keeps(&line) && !family.near(&line) && !replaced.contains(&line) && !written_here {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -726,6 +743,19 @@ mod tests {
 
     fn lines(lost: &[Taught]) -> Vec<&str> {
         lost.iter().map(|t| t.line.as_str()).collect()
+    }
+
+    #[test]
+    fn a_plan_lets_go_only_the_taught_lines_it_quotes_whole() {
+        let (long, near) = ("- Say café, never cafe, on every menu (taught 2026-03-04)", "- Say café on every menu (taught 2026-03-04)");
+        let s = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{long}\n{near}\n"))]);
+        for plan in [format!("- Now: {long}\n- Would read: nothing, it goes"), "1. **Now:** Say café, never cafe, on every menu (taught 2026-03-04)".to_string(), "- `ada`, now: x\n- Line now: x\n- Now: `Say café, never cafe, on every menu`".to_string()] {
+            assert_eq!((quoted_rules(&plan, &s), misquoted(&plan, &s)), (vec![long.to_string()], None), "{plan}");
+        }
+        for (plan, wrong) in [("- Now: Say café, never cafe", "Say café, never cafe"), ("- Now:", ""), ("- Now: Say café, never cafe, on every menu, please", "Say café, never cafe, on every menu, please")] {
+            assert_eq!((quoted_rules(plan, &s), misquoted(plan, &s)), (vec![], Some(wrong)), "{plan}");
+        }
+        assert_eq!(misquoted("Merge `ada` into `bo`. Drop the café rule.", &s), None);
     }
 
     #[test]
