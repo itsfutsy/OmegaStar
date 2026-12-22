@@ -54,6 +54,8 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   /** Said above the composer once you start typing: "This won't answer the card above." */
   cardNote?: string | null;
   draftKey: string;
+  /** Words a message can start with that say nothing yet: Send stays off until something follows them, or a file is added. */
+  unfinished?: string[];
   /** Changes as content streams, so the view stays pinned to the bottom unless the reader scrolled up. */
   scrollKey: string;
   onSend: (text: string, attachments: NewAttachment[]) => Promise<void>;
@@ -67,7 +69,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   /** Open at the end of the conversation and keep to it (a thread); off for a page read from the top (a new one). */
   pin?: boolean;
   children: ReactNode;
-}>(function ChatSurface({ e, live, placeholder, cardNote, draftKey, scrollKey, onSend, onSendDone, onStop, autoFocus = true, onAim, pin = true, children }, ref) {
+}>(function ChatSurface({ e, live, placeholder, cardNote, draftKey, unfinished, scrollKey, onSend, onSendDone, onStop, autoFocus = true, onAim, pin = true, children }, ref) {
   const [text, setText] = useState(() => getDraft(draftKey));
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -104,7 +106,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
     }
   }, []);
   const name = firstName(e.name);
-  const hasContent = !!text.trim() || files.length > 0;
+  const hasContent = (!!text.trim() && !unfinished?.some((s) => s.trim() === text.trim())) || files.length > 0;
   // The composer aimed at a card: what you write answers that card.
   const [aim, setAimState] = useState<AimTarget | null>(null);
   const onAimRef = useRef(onAim);
@@ -266,7 +268,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
       }
       return;
     }
-    if ((!body && !files.length) || sending) return;
+    if (!hasContent || sending) return;
     setSending(true);
     setSendError(null);
     stick.current = true;
