@@ -2357,6 +2357,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn your_answer_on_a_card_reaches_a_later_turn_as_it_works() {
+        let dir = temp_path("steer-answer");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A report that asked two things on cards, and a later turn of its conversation, `state` now.
+        let conversation = |state: RunState| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let ask = |message: &str| Card::new(message, None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), at(30));
+            report.cards = vec![ask("Boost the post?"), ask("Order the paper?")];
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(at(20)));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), at(10));
+            later.state = state;
+            later.ended_at = state.is_finished().then(|| at(5));
+            for r in [&report, &later] {
+                assert!(office.db().insert_run(r, &report.id).unwrap());
+            }
+            (report.id, later)
+        };
+        let go = |report: &str| {
+            assert_eq!(office.answer_card(report, 0, CardReply::Choice { index: 1 }).unwrap(), [], "held until the last card is answered");
+            office.answer_card(report, 1, CardReply::Choice { index: 0 }).unwrap()
+        };
+        let said = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Order the paper?\"\nChose: Not now.";
+
+        // It goes into the turn at work, and so does what you type next, in the order you gave them.
+        let (report, at_work) = conversation(RunState::Running);
+        let mut heard = working(&office, &at_work, true);
+        assert_eq!(go(&report).iter().map(|r| &r.id).collect::<Vec<_>>(), [&at_work.id], "your answers go in now");
+        assert_eq!(office.reply_to_run(&report, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "nothing is left to wait behind");
+        let transcript = fs::read_to_string(office.run_dir(&at_work.id).join("transcript.jsonl")).unwrap();
+        assert_eq!(harness::steered(&transcript), [said, "Skip the shop floor."]);
+        assert!(heard.try_recv().unwrap().contains("Chose: Go.") && heard.try_recv().unwrap().contains("Skip the shop floor."));
+        let thread = office.thread(&report).unwrap();
+        assert_eq!((thread.replies.len(), thread.root.steered), (1, false), "it starts no turn, and a tap is no message of yours");
+        assert!(thread.root.replied_at.is_some());
+
+        // With nothing at work, or a turn that takes no more messages, it is a turn of its own.
+        for state in [RunState::Succeeded, RunState::Running] {
+            let (report, later) = conversation(state);
+            if state == RunState::Running {
+                working(&office, &later, false);
+            }
+            let started = go(&report);
+            assert!(matches!(&started[..], [r] if r.id != later.id && r.state == RunState::Queued && r.prompt.ends_with(said) && matches!(r.kind, RunKind::Reply { card: true, .. })), "{started:?}");
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_routine_run_you_wrote_into_waits_for_you_when_a_later_one_moves_on() {
         let dir = temp_path("steered-routine");
         let ada = fixtures::employee();

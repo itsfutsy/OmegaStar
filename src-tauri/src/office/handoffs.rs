@@ -1628,6 +1628,9 @@ Pat also wrote into Bo's run on the way:\n\
             "This began with a message OmegaStar wrote in the app from something Pat did there. It is not Pat's own words, except where it \
 quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
+        // What Pat said into that run as it worked comes with it, an answer on a card included.
+        steer(&o, &approval, &["Your card: \"Boost the post?\"\nChose: Go."]);
+        assert!(from(&approval).ends_with("\nPat also wrote into Ada's run on the way:\n> \"Your card: \"Boost the post?\" Chose: Go.\""), "{}", from(&approval));
 
         let bare = saved_run(&o.db, &ada, RunKind::Manual, DEFAULT_PROMPT, RunState::Running, 5, None);
         assert_eq!(from(&bare), "This began when Pat started a run for Ada from the app, with no instructions.");
