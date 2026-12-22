@@ -561,9 +561,14 @@ fn latest(s: &str) -> Option<chrono::NaiveDate> {
     dates(s).into_iter().max()
 }
 
-/// The taught lines of the family in `snap`, leaving out notes and files that are not markdown.
+/// The texts of `snap` that hold an employee's rules, leaving out notes and files that are not markdown.
+fn rule_texts(snap: &Snapshot) -> impl Iterator<Item = &String> {
+    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).map(|(_, text)| text)
+}
+
+/// The taught lines of the family in `snap`.
 fn taught_in(snap: &Snapshot) -> Vec<String> {
-    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).flat_map(|(_, t)| taught_lines(t)).map(|(_, l)| l).collect()
+    rule_texts(snap).flat_map(|t| taught_lines(t)).map(|(_, l)| l).collect()
 }
 
 /// Whether the person's newer word `by` lets a tidy replace the taught `rule`. `before` is the family as the tidy
@@ -629,23 +634,23 @@ pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
     taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
 }
 
-/// Whether a line of `snap` says `line`, word for word in order. Never for a line with no words. Pure.
-fn holds(snap: &Snapshot, line: &str) -> bool {
+/// Whether a line of `texts` says `line`, word for word in order. Never for a line with no words. Pure.
+fn say<'a>(texts: impl Iterator<Item = &'a String>, line: &str) -> bool {
     let want = in_order(line);
-    !want.is_empty() && snap.values().flat_map(|t| t.lines()).any(|l| in_order(l) == want)
+    !want.is_empty() && texts.flat_map(|t| t.lines()).any(|l| in_order(l) == want)
 }
 
 /// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and the line it gives after the
-/// next `Would read:` is in `after` word for word, or says the rule goes. Pure.
+/// next `Would read:` is among the rules in `after` word for word, or says the rule goes. Pure.
 pub fn let_go(plan: &str, before: &Snapshot, after: &Snapshot) -> Vec<String> {
-    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || holds(after, new);
+    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || say(rule_texts(after), new);
     let made: Vec<&str> = labelled(plan, "Now").filter(|(n, _)| labelled(plan, "read").find(|(m, _)| m > n).is_some_and(|(_, new)| done(new))).map(|(_, q)| q).collect();
     taught_in(before).into_iter().filter(|rule| made.iter().any(|q| in_order(q) == in_order(rule))).collect()
 }
 
 /// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
 pub fn misquoted<'a>(plan: &'a str, snap: &Snapshot) -> Option<&'a str> {
-    quoted(plan).find(|q| !holds(snap, q))
+    quoted(plan).find(|q| !say(snap.values(), q))
 }
 
 /// A rule line as a run wrote it, in the skill and file it wrote it to.
@@ -781,6 +786,11 @@ mod tests {
         // Its new line never came: not written at all, blank, too short to say much, or only like a line that was there.
         for would in ["", "- Would read:", "- Would read:\n  Spell it café everywhere", "- Would read: Café, always", "- Would read: Spell it café everywhere, on signs too"] {
             assert!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).is_empty(), "{would}");
+        }
+        // Nor is it kept anywhere the employee reads its rules.
+        for (skill, file) in [(own_skills::NOTES, "state.md"), ("ada", "scripts/menu.py")] {
+            let elsewhere = snap(&[("ada", "SKILL.md", near), (skill, file, "Spell it café everywhere")]);
+            assert!(let_go(&format!("- Now: {long}\n- Would read: Spell it café everywhere"), &s, &elsewhere).is_empty(), "{file}");
         }
     }
 
