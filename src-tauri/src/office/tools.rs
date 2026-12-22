@@ -788,7 +788,8 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     }
 
     /// What a run started at `since` hears instead of asking `card`, when you already settled it: your newest answer
-    /// since then on `answered`, the caller's own cards about the same thing. `None`, so the card goes up, when that
+    /// since then to the same question (`cards::same_question`) on `answered`, the caller's own cards about the same
+    /// thing. `None`, so the card goes up, when it asks anything else, when that
     /// answer asks something back, when the card is a list of items you have not decided, when it asks you nothing to
     /// decide (a chore or news), and when its `why` starts with what changed since (`CHANGED`).
     fn settled_since(&self, since: Ts, answered: &[Card], card: &Card, ceo: &str) -> Result<Option<String>> {
@@ -803,7 +804,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let asked = ids(card);
         let mut settled: Vec<(&Card, &CardAnswer)> = answered
             .iter()
-            .filter(|c| decides(c))
+            .filter(|c| cards::same_question(c, card))
             .filter_map(|c| Some((c, c.answer.as_ref()?)))
             .filter(|(_, a)| a.at > since && matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected))
             .collect();
@@ -813,7 +814,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         }
         // Items you have not decided are a new question, even under the key of a list you answered.
         let again = |c: &Card| ids(c).into_iter().filter(|id| asked.contains(id)).collect::<Vec<_>>();
-        let Some((c, a)) = settled.into_iter().rev().find(|(c, _)| asked.is_empty() || ids(c).is_empty() || !again(c).is_empty()) else { return Ok(None) };
+        let Some((c, a)) = settled.into_iter().rev().find(|(c, _)| asked.is_empty() || !again(c).is_empty()) else { return Ok(None) };
         let at = a.at.with_timezone(&self.settings()?.zone()).format("%A %-d %B at %-I:%M %P");
         let said = if a.how == AnswerHow::Typed { format!("Answered: \"{}\"", a.text) } else { a.text.clone() };
         let edited = cards::edited_text(c, a, ceo).map(|t| format!(" {t}")).unwrap_or_default();
@@ -1697,6 +1698,20 @@ mod tests {
         raise(&beside, &ask("pr:2"));
         assert_eq!(open(&beside), 1);
         assert!(saved(&o.db, &beside.id).cards.last().unwrap().why.is_none(), "changed in place");
+
+        // Another question under the same key is one you have not answered: other words, other choices, or another file.
+        let about = |message: &str, choice: &str, link: &str| json!({ "message": message, "key": "launch", "link": link, "choices": [{ "label": choice }] });
+        let (draft, pull) = (about("Draft the email to customers?", "Go on", "https://a.test/1"), "https://a.test/1");
+        raise(&asker, &draft);
+        answer(&asker, CardReply::Choice { index: 0 });
+        assert_eq!(raise(&asker, &about("draft the  email to customers?", "Go on", pull))["notified"], false, "the same words, however they are spaced");
+        for other in [about("Send the email to all 4,000 customers?", "Go on", pull), about("Draft the email to customers?", "Send it", pull), about("Draft the email to customers?", "Go on", "https://a.test/2")] {
+            assert_eq!(raise(&asker, &other)["notified"], true, "{other}");
+            answer(&asker, CardReply::Reject);
+        }
+        raise(&asker, &json!({ "message": "Draft the email to customers?", "key": "launch", "question": true }));
+        assert_eq!(open(&asker), 1, "an open question is not the choice you made");
+        answer(&asker, text("On Friday."));
 
         // A question of yours, or Later, settles nothing.
         raise(&asker, &ask("pr:4"));

@@ -1005,6 +1005,22 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
     }
 }
 
+/// Whether two cards ask the same question: the same words and choices, whatever their case and spacing, about the same
+/// files and link. Two cards about one thing can ask different ones: to draft an email, then to send it. Pure.
+pub fn same_question(a: &Card, b: &Card) -> bool {
+    let plain = |s: &String| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let choices = |c: &Card| match &c.ask {
+        CardAsk::Choices { choices, .. } => choices.iter().map(plain).collect(),
+        _ => vec![],
+    };
+    let files = |c: &Card| c.file.iter().chain(c.files.iter().map(|f| &f.path)).cloned().collect::<Vec<_>>();
+    std::mem::discriminant(&a.ask) == std::mem::discriminant(&b.ask)
+        && plain(&a.message) == plain(&b.message)
+        && choices(a) == choices(b)
+        && files(a) == files(b)
+        && a.link == b.link
+}
+
 /// Your reply on a card that asks `ask`, as it reaches another card about the same thing that asks `other`, or None
 /// when it does not fit there: a choice reaches only a card offering the same label, whatever its case.
 pub fn same_reply(ask: &CardAsk, reply: &CardReply, other: &CardAsk) -> Option<CardReply> {
