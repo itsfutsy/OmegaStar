@@ -13,6 +13,10 @@
 .cv-needs { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; font-size: var(--t-sm); font-weight: 650; color: var(--err-text); }
 .cv-ask-open > .card-q { font-size: 17px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; }
 .cv-ask-done > .card-q { color: var(--ink-2); font-weight: 600; }
+/* News in a thread asks nothing, so it is a line of the reply: what happened, a word on it, and Got it after them. */
+.cv-ask-news { display: block; }
+.cv-ask-news > :is(.card-q, .card-why) { display: inline; margin-right: 8px; font-size: var(--t-md); }
+.cv-ask-news > .cv-card { display: inline-flex; margin-top: 0; vertical-align: middle; }
 .cv-ask .nowrap, :is(.cv-card, .cv-slot) .nowrap { white-space: nowrap; }
 .cv-ask + .cv-ask-open, .cv-ask-open + .cv-ask { margin-top: 18px; }
 

@@ -41,7 +41,7 @@ function answered(c: Card, a: CardAnswer): string {
   if (c.parked) return `Parked${tail}`;
   // Put off to a day still ahead when you answered: Later, not an answer given once it came back.
   if (c.backAt && Date.parse(c.backAt) > Date.parse(a.at)) return `Later: back on ${backDay(c.backAt)}${tail}`;
-  if (c.ask.type === "news" && a.how !== "typed") return "Got it";
+  if (c.ask.type === "news" && a.how !== "typed" && a.how !== "replaced") return "Got it";
   switch (a.how) {
     case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : `Sent: ${a.text}`;
     // A dismissed chore sends nothing and does not come back.
@@ -54,7 +54,7 @@ function answered(c: Card, a: CardAnswer): string {
 }
 
 /** A run's cards, each with its question and the answer built in, as a thread shows them: what each needs from you
- *  leads it in coral, and the thread's own Later stands in for the card's. */
+ *  leads it in coral, news is one line, and the thread's own Later stands in for the card's. */
 export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
   const name = firstName(e.name);
   // The card itself is the record of what you answered, so a thread adds no toast.
@@ -82,7 +82,7 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
     const open = (isOpen(c) || c.parked) && !pending.some(onCard(runId, index));
     const needs = lead && open ? NEEDS[c.ask.type] : undefined;
     return (
-      <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""}`}>
+      <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""} ${lead && c.ask.type === "news" ? "cv-ask-news" : ""}`}>
         <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} working={working} />
         {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
         <div className="card-q">{keepIds(c.message)}</div>
@@ -277,10 +277,11 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
       // Your answer is your words: in a thread the composer takes them; elsewhere the reply line, first.
       case "question": return aimer ? toSlot(<div className="card-choices">{wordsButton("Answer", true)}{later}</div>)
         : <>{line("Your answer")}{later ? toSlot(<div className="card-choices">{later}</div>) : null}</>;
+      // In a thread its composer is right there for a follow-up, so news keeps only a quiet Got it.
       case "news": return (
         <div className="card-choices">
-          <button className="btn btn-primary btn-sm" disabled={busy} data-card-recommended onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it</button>
-          {inWords}
+          <button className={`btn btn-sm ${aimer ? "" : "btn-primary"}`} disabled={busy} data-card-recommended onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it</button>
+          {aimer ? null : inWords}
         </div>
       );
       case "chore": return (
