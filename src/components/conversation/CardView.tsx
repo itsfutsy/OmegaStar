@@ -549,7 +549,8 @@ function EditBox({ what, edit, onText, onSave, onCancel }: { what: string; edit:
         ref={(el) => { if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; } }}
       />
       <div className="card-file-edit-row">
-        <button className="btn btn-sm" disabled={edit.saving} onClick={onSave}>Save</button>
+        {/* Never disabled: that drops the focus, and the next Enter would answer the card. A second press joins the first. */}
+        <button className="btn btn-sm" onClick={onSave}>Save</button>
         <button className="btn btn-ghost btn-sm" disabled={edit.saving} onClick={onCancel}>Cancel</button>
         {edit.error ? <span className="card-file-edit-error" role="alert">{edit.error}</span> : null}
       </div>

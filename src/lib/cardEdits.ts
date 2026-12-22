@@ -29,8 +29,15 @@ export function registerEditBox(runId: string, index: number, slot: string, save
 /** Saves one open box of a card. True when nothing is left to save. */
 export function saveBox(runId: string, index: number, slot: string): Promise<boolean> {
   const card = cardKey(runId, index);
-  const save = openBoxes.get(card)?.get(slot);
-  return save ? once(`${card}/${slot}`, save) : Promise.resolve(true);
+  const boxes = openBoxes.get(card);
+  const save = boxes?.get(slot);
+  if (!boxes || !save) return Promise.resolve(true);
+  return once(`${card}/${slot}`, async () => {
+    const saved = await save();
+    // The box itself only closes on the next render, and an answer before then would save it again.
+    if (saved) boxes.delete(slot);
+    return saved;
+  });
 }
 
 /** Saves every open box of a card, one after another, and stops at the first that fails. */
@@ -40,6 +47,12 @@ export function saveEdit(runId: string, index: number): Promise<boolean> {
     for (const slot of [...(openBoxes.get(card)?.keys() ?? [])]) if (!(await saveBox(runId, index, slot))) return false;
     return true;
   });
+}
+
+/** Saves every open box of these cards, and stops at the first that fails. */
+export async function saveEdits(cards: { run: { id: string }; index: number }[]): Promise<boolean> {
+  for (const c of cards) if (!(await saveEdit(c.run.id, c.index))) return false;
+  return true;
 }
 
 export const savingEdit = (runId: string, index: number): boolean => savesInFlight.has(cardKey(runId, index));
