@@ -23,7 +23,7 @@ const HOLD_MAX: chrono::Duration = chrono::Duration::hours(2);
 /// An answer resumes the asker's session only while that is under a day old and its context under this.
 const FRESH_TOKENS: u64 = 120_000;
 /// An answer whose run failed goes again this many more times, each after REDELIVER_AFTER.
-const REDELIVERIES: u32 = 2;
+pub(super) const REDELIVERIES: u32 = 2;
 const REDELIVER_AFTER: chrono::Duration = chrono::Duration::minutes(10);
 /// Under Claude Code's 300 s idle abort, so a wait never races it.
 const AWAIT_LIMIT: Duration = Duration::from_secs(240);
@@ -541,7 +541,7 @@ pub(super) fn and_list(names: &[String]) -> String {
 }
 
 /// An employee's name, for a hand-off they may have left since.
-fn colleague_name(db: &Store, id: &str) -> Result<String> {
+pub(super) fn colleague_name(db: &Store, id: &str) -> Result<String> {
     Ok(db.employee(id)?.map(|e| e.name).unwrap_or_else(|| "A former colleague".into()))
 }
 
@@ -817,7 +817,7 @@ fn bring_follow_up(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, ende
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
 /// the run that set the check and from a reply to the run it replies to. None for the hand-off itself, and when the
 /// walk reaches work nobody handed over.
-fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
+pub(super) fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
     let mut seen = HashSet::new();
     let mut up = came_from(db, run)?;
     for _ in 0..CHAIN_HOPS {
@@ -1011,8 +1011,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
         Some((r, employee)) => match &r.kind {
             RunKind::Manual if r.prompt == DEFAULT_PROMPT => format!("This began when {ceo} started a run for {employee} from the app, with no instructions."),
             RunKind::Manual | RunKind::Chat | RunKind::Task { .. } | RunKind::Reply { .. } => {
-                let words: Vec<String> = std::iter::once(r.prompt.clone()).chain(steered(&r.id)).collect();
-                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&words.join(" ")))
+                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&r.prompt))
             }
             RunKind::HireDecided { .. } => {
                 let mut t = format!("This began with {ceo}'s decision on a hire {employee} proposed; OmegaStar wrote the message.");
@@ -1038,7 +1037,8 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
             RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. } => missing,
         },
     };
-    for (r, employee) in chain.handoffs.iter().rev() {
+    // Each is quoted by itself, so a long first message never crowds out what you decided after it.
+    for (r, employee) in chain.origin.iter().chain(chain.handoffs.iter().rev()) {
         let said = steered(&r.id);
         if !said.is_empty() {
             text += &format!("\n{ceo} also wrote into {employee}'s run on the way:");
@@ -1588,15 +1588,16 @@ before you finish. Otherwise finish now: OmegaStar starts a new run for you when
 
         let d = saved_run(&o.db, &bo, delegated(&delegating), "Count the stock.", RunState::Running, 30, None);
         steer(&o, &d, &["Use last week's sheet."]);
-        assert_eq!(source(&o, &d), "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"");
+        let began = "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock.\"\nPat also wrote into Ada's run on the way:\n> \"Only the warehouse.\"";
+        assert_eq!(source(&o, &d), began);
         // Bo asks Cy on: what Pat wrote into Bo's run on the way comes with it.
         let a = saved_run(&o.db, &cy, asked(&d, false), "Where is last week's sheet?", RunState::Running, 20, None);
-        assert_eq!(
-            source(&o, &a),
-            "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"\n\
-Pat also wrote into Bo's run on the way:\n\
-> \"Use last week's sheet.\""
-        );
+        assert_eq!(source(&o, &a), format!("{began}\nPat also wrote into Bo's run on the way:\n> \"Use last week's sheet.\""));
+        // A long first message never crowds out a yes that came after it.
+        let long = saved_run(&o.db, &ada, RunKind::Manual, &"Plan the launch. ".repeat(50), RunState::Succeeded, 15, None);
+        steer(&o, &long, &["Your card: \"Post it?\"\nChose: Post."]);
+        let d = saved_run(&o.db, &bo, delegated(&long), "Post it.", RunState::Running, 12, None);
+        assert!(source(&o, &d).ends_with("> \"Your card: \"Post it?\" Chose: Post.\""), "{}", source(&o, &d));
         // A hand-off from an older build's chat quotes the message it began with.
         let chat = saved_run(&o.db, &ada, RunKind::Chat, "Ask Bo for a date.", RunState::Succeeded, 10, Some(&ada.chat_session));
         let d = saved_run(&o.db, &bo, delegated(&chat), "Find a date.", RunState::Running, 5, None);
@@ -1628,6 +1629,9 @@ Pat also wrote into Bo's run on the way:\n\
             "This began with a message OmegaStar wrote in the app from something Pat did there. It is not Pat's own words, except where it \
 quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
+        // What Pat said into that run as it worked comes with it, an answer on a card included.
+        steer(&o, &approval, &["Your card: \"Boost the post?\"\nChose: Go."]);
+        assert!(from(&approval).ends_with("\nPat also wrote into Ada's run on the way:\n> \"Your card: \"Boost the post?\" Chose: Go.\""), "{}", from(&approval));
 
         let bare = saved_run(&o.db, &ada, RunKind::Manual, DEFAULT_PROMPT, RunState::Running, 5, None);
         assert_eq!(from(&bare), "This began when Pat started a run for Ada from the app, with no instructions.");

@@ -347,7 +347,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
           <div className="composer-row">
             <textarea
               ref={input} className="composer-input" value={text} disabled={sending} rows={1}
-              placeholder={aim ? `Your answer for ${aim.name}` : !live ? placeholder : steerable ? `Message ${name}. They'll see it as they work.` : `Message ${name}. It goes to them as their next turn.`}
+              placeholder={aim ? `Your answer for ${aim.name}` : !live ? placeholder : steerable && !files.length ? `Message ${name}. They'll see it as they work.` : `Message ${name}. It goes to them as their next turn.`}
               onChange={(ev) => setText(ev.target.value)}
               onPaste={(ev) => {
                 const pasted = [...ev.clipboardData.files];

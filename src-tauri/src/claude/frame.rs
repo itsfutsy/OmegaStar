@@ -108,9 +108,9 @@ fn frame(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
     let autonomous = format!(
         "Nobody is watching: work autonomously, do not ask questions you could answer yourself, and finish with a report as \
-your handbook's \"Your report\" describes. Before the report, run the retrospective from `omega-skill-craft`: if this run \
-exposed a gap or a correction, change the step that would have prevented it, in its home (your handbook's \"What carries \
-over\"); otherwise change nothing. A new rule about security, money or deleting things goes to {ceo} on a card, not into a \
+your handbook's \"Your report\" describes. Before the report, run the retrospective from `omega-skill-craft`: fix only a \
+step you could not follow as written. Any other lesson is one line in `workspace/lessons.md` until it comes up again, and \
+then you change the step. A new rule about security, money or deleting things goes to {ceo} on a card, not into a \
 skill. The retrospective is for you: leave it out of the report."
     );
     let acted = format!(
@@ -444,8 +444,8 @@ fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
 is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
-your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
-would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap, run the retrospective from \
+`omega-skill-craft`; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
 with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
 reading on."
     )
@@ -710,9 +710,10 @@ needs, each thing once.\n\n{found}"
     };
     let steps = if reason == TidyReason::Approved {
         format!(
-            "{ceo} approved the changes below, which an earlier tidy proposed. Make exactly those changes and nothing else: \
-renames, splits, merges, retirements (`move_skill`, `retire_skill`), and pruning the rules they name. Keep every other rule \
-you were taught. Done when each approved change is made, every reference to a renamed or retired skill is updated, and your \
+            "{ceo} approved the changes below. Make exactly those and nothing else, \
+renaming with `move_skill` and retiring with `retire_skill`. Rewrite each rule quoted after `Now:` word for word as \
+its `Would read:` line, or remove it where that says it goes. Keep every other rule you were taught: OmegaStar puts it \
+back. Done when each approved change is made, every reference to a renamed or retired skill is updated, and your \
 role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
             plan.unwrap_or("(no plan was recorded)").trim()
         )
@@ -754,36 +755,39 @@ it, and a clash in what you own. Quote both lines with their dates and where eac
 current and what you would rewrite, and give several as one list. Done when, for every subject, one line says how it is \
 now and you can name where it lives, or it is on that card.\n\
 4. **Tidy.** Bring your family back to the shape `omega-skill-craft` describes, starting with what OmegaStar measured.\n\
-   For each SKILL.md measured as getting long: name the procedures in it that someone could follow without the rest, and \
+   For each file measured as getting long: name the procedures in it that someone could follow without the rest, and \
 propose each as its own skill with a description that says when to use it. Move instructions that apply only in some cases \
-into a sibling file now, leaving one line that says when to open it, such as \"Before a release, read `release.md`.\"\n\
+into a sibling file now, leaving one line that says when to open it. \
+Then write shorter wording for the taught rules that make it long, and propose it as below: same meaning, same \
+`(taught ...)` date, with any case it tells moved to `examples.md`.\n\
    Do these yourself, now:\n\
    - Compact a diary or state file in `workspace/`: keep the open conditions and the last few days, and turn older entries into \
 one line each. Keep every id, ticket key and outcome that a later run could need.\n\
    - Move dated facts out of a procedure into `facts.md` beside it, and point to it. Keep each fact's own date and end the line \
-`(checked: never)`, or `(checked YYYY-MM-DD)` only for one you verified in this run. Do not go and verify the rest now: a fact \
-is re-checked when a run next relies on it.\n\
+`(checked: never)`, or `(checked YYYY-MM-DD)` only for one you verified in this run. The rest are re-checked when a \
+run next relies on them.\n\
    - Fix pointers: a skill that names one that does not exist, and a skill that nothing points to.\n\
-   - Tighten a description that is long; push detail only some runs need into a sibling file behind a pointer that says when to open it.\n\
-   - Keep each rule in one place: when you find it twice, keep the better one and point to it.\n\
+   - Tighten a description that is long.\n\
    - For old files taking space, delete what finished work left in `workspace/` that can be rebuilt or fetched again. Keep \
 notes, scripts and finished work, and never touch `records/`.\n\
    - Rewrite history into state. A line with several dates, or one that says it was updated, becomes the current rule with \
 one date, its latest. A dated list of decisions becomes the current rules it adds up to. A past case goes to `examples.md` \
-only if it still teaches something, and otherwise it goes. OmegaStar keeps every earlier version, so nothing is lost.\n\
-   Do NOT do these. Record them with `propose_changes(plan)`, in one call, written so a later run can make them without your \
-report: for each change, the skills involved, exactly what moves or goes, and why. {ceo} approves them in the Inbox and a \
+only if it still teaches something, and otherwise it goes.\n\
+   Do NOT do these. Record them with `propose_changes(plan)`, in one call, saying for each change exactly \
+what moves or goes, and why. {ceo} approves them in the Inbox and a \
 follow-up run makes them:\n\
    - splitting a skill in two, merging skills, renaming or retiring one;\n\
    - removing or rewording a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`) \
-when no newer word of {ceo}'s replaces it;\n\
+when no newer word of {ceo}'s replaces it. Give each as two bullets, so {ceo} sees it before and after: \
+`- Now: <the whole rule as it stands>`, then `- Would read: <the shorter one>`, or `- Would read: nothing, it goes`. \
+OmegaStar puts back any taught rule that goes without being quoted there, one in a skill you merge or retire included;\n\
    - changing what a schedule does.\n\
-   Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
+   Work worst first; what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
 Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
 leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
-that line as your reason and flags the file again only once it grows by more than half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
-front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
+that line as your reason, and the next tidy asks for a cut or a proposal, not a second reason. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+front of {ceo}. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
     };
@@ -791,8 +795,7 @@ front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for propos
     format!(
         "This run tidies your own skills and notes. It does not perform any procedure and it does not investigate: read your \
 skills and notes, use a tool only to settle an unfinished note or clear old files, and change nothing outside your skills, `workspace/` and checks. Nobody is \
-watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works: a change that \
-is not needed is churn.\n\n{b}{steps}"
+watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works.\n\n{b}{steps}"
     )
 }
 
@@ -990,10 +993,11 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains("3. **Check your rules agree.**") && f.contains("the newest word from Pat is the current one"), "{f}");
         assert!(f.contains("Put to Pat on one card (`notify`), not in your proposals, only what is really open"), "a clash between taught rules is a question, not a proposal: {f}");
         assert!(f.contains("rewrite that line into the new one") && f.contains("call `supersede_rule(rule, by)`") && f.contains("when it refuses, leave the line as it is"), "a newer word replaces a taught line, through the tool: {f}");
-        assert!(f.contains("when no newer word of Pat's replaces it;") && f.contains("Rewrite history into state."), "{f}");
+        assert!(f.contains("when no newer word of Pat's replaces it. Give each as two bullets, so Pat sees it before and after: `- Now: <the whole rule as it stands>`, then `- Would read: <the shorter one>`") && f.contains("Rewrite history into state."), "{f}");
         assert!(f.contains("delete what finished work left in `workspace/` that can be rebuilt or fetched again") && f.contains("never touch `records/`"), "{f}");
         assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
+        assert!(approved.contains("Rewrite each rule quoted after `Now:` word for word as its `Would read:` line"), "{approved}");
         assert!(!approved.contains("propose_company_line") && !approved.contains("Check your rules agree"), "an approved tidy makes only the approved changes: {approved}");
     }
 
@@ -1006,7 +1010,8 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
         assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
         assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason and flags the file again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason, and the next tidy asks for a cut or a proposal, not a second reason."), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("write shorter wording for the taught rules that make it long, and propose it as below: same meaning, same `(taught ...)` date"), "what you taught is reworded only once you say yes: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 

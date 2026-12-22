@@ -22,6 +22,13 @@ pub struct Work {
     /// What came of it, in a sentence or two, once closed.
     #[serde(default)]
     pub result: Option<String>,
+    /// The run that closed it (`work_done`), whose end tells the conversation it began in. None while open, when its
+    /// owner was let go, and on pieces closed before this was kept.
+    #[serde(default)]
+    pub closed_in: Option<String>,
+    /// When the conversation it began in was last told it had stopped or stood still. Not told again until it moves.
+    #[serde(default)]
+    pub still_told: Option<Ts>,
 }
 
 /// Most characters in a piece of work's title.

@@ -269,6 +269,8 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
     let started_sql = work::open_work_started_sql(2);
     assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
+    let quiet = plan(&db, work::QUIET_WORK, 3);
+    assert_eq!(quiet.matches("USING INDEX runs_by_work").count(), 2, "{quiet}");
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
     assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
@@ -720,7 +722,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
         insert(with_card(r, ask, answered))
     };
     let older = scheduled("s1", 30, choices(), false);
-    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None, when: None }] };
+    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None, when: None, edited: false }] };
     let older_items = scheduled("s1", 20, items, false);
     scheduled("s1", 15, choices(), true);
     // Put off with Later, it still waits on you.
