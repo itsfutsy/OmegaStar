@@ -7,7 +7,7 @@ import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { useUpdateCheck } from "../lib/update";
 import { Icon } from "../components/Icon";
 import { ErrorNote, PageColumn, Switch } from "../components/ui";
-import { Row, SaveRows, Stepper, Swap, dots, sentence, useRowSaves, useSettingsSaves } from "./settings/rows";
+import { Row, SaveRows, Stepper, Swap, sentence, useRowSaves, useSettingsSaves } from "./settings/rows";
 import { SettingsLoading, SummaryGroup } from "./settings/frame";
 import { ClaudeCodeRows, claudeNeedsYou, claudeSummary } from "./settings/ClaudeCode";
 import { CodexRows, codexNeedsYou, codexSummary } from "./settings/Codex";
@@ -91,20 +91,13 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
       },
       {
         id: "general", title: "General",
-        summary: dots(
-          s.paused && "All schedules paused",
-          `Runs on ${HARNESS_NAME[s.harness]}`,
-          st.background ? "Runs in the background" : "Runs only while open",
-          `${s.maxConcurrentRuns} ${s.maxConcurrentRuns === 1 ? "run" : "runs"} at a time`,
-          (s.timeZone ?? "UTC").replace(/_/g, " "),
-          `${capitalize(theme)} theme`,
-        ),
+        summary: `${s.paused ? "All schedules paused. " : ""}Runs on ${HARNESS_NAME[s.harness]}, ${s.maxConcurrentRuns} at a time`,
         rows: (
           <>
-            <Row title="Default harness" desc="What employees run on, unless an employee's Advanced settings choose another.">
-              <div className="seg" role="group" aria-label="Default harness">
+            <Row title="Employees run on" desc="You can choose another for one employee in their Advanced settings.">
+              <div className="seg" role="group" aria-label="Employees run on">
                 {HARNESSES.map((h) => (
-                  <button key={h} aria-pressed={s.harness === h} onClick={() => change("Default harness", (x) => ({ ...x, harness: h }))}>{HARNESS_NAME[h]}</button>
+                  <button key={h} aria-pressed={s.harness === h} onClick={() => change("Employees run on", (x) => ({ ...x, harness: h }))}>{HARNESS_NAME[h]}</button>
                 ))}
               </div>
             </Row>
