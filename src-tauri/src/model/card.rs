@@ -61,6 +61,9 @@ pub struct Card {
     pub brief: Vec<BriefRow>,
     #[serde(default)]
     pub edited: bool,
+    /// When OmegaStar put this line on a turn that had already ended (`office::work_lines`). None on a card its own run raised.
+    #[serde(default)]
+    pub said_at: Option<Ts>,
 }
 
 /// One of a card's files to compare: a short label shown above it, and its full path.
@@ -112,6 +115,7 @@ impl Card {
             proposal: None,
             brief: vec![],
             edited: false,
+            said_at: None,
         }
     }
 
@@ -406,7 +410,7 @@ mod tests {
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
-                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false
+                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false, "saidAt": null
             })
         );
         assert_eq!(serde_json::from_value::<Card>(v).unwrap(), card);

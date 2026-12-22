@@ -200,7 +200,7 @@ export function mk(id: string, employeeId: string, kind: RunKind, prompt: string
 }
 
 function card(message: string, ask: CardAsk, extra: Partial<Card> = {}): Card {
-  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, ...extra };
+  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, saidAt: null, ...extra };
 }
 
 const sched = (s: Schedule, slot: string): RunKind => ({ type: "scheduled", scheduleId: s.id, slot, label: s.label, quiet: s.quiet, ...(s.review ? { review: true } : {}) });
@@ -703,7 +703,7 @@ export function fullOffice(): World {
   add(mk("story-1", "theo", { type: "task", label: "Riverbend case study", from: null, context: "" },
     "Can you get the Riverbend Pilates case study onto the blog?", { end: onDay(-2, 11, 20), mins: 9, title: "Riverbend case study",
     summary: "The draft is written and with Riverbend for their OK. I'll publish it once they say yes.",
-    cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos." })],
+    cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos.", saidAt: ago(95) })],
   }));
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
     end: ago(410), mins: 2, summary: "I need you to sign in first; the analytics session ran out.",

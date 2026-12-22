@@ -16,7 +16,10 @@
 /* News in a thread asks nothing, so it is a line of the reply: what happened, a word on it, and Got it after them. */
 .cv-ask-news { display: block; }
 .cv-ask-news > :is(.card-q, .card-why) { display: inline; margin-right: 8px; font-size: var(--t-md); }
+.cv-ask-news > .cv-when { margin-right: 8px; font-size: var(--t-sm); color: var(--muted); }
 .cv-ask-news > .cv-card { display: inline-flex; margin-top: 0; vertical-align: middle; }
+/* Its link and pictures go under the line. */
+.cv-ask-news > .cv-card:has(> .card-about) { display: flex; margin-top: 8px; }
 .cv-ask .nowrap, :is(.cv-card, .cv-slot) .nowrap { white-space: nowrap; }
 .cv-ask + .cv-ask-open, .cv-ask-open + .cv-ask { margin-top: 18px; }
 

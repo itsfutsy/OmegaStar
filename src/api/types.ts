@@ -252,7 +252,8 @@ export type Proposal =
  *  labelled files to compare, in place of file (slot `files/<n>`). link: a web address it is about, such as a
  *  pull request. images: up to 3 full local image paths. backAt: when a card you put off comes back; timesBack: how
  *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself.
- *  edited: you changed its file yourself with Edit before answering (`save_card_file`). */
+ *  edited: you changed its file yourself with Edit before answering (`save_card_file`).
+ *  saidAt: when OmegaStar put this line on a turn that had already ended; null on a card its own run raised. */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -260,6 +261,7 @@ export type Card = {
   proposal: Proposal | null;
   brief: BriefRow[];
   edited: boolean;
+  saidAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };

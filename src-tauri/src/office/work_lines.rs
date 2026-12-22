@@ -160,7 +160,7 @@ fn say(db: &Store, root: String, work: &Work, how: &str, why: String, at: Ts) ->
     let mut turns: Vec<Run> = std::iter::once(thread.root).chain(thread.replies).collect();
     let on = turns.iter().rposition(|r| r.state.is_finished()).unwrap_or(0);
     let message = format!("{how}: {}", work.title);
-    let card = Card::new(&message, Some(why.clone()), Some(key(&work.id)), CardAsk::News);
+    let card = Card { said_at: Some(at), ..Card::new(&message, Some(why.clone()), Some(key(&work.id)), CardAsk::News) };
     let mut changed = vec![];
     for (i, r) in turns.iter_mut().enumerate() {
         let before = r.clone();
@@ -441,6 +441,25 @@ mod tests {
             .await;
             assert_eq!(lines(&o.db, &root.id), line("Done: Android store listing", "The listing is live."), "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_line_on_a_turn_days_old_brings_its_conversation_up_as_new() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let root = asked(&o.db, &ada);
+        let (office, _) = opened(&o).await;
+        let id = begun(&office, &root, &ada);
+        let before = now();
+
+        works(&office, &o.dir, &ada, standup("s1"), None, &result(None), |run| {
+            office.work_done_tool(&run.id, &ada, &id, "It is live.", false).unwrap();
+        })
+        .await;
+        let root = saved(&o.db, &root.id);
+        assert!(root.ended_at.unwrap() < before);
+        assert!(threads::activity_at(&root, &[]) >= before);
+        assert_eq!(root.cards[0].said_at, Some(threads::activity_at(&root, &[])));
     }
 
     #[tokio::test]

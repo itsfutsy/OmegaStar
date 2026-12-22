@@ -7,12 +7,12 @@ import type { Card, Run, Thread } from "../api/types";
 export const isLive = (r: Run): boolean => r.state === "running" || r.state === "queued";
 export const didNotFinish = (r: Run): boolean => r.state === "failed" || r.state === "lost" || r.state === "cancelled";
 
-/** When a thread last moved: its newest reply (sent or finished), else the report itself. */
+/** When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
+ *  Mirrors Rust `threads::activity_at`. */
 export function activityAt(t: Thread): string {
   let at = t.root.endedAt ?? t.root.createdAt;
-  for (const r of t.replies) {
-    const x = r.endedAt ?? r.createdAt;
-    if (x > at) at = x;
+  for (const r of [t.root, ...t.replies]) {
+    for (const x of [r.endedAt ?? r.createdAt, ...r.cards.map((c) => c.saidAt)]) if (x && x > at) at = x;
   }
   return at;
 }

@@ -4,7 +4,7 @@ import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
 import { registerEditBox, saveEdit } from "../../lib/cardEdits";
-import { firstName, MOD } from "../../lib/format";
+import { dateLong, firstName, MOD, relTime } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
 import { isLive, isOpen } from "../../lib/threads";
@@ -87,6 +87,7 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
         {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
         <div className="card-q">{keepIds(c.message)}</div>
         {c.why ? <div className="card-why">{keepIds(c.why)}</div> : null}
+        {lead && c.saidAt ? <span className="cv-when" title={dateLong(c.saidAt)}>{relTime(c.saidAt)}</span> : null}
         <CardView card={c} runId={runId} index={index} e={e} working={working} later={later} onAnswer={(reply) => onAnswer(index, reply)} />
       </div>
     );
