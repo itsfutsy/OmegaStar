@@ -1597,6 +1597,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_card_you_answered_since_the_run_started_is_not_asked_again_unless_something_changed() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let began = |e: &Employee, ago: i64| {
+            let mut r = saved_run(&o.db, e, RunKind::Manual, "Review the pull requests.", RunState::Succeeded, 60, None);
+            r.started_at = Some(now() - chrono::Duration::minutes(ago));
+            o.db.save_run(&r).unwrap();
+            r
+        };
+        let (asker, beside, bos) = (began(&ada, 60), began(&ada, 30), began(&bo, 60));
+        let (office, told) = told_office(&o).await;
+        let ask = |key: &str| json!({ "message": format!("Merge {key}?"), "key": key, "choices": [{ "label": "Merge" }] });
+        let raise = |r: &Run, args: &Value| office.notify_tool(&r.id, if r.employee_id == bo.id { &bo } else { &ada }, args).unwrap();
+        let open = |r: &Run| saved(&o.db, &r.id).cards.iter().filter(|c| c.is_open()).count();
+        let answer = |r: &Run, reply: CardReply| {
+            let index = saved(&o.db, &r.id).cards.iter().rposition(|c| c.is_open()).unwrap();
+            office.answer_card(&r.id, index, reply).unwrap();
+        };
+        let text = |t: &str| CardReply::Text { text: t.into() };
+
+        // Settled by a tap, by No or in your own words: neither the run that asked nor another of theirs that was
+        // working then asks again, and each hears what you said.
+        for (key, reply, said) in [("pr:1", CardReply::Choice { index: 0 }, "Chose: Merge."), ("pr:2", CardReply::Reject, "No. Do not do it"), ("pr:3", text("Only on Friday."), "\"Only on Friday.\"")] {
+            raise(&asker, &ask(key));
+            answer(&asker, reply);
+            let before = told.0.lock().unwrap().len();
+            for r in [&asker, &beside] {
+                let v = raise(r, &ask(key));
+                let note = v["note"].as_str().unwrap();
+                assert_eq!(v["notified"], false, "{key}: {v}");
+                assert!(note.starts_with("Pat already answered this on ") && note.contains(said) && note.contains("What changed"), "{key}: {note}");
+                assert_eq!(open(r), 0, "{key}: nothing raised");
+            }
+            assert_eq!(told.0.lock().unwrap().len(), before, "{key}");
+        }
+        // A run that starts after your answer asks again under the same key, as a daily card does, and so does a colleague.
+        let next = began(&ada, -1);
+        raise(&next, &ask("pr:1"));
+        raise(&bos, &ask("pr:1"));
+        assert_eq!((open(&next), open(&bos)), (1, 1));
+
+        // Saying what changed since asks again. While that card is open, changing it needs no such words.
+        let mut changed = ask("pr:2");
+        changed["why"] = "The checks pass. What changed: nothing.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], false, "it starts with it, or it does not count");
+        changed["why"] = "what changed: the checks pass now.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], true);
+        raise(&beside, &ask("pr:2"));
+        assert_eq!(open(&beside), 1);
+        assert!(saved(&o.db, &beside.id).cards.last().unwrap().why.is_none(), "changed in place");
+
+        // A question of yours, or Later, settles nothing.
+        raise(&asker, &ask("pr:4"));
+        answer(&asker, text("What does it cost? I like it."));
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "the follow-up to your question");
+        answer(&asker, CardReply::Later { until: now() + chrono::Duration::days(1) });
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "a card put off is changed in place");
+        answer(&asker, CardReply::Choice { index: 0 });
+
+        // A list asks for what you have not decided yet, and news about a settled card still reaches you.
+        let list = |ids: &[&str]| json!({ "message": "Merge these?", "key": "merges", "items": ids.iter().map(|id| json!({ "id": id, "text": "Ready." })).collect::<Vec<_>>() });
+        raise(&asker, &list(&["pr:7", "pr:8"]));
+        answer(&asker, CardReply::Items { picks: vec![ItemPick { id: "pr:7".into(), tick: true, note: None }, ItemPick { id: "pr:8".into(), tick: false, note: None }] });
+        assert_eq!(raise(&asker, &list(&["pr:8", "pr:9"]))["notified"], false);
+        assert_eq!(open(&asker), 0, "pr:8 is decided");
+        raise(&asker, &list(&["pr:9"]));
+        assert_eq!(open(&asker), 1);
+        let v = raise(&asker, &json!({ "message": "PR 1 is live", "key": "pr:1", "news": true }));
+        assert!(v["note"].as_str().unwrap().starts_with("Recorded."), "{v}");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_working_run_heard_is_not_asked_for_again_by_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let mut asker = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Succeeded, 60, None);
+        let (office, _) = told_office(&o).await;
+        let mut working = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Running, 60, None);
+        for r in [&mut asker, &mut working] {
+            r.started_at = Some(now() - chrono::Duration::minutes(60));
+            o.db.save_run(r).unwrap();
+        }
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), input: Some(input), ..Default::default() });
+        let ask = json!({ "message": "Merge PR 1?", "key": "pr:1", "choices": [{ "label": "Merge" }] });
+        office.notify_tool(&asker.id, &ada, &ask).unwrap();
+        office.notify_tool(&working.id, &ada, &ask).unwrap();
+        office.answer_card(&asker.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(heard.try_recv().unwrap().contains("Chose: Merge."));
+        // Only the working run has the answer now.
+        o.db.save_run(&Run { cards: vec![], ..saved(&o.db, &asker.id) }).unwrap();
+        let v = office.notify_tool(&working.id, &ada, &ask).unwrap();
+        assert!(v["note"].as_str().unwrap().contains("Chose: Merge."), "{v}");
+        assert!(lock(&office.0.active)[&working.id].cards.iter().all(|c| !c.is_open()));
+        drop(office);
+    }
+
+    #[tokio::test]
     async fn close_ask_closes_the_loose_ends_card_omegastar_raised_on_your_run() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
