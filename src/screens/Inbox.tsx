@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, EmployeeView, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdits } from "../lib/cardEdits";
-import { inboxLists, inInbox, inLater, type Decision } from "../lib/decisions";
+import { inboxLists, inInbox, inLater, rowsOf, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery } from "../lib/hooks";
 import { setMark } from "../lib/marks";
@@ -389,15 +389,15 @@ export function InboxScreen() {
     };
   };
 
-  /** Later on an item that is not one card: the whole row goes away until `until`, with Undo. */
+  /** Later on an item that is not one card: everything it shows goes away until `until`, with Undo. */
   const snooze = (d: Decision<Item>, until: Date) => {
-    const rows = [...new Set((d.type === "failures" ? d.failures : [d]).map((x) => x.item.thread.root.id))];
+    const rows = rowsOf(d);
     mine.current.add(d.id);
     for (const root of rows) setMark(root, { snoozedUntil: until.toISOString() });
     toast(`Later. Back ${whenInline(until.toISOString())}.`, "ok", { label: "Undo", run: () => { for (const root of rows) setMark(root, { snoozedUntil: undefined }); } });
   };
   const wake = (d: Decision<Item>) => {
-    for (const root of new Set((d.type === "failures" ? d.failures : [d]).map((x) => x.item.thread.root.id))) setMark(root, { snoozedUntil: undefined });
+    for (const root of rowsOf(d)) setMark(root, { snoozedUntil: undefined });
   };
 
   const detailCtx: DetailContext = {

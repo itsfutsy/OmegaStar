@@ -471,13 +471,17 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
   );
 }
 
-/** A card decision's cards, answered in place: its lead card with its buttons in the answer row (`slot`), or a run's
- *  several questions together, the to-dos that go with them, and who else asks the same. */
+/** A card decision's cards, answered in place: its lead card with its buttons in the answer row (`slot`), or under the card
+ *  when someone asks the same with other choices; or a run's several questions together. Then the to-dos that go with
+ *  them, and who else asks the same. */
 function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }: {
   d: CardDecision<Item>; group: Group<Item> | null; e: EmployeeView; employees: EmployeeView[]; act: ItemActions; actions: Portal; slot: HTMLElement | null;
   /** A choice is answered in the answer row alone (`CardView`'s `inBar`). */
   inBar?: boolean;
 }) {
+  // Beside another's choices the answers stay with their own question, so you never read them as the other's.
+  const [own, setOwn] = useState<HTMLElement | null>(null);
+  const beside = d.differ.length > 0;
   const who = firstName(e.name);
   const also = names(d.also.map((r) => r.employeeId).filter((id) => id !== e.id), employees);
   const c = leadOf(d.cards);
@@ -493,9 +497,10 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
         <>
           <div className="d-card d-card-main">
             <CardView
-              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot} inBar={inBar}
+              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={beside ? own : slot} inBar={inBar}
               under={(id) => tasks.filter((x) => after(x) === id).map((x) => line(x))}
             />
+            {beside ? <div className="d-slot cv-slot" ref={setOwn} /> : null}
           </div>
           {c.card.brief.length ? <Brief card={c.card} /> : null}
         </>
@@ -538,7 +543,7 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
         <h3 className="d-sec-h">This week's reviews</h3>
         <WeekRows week={rowThreads(d.item.thread)} employees={employees} asks={where.rows} />
       </section>
-      {asks ? actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>) : null}
+      {asks && !d.differ.length ? actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>) : null}
     </>
   );
 }

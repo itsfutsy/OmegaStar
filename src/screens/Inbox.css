@@ -108,7 +108,7 @@
 /* The answers follow the words. An item taller than the window scrolls, and they stay at its foot. */
 .d-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 4px var(--d-pad); }
 .d-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 20px var(--d-pad) 24px; }
-.d-foot .btn { height: 38px; padding: 0 16px; font-size: 14px; }
+:is(.d-foot, .d-slot) .btn { height: 38px; padding: 0 16px; font-size: 14px; }
 .d-foot > .btn:last-child { align-self: flex-end; margin-left: auto; margin-right: -16px; }
 .d-slot:empty { display: none; }
 .d-slot, .d-acts { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
@@ -156,6 +156,7 @@
 .d-subs > .card-sub:last-child { border-bottom: 1px solid var(--line); }
 /* The card's own buttons in the answer row wrap inside it rather than run past its edge. */
 .d-slot { flex: 0 1 auto; }
+.d-card-main > .d-slot { margin-top: 16px; }
 .d-slot > .card-choices, .d-slot > .card-items-foot { gap: 8px; }
 .d-slot .card-items-foot { padding: 0; border: 0; background: none; }
 /* Enter presses the main card's black button when the answer row has none of its own; it wears the key. */
@@ -250,6 +251,6 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
   .d-title { font-size: 24px; }
   .d-title-sm { font-size: 22px; }
   .d-foot { gap: 0; }
-  .d-foot .kc { display: none; }
+  :is(.d-foot, .d-slot) .kc { display: none; }
   .d-slot, .d-slot > .card-choices, .d-slot > .card-items-foot { gap: 4px; }
 }
