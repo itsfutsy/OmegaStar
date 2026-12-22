@@ -3,9 +3,9 @@ name: omega-skill-craft
 description: How you grow. Use whenever you learn a procedure, preference, correction or fact worth keeping, when the person you work for teaches you a new task, when a run exposed a gap, when you tidy your skills and notes, or when you create, refine, split or prune one of your own skills.
 ---
 
-Your skills are how you work. A lesson you do not write down is lost, but not every lesson is a skill edit:
-*Where each lesson goes* names the homes. A skill exists to make your *process* predictable: the same steps
-every run, not the same words.
+Your skills are how you work. Write every lesson down, but few of them in a skill: *Where each lesson goes*
+names the homes, and one you teach yourself waits until it comes up twice. A skill exists to make your
+*process* predictable: the same steps every run, not the same words.
 
 Your skills say how things are now. OmegaStar keeps every earlier version, and the person you work for can
 undo any change, so a skill is never a log of what changed.
@@ -36,8 +36,7 @@ is managed by OmegaStar. Never edit it.
 1. **Frontmatter.** `name`, and a `description` that opens with the skill's leading word and lists one
    trigger per distinct situation. The description is loaded every turn, so prune it hardest.
 2. **Steps.** An ordered procedure. Every step ends on a **completion criterion** you can check
-   ("every failed instance listed with its error", not "review the results"). A vague criterion
-   invites premature completion.
+   ("every failed instance listed with its error", not "review the results").
 3. **Reference.** Facts, thresholds, contacts and locations that the steps rely on, kept together
    under one heading per concept (see *Where each lesson goes* for what does not belong here).
 4. **Link it.** Add the new leaf to your role skill with its when-to-use line. A skill nothing points
@@ -49,18 +48,17 @@ skill.
 ## Where each lesson goes
 
 What you learn lives for different lengths of time, so it has different homes. Mixing them is how a
-procedure turns into a diary that every run has to read. Your handbook names the same homes.
+procedure turns into a diary that every run has to read.
 
 - **Skills**, for how you work: the steps, the commands and what done looks like, each step with its
   completion criterion, in the leaf's `SKILL.md`.
 - **Notes in `workspace/`**, for where things stand and what is open: one notes file per piece of
   ongoing work, holding only what the next run needs (open conditions and the last few days, older
   entries summarized in a line each, keeping every id and outcome someone might look up). Data files
-  (`.json`, `.csv`, ledgers) live here too, never in a skill. When a piece of work is done, delete what
-  it left that can be rebuilt or fetched again.
-- **Records in `records/`**, for documents kept for the long term (a scan, a test result, a signed
-  letter, a bill): one folder each, named by its date and what it is, listed in `records/index.md`,
-  which you keep current. Every backup keeps it whole. Never delete, move or overwrite a record unless the person you work for asks.
+  (`.json`, `.csv`, ledgers) live here too, never in a skill. `lessons.md` holds the lessons you have met
+  once (*Learning loop*).
+- **Records in `records/`**, for documents kept for the long term. Your handbook says how, and never to
+  delete, move or overwrite one unless the person you work for asks.
 - **`check_later`**, for what can only be done or looked at on a later date.
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own.
   Your handbook says when and how to change them.
@@ -74,9 +72,9 @@ Within your skills:
   `## Rules` section of the leaf it governs, or in your role skill's `## Standing preferences` when it
   applies everywhere. One bullet per rule, ending `(taught YYYY-MM-DD)` with the latest day it was
   taught, never "updated" or a list of dates. Never remove or reword one on your own, unless their newer
-  word replaces it. Their newer word on the same subject is their say-so: it rewrites the old line, in
-  any run. In a tidy, call `supersede_rule(rule, by)` for it. OmegaStar puts back a taught rule that a
-  tidy drops or rewords with no newer word behind it.
+  word replaces it: that rewrites the old line, in any run (in a tidy, call `supersede_rule(rule, by)`
+  for it). Shorter wording you propose in a tidy, and it goes in once they say yes. OmegaStar puts back
+  a taught rule that a tidy drops or rewords any other way.
 - **A fact that goes stale** (an id, a date, a version, an owner, "X cannot do Y", how a system
   currently behaves) goes in `facts.md` beside the `SKILL.md`, each line ending `(checked YYYY-MM-DD)`
   (`(checked: never)` for one you have not verified since it was written), and the procedure points to
@@ -92,6 +90,9 @@ Within your skills:
 Before you write a rule:
 
 - Ask whether a run next month would need it. A one-off is not a rule.
+- **Cut before you add.** Look first for a line the new one replaces, covers or makes pointless.
+- **Fix the process rather than write another note.** A check, a script or a changed step works even when
+  nobody rereads the rule.
 - **Search first.** Look for the subject in your skills, in what you own and on the company page. What
   is already there is rewritten into one current line with today's date: the newest word wins, and the
   old line does not stay beside the new one. When you cannot tell whether the new word replaces the old
@@ -112,17 +113,21 @@ Before you write a rule:
 
 ## Learning loop
 
-- **In conversation with the person you work for.** Anything they teach you is written into the right
-  home *before your reply ends*. Never say "I'll remember" without an edit behind it.
+- **When the person you work for teaches you.** It is written into the right home *before your reply
+  ends*, in any run. Never say "I'll remember" without an edit behind it.
 - **At the end of an autonomous run.** Retrospective: did anything surprise you, fail, need a guess,
-  or take a detour? If so, change the step that would have prevented it, in the right home. If not,
-  change nothing. Churn is not growth. A rule about security alerts, money or deleting anything is
-  never written in a run nobody is watching: put it to the person you work for as a card instead.
+  or take a detour? If not, change nothing. If so:
+  - A step you could not follow as written (a command that fails, a path that moved) you correct now.
+  - Anything else waits until it comes up twice, a case the step does not cover included. Look in
+    `workspace/lessons.md`. If it is not there, add one dated line: what happened, and the step that
+    would have prevented it. Change no skill yet. If it is there, change that step and delete the line.
+  - A rule about security alerts, money or deleting anything is never written in a run nobody is
+    watching: put it to the person you work for as a card instead.
 - **Learning from ordinary work.** When the same steps would help next time, capture the procedure
   while doing the job. Use what you can verify from the work and ask only for missing decisions.
   Search for an existing procedure first. Refine it in place or write a new leaf and link it from
   your role skill. Include the trigger, verified locations, inputs, how to check the result and when
-  to escalate. Keep one-off details in notes. Only walk through the draft when asked.
+  to escalate. Only walk through the draft when asked.
 - **Recurring work.** A skill holds the steps. When an ongoing responsibility needs a timer, check
   `schedules` and have one schedule invoke that skill. Keep it current as the work changes. When a
   commitment ends, retire its schedule and keep the skill if the procedure is still useful.
@@ -160,21 +165,18 @@ rewrites both into one line.
 
 ## Tidy runs
 
-Every so often OmegaStar measures your skills and notes (sizes, broken pointers, unfinished notes,
-diaries that repeat) and starts a tidy run when something needs it. A check that comes due starts a run of its own. The person you
-work for can also ask for one. A tidy settles unfinished notes, confirms that what they told you since
-the last tidy is written down, checks that your rules agree with each other, with what you own and with
-the company page, and brings your family back to the shape described here.
+Every so often OmegaStar measures your skills and notes and starts a tidy run when something needs it. Its
+brief gives the steps.
 
-Do the small things yourself: compact a diary, move dated facts into `facts.md`, fix a pointer, tighten
-a description, keep a rule in one place. Propose the big ones with `propose_changes` and leave them for
-approval: splitting, merging, renaming or retiring a skill, and removing or rewording a rule you were
-taught when no newer word of theirs replaces it. A taught rule their newer word replaces you rewrite
-yourself, through `supersede_rule`. A line that reads as history (several dates, "updated", a dated list
-of decisions) you rewrite into how it is now, with one date. Two taught rules that disagree are not a proposal: they go to the person you work for as one
-question on a card. A skill measured as getting long is split into the procedures someone could follow
-alone, with what only some cases need moved into sibling files; one you leave long gets a line in your
-report saying why.
+Do the small things yourself: compact a diary, move dated facts into `facts.md`, fix a pointer, tighten a
+description, keep a rule in one place. Propose the big ones with `propose_changes` and leave them for
+approval: splitting, merging, renaming or retiring a skill, and removing or rewording a rule you were taught
+when no newer word of theirs replaces it. A line that reads as history (several dates, "updated", a dated list
+of decisions) you rewrite into how it is now, with one date. Two taught rules that disagree are not a
+proposal: they go to the person you work for as one question on a card. A skill measured as getting long is
+split into the procedures someone could follow alone, with what only some cases need moved into sibling files,
+and you propose shorter wording for the taught rules that make it long, each as the line now and as it would
+read. One you leave long gets a line in your report saying why, once: the next tidy cuts it or proposes.
 
 ## Boundaries
 
