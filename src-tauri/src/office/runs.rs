@@ -2297,6 +2297,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn your_reply_passes_a_turn_omegastar_queued_but_never_your_own_earlier_words() {
+        let dir = temp_path("steer-past");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A conversation at work on its first message, or with `replied` on a reply to it, and `behind` queued after that.
+        let conversation = |replied: bool, behind: Vec<Run>| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let mut root = Run::new(&ada.id, RunKind::Task { label: "Count the stock".into(), from: None, context: String::new() }, "Count the stock.".into(), at(30));
+            let reply = |text: &str, mins: i64| Run::new(&ada.id, RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card: false }, text.into(), at(mins));
+            let mut second = reply("The back room too.", 20);
+            let turns: Vec<Run> = behind.into_iter().enumerate().map(|(i, r)| {
+                let kind = match r.kind {
+                    RunKind::Answered { asked_run_id, from, task, chat, .. } => RunKind::Answered { asked_run_id, from, task, chat, thread: Some(root.id.clone()) },
+                    RunKind::Reply { card, .. } => RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card },
+                    other => other,
+                };
+                Run { kind, created_at: at(10 - i as i64), ..r }
+            }).collect();
+            let working_on = if replied { &mut second } else { &mut root };
+            working_on.state = RunState::Running;
+            if replied {
+                root.state = RunState::Succeeded;
+                root.ended_at = Some(at(21));
+            }
+            let mut all = vec![root.clone()];
+            all.extend(replied.then(|| second.clone()));
+            all.extend(turns);
+            for r in &all {
+                assert!(office.db().insert_run(r, &root.id).unwrap());
+            }
+            (root.id.clone(), if replied { second } else { root })
+        };
+        let queued = |card: bool| Run::new(&ada.id, RunKind::Reply { to_run_id: String::new(), label: String::new(), task: true, card }, "Next.".into(), now());
+        let check = || Run { omega_wrote: true, check: Some("c1".into()), ..queued(false) };
+        let answer = || Run { omega_wrote: true, ..Run::new(&ada.id, RunKind::Answered { asked_run_id: "r9".into(), from: "e2".into(), task: true, chat: false, thread: None }, "Bo answered.".into(), now()) };
+
+        for (replied, behind) in [(false, vec![check()]), (false, vec![answer()]), (true, vec![check(), answer()])] {
+            let (root, at_work) = conversation(replied, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            assert_eq!(office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "it goes in now, with {} queued behind", behind.len());
+            assert!(heard.try_recv().unwrap().contains("Skip the shop floor."));
+            assert_eq!(office.thread(&root).unwrap().replies.len(), behind.len() + usize::from(replied), "and starts no turn");
+            assert_eq!(office.run(&root).unwrap().steered, !replied, "only a first message you wrote into waits like a reply");
+        }
+
+        // What you said or tapped first is heard first, wherever a turn of OmegaStar's sits beside it.
+        let card = || Run { omega_wrote: true, ..queued(true) };
+        let pressed = || Run { omega_wrote: true, ..queued(false) };
+        for behind in [vec![queued(false)], vec![card()], vec![pressed()], vec![card(), check()], vec![check(), queued(false)]] {
+            let (root, at_work) = conversation(false, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            let sent = office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap();
+            assert_eq!((sent.state, heard.try_recv().is_err()), (RunState::Queued, true), "it waits its turn");
+            assert_eq!(office.thread(&root).unwrap().replies.last().unwrap().id, sent.id);
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_routine_run_you_wrote_into_waits_for_you_when_a_later_one_moves_on() {
         let dir = temp_path("steered-routine");
         let ada = fixtures::employee();
