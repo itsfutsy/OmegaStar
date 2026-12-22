@@ -672,7 +672,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
 
     /// `run_id` may be any run in the thread. The reply answers the thread's root and resumes the
     /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply
-    /// goes into that session's run while it works; one that carries files or rules, or that OmegaStar
+    /// goes into that session's run while it works (`speaks_to`); one that carries files or rules, or that OmegaStar
     /// wrote (`by`), is a run of its own.
     fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
         let text = text.trim();
@@ -687,21 +687,21 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             let t = Self::thread_in(&db, run_id)?;
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
-            let latest = t.replies.last().cloned().unwrap_or_else(|| root.clone());
+            let at_work = speaks_to(&t).clone();
             // Sending and archiving counts as seeing the thread's news.
             let at = now();
             let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
-            if plain && latest.state == RunState::Running && self.steer(&latest.id, text) {
+            if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text) {
                 root.replied_at = Some(at);
                 root.archived_at = archive.then_some(at);
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
-                root.steered |= !archive && latest.id == root.id;
+                root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
                 drop(db);
                 for r in std::iter::once(&root).chain(&turns) {
                     self.sink().run_updated(r);
                 }
-                return Ok(latest);
+                return Ok(at_work);
             }
             let (rec, mut resumes) = Self::next_turn(&db, &t)?;
             if by == ReplyBy::App {
@@ -748,6 +748,14 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             self.enqueue(reply, session)
         }
     }
+}
+
+/// The turn of `t` your next words go to: its newest, passing over any still queued that OmegaStar added by itself (a due
+/// check, an answer brought back). One you typed or pressed for is not passed over, so what you said first is heard
+/// first. Pure.
+fn speaks_to(t: &Thread) -> &Run {
+    let added = |r: &Run| r.state == RunState::Queued && (r.check.is_some() || !matches!(r.kind, RunKind::Reply { .. }));
+    t.replies.iter().rev().find(|r| !added(r)).unwrap_or(&t.root)
 }
 
 /// Archiving a thread (`archived`, at `at`) counts as seeing its news, and moving it back out of the Archive unsees
