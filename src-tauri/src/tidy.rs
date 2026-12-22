@@ -561,9 +561,14 @@ fn latest(s: &str) -> Option<chrono::NaiveDate> {
     dates(s).into_iter().max()
 }
 
-/// The taught lines of the family in `snap`, leaving out notes and files that are not markdown.
+/// The texts of `snap` that hold an employee's rules, leaving out notes and files that are not markdown.
+fn rule_texts(snap: &Snapshot) -> impl Iterator<Item = &String> {
+    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).map(|(_, text)| text)
+}
+
+/// The taught lines of the family in `snap`.
 fn taught_in(snap: &Snapshot) -> Vec<String> {
-    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).flat_map(|(_, t)| taught_lines(t)).map(|(_, l)| l).collect()
+    rule_texts(snap).flat_map(|t| taught_lines(t)).map(|(_, l)| l).collect()
 }
 
 /// Whether the person's newer word `by` lets a tidy replace the taught `rule`. `before` is the family as the tidy
@@ -613,6 +618,41 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
+/// The lines of a proposed `plan` after a label ending in `label`, such as `Now:`, each with where it is. Pure.
+fn labelled<'a>(plan: &'a str, label: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+    let at = plan.lines().enumerate().filter_map(|(n, l)| Some((n, l.split_once(':')?)));
+    at.filter(move |(_, (head, _))| words(head).last() == Some(&label)).map(|(n, (_, line))| (n, line.trim_matches([' ', '*'])))
+}
+
+/// The lines `plan` would reword or remove, as it quotes them after `Now:`. Pure.
+fn quoted(plan: &str) -> impl Iterator<Item = &str> {
+    labelled(plan, "Now").map(|(_, line)| line)
+}
+
+/// The taught lines of `snap` that `plan` quotes in full to reword or remove. Pure.
+pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
+    taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// Whether a line of `texts` says `line`, word for word in order. Never for a line with no words. Pure.
+fn say<'a>(texts: impl Iterator<Item = &'a String>, line: &str) -> bool {
+    let want = in_order(line);
+    !want.is_empty() && texts.flat_map(|t| t.lines()).any(|l| in_order(l) == want)
+}
+
+/// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and the line it gives after the
+/// next `Would read:` is among the rules in `after` word for word, or says the rule goes. Pure.
+pub fn let_go(plan: &str, before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || say(rule_texts(after), new);
+    let made: Vec<&str> = labelled(plan, "Now").filter(|(n, _)| labelled(plan, "read").find(|(m, _)| m > n).is_some_and(|(_, new)| done(new))).map(|(_, q)| q).collect();
+    taught_in(before).into_iter().filter(|rule| made.iter().any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
+pub fn misquoted<'a>(plan: &'a str, snap: &Snapshot) -> Option<&'a str> {
+    quoted(plan).find(|q| !say(snap.values(), q))
+}
+
 /// A rule line as a run wrote it, in the skill and file it wrote it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
@@ -622,10 +662,10 @@ pub struct Written {
 }
 
 /// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
-/// may remove: the ones the person's newer word replaced (`superseded`, word for word, wherever they are), and
-/// unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in the file the run wrote
-/// them to, so a copy a run made never lets the person's own line go.
-pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unattended: &[Written]) -> Vec<Taught> {
+/// may remove: the ones the person's newer word replaced or a plan they approved quotes (`replaced`, word for word,
+/// wherever they are), and unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in
+/// the file the run wrote them to, so a copy a run made never lets the person's own line go.
+pub fn dropped(before: &Snapshot, after: &Snapshot, replaced: &[String], unattended: &[Written]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -634,7 +674,7 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unatt
         }
         for (heading, line) in taught_lines(text) {
             let written_here = unattended.iter().any(|w| w.skill == *skill && w.file == *file && w.line == line);
-            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) && !written_here {
+            if !family.keeps(&line) && !family.near(&line) && !replaced.contains(&line) && !written_here {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -726,6 +766,32 @@ mod tests {
 
     fn lines(lost: &[Taught]) -> Vec<&str> {
         lost.iter().map(|t| t.line.as_str()).collect()
+    }
+
+    #[test]
+    fn a_plan_lets_go_only_the_taught_lines_it_quotes_whole() {
+        let (long, near) = ("- Say café, never cafe, on every menu (taught 2026-03-04)", "- Say café on every menu (taught 2026-03-04)");
+        let s = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{long}\n{near}\n"))]);
+        for plan in [format!("- Now: {long}\n- Would read: nothing, it goes"), "1. **Now:** Say café, never cafe, on every menu (taught 2026-03-04)".to_string(), "- `ada`, now: x\n- Line now: x\n- Now: `Say café, never cafe, on every menu`".to_string()] {
+            assert_eq!((quoted_rules(&plan, &s), misquoted(&plan, &s)), (vec![long.to_string()], None), "{plan}");
+        }
+        for (plan, wrong) in [("- Now: Say café, never cafe", "Say café, never cafe"), ("- Now:", ""), ("- Now: Say café, never cafe, on every menu, please", "Say café, never cafe, on every menu, please")] {
+            assert_eq!((quoted_rules(plan, &s), misquoted(plan, &s)), (vec![], Some(wrong)), "{plan}");
+        }
+        assert_eq!(misquoted("Merge `ada` into `bo`. Drop the café rule.", &s), None);
+        let after = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{near}\n- Spell it café everywhere (taught 2026-03-04)\n"))]);
+        for would in ["- Would read: Spell it café everywhere (taught 2026-03-04)", "- Would read: nothing, it goes"] {
+            assert_eq!(let_go(&format!("- Now: {long}\n{would}"), &s, &after), [long], "{would}");
+        }
+        // Its new line never came: not written at all, blank, too short to say much, or only like a line that was there.
+        for would in ["", "- Would read:", "- Would read:\n  Spell it café everywhere", "- Would read: Café, always", "- Would read: Spell it café everywhere, on signs too"] {
+            assert!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).is_empty(), "{would}");
+        }
+        // Nor is it kept anywhere the employee reads its rules.
+        for (skill, file) in [(own_skills::NOTES, "state.md"), ("ada", "scripts/menu.py")] {
+            let elsewhere = snap(&[("ada", "SKILL.md", near), (skill, file, "Spell it café everywhere")]);
+            assert!(let_go(&format!("- Now: {long}\n- Would read: Spell it café everywhere"), &s, &elsewhere).is_empty(), "{file}");
+        }
     }
 
     #[test]

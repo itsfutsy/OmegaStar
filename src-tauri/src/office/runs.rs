@@ -1267,26 +1267,25 @@ impl Office {
         }
         let stopped = helpers_stopped(&stderr, stopped_here);
         omega_notes.extend(stopped.as_deref().map(claude::stopped_helpers));
-        if let RunKind::Tidy { reason, .. } = &run.kind {
-            // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
-            // already put back, so it is a line in the Archive rather than something for you to do.
-            if *reason != TidyReason::Approved {
-                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it. So
-                // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
-                let (superseded, unattended) =
-                    lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
-                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
-                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
-                let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
-                if replaced > 0 {
-                    omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
-                }
-                if !put_back.is_empty() {
-                    after = own_skills::snapshot(&skills_dir);
-                    after.extend(own_skills::notes_snapshot(&notes_dir));
-                    let n = put_back.len();
-                    omega_notes.push(format!("OmegaStar put back {n} {} you taught that the tidy dropped.", if n == 1 { "rule" } else { "rules" }));
-                }
+        if let RunKind::Tidy { plan, .. } = &run.kind {
+            // What you taught is never lost to a tidy, except the rules a plan you approved quotes. It is already put
+            // back, so it is a line in the Archive rather than something for you to do. A rule your newer word replaced
+            // (`supersede_rule`) stays out: Undo brings it back if you want it. So does an unmarked rule a run wrote
+            // with nobody watching that the tidy was handed to keep or remove.
+            let (superseded, unattended) =
+                lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
+            let approved = plan.as_deref().map(|p| tidy::let_go(p, &before, &after)).unwrap_or_default();
+            let lost = tidy::dropped(&before, &after, &[superseded.as_slice(), &approved].concat(), &unattended);
+            let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
+            let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
+            if replaced > 0 {
+                omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
+            }
+            if !put_back.is_empty() {
+                after = own_skills::snapshot(&skills_dir);
+                after.extend(own_skills::notes_snapshot(&notes_dir));
+                let n = put_back.len();
+                omega_notes.push(format!("OmegaStar put back {n} {} you taught that the tidy dropped.", if n == 1 { "rule" } else { "rules" }));
             }
         }
         let mut changes = own_skills::diff(&before, &after);
@@ -3600,6 +3599,43 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
         ran
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_taught_rule_stays_reworded_only_when_the_plan_you_approved_quotes_it() {
+        let long = "- Before you send Zoë an invoice, open the café ledger, check the total against the bank, and check it again if the month has just ended, because last March two went out wrong and she had to ring round (taught 2026-03-04)";
+        let short = "- Check an invoice against the bank before it goes to Zoë (taught 2026-03-04)";
+        let other = "- Never archive an alert from the bank, whoever it is addressed to (taught 2026-05-01)";
+        let skill = |rules: &[&str]| format!("---\nname: ada\ndescription: Start here.\n---\n\n# Ada\n\n## Standing preferences\n\n{}\n", rules.join("\n"));
+        let quoting = format!("Shorter wording in `ada`, since every run reads it:\n\n{}\n- Would read: {short}", long.replacen("- ", "- Now: ", 1));
+        for (why, plan, written, mut kept) in [
+            ("your yes lets the rule it quotes go", Some(quoting.clone()), vec![short, other], vec![short, other]),
+            ("but not a rule it does not quote", Some(quoting.clone()), vec![short], vec![short, other]),
+            ("nor one whose shorter wording never went in", Some(quoting), vec![other], vec![other, long]),
+            ("nor one a plan only mentions", Some("Shorten the invoice rule in `ada`.".to_string()), vec![short, other], vec![short, other, long]),
+            ("and with no yes the old wording comes back", None, vec![short, other], vec![short, other, long]),
+        ] {
+            let dir = temp_path("tidy-reworded");
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let path = office.skills_dir(&ada.id).join("ada/SKILL.md");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, skill(&[long, other])).unwrap();
+            fake_claude(&office, &dir, &writing(&[(&path, &skill(&written))]));
+            let reason = if plan.is_some() { TidyReason::Approved } else { TidyReason::Auto };
+            let run = queue(&office, &ada, RunKind::Tidy { reason, signature: vec![], plan }, None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            office.clone().execute(started[0].clone()).await;
+            assert_eq!(office.run(&run.id).unwrap().state, RunState::Succeeded, "{why}");
+            let after = fs::read_to_string(&path).unwrap();
+            let mut rules: Vec<&str> = after.lines().filter(|l| l.starts_with("- ")).collect();
+            rules.sort_unstable();
+            kept.sort_unstable();
+            assert_eq!(rules, kept, "{why}: {after}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[cfg(unix)]

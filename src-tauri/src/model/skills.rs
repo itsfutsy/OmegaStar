@@ -208,6 +208,8 @@ pub enum SizeOutcome {
     Split,
     /// It cut the file down, though not below the size the health check flags.
     Reduced,
+    /// It proposed shorter wording for rules you taught in the file, or that they go.
+    Reworded,
     /// It kept the file as it is.
     Kept,
 }
@@ -218,6 +220,7 @@ impl SizeOutcome {
         match self {
             SizeOutcome::Split => "split",
             SizeOutcome::Reduced => "reduced",
+            SizeOutcome::Reworded => "reworded",
             SizeOutcome::Kept => "kept",
         }
     }
@@ -227,6 +230,7 @@ impl SizeOutcome {
         match s {
             "split" => SizeOutcome::Split,
             "reduced" => SizeOutcome::Reduced,
+            "reworded" => SizeOutcome::Reworded,
             _ => SizeOutcome::Kept,
         }
     }

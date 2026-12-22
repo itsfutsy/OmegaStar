@@ -132,10 +132,11 @@ impl Office {
         if !matches!(run.kind, RunKind::Tidy { .. }) {
             return Ok(None);
         }
-        // An overdue check is work of its own, not something for the tidy to do.
-        let findings: Vec<HealthFinding> = self.skill_health(&e.id)?.findings.into_iter().filter(|f| f.kind != HealthKind::OverdueCheck).collect();
-        self.keep_shown_long(&run.id, &findings)?;
         let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+        let mut findings = if approved { self.skill_health(&e.id)?.findings } else { self.findings_for_tidy(&e.id)? };
+        // An overdue check is work of its own, not something for the tidy to do.
+        findings.retain(|f| f.kind != HealthKind::OverdueCheck);
+        self.keep_shown_long(&run.id, &findings)?;
         let db = self.db();
         let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
         // What you taught that no finished tidy was handed yet, oldest first, with older words an older build's tidies
@@ -311,9 +312,9 @@ impl Office {
     }
 
     /// Records, at the end of `run`, a tidy that succeeded, what it decided about each skill file it was shown getting
-    /// long and leaves long (`tidy::size_decision`), so the health check does not flag that file again until it grows
-    /// by more than half. Any other long file, and one it said nothing about, keeps the record it had unchanged; a
-    /// file no longer long keeps none.
+    /// long and leaves long (`tidy::size_decision`, or a rule of it quoted in the proposal), so the health check does not
+    /// flag that file again until it grows by more than half. Any other long file, one it said nothing about, and one
+    /// it keeps for a second reason, keeps the record it had unchanged; a file no longer long keeps none.
     fn record_size_decisions(&self, run: &Run) -> Result<()> {
         let dir = self.employee_dir(&run.employee_id);
         let long: Vec<(String, String)> = self
@@ -324,6 +325,7 @@ impl Office {
             .filter_map(|f| Some((f.skill?, f.file?)))
             .collect();
         let shown = self.shown_long(&run.id);
+        let skills = own_skills::snapshot(&self.skills_dir(&run.employee_id));
         let before = own_skills::load_snapshot(&self.run_dir(&run.id).join(BEFORE_SNAPSHOT)).unwrap_or_default();
         let earlier = self.db().size_decisions(&run.employee_id)?;
         let (report, proposed) = (run.summary.as_deref().unwrap_or_default(), run.proposed.as_deref());
@@ -337,7 +339,14 @@ impl Office {
                 let others: Vec<String> = shown.iter().filter(|(s, f)| *s == skill && *f != file).map(|(_, f)| f.clone()).collect();
                 let size = tidy::file_size(&dir, &skill, &file)?;
                 let was = before.get(&(skill.clone(), file.clone())).map(|t| t.chars().count());
-                match tidy::size_decision(&skill, &file, &others, was, size, report, proposed) {
+                let one = skills.get_key_value(&(skill.clone(), file.clone())).map(|(k, t)| (k.clone(), t.clone())).into_iter().collect();
+                let quoted = proposed.and_then(|p| tidy::quoted_rules(p, &one).into_iter().next());
+                let decision = match quoted {
+                    Some(rule) => Some((SizeOutcome::Reworded, claude::clip(&rule, 300))),
+                    None => tidy::size_decision(&skill, &file, &others, was, size, report, proposed),
+                };
+                match decision {
+                    Some((SizeOutcome::Kept, _)) if kept().is_some_and(|d| d.outcome == SizeOutcome::Kept && self.still_holds(&run.employee_id, &d)) => kept(),
                     Some((outcome, reason)) => Some(SizeDecision { skill, file, size, outcome, reason, run_id: run.id.clone(), at: now() }),
                     None => kept(),
                 }
@@ -640,13 +649,17 @@ impl Office {
     }
 
     /// The bigger changes a tidy proposes, recorded on its run for you to approve. From a reply in the thread of a
-    /// tidy whose changes still wait, the plan given replaces the one you see, at once.
+    /// tidy whose changes still wait, the plan given replaces the one you see, at once. A line it would reword or remove
+    /// must be quoted in full: the safety net puts back a taught rule that an approved plan does not quote.
     pub fn propose_changes_tool(&self, caller_run: &str, plan: &str) -> Result<Value> {
         let plan = plan.trim();
         if plan.is_empty() {
             return Err(AppError::invalid("plan is empty"));
         }
         let caller = self.run(caller_run)?;
+        if let Some(line) = tidy::misquoted(plan, &own_skills::snapshot(&self.skills_dir(&caller.employee_id))) {
+            return Err(AppError::invalid(format!("None of your skills holds \"{}\" word for word. After \"Now:\", quote the whole line as it stands, then call this again.", claude::clip(line, 200))));
+        }
         if let RunKind::Reply { to_run_id, .. } = &caller.kind {
             return self.revise_proposal(caller_run, to_run_id, plan);
         }
@@ -667,7 +680,7 @@ impl Office {
 
     /// Lets a tidy replace the taught `rule` with your newer word `by` (`tidy::supersede`), judged against its skills as
     /// it found them, what you told the employee and the company page. An accepted rule is left out of the safety net,
-    /// so it is not put back. Only for a tidy you have not approved: an approved one prunes what its plan names.
+    /// so it is not put back. Only for a tidy you have not approved: an approved one may drop the rules its plan quotes.
     pub fn supersede_rule_tool(&self, caller_run: &str, rule: &str, by: &str) -> Result<Value> {
         let caller = self.run(caller_run)?;
         if !matches!(caller.kind, RunKind::Tidy { reason, .. } if reason != TidyReason::Approved) {
@@ -1826,17 +1839,45 @@ mod tests {
         assert!(brief.findings.iter().any(|f| f.kind == HealthKind::TooLong), "that tidy was shown it");
         assert!(!long(), "kept with a reason, so it is not put to the next tidy again");
         let next = tidy_from(&office, &e, 0);
-        assert!(brief_and_end(&office, &e, next, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "nor is the next tidy asked about it");
+        let shown = |b: &claude::TidyBrief| b.findings.iter().find(|f| f.kind == HealthKind::TooLong).map(|f| f.detail.clone()).unwrap();
+        let again = shown(&brief_and_end(&office, &e, next, true));
+        assert!(again.contains("You already kept it long once, saying: \"`ada-billing` stays whole: it is one procedure for the café's invoices"), "{again}");
 
         let record = office.db().size_decisions(&e.id).unwrap();
         billing(&office, &e, 17_000);
         assert!(!long(), "it grew, by less than half");
-        let mut unseen = tidy_from(&office, &e, 0);
-        unseen.summary = Some("`ada-billing` stays whole: it is still one procedure for the café.".into());
-        assert!(brief_and_end(&office, &e, unseen, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "that tidy was not shown it");
-        assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "a tidy not shown the finding leaves the record as it was, so the size it was kept at does not creep up");
+        let mut second = tidy_from(&office, &e, 0);
+        second.summary = Some("`ada-billing` stays whole: it is still one procedure for the café.".into());
+        assert!(shown(&brief_and_end(&office, &e, second, true)).contains("cut it now, or propose a split or shorter wording"));
+        assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "a second reason counts for nothing, so the size it was kept at does not creep up");
         billing(&office, &e, 18_200);
         assert!(long(), "it grew by more than half since that tidy kept it, so it is flagged again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_long_skill_whose_taught_rules_were_proposed_shorter_is_not_put_to_the_next_tidy() {
+        let dir = temp_path("tidy-reworded-long");
+        let e = fixtures::employee();
+        let office = held(&dir, &e, &[]).await;
+        role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
+        billing(&office, &e, 12_000);
+        let path = office.skills_dir(&e.id).join("ada-billing/SKILL.md");
+        let rule = "- Send the café its invoice on the first of the month, never earlier (taught 2026-03-04)";
+        fs::write(&path, format!("{}\n## Rules\n\n{rule}\n", fs::read_to_string(&path).unwrap())).unwrap();
+        let tidy = tidy_from(&office, &e, 0);
+        let refused = office.propose_changes_tool(&tidy.id, "- Now: Send the café its invoice (taught 2026-03-04)\n- Would read: Invoice the café monthly").unwrap_err();
+        assert!(refused.to_string().contains("\"Send the café its invoice (taught 2026-03-04)\" word for word"), "the safety net would put the rule back: {refused}");
+
+        let mut tidy = tidy_from(&office, &e, 0);
+        tidy.summary = Some("`ada-billing` stays long until you say yes.".into());
+        tidy.proposed = Some(format!("Shorter wording in `ada-billing`:\n\n{}\n- Would read: Invoice the café on the first (taught 2026-03-04)", rule.replacen("- ", "- Now: ", 1)));
+        brief_and_end(&office, &e, tidy, true);
+        let record = office.db().size_decisions(&e.id).unwrap();
+        assert_eq!(record.iter().map(|d| (d.outcome, d.reason.as_str())).collect::<Vec<_>>(), vec![(SizeOutcome::Reworded, rule)]);
+        let next = tidy_from(&office, &e, 0);
+        assert!(brief_and_end(&office, &e, next, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "yes or no, it was put to you");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

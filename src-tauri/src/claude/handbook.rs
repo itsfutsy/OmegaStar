@@ -74,7 +74,7 @@ still: write its title and result for them to read. When you promise a colleague
 fetched again (copied code, builds, renders, downloads, logs): every backup copies the whole office.\n\
 - **Records in `records/`**, for documents kept for the long term: a scan, a test result, a signed letter, a bill. One \
 folder each, named by its date and what it is (`2026-03-14-lease/`), listed in `records/index.md`, which you keep current. \
-Every backup keeps this folder whole. Never delete, move or overwrite a record unless {ceo} asks.\n\
+Never delete, move or overwrite a record unless {ceo} asks.\n\
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
 handbook. When {ceo} gives you a new title or role, or something new to look after, or asks you to change one, change \
@@ -90,9 +90,9 @@ folder. Only a conversation with {ceo} edits the page or a reference directly; a
 change a reference you keep, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
 not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
 line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
-In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
-retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
-instead of writing it.\n\n",
+Put what {ceo} teaches you in its home before your reply ends, in any run. When nobody is watching, a lesson of your own \
+waits in `workspace/lessons.md` until it comes up twice (`omega-skill-craft`, \"Learning loop\"), and a new rule about \
+security, money or deleting things goes to {ceo} on a card.\n\n",
         company = c.name,
         page = page.display(),
         refs = refs.display(),

@@ -737,8 +737,8 @@ export function fullOffice(): World {
 
   // ---- Juniper: a tidy waiting on your OK, a board update put off till tomorrow, last Monday's report
   add(mk("tidy-1", "juniper", { type: "tidy", reason: "auto", signature: ["looseNotes", "repeatedEntries"], plan: null }, "Tidy your skills and notes.", {
-    end: ago(205), mins: 5, summary: "Merged two rules about the Monday report that said the same thing, and moved 3 loose notes into skills. Two bigger changes need your OK.",
-    proposed: "Split **weekly-report** in two:\n\n- **weekly-report** keeps the format and the status line\n- **board-update** gets the investor version, which has grown rules of its own\n\nAnd retire **old-launch-checklist**, which nothing has used since the spring launch.",
+    end: ago(205), mins: 5, summary: "Merged two rules about the Monday report that said the same thing, and moved 3 loose notes into skills. Three bigger changes need your OK.",
+    proposed: "Split **weekly-report** in two:\n\n- **weekly-report** keeps the format and the status line\n- **board-update** gets the investor version, which has grown rules of its own\n\nAnd retire **old-launch-checklist**, which nothing has used since the spring launch.\n\nAnd shorten a rule you taught in **weekly-report**, which every run reads:\n\n- Now: Always start the Monday report with the one number that moved the most, and say what moved it, because in October the board read three pages before finding out that sign-ups had halved (taught 2026-10-12)\n- Would read: Open the Monday report with the number that moved most, and why (taught 2026-10-12)",
     needsYou: ["Approve Juniper's skill changes?"], skillChanges: [{ skill: "weekly-report", file: "SKILL.md", change: "modified" }],
   }));
   // ---- Juniper: tidying the company page, two lines on the same subject merged into one, shown as the change
