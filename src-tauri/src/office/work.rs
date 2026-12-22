@@ -93,18 +93,20 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
             reports.sort_by_key(|r| std::cmp::Reverse(r.1));
             let checks: Vec<(String, Check)> =
                 checks.iter().filter(|c| c.work.as_deref() == Some(work.id.as_str())).map(|c| (name(&c.employee_id), c.clone())).collect();
-            let touched = mine
-                .iter()
-                .flat_map(|r| [Some(r.created_at), r.started_at, r.ended_at])
-                .chain(checks.iter().map(|(_, c)| Some(c.created_at)))
-                .chain([Some(work.created_at), work.closed_at])
-                .flatten()
-                .max()
-                .unwrap_or(work.created_at);
+            let touched = last_moved(&work, mine.iter().copied(), checks.iter().map(|(_, c)| c));
             let waiters = waiters.iter().filter(|w| w.work_id == work.id).map(|w| (name(&w.employee_id), w.clone())).collect();
             WorkView { owner: name(&work.owner), mine: work.owner == me, steps, checks, cards, reports, waiters, touched, work }
         })
         .collect())
+}
+
+/// When `work`, or anything in the `runs` and open `checks` attached to it, last moved. Pure.
+pub(super) fn last_moved<'a>(work: &Work, runs: impl Iterator<Item = &'a Run>, checks: impl Iterator<Item = &'a Check>) -> Ts {
+    runs.flat_map(|r| [Some(r.created_at), r.started_at, r.ended_at])
+        .chain(checks.map(|c| Some(c.created_at)))
+        .chain([work.closed_at])
+        .flatten()
+        .fold(work.created_at, Ts::max)
 }
 
 /// The colleagues `waiting` names, each once, for employee `me` to add as waiting on a piece of work. Refuses `me`
@@ -228,6 +230,7 @@ impl Office {
                 closed_at: None,
                 result: None,
                 closed_in: None,
+                still_told: None,
             };
             let (joined, waiters) = db.tx(|| {
                 db.save_work(&work)?;
@@ -1061,6 +1064,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
             closed_at: None,
             result: None,
             closed_in: None,
+            still_told: None,
         };
         o.db.save_work(&old).unwrap();
         rusqlite::Connection::open(o.dir.join("office.db")).unwrap().execute_batch("DROP TABLE waiters").unwrap();

@@ -32,6 +32,16 @@ pub(super) fn open_work_started_sql(n: usize) -> String {
     )
 }
 
+/// The query that reads the open pieces of work with no run queued, working or made since `?1` (in ms), and something
+/// in them from `?2` on: made then (in ms), or a run that ended then (`?3`, the same time as runs store it).
+/// `+w.id` drops the column's type, without which `runs_by_work` cannot serve it.
+pub(super) const QUIET_WORK: &str = "SELECT data FROM work w WHERE state = 'open' AND created_at < ?1
+   AND NOT EXISTS (SELECT 1 FROM runs r WHERE json_valid(r.data) AND json_extract(r.data, '$.work') = +w.id
+                   AND (r.state IN ('queued', 'running') OR r.created_at > ?1))
+   AND (created_at >= ?2 OR EXISTS (SELECT 1 FROM runs r WHERE json_valid(r.data) AND json_extract(r.data, '$.work') = +w.id
+                                    AND json_extract(r.data, '$.endedAt') >= ?3))
+ ORDER BY created_at";
+
 impl Store {
     /// Saves a piece of work, new or changed.
     pub fn save_work(&self, w: &Work) -> Result<()> {
@@ -74,6 +84,16 @@ impl Store {
     /// The piece of work with this id.
     pub fn work(&self, id: &str) -> Result<Option<Work>> {
         Ok(self.conn.query_row("SELECT data FROM work WHERE id = ?", [id], |r| from_row(r, 0)).optional()?)
+    }
+
+    /// The open pieces of work that may have last moved between `since` and `before` (`QUIET_WORK`): the few whose runs
+    /// are worth reading to tell.
+    pub fn quiet_work(&self, since: Ts, before: Ts) -> Result<Vec<Work>> {
+        // The stored times compare as text: a second's leeway keeps every later one.
+        let ended = serde_json::to_value(since - chrono::Duration::seconds(1))?;
+        let mut st = self.conn.prepare(QUIET_WORK)?;
+        let v = readable("work", st.query_map(params![ms(before), ms(since), ended.as_str()], |r| from_row(r, 0))?)?;
+        Ok(v)
     }
 
     /// The pieces of work run `run_id` closed, oldest first.

@@ -187,6 +187,9 @@ impl Office {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
         }
+        if let Err(e) = self.say_what_stands_still(now) {
+            log!("looking for work that stands still at {now} failed: {e}");
+        }
         // Claim slots and queue their runs together. A later failure must not spend
         // an earlier slot or leave a condition registered that will never start.
         let db = self.db();

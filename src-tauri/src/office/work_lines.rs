@@ -1,10 +1,16 @@
-//! The line a conversation you started gets when a piece of work that began there is closed in another run: news on its
-//! newest finished turn, written from the piece itself, so nothing rests on an employee remembering to say it.
+//! The line a conversation you started gets when a piece of work that began there is closed or breaks in another run, or
+//! stands still: news on its newest finished turn, written from the piece itself, so nothing rests on an employee
+//! remembering to say it.
 
 use super::*;
 
 /// Most characters under a line, as `notify` allows an employee.
 const WHY_CHARS: usize = 140;
+
+/// How long a piece of work goes without a move before its conversation hears it stands still.
+const STILL_AFTER: chrono::Duration = chrono::Duration::hours(24);
+/// How long after its last move that is still worth saying, so a first start or a long sleep brings no pile of old ones.
+const STILL_UNTIL: chrono::Duration = chrono::Duration::hours(48);
 
 /// A line put in a conversation, to show once the write that holds it is saved (`Office::show_lines`).
 pub(super) struct Line {
@@ -33,14 +39,19 @@ fn began_in(db: &Store, work: &Work) -> Result<Option<String>> {
     Ok(start.map(|s| conversation_of(db, &s.run)).transpose()?.flatten())
 }
 
-/// The lines the end of `run` puts in the conversations that asked for what it closed, saved inside the transaction
-/// that saves `run`: a run ends once, so each is written once, and a crash keeps both or neither. A line that cannot be
-/// written is logged and never costs the run its save.
+/// The lines the end of `run` puts in the conversations that asked for what it closed or broke in, saved inside the
+/// transaction that saves `run`: a run ends once, so each is written once, and a crash keeps both or neither. A line
+/// that cannot be written is logged and never costs the run its save.
 pub(super) fn at_end(db: &Store, run: &Run, at: Ts) -> Vec<Line> {
     if !run.state.is_finished() {
         return vec![];
     }
-    db.tx(|| closed_by(db, run, at)).unwrap_or_else(|e| {
+    db.tx(|| {
+        let mut lines = closed_by(db, run, at)?;
+        lines.extend(broken_by(db, run, at)?);
+        Ok(lines)
+    })
+    .unwrap_or_else(|e| {
         log!("run {}: telling the conversation its work began in failed: {e}", run.id);
         vec![]
     })
@@ -67,6 +78,79 @@ fn told_you(run: &Run, work: &Work) -> bool {
     let shown = |c: &Card| c.answer.as_ref().is_none_or(|a| !matches!(a.how, AnswerHow::Withdrawn | AnswerHow::Replaced));
     let own = |c: &Card| !matches!(c.ask, CardAsk::Chore { .. }) && !matches!(c.proposal, Some(Proposal::Resume { .. }));
     run.work.as_deref() == Some(work.id.as_str()) && run.cards.iter().any(|c| shown(c) && own(c))
+}
+
+/// The line when `run` broke in an open piece that began in another conversation and nobody else hears of it.
+fn broken_by(db: &Store, run: &Run, at: Ts) -> Result<Option<Line>> {
+    if !threads::broke(run) || run.limited || !unheard(db, run)? {
+        return Ok(None);
+    }
+    let work = run.work.as_deref().map(|id| db.work(id)).transpose()?.flatten();
+    let Some(mut work) = work.filter(|w| w.state == WorkState::Open) else { return Ok(None) };
+    let Some(root) = began_in(db, &work)? else { return Ok(None) };
+    if conversation_of(db, run)?.as_deref() == Some(root.as_str()) {
+        return Ok(None);
+    }
+    work.still_told = Some(at);
+    db.save_work(&work)?;
+    let why = format!("{} was on it, but {}. Reply here to start it again.", handoffs::colleague_name(db, &run.employee_id)?, runs::what_broke(run));
+    say(db, root, &work, "Stopped", why, at).map(Some)
+}
+
+/// Whether nothing makes up for broken `run`: no later run does the same again (a routine's next slot, an answer
+/// delivered again) and nobody is told of it (whoever handed the work over, or you, in the thread you typed in).
+fn unheard(db: &Store, run: &Run) -> Result<bool> {
+    let once = match &run.kind {
+        RunKind::Answered { .. } => run.redelivered >= handoffs::REDELIVERIES,
+        RunKind::Manual | RunKind::FollowUp { .. } | RunKind::HireDecided { .. } | RunKind::Unanswered { .. } | RunKind::Reply { card: true, .. } => true,
+        // A check or wait runs once for each date it is set for.
+        kind => kind.check_id().is_some(),
+    };
+    if !once {
+        return Ok(false);
+    }
+    // Its hand-off's follow-up says it, unless the check it ran is still open (`handoffs::follow_up`).
+    let check = run.check_id().map(|id| db.check(id)).transpose()?.flatten();
+    Ok(check.is_some_and(|c| c.state == CheckState::Open) || handoffs::handed_origin(db, run)?.is_none())
+}
+
+/// A line for each open piece that began in a conversation and last moved between STILL_UNTIL and STILL_AFTER before
+/// `at`, with nothing on its way in it. Once for each time it stops moving.
+fn stood_still(db: &Store, at: Ts) -> Result<Vec<Line>> {
+    let (since, before) = (at - STILL_UNTIL, at - STILL_AFTER);
+    let mut lines = vec![];
+    for mut work in db.quiet_work(since, before)? {
+        let Some(root) = began_in(db, &work)? else { continue };
+        let runs = db.runs_in_work(std::slice::from_ref(&work.id))?;
+        let checks = db.open_checks_in_work(std::slice::from_ref(&work.id))?;
+        let moved = work::last_moved(&work, runs.iter(), checks.iter());
+        if moved < since || moved > before || work.still_told.is_some_and(|t| t >= moved) || waits(db, &root, &runs, &checks, at)? {
+            continue;
+        }
+        work.still_told = Some(at);
+        db.save_work(&work)?;
+        lines.push(say(db, root, &work, "Not moving", "Nothing has happened on it for a day. Reply here to get it going.".into(), at)?);
+    }
+    Ok(lines)
+}
+
+/// Whether a piece of work with these `runs` and open `checks` waits on something that will move it: a turn of its
+/// conversation `root` under way, a check or wait still to come, a card you have not settled, or a person's answer.
+fn waits(db: &Store, root: &str, runs: &[Run], checks: &[Check], at: Ts) -> Result<bool> {
+    let thread = Office::thread_in(db, root)?;
+    if std::iter::once(&thread.root).chain(&thread.replies).any(|r| !r.state.is_finished()) {
+        return Ok(true);
+    }
+    // One past its date whose run was made has had its turn.
+    let due = db.checks_to_run(at)?;
+    if checks.iter().any(|c| c.due_at > at || due.iter().any(|d| d.id == c.id)) {
+        return Ok(true);
+    }
+    if runs.iter().flat_map(|r| &r.cards).any(|c| c.is_open() || c.put_off()) {
+        return Ok(true);
+    }
+    let asked = db.requests(&RequestFilter { person_id: None, employee_id: None, state: Some(RequestState::Open) })?;
+    Ok(asked.iter().any(|q| runs.iter().any(|r| q.run_id.as_deref() == Some(r.id.as_str()))))
 }
 
 /// Puts "`how`: title" about `work`, with `why` under it, on the newest finished turn of conversation `root`, and brings
@@ -131,6 +215,20 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 impl Office {
+    /// Says in its conversation, once, that a piece of work stands still (`stood_still`). Not while you paused the
+    /// office: then nothing is meant to move.
+    pub(super) fn say_what_stands_still(&self, at: Ts) -> Result<()> {
+        let lines = {
+            let db = self.db();
+            if db.settings()?.is_some_and(|s| s.paused) {
+                return Ok(());
+            }
+            db.tx(|| stood_still(&db, at))?
+        };
+        self.show_lines(lines);
+        Ok(())
+    }
+
     /// Shows lines just saved: their runs on every screen, and a desktop notification for each unless you are in that
     /// conversation now, where it shows anyway.
     pub(super) fn show_lines(&self, lines: Vec<Line>) {
@@ -417,6 +515,171 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(lines(&o.db, &cut_off.id), line("Done: Android store listing", "It is live."));
         assert_eq!(lock(&told.0).len(), 2);
+    }
+
+    /// Sets `e` a check on piece `id`, five days out, from run `run`, and gives back the kind of the run it makes.
+    fn check_set(office: &Office, run: &Run, e: &Employee, id: &str) -> RunKind {
+        office.check_later_tool(&run.id, e, &json!({ "what": "Is it live?", "how": "Open the store.", "inDays": 5, "work": id })).unwrap();
+        let check = office.db().open_checks_in_work(&[id.to_string()]).unwrap().remove(0);
+        standup(&format!("check:{}", check.id))
+    }
+
+    #[tokio::test]
+    async fn a_check_that_breaks_says_what_stopped_and_what_comes_of_it_later_takes_its_place() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let root = asked(&o.db, &ada);
+        let (office, told) = opened(&o).await;
+        let id = begun(&office, &root, &ada);
+        let check = check_set(&office, &root, &ada, &id);
+
+        works(&office, &o.dir, &ada, check, Some(&id), &result(Some("ENOSPC: No space left on device, write")), |_| ()).await;
+        let why = "Ada was on it, but the disk is full. Reply here to start it again.";
+        assert_eq!(lines(&o.db, &root.id), line("Stopped: Android store listing", why));
+        assert_eq!(saved(&o.db, &root.id).archived_at, None);
+        assert_eq!(*lock(&told.0), vec![why.to_string()]);
+
+        works(&office, &o.dir, &ada, standup("s1"), None, &result(None), |run| {
+            office.work_done_tool(&run.id, &ada, &id, "It is live.", false).unwrap();
+        })
+        .await;
+        let said = [("Stopped: Android store listing".to_string(), why.to_string(), false), ("Done: Android store listing".to_string(), "It is live.".to_string(), true)];
+        assert_eq!(lines(&o.db, &root.id), said);
+        assert_eq!(saved(&o.db, &root.id).needs_you, vec!["Done: Android store listing".to_string()], "one line to read");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_goes_again_or_is_heard_of_elsewhere_says_nothing_when_it_breaks() {
+        let limit = r#"{"type":"result","subtype":"success","is_error":true,"num_turns":1,"duration_ms":530,"result":"You have hit your limit.","api_error_status":429,"api_error":"usage_limit_reached"}"#;
+        let broken = result(Some("It broke."));
+        for case in ["usage limit", "stopped by you", "routine", "hand-off", "own conversation"] {
+            let o = office();
+            let ada = employee(&o.db, "Ada", None);
+            let bo = employee(&o.db, "Bo", None);
+            let root = asked(&o.db, &ada);
+            let (office, _) = opened(&o).await;
+            let id = begun(&office, &root, &ada);
+            let (who, kind) = match case {
+                "routine" => (&ada, standup("s1")),
+                "hand-off" => (&bo, RunKind::Asked { parent_run_id: root.id.clone(), asked_by: ada.id.clone(), task: true }),
+                "own conversation" => (&ada, RunKind::Reply { to_run_id: root.id.clone(), label: "The listing".into(), task: true, card: true }),
+                _ => (&ada, check_set(&office, &root, &ada, &id)),
+            };
+            let ran = works(&office, &o.dir, who, kind, Some(&id), if case == "usage limit" { limit } else { &broken }, |run| {
+                if case == "stopped by you" {
+                    office.cancel_run(&run.id).unwrap();
+                }
+            })
+            .await;
+            let state = match case {
+                "usage limit" => RunState::Queued,
+                "stopped by you" => RunState::Cancelled,
+                _ => RunState::Failed,
+            };
+            assert_eq!(ran.state, state, "{case}");
+            for r in std::iter::once(root.id.clone()).chain(o.db.runs_in_work(&[id]).unwrap().into_iter().map(|r| r.id)) {
+                assert!(lines(&o.db, &r).is_empty(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_that_never_lifted_and_an_answer_still_to_come_again_say_nothing() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let root = asked(&o.db, &ada);
+        let work = Work { id: "w1".into(), title: "Android store listing".into(), owner: ada.id.clone(), state: WorkState::Open, created_at: now(), run_id: root.id.clone(), closed_at: None, result: None, closed_in: None, still_told: None };
+        o.db.save_work(&work).unwrap();
+        let answered = RunKind::Answered { asked_run_id: "gone".into(), from: bo.id.clone(), task: true, chat: false, thread: None };
+        let said = |kind: RunKind, limited: bool, redelivered: u32| {
+            let mut run = saved_run(&o.db, &ada, kind, "Go on.", RunState::Failed, 0, None);
+            (run.work, run.limited, run.redelivered) = (Some("w1".into()), limited, redelivered);
+            at_end(&o.db, &run, now()).len()
+        };
+        assert_eq!(said(RunKind::Manual, true, 0), 0);
+        assert_eq!(said(RunKind::Manual, false, 0), 1);
+        assert_eq!(said(answered.clone(), false, handoffs::REDELIVERIES - 1), 0);
+        assert_eq!(said(answered, false, handoffs::REDELIVERIES), 1);
+    }
+
+    #[tokio::test]
+    async fn work_that_stands_still_for_a_day_says_so_once_until_it_moves_again() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let root = asked(&o.db, &ada);
+        let (office, told) = opened(&o).await;
+        let id = begun(&office, &root, &ada);
+        let begun_at = now();
+        let after = |hours: i64| begun_at + chrono::Duration::hours(hours);
+        let not_moving = line("Not moving: Android store listing", "Nothing has happened on it for a day. Reply here to get it going.");
+
+        office.tick(after(23)).unwrap();
+        assert!(lines(&o.db, &root.id).is_empty());
+        office.tick(after(25)).unwrap();
+        assert_eq!(lines(&o.db, &root.id), not_moving);
+        assert_eq!(saved(&o.db, &root.id).archived_at, None);
+        drop(office);
+        let (office, _) = opened(&o).await;
+        office.tick(after(26)).unwrap();
+        assert_eq!((lines(&o.db, &root.id).len(), lock(&told.0).len()), (1, 1), "once, a restart between or not");
+
+        let mut moved = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Succeeded, -30 * 60, None);
+        moved.work = Some(id);
+        o.db.save_run(&moved).unwrap();
+        office.tick(after(53)).unwrap();
+        assert_eq!(lines(&o.db, &root.id).len(), 1, "23 hours after it moved");
+        office.tick(after(55)).unwrap();
+        let said = lines(&o.db, &root.id);
+        assert_eq!((said.len(), said[0].2, said[1..].to_vec()), (2, false, not_moving), "the newer line takes the unseen one's place");
+    }
+
+    #[tokio::test]
+    async fn work_still_for_longer_than_two_days_or_waiting_on_something_says_nothing() {
+        for case in ["60 hours", "a check", "your card", "your card, later", "a queued run", "a turn", "paused", "closed", "a routine's"] {
+            let o = office();
+            let ada = employee(&o.db, "Ada", None);
+            let root = asked(&o.db, &ada);
+            let (office, _) = opened(&o).await;
+            let start = if case == "a routine's" { saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 60, None) } else { root.clone() };
+            let id = begun(&office, &start, &ada);
+            let at = now() + chrono::Duration::hours(if case == "60 hours" { 60 } else { 25 });
+            let mut run = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Succeeded, 0, None);
+            run.work = Some(id.clone());
+            match case {
+                "a check" => {
+                    check_set(&office, &root, &ada, &id);
+                }
+                "your card" | "your card, later" => {
+                    let mut card = Card::new("Which price?", None, Some("price".into()), CardAsk::Question);
+                    card.back_at = (case == "your card, later").then(|| at + chrono::Duration::days(1));
+                    run.cards.push(card);
+                }
+                "a queued run" => {
+                    run.state = RunState::Queued;
+                    run.not_before = Some(at + chrono::Duration::days(1));
+                }
+                "a turn" => {
+                    let reply = RunKind::Reply { to_run_id: root.id.clone(), label: "The listing".into(), task: true, card: false };
+                    let mut turn = saved_run(&o.db, &ada, reply, "And the price?", RunState::Queued, 0, Some(&root.id));
+                    turn.not_before = Some(at + chrono::Duration::days(1));
+                    o.db.save_run(&turn).unwrap();
+                }
+                "paused" => {
+                    office.set_paused(true).unwrap();
+                }
+                "closed" => {
+                    office.work_done_tool(&root.id, &ada, &id, "It is live.", false).unwrap();
+                }
+                _ => (),
+            }
+            o.db.save_run(&run).unwrap();
+
+            office.say_what_stands_still(at).unwrap();
+            for r in [&root.id, &start.id, &run.id] {
+                assert!(lines(&o.db, r).is_empty(), "{case}");
+            }
+        }
     }
 
     #[test]

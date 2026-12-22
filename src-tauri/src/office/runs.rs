@@ -1705,6 +1705,17 @@ fn error_class(run: &Run, limit: Option<Limit>) -> &'static str {
     }
 }
 
+/// What broke a failed or lost run, in words for you that follow "but". Pure.
+pub(super) fn what_broke(run: &Run) -> &'static str {
+    match error_class(run, None) {
+        "lost when OmegaStar stopped" => "OmegaStar closed in the middle of it",
+        "disk full" => "the disk is full",
+        "could not start" => "it could not start",
+        "turn limit" => "it took too many steps",
+        _ => "something went wrong",
+    }
+}
+
 /// The decision and item cards still waiting on you that `newer` replaces, put off with Later too, marked Replaced and
 /// saved, so none comes back: those of the same routine's earlier runs, which also leave the Inbox unless you replied
 /// to them, wrote into them, have not seen their news or still owe their conversation an answer, or they still wait in

@@ -23,7 +23,7 @@ const HOLD_MAX: chrono::Duration = chrono::Duration::hours(2);
 /// An answer resumes the asker's session only while that is under a day old and its context under this.
 const FRESH_TOKENS: u64 = 120_000;
 /// An answer whose run failed goes again this many more times, each after REDELIVER_AFTER.
-const REDELIVERIES: u32 = 2;
+pub(super) const REDELIVERIES: u32 = 2;
 const REDELIVER_AFTER: chrono::Duration = chrono::Duration::minutes(10);
 /// Under Claude Code's 300 s idle abort, so a wait never races it.
 const AWAIT_LIMIT: Duration = Duration::from_secs(240);
@@ -541,7 +541,7 @@ pub(super) fn and_list(names: &[String]) -> String {
 }
 
 /// An employee's name, for a hand-off they may have left since.
-fn colleague_name(db: &Store, id: &str) -> Result<String> {
+pub(super) fn colleague_name(db: &Store, id: &str) -> Result<String> {
     Ok(db.employee(id)?.map(|e| e.name).unwrap_or_else(|| "A former colleague".into()))
 }
 
@@ -817,7 +817,7 @@ fn bring_follow_up(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, ende
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
 /// the run that set the check and from a reply to the run it replies to. None for the hand-off itself, and when the
 /// walk reaches work nobody handed over.
-fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
+pub(super) fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
     let mut seen = HashSet::new();
     let mut up = came_from(db, run)?;
     for _ in 0..CHAIN_HOPS {
