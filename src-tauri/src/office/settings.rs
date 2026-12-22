@@ -1193,11 +1193,15 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let zip = office.backup_now().await.unwrap().last_file.unwrap();
         assert_eq!(office.settings().unwrap().proxy, s.proxy, "the office keeps its keys");
         drop(office);
-        zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap().extract(&restored).unwrap();
-        let bytes = fs::read(restored.join("office.db")).unwrap();
-        for key in ["synthetic-proxy-key", "synthetic-management-key"] {
-            assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()), "{key} is in the zip");
+        let mut zip = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+        for i in 0..zip.len() {
+            let (mut file, mut bytes) = (zip.by_index(i).unwrap(), vec![]);
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            for key in ["synthetic-proxy-key", "synthetic-management-key"] {
+                assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()), "{key} is in {:?}", file.name());
+            }
         }
+        zip.extract(&restored).unwrap();
         let saved = Store::open(&restored.join("office.db")).unwrap().settings().unwrap().unwrap();
         assert_eq!(saved.proxy, ProxySettings { url: s.proxy.url, ..Default::default() }, "the address stays, the keys do not");
         assert_eq!(saved.backup, s.backup);
