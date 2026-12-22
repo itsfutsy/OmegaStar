@@ -69,7 +69,8 @@ their newest word wins, and when you cannot tell whether it replaces the old lin
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
 you answer about that work, open its notes file. Track a piece of work with `track_work` when it involves a colleague, a \
 wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write \
-those down. When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them. When a piece of work is done, delete what it left that can be rebuilt or \
+those down. When {ceo} asked for it in a conversation, OmegaStar tells them there when it closes, breaks or stands \
+still: write its title and result for them to read. When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them. When a piece of work is done, delete what it left that can be rebuilt or \
 fetched again (copied code, builds, renders, downloads, logs): every backup copies the whole office.\n\
 - **Records in `records/`**, for documents kept for the long term: a scan, a test result, a signed letter, a bill. One \
 folder each, named by its date and what it is (`2026-03-14-lease/`), listed in `records/index.md`, which you keep current. \
@@ -698,6 +699,7 @@ it in your report.\n";
             "- Give a hand-off a `key` that says which hand-off this is (`store-listing:android`), so a repeat joins it: while one of yours to them with that key is queued or running, a repeat of yours joins it instead of starting another run, and you get its run id back.",
             "- Add `quiet: true` when you only need to read the report, not act on it straight away: it waits at the top of your next run and starts none, unless their run fails.",
             "Track a piece of work with `track_work` when it involves a colleague, a wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write those down.",
+            "When Pat asked for it in a conversation, OmegaStar tells them there when it closes, breaks or stands still: write its title and result for them to read.",
             "When you promise a colleague an outcome, name them in `track_work`'s `waiting` instead of remembering to tell them.",
             "The pause is OmegaStar's, not your colleague's: never send it again, set a check for it, or say they declined.",
             "Claude in Chrome is enabled and signed in to the same Claude account",
