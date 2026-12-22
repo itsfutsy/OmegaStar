@@ -44,6 +44,20 @@ change, or when {ceo} asks you to.",
 {ceo} your version first. Keep the definition of your measure here. Put current values, dates and progress in your \
 `workspace/` notes and use `report_number` for the weekly result. Leave this page alone when only the result changes.\n\n"
     );
+    h += &if e.starters.is_empty() {
+        format!(
+            "You have no starters yet: the jobs a new conversation offers {ceo}, one tap each. Set up to {max} with \
+`update_profile` in your next conversation with {ceo} or your weekly review, whichever comes first, from what {ceo} has \
+really asked you for, never from your title.\n\n",
+            max = crate::cards::STARTERS_MAX,
+        )
+    } else {
+        let jobs = e.starters.iter().map(|s| format!("{} (\"{}\")", s.label, s.text.trim_end())).collect::<Vec<_>>().join("; ");
+        format!(
+            "Your starters, the jobs a new conversation offers {ceo}: {jobs}. When {ceo}'s usual asks change, update them with \
+`update_profile` in a conversation or weekly review.\n\n"
+        )
+    };
 
     h += &format!(
         "## Your skills are you\n\n\
@@ -535,6 +549,21 @@ Leave this page alone when only the result changes."), "{h}");
         assert!(h.contains("What you own says what you decide alone: those decisions never become cards."), "{h}");
         assert!(h.contains("- **Bo** (`bo`), Designer: Draws the labels.\n"), "{h}");
         assert!(h.contains("\n`colleagues` lists what each one owns. Work across the team"), "{h}");
+    }
+
+    #[test]
+    fn the_handbook_lists_their_starters_or_asks_for_some() {
+        let mut s = snap();
+        let h = handbook(&s);
+        assert!(h.contains("Set up to 4 with `update_profile` in your next conversation with Pat or your weekly review, whichever comes first, from what Pat has really asked you for, never from your title.\n\n"), "{h}");
+        let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
+        s.employee.starters = vec![starter("Fix a label", "This label is wrong: "), starter("Count the stock", "What is running low?")];
+        let h = handbook(&s);
+        assert!(h.contains(
+            "\n\nYour starters, the jobs a new conversation offers Pat: Fix a label (\"This label is wrong:\"); Count the stock (\"What is running low?\"). \
+When Pat's usual asks change, update them with `update_profile` in a conversation or weekly review.\n\n"
+        ), "{h}");
+        assert!(!h.contains("You have no starters yet"), "{h}");
     }
 
     #[test]

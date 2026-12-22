@@ -661,9 +661,22 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// Changes the caller's own title or description (`cards::profile_change`): at once in a run you are
     /// watching (`ceo_watching`), where you asked for it, and from any other run on a card that makes the change when
     /// you tap Use it (`carry_out`). One card holds every change still waiting, the newest word on each field winning;
-    /// a change made with you withdraws it.
+    /// a change made with you withdraws it. Their starters are saved at once from any run: they change only the rows a
+    /// new conversation offers.
     pub fn update_profile_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
-        let change = cards::profile_change(args)?;
+        let (change, starters) = (cards::profile_change(args)?, cards::starters(args)?);
+        let starters_note = if starters.is_some() { "Your starters are saved: a new conversation with you offers them now. " } else { "" };
+        if let Some(starters) = starters {
+            {
+                let db = self.db();
+                let e = db.employee(&caller.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                Self::save_member(&db, &Employee { starters, ..e })?;
+            }
+            self.sink().org_changed();
+            if change == ProfileChange::default() {
+                return Ok(json!({ "updated": true, "note": starters_note.trim_end() }));
+            }
+        }
         let (run, ceo) = {
             let db = self.db();
             (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
@@ -673,7 +686,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         if ceo_watching(&run) {
             self.change_profile(&self.db(), &caller.id, &change)?;
             self.sink().org_changed();
-            let mut note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
+            let mut note = format!("{starters_note}Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
             if !pending.is_empty() {
                 self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced: {} changed their profile with you.", caller.name), None)?;
                 note.push_str(" Your open profile card is withdrawn, since this replaces it: if a change on it still holds, ask for it here.");
@@ -694,7 +707,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
         // This run's card now holds them all, so cards on other runs go.
         self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
-        let note = format!("Recorded. {ceo} sees it on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
+        let note = format!("{starters_note}Recorded. {ceo} sees your profile change on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
         Ok(json!({ "updated": false, "notified": notified, "note": note }))
     }
 
@@ -1563,6 +1576,58 @@ mod tests {
         assert!(moved.contains("`what-you-own.md` in your folder"), "an objective is sent to the page that holds it now: {moved}");
         let change = cards::profile_change(&json!({ "title": "Lead", "name": "Someone else", "clearance": "full" })).unwrap();
         assert_eq!(change, ProfileChange { title: Some("Lead".into()), ..Default::default() }, "only title and description");
+    }
+
+    #[test]
+    fn starters_are_few_and_short_and_an_unfinished_one_waits_for_the_rest() {
+        let set = |rows: Value| cards::starters(&json!({ "starters": rows }));
+        let row = |label: &str, text: &str| json!({ "label": label, "text": text });
+        let texts = |rows: Value| set(rows).unwrap().unwrap().into_iter().map(|s| (s.label, s.text)).collect::<Vec<_>>();
+        let two = json!([row(" Fix a\nlabel ", " This label is wrong:  "), row("Count the stock", "What is running low?")]);
+        assert_eq!(texts(two), [("Fix a label".to_string(), "This label is wrong: ".to_string()), ("Count the stock".into(), "What is running low?".into())]);
+        assert_eq!(set(json!([])).unwrap(), Some(vec![]), "an empty list clears them");
+        assert_eq!(cards::starters(&json!({ "title": "Lead" })).unwrap(), None);
+        assert_eq!(texts(json!(vec![row(&"é".repeat(40), &"é".repeat(200)); 4])).len(), 4, "counted in characters");
+        for bad in [json!("Fix it"), json!([{ "label": "Fix it" }]), json!([row(" ", "Fix: ")]), json!([row("Fix it", "\n")]), json!([row(&"x".repeat(41), "Fix: ")]), json!([row("Fix it", &"x".repeat(201))]), json!(vec![row("Fix it", "Fix: "); 5])] {
+            assert!(set(bad.clone()).unwrap_err().to_string().contains("at most 4"), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn starters_are_saved_at_once_from_any_run_and_a_save_from_the_app_keeps_them() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let profile = || office.db().employee(&ada.id).unwrap().unwrap();
+        let labels = || profile().starters.into_iter().map(|s| s.label).collect::<Vec<_>>();
+        let starters = json!([{ "label": "Fix a label", "text": "This label is wrong:" }]);
+
+        let v = office.update_profile_tool(&alone.id, &ada, &json!({ "starters": starters })).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        assert_eq!(labels(), ["Fix a label"]);
+        assert!(saved(&o.db, &alone.id).cards.is_empty(), "nobody is asked");
+
+        let both = json!({ "title": "Lead", "starters": [{ "label": "Count the stock", "text": "What is running low?" }] });
+        let v = office.update_profile_tool(&alone.id, &ada, &both).unwrap();
+        assert_eq!(v["updated"], false, "{v}");
+        assert!(v["note"].as_str().unwrap().starts_with("Your starters are saved"), "{v}");
+        assert_eq!((profile().title, labels()), (ada.title.clone(), vec!["Count the stock".to_string()]), "the title waits on its card");
+        assert_eq!(saved(&o.db, &alone.id).cards.len(), 1);
+
+        let bad = json!({ "title": "x".repeat(61), "starters": [] });
+        assert!(office.update_profile_tool(&alone.id, &ada, &bad).is_err());
+        assert_eq!(labels(), ["Count the stock"], "a refused call changes nothing");
+
+        let before = profile().draft();
+        let draft = EmployeeDraft { description: "Runs the stock room.".into(), ..before.clone() };
+        office.save_profile(&ada.id, before, draft, None).unwrap();
+        office.update_employee(Employee { starters: vec![], hue: 90, ..profile() }).unwrap();
+        assert_eq!((profile().description.as_str(), profile().hue, labels()), ("Runs the stock room.", 90, vec!["Count the stock".to_string()]));
+
+        office.update_profile_tool(&alone.id, &ada, &json!({ "starters": [] })).unwrap();
+        assert!(labels().is_empty());
+        drop(office);
     }
 
     #[tokio::test]

@@ -186,6 +186,19 @@ pub struct Employee {
     /// tools change them: a save from the app keeps the stored list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub responsibilities: Vec<Responsibility>,
+    /// The jobs a new conversation with them offers, at most `cards::STARTERS_MAX`. Only they change them
+    /// (`update_profile`): a save from the app keeps the stored list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starters: Vec<Starter>,
+}
+
+/// A job a new conversation offers: its row's words, and the message a tap starts. A `text` that ends in a space waits
+/// for the rest to be typed; any other can be sent as it is.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Starter {
+    pub label: String,
+    pub text: String,
 }
 
 /// An ongoing duty an employee owns: what it is for, how its success is measured, the skills and routines it uses, and
@@ -252,8 +265,8 @@ impl EmployeeDraft {
     }
 
     /// The employee this draft describes, with what no draft holds taken as given: their id, slug, chat session, hire
-    /// date and the responsibilities stored for them (none for a hire).
-    pub fn into_employee(self, id: String, slug: String, chat_session: String, hired_at: Ts, responsibilities: Vec<Responsibility>) -> Employee {
+    /// date, and the responsibilities and starters stored for them (none for a hire).
+    pub fn into_employee(self, id: String, slug: String, chat_session: String, hired_at: Ts, responsibilities: Vec<Responsibility>, starters: Vec<Starter>) -> Employee {
         Employee {
             id,
             slug,
@@ -277,6 +290,7 @@ impl EmployeeDraft {
             chat_session,
             hired_at,
             responsibilities,
+            starters,
         }
     }
 }
@@ -684,7 +698,7 @@ mod tests {
     #[test]
     fn tidy_on_its_own_is_on_unless_turned_off() {
         let draft = ada_draft();
-        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]);
+        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![], vec![]);
         let mut draft = serde_json::to_value(draft).unwrap();
         let mut employee = serde_json::to_value(employee).unwrap();
         assert!(!serde_json::from_value::<EmployeeDraft>(draft.clone()).unwrap().auto_tidy, "an explicit off stays off");
@@ -698,7 +712,7 @@ mod tests {
     #[test]
     fn browser_control_is_on_unless_turned_off() {
         let draft = ada_draft();
-        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]);
+        let employee = draft.clone().into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![], vec![]);
         let mut draft = serde_json::to_value(draft).unwrap();
         let mut employee = serde_json::to_value(employee).unwrap();
         assert!(!serde_json::from_value::<EmployeeDraft>(draft.clone()).unwrap().browser, "an explicit off stays off");
@@ -711,7 +725,7 @@ mod tests {
 
     #[test]
     fn a_project_is_kept_trimmed_and_a_blank_one_means_their_managers() {
-        let hire = |project: &str| EmployeeDraft { project: Some(project.into()), ..ada_draft() }.into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![]).project;
+        let hire = |project: &str| EmployeeDraft { project: Some(project.into()), ..ada_draft() }.into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![], vec![]).project;
         assert_eq!(hire("  Redwood "), Some("Redwood".into()));
         assert_eq!(hire("   "), None);
         let mut saved = serde_json::to_value(fixtures::employee()).unwrap();
@@ -724,5 +738,13 @@ mod tests {
         let mut employee = serde_json::to_value(Employee { id: "e1".into(), title: "Analyst".into(), auto_tidy: true, ..fixtures::employee() }).unwrap();
         employee.as_object_mut().unwrap().insert("lanes".into(), 2.into());
         assert_eq!(serde_json::from_value::<Employee>(employee).unwrap().name, "Ada", "older builds kept a lane count per employee");
+    }
+
+    #[test]
+    fn an_employee_saved_before_starters_existed_has_none() {
+        let mut saved = serde_json::to_value(Employee { starters: vec![Starter { label: "Fix it".into(), text: "This is broken: ".into() }], ..fixtures::employee() }).unwrap();
+        assert_eq!(saved["starters"], serde_json::json!([{ "label": "Fix it", "text": "This is broken: " }]));
+        saved.as_object_mut().unwrap().remove("starters");
+        assert!(serde_json::from_value::<Employee>(saved).unwrap().starters.is_empty());
     }
 }

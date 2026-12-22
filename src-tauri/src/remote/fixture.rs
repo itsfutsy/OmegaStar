@@ -144,7 +144,7 @@ impl Fixture {
         fs::write(dir.join("parts.png"), &png).unwrap();
         fs::write(dir.join("order.md"), "Two belts and a pump.").unwrap();
 
-        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], ..employee() };
+        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], starters: vec![Starter { label: "Order a part".into(), text: "We are out of: ".into() }], ..employee() };
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_held_until(Some(chrono::Utc::now() + chrono::Duration::hours(1))).unwrap();
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();

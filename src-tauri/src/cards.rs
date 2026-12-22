@@ -444,7 +444,36 @@ const PROFILE_TITLE_CHARS: usize = 60;
 /// The longest description `update_profile` sets.
 const PROFILE_TEXT_CHARS: usize = 1000;
 
-/// The change `update_profile` asks for, from its title and description, at least one of them given.
+/// The most starters `update_profile` sets.
+pub const STARTERS_MAX: usize = 4;
+/// The longest label a starter has, so it stays on one line of a phone.
+const STARTER_LABEL_CHARS: usize = 40;
+/// The longest text a starter starts a message with.
+const STARTER_TEXT_CHARS: usize = 200;
+
+/// The starters `update_profile` sets, replacing them all; none given leaves them as they are. A text that is no
+/// finished sentence gets a space after it, ready for the rest.
+pub fn starters(args: &Value) -> Result<Option<Vec<Starter>>> {
+    let Some(raw) = args.get("starters").filter(|v| !v.is_null()) else { return Ok(None) };
+    let refuse = || {
+        AppError::invalid(format!(
+            "starters is a list of at most {STARTERS_MAX}, each with a label of at most {STARTER_LABEL_CHARS} characters and a text of at most {STARTER_TEXT_CHARS}, neither blank."
+        ))
+    };
+    let rows = raw.as_array().filter(|rows| rows.len() <= STARTERS_MAX).ok_or_else(refuse)?;
+    let field = |row: &Value, k: &str, max: usize| row.get(k).and_then(Value::as_str).map(one_line).filter(|v| !v.is_empty() && v.chars().count() <= max).ok_or_else(refuse);
+    let starter = |row: &Value| {
+        let mut text = field(row, "text", STARTER_TEXT_CHARS)?;
+        if !text.ends_with(['.', '?', '!', '。', '？', '！']) {
+            text.push(' ');
+        }
+        Ok(Starter { label: field(row, "label", STARTER_LABEL_CHARS)?, text })
+    };
+    rows.iter().map(starter).collect::<Result<_>>().map(Some)
+}
+
+/// The change `update_profile` asks for, from its title and description: at least one of them given, unless it sets
+/// `starters`.
 pub fn profile_change(args: &Value) -> Result<ProfileChange> {
     if args.get("objective").is_some_and(|v| !v.is_null()) {
         return Err(AppError::invalid("Your profile has no objective any more: what you are there for is in `what-you-own.md` in your folder. Write it there."));
@@ -458,8 +487,8 @@ pub fn profile_change(args: &Value) -> Result<ProfileChange> {
         Ok(Some(v))
     };
     let change = ProfileChange { title: field("title", PROFILE_TITLE_CHARS)?, description: field("description", PROFILE_TEXT_CHARS)?, objective: None };
-    if change == ProfileChange::default() {
-        return Err(AppError::invalid("Give at least one of title or description."));
+    if change == ProfileChange::default() && args.get("starters").is_none_or(Value::is_null) {
+        return Err(AppError::invalid("Give at least one of title, description or starters."));
     }
     Ok(change)
 }

@@ -266,6 +266,12 @@
       "keys": []
     },
     "slug": "string",
+    "starters": [
+      {
+        "label": "string",
+        "text": "string"
+      }
+    ],
     "title": "string",
     "workspaces": []
   },
@@ -652,6 +658,12 @@
       "id": "string",
       "name": "string",
       "project": "null",
+      "starters": [
+        {
+          "label": "string",
+          "text": "string"
+        }
+      ],
       "title": "string"
     }
   ],

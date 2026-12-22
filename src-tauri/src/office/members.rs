@@ -135,7 +135,7 @@ impl Office {
             let mut taken: HashSet<String> = db.slugs()?.into_iter().collect();
             taken.extend(catalog.iter().map(|s| s.name.clone()));
             let slug = own_skills::slugify(&draft.name, &taken);
-            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![]);
+            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![], vec![]);
             let (before, after, ()) = Self::plan_org(&db, |org| {
                 org.employees.push(e.clone());
                 Ok(())
@@ -170,7 +170,7 @@ impl Office {
         let e = {
             let db = self.db();
             let old = db.employee(&employee.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities);
+            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities, old.starters);
             Self::save_member(&db, &e)?;
             // An objective sent by a build that still has one goes onto their page.
             self.fold_own(&db, &e.id)?;
