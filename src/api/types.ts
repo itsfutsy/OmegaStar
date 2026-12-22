@@ -220,8 +220,8 @@ export type SkillChange = { skill: string; file: string; change: SkillChangeKind
 /** What a run asks you with the answer built in. A run can ask several; each message is also in needsYou. */
 /** One thing on a list to tick. text: what goes out; about: one line on what it answers; when: a short time for it,
  *  e.g. "Mon 7 Dec, 2 am"; file: its own draft, video or recording, shown inside it (`card_file` or `omega-media` at
- *  slot `item/<its index>`). */
-export type CardItem = { id: string; text: string; about: string | null; when: string | null; recommended: boolean; file: string | null };
+ *  slot `item/<its index>`); edited: its text is your own words, from Edit (`save_card_item`). */
+export type CardItem = { id: string; text: string; about: string | null; when: string | null; recommended: boolean; file: string | null; edited: boolean };
 export type CardAsk =
   // recommended: the index of the one they recommend; details: one line per choice by index, empty when none has one
   | { type: "choices"; choices: string[]; recommended: number; details: (string | null)[] }
@@ -610,6 +610,9 @@ export type Commands = {
   /** Saves your change to a card's one file, made with Edit before answering, and marks the card edited, so your answer tells the
    *  employee to use it as it is now. `base`: the text you started from; a file changed since is refused, never overwritten. */
   save_card_file: { args: { runId: string; card: number; base: string; text: string }; ret: null };
+  /** Saves your words for one item (`item`: its id) of a list card, made with Edit before answering, and marks it edited, so your
+   *  answer gives the employee those words to use exactly. `base` as in `save_card_file`: an item changed since is refused. */
+  save_card_item: { args: { runId: string; card: number; item: string; base: string; text: string }; ret: null };
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };

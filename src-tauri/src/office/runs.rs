@@ -800,6 +800,7 @@ impl Office {
         }
         let saved = {
             let db = self.db();
+            bring_edits(&db, &mut run);
             db.tx(|| {
                 if let Ok(e) = ended {
                     record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at), e.changes)?;
@@ -1696,6 +1697,18 @@ fn error_class(run: &Run, limit: Option<Limit>) -> &'static str {
         "no result"
     } else {
         "error"
+    }
+}
+
+/// Puts the words you saved on the employee's older lists while `run` worked on the same items of its own cards, which
+/// take those lists' place (`replace_older_cards_in`).
+fn bring_edits(db: &Store, run: &mut Run) {
+    for c in run.cards.iter_mut().filter(|c| c.waiting() && matches!(c.ask, CardAsk::Items { .. })) {
+        let Some(topic) = c.topic() else { continue };
+        let older = db.open_topic_runs(&topic).unwrap_or_default();
+        for o in older.iter().filter(|r| r.employee_id == run.employee_id).flat_map(|r| &r.cards).filter(|o| o.waiting() && o.topic().as_ref() == Some(&topic)) {
+            cards::share_edits(o, c);
+        }
     }
 }
 
@@ -4160,7 +4173,7 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
-        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None }] };
+        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None, edited: false }] };
         let card = |r: &mut Run, ask: CardAsk| r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), ask)];
         let scheduled = |schedule: &str, ago: i64, ask: CardAsk, replied: bool| {
             let at = now() - chrono::Duration::minutes(ago);
@@ -4188,6 +4201,20 @@ mod tests {
         assert!(saved(&replied).archived_at.is_none(), "you replied to it, so it stays");
         assert_eq!(how(&chore), None, "a chore is never replaced");
         assert_eq!(how(&newer), None);
+
+        // Words you save on the older list while the newer run works go with the items it asks again.
+        let mut yours = scheduled("s2", 60, items(), false);
+        yours.cards[0].key = Some("ask:yours".into());
+        if let CardAsk::Items { items, .. } = &mut yours.cards[0].ask {
+            (items[0].text, items[0].edited) = ("Draft one, by you".into(), true);
+        }
+        db.save_run(&yours).unwrap();
+        let mut raised = Run { state: RunState::Running, cards: vec![Card { ask: items(), ..yours.cards[0].clone() }], ..scheduled("s2", 5, items(), false) };
+        bring_edits(&db, &mut raised);
+        assert_eq!(raised.cards[0].ask, yours.cards[0].ask);
+        let mut others = Run { employee_id: "someone else".into(), cards: vec![Card { ask: items(), ..yours.cards[0].clone() }], ..raised };
+        bring_edits(&db, &mut others);
+        assert_eq!(others.cards[0].ask, items(), "another employee's list keeps its own");
 
         // A due check's runs share no routine.
         let keyed = |r: Run, key: &str| {

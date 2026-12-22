@@ -720,7 +720,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
         insert(with_card(r, ask, answered))
     };
     let older = scheduled("s1", 30, choices(), false);
-    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None, when: None }] };
+    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None, when: None, edited: false }] };
     let older_items = scheduled("s1", 20, items, false);
     scheduled("s1", 15, choices(), true);
     // Put off with Later, it still waits on you.

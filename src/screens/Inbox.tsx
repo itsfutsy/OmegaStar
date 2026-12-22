@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, EmployeeView, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
-import { saveEdit } from "../lib/cardEdits";
+import { saveEdits } from "../lib/cardEdits";
 import { inboxLists, inInbox, inLater, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery } from "../lib/hooks";
@@ -381,7 +381,7 @@ export function InboxScreen() {
         if (savingMany.current || ids.some((id) => marked.current.has(id))) return;
         savingMany.current = true;
         try {
-          for (const p of picks) if (!(await saveEdit(p.card.run.id, p.card.index))) return;
+          if (!(await saveEdits(picks.map((p) => p.card)))) return;
         } finally {
           savingMany.current = false;
         }
@@ -714,15 +714,17 @@ function LaterControl({ row, ctx, onSnooze, onWake }: {
 }) {
   if (row.kind !== "decision") return null;
   const d = row.d;
+  // Later puts the row away, so what you have typed on its cards is saved first, as any answer does.
+  const saved = (go: () => void) => void saveEdits(d.type === "card" ? d.cards : []).then((ok) => { if (ok) go(); });
   // While it is away (in Later), Wake now brings it back.
   if (d.type === "card" && d.cards.length === 1 && !d.item.status.snoozedUntil) {
     const c: OpenCard = d.cards[0];
     const t = c.card.ask.type;
     if (!c.card.parked && (t === "choices" || t === "items" || t === "task" || t === "question")) {
-      return <LaterMenu timesBack={c.card.timesBack} disabled={isLive(c.run)} onLater={(until) => void ctx.actionsFor(d).answer(c.run, c.index, { type: "later", until: until.toISOString() })} />;
+      return <LaterMenu timesBack={c.card.timesBack} disabled={isLive(c.run)} onLater={(until) => saved(() => void ctx.actionsFor(d).answer(c.run, c.index, { type: "later", until: until.toISOString() }))} />;
     }
   }
-  return <SnoozeButton snoozedUntil={d.item.status.snoozedUntil} onSnooze={(until) => onSnooze(d, until)} onWake={() => onWake(d)} />;
+  return <SnoozeButton snoozedUntil={d.item.status.snoozedUntil} onSnooze={(until) => saved(() => onSnooze(d, until))} onWake={() => onWake(d)} />;
 }
 
 /** The open item's body and its action bar, giving way to the next as one: out with a short rise when it was settled

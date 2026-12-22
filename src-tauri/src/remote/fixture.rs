@@ -26,6 +26,8 @@ pub struct Fixture {
     pub ada: String,
     /// Ada asks "Order the spare parts?" with a choice card that shows a file and an image.
     pub carded: String,
+    /// Ada asks which of three replies to send, `r1` to `r3`, on a list card.
+    pub listed: String,
     /// Ada was blocked from publishing the menu.
     pub blocked: String,
     /// Ada's tidy proposes a change.
@@ -165,6 +167,16 @@ impl Fixture {
         carded.needs_you = vec!["Order the spare parts?".into()];
         carded.cards = vec![card];
 
+        let mut listed = finished(&ada, RunKind::Manual, "Answer the suppliers.", RunState::Succeeded);
+        let reply = |id: &str, about: &str, text: &str, recommended: bool| CardItem { id: id.into(), text: text.into(), about: Some(about.into()), when: None, recommended, file: None, edited: false };
+        let replies = vec![
+            reply("r1", "Asks which day suits a delivery", "Tuesday morning suits us, thank you.", true),
+            reply("r2", "Asks how to pack the order", "Please send the seal kit in the same box as the belts.", true),
+            reply("r3", "Offers a cleaning contract", "Not this month, thank you.", false),
+        ];
+        listed.needs_you = vec!["Send these replies?".into()];
+        listed.cards = vec![Card::new("Send these replies?", Some("All three wrote this week.".into()), Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items: replies })];
+
         let mut blocked = finished(&ada, RunKind::Manual, "Publish the menu.", RunState::Succeeded);
         blocked.denials = vec![Denial { tool: "Bash".into(), brief: "npm publish".into(), suggested_rule: "Bash(npm publish)".into() }];
 
@@ -216,7 +228,7 @@ impl Fixture {
         };
         db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
 
-        for r in [&carded, &blocked, &tidy, &failed, &done, &answered, &review] {
+        for r in [&carded, &listed, &blocked, &tidy, &failed, &done, &answered, &review] {
             assert!(db.insert_run(r, &r.id).unwrap());
         }
         let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee"), extend_proposal(&ada, "Eve"), widen_proposal(&ada, "Fay")];
@@ -231,6 +243,7 @@ impl Fixture {
             backups,
             ada: ada.id,
             carded: carded.id,
+            listed: listed.id,
             blocked: blocked.id,
             tidy: tidy.id,
             failed: failed.id,
@@ -293,6 +306,7 @@ pub async fn shapes(f: &Fixture) -> Value {
         ("card_image", json!({ "runId": f.carded, "card": 0, "index": 0 })),
         ("start_task", json!({ "employeeId": f.ada, "text": "Draft the spring menu." })),
         ("save_card_file", json!({ "runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Two belts, a pump and a seal kit." })),
+        ("save_card_item", json!({ "runId": f.listed, "card": 0, "item": "r1", "base": "Tuesday morning suits us, thank you.", "text": "Tuesday after ten suits us, thank you." })),
         ("answer_card", json!({ "runId": f.carded, "card": 0, "answer": { "type": "choice", "index": 1 } })),
         ("reply_to_run", json!({ "runId": f.done, "text": "Thanks.", "archive": false })),
         ("approve_blocked", json!({ "runId": f.blocked, "rules": ["Bash(npm publish)"], "always": false })),

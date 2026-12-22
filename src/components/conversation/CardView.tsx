@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
-import { registerEditBox, saveEdit } from "../../lib/cardEdits";
+import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
 import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
@@ -261,7 +261,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
           {inWords}
         </div>
       );
-      case "items": return <ItemsCard runId={runId} index={index} verb={ask.verb} items={ask.items} name={name} sending={busy} send={send} decline={<>{decline(`Don't ${ask.verb.toLowerCase()}`)}{inWords}</>} slot={actionsSlot} under={under} />;
+      case "items": return <ItemsCard runId={runId} index={index} verb={ask.verb} items={ask.items} name={name} editable={!working && !card.proposal} sending={busy} send={send} decline={<>{decline(`Don't ${ask.verb.toLowerCase()}`)}{inWords}</>} slot={actionsSlot} under={under} />;
       case "task": return compact ? <div className="card-choices">{open("Open", false)}{did(`Tells ${name} you did it`, false)}</div> : (
         <>
           {ask.steps.trim() ? <div className="card-steps"><Markdown text={ask.steps.trim()} breaks /></div> : null}
@@ -461,7 +461,7 @@ function CardFiles({ runId, index, files }: { runId: string; index: number; file
 }
 
 /** One of a card's files as it shows: a video or recording plays, any other is read as text. */
-function Attachment({ unless, ...p }: { runId: string; index: number; slot: string; path: string; label?: string; unless?: string }) {
+function Attachment({ unless, ...p }: { runId: string; index: number; slot: string; path: string; label?: string; unless?: string[] }) {
   // Keyed by its path, so a card changed in place to another video gets a fresh player.
   return mediaKind(p.path) ? <CardMedia key={p.path} {...p} /> : <CardFile {...p} unless={unless} />;
 }
@@ -469,63 +469,35 @@ function Attachment({ unless, ...p }: { runId: string; index: number; slot: stri
 /** The file a card is about, e.g. a draft, read as it is now so you see what would go out: its first lines, and the
  *  rest on Show all. Read again whenever a run changes, so a draft the employee reworked shows the new version.
  *  `slot`: which of the card's files (`file`, `files/<n>` or `item/<n>`). `label`: what it is, in place of its name,
- *  such as "Before" or the version a proposal would put in place. `unless`: text already shown, so a file that says
- *  just that (trimmed) shows nothing. */
+ *  such as "Before" or the version a proposal would put in place. `unless`: texts it need not repeat, so a file that says
+ *  just one of them (trimmed) shows nothing. */
 function CardFile({ runId, index, path, label, slot = "file", unless, editable = false, edited = false }: {
-  runId: string; index: number; path: string; label?: string; slot?: string; unless?: string; editable?: boolean; edited?: boolean;
+  runId: string; index: number; path: string; label?: string; slot?: string; unless?: string[]; editable?: boolean; edited?: boolean;
 }) {
   const file = useQuery(() => call("card_file", { runId, card: index, slot }), [runId, index, slot, path], ["run:updated"]);
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
-  const [edit, setEdit] = useState<{ base: string; text: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Edit>();
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (body.current && !all) setLong(body.current.scrollHeight > body.current.clientHeight + 1);
   }, [file.data, all]);
-  const save = async (): Promise<boolean> => {
-    if (!edit) return true;
-    // A text box hands back every line break as \n, so a file written with \r\n gets its own breaks back.
-    const text = edit.base.includes("\r\n") ? edit.text.replace(/\r?\n/g, "\r\n") : edit.text;
-    if (text !== edit.base) {
-      setSaving(true);
-      setError(null);
-      try {
-        await call("save_card_file", { runId, card: index, base: edit.base, text });
-      } catch (err) {
-        setError(errorMessage(err));
-        return false;
-      } finally {
-        setSaving(false);
-      }
-      file.set(text);
-    }
-    setEdit(null);
-    return true;
-  };
-  const saveNow = useRef(save);
-  saveNow.current = save;
-  const open = edit !== null;
-  useEffect(() => (open ? registerEditBox(runId, index, () => saveNow.current()) : undefined), [open, runId, index]);
-  if (unless !== undefined && !file.error && (file.data === undefined || file.data.trim() === unless.trim())) return null;
+  useEditBox(runId, index, "file", !!edit, () => saveWords(edit, setEdit, async (base, text) => {
+    await call("save_card_file", { runId, card: index, base, text });
+    file.set(text);
+  }));
   const current = file.data;
-  const canEdit = editable && !open && !file.error && current !== undefined;
+  if (unless && !file.error && (current === undefined || unless.some((t) => t.trim() === current.trim()))) return null;
+  const canEdit = editable && !edit && !file.error && current !== undefined;
   return (
     <div className="card-file">
-      <FileHead path={path} label={label} edited={edited} onEdit={canEdit ? () => { setError(null); setEdit({ base: current, text: current }); } : undefined} />
+      <FileHead path={path} label={label} edited={edited} onEdit={canEdit ? () => setEdit(startEdit(current)) : undefined} />
       {edit ? (
         <div className="card-file-editing">
-          <textarea
-            className="input card-file-edit" value={edit.text} readOnly={saving} autoFocus aria-label={`Edit ${label ?? path.split("/").pop()}`}
-            onChange={(ev) => setEdit({ ...edit, text: ev.target.value })}
-            ref={(el) => { if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; } }}
+          <EditBox
+            what={label ?? path.split("/").pop() ?? path} edit={edit} onText={(text) => setEdit({ ...edit, text })}
+            onSave={() => void saveBox(runId, index, "file")} onCancel={() => setEdit(undefined)}
           />
-          <div className="card-file-edit-row">
-            <button className="btn btn-sm" disabled={saving} onClick={() => void saveEdit(runId, index)}>Save</button>
-            <button className="btn btn-ghost btn-sm" disabled={saving} onClick={() => { setError(null); setEdit(null); }}>Cancel</button>
-            {error ? <span className="card-file-edit-error" role="alert">{error}</span> : null}
-          </div>
         </div>
       ) : file.error ? <p className="card-file-note">{file.error}</p> : file.data === undefined ? null : (
         <>
@@ -536,6 +508,53 @@ function CardFile({ runId, index, path, label, slot = "file", unless, editable =
         </>
       )}
     </div>
+  );
+}
+
+/** Words of a card being edited: what they were, what you have typed, and why the last save was refused. */
+type Edit = { base: string; text: string; saving: boolean; error: string | null };
+
+const startEdit = (base: string): Edit => ({ base, text: base, saving: false, error: null });
+
+/** Saves `edit` with `write` when you changed it, and closes it. A refusal keeps it open, with your words and why. */
+async function saveWords(edit: Edit | undefined, set: (edit: Edit | undefined) => void, write: (base: string, text: string) => Promise<void>): Promise<boolean> {
+  if (!edit) return true;
+  // A text box hands back every line break as \n, so words written with \r\n get their own breaks back.
+  const text = edit.base.includes("\r\n") ? edit.text.replace(/\r?\n/g, "\r\n") : edit.text;
+  if (text !== edit.base) {
+    set({ ...edit, saving: true, error: null });
+    try {
+      await write(edit.base, text);
+    } catch (err) {
+      set({ ...edit, saving: false, error: errorMessage(err) });
+      return false;
+    }
+  }
+  set(undefined);
+  return true;
+}
+
+/** While `open`, any answer to the card saves this box first (`saveEdit`). */
+function useEditBox(runId: string, index: number, slot: string, open: boolean, save: () => Promise<boolean>) {
+  const saveNow = useRef(save);
+  saveNow.current = save;
+  useEffect(() => (open ? registerEditBox(runId, index, slot, () => saveNow.current()) : undefined), [open, runId, index, slot]);
+}
+
+function EditBox({ what, edit, onText, onSave, onCancel }: { what: string; edit: Edit; onText: (text: string) => void; onSave: () => void; onCancel: () => void }) {
+  return (
+    <>
+      <textarea
+        className="input card-file-edit" value={edit.text} readOnly={edit.saving} autoFocus aria-label={`Edit ${what}`} onChange={(ev) => onText(ev.target.value)}
+        ref={(el) => { if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; } }}
+      />
+      <div className="card-file-edit-row">
+        {/* Never disabled: that drops the focus, and the next Enter would answer the card. A second press joins the first. */}
+        <button className="btn btn-sm" onClick={onSave}>Save</button>
+        <button className="btn btn-ghost btn-sm" disabled={edit.saving} onClick={onCancel}>Cancel</button>
+        {edit.error ? <span className="card-file-edit-error" role="alert">{edit.error}</span> : null}
+      </div>
+    </>
   );
 }
 
@@ -575,9 +594,9 @@ export function FileText({ path, text }: { path: string; text: string }) {
 }
 
 /** A list to approve one by one, what the employee recommends ticked already: one compact row an item, opened in place,
- *  a note on any item, then Send. On a focused item, arrows move, Space ticks, Enter opens it and N adds a note; Cmd or
- *  Ctrl + Enter sends. `under`: what goes under an item, by its id. */
-function ItemsCard({ runId, index, verb, items, name, sending, send, decline, slot, under }: {
+ *  a note or your own words on any item, then Send. On a focused item, arrows move, Space ticks, Enter opens it and N
+ *  adds a note; Cmd or Ctrl + Enter sends. `under`: what goes under an item, by its id. */
+function ItemsCard({ runId, index, verb, items: asked, name, editable, sending, send, decline, slot, under }: {
   slot?: HTMLElement | null;
   runId: string;
   /** The card's place in the run's cards, for each item's own file. */
@@ -585,14 +604,36 @@ function ItemsCard({ runId, index, verb, items, name, sending, send, decline, sl
   verb: string;
   items: CardItem[];
   name: string;
+  editable: boolean;
   sending: boolean;
   send: (reply: CardReply) => Promise<unknown>;
   decline: ReactNode;
   under?: (id: string) => ReactNode;
 }) {
-  const [ticks, setTicks] = useState<Record<string, boolean>>(() => Object.fromEntries(items.map((i) => [i.id, i.recommended])));
+  const [ticks, setTicks] = useState<Record<string, boolean>>(() => Object.fromEntries(asked.map((i) => [i.id, i.recommended])));
   const [touched, setTouched] = useState(false);
   const [notes, setNotes] = useState<Record<string, string | undefined>>({});
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  // Open edits, kept here so they outlast their closed rows, and the words just saved, shown until the card is read again.
+  const [edits, setEdits] = useState<Record<string, Edit | undefined>>({});
+  const [saved, setSaved] = useState<Record<string, { was: string; text?: string } | undefined>>({});
+  useEffect(() => setSaved((x) => {
+    const read = asked.filter((i) => x[i.id]?.text !== undefined && x[i.id]?.was !== i.text);
+    return read.length ? { ...x, ...Object.fromEntries(read.map((i) => [i.id, { was: x[i.id]!.was }])) } : x;
+  }), [asked]);
+  const items = asked.map((i) => {
+    const s = saved[i.id];
+    return s?.text !== undefined && s.was === i.text ? { ...i, text: s.text, edited: true } : i;
+  });
+  const setEdit = (id: string, edit: Edit | undefined) => setEdits((x) => ({ ...x, [id]: edit }));
+  const saveItem = async (id: string) => {
+    const ok = await saveWords(edits[id], (edit) => setEdit(id, edit), async (base, text) => {
+      await call("save_card_item", { runId, card: index, item: id, base, text });
+      if (text.trim() !== base) setSaved((x) => ({ ...x, [id]: { was: base, text: text.trim() } }));
+    });
+    if (!ok) setOpened((x) => ({ ...x, [id]: true }));
+    return ok;
+  };
   const list = useRef<HTMLUListElement>(null);
   const ticked = items.filter((i) => ticks[i.id]).length;
   const noted = items.some((i) => notes[i.id]?.trim());
@@ -608,8 +649,10 @@ function ItemsCard({ runId, index, verb, items, name, sending, send, decline, sl
       <ul ref={list}>
         {items.map((i, n) => (
           <ItemRow
-            key={i.id} item={i} timed={timed} under={under?.(i.id)} verb={verb} name={name} sending={sending} ticked={!!ticks[i.id]} note={notes[i.id]}
-            file={i.file ? <Attachment runId={runId} index={index} slot={`item/${n}`} path={i.file} unless={i.text} /> : null}
+            key={i.id} item={i} runId={runId} index={index} timed={timed} under={under?.(i.id)} verb={verb} name={name} sending={sending} ticked={!!ticks[i.id]} note={notes[i.id]}
+            file={i.file ? <Attachment runId={runId} index={index} slot={`item/${n}`} path={i.file} unless={[i.text, saved[i.id]?.was ?? i.text]} /> : null}
+            open={!!opened[i.id]} setOpen={(open) => setOpened((x) => ({ ...x, [i.id]: open }))}
+            editable={editable} edit={edits[i.id]} onEdit={(edit) => setEdit(i.id, edit)} onSave={() => saveItem(i.id)}
             onTick={() => { setTicks((t) => ({ ...t, [i.id]: !t[i.id] })); setTouched(true); }}
             onNote={(note) => setNotes((x) => ({ ...x, [i.id]: note }))}
             onMove={(by) => (list.current?.children[n + by] as HTMLElement | undefined)?.focus()}
@@ -633,25 +676,34 @@ function ItemsCard({ runId, index, verb, items, name, sending, send, decline, sl
 }
 
 /** One item as a row: its tick, its id, when, and what it is about on one line. Opened (a click or Enter) it shows the
- *  text that would go out in full, its own file when that says more than the text, and Note. `note`: undefined until
- *  you add one. `under`: what belongs under it, such as a to-do for it. */
-function ItemRow({ item, file, timed, under, verb, name, sending, ticked, note, onTick, onNote, onMove }: {
+ *  text that would go out in full, its own file when that says more than the text, Edit and Note. `note`: undefined until
+ *  you add one. `edit`: your open edit of its text. `under`: what belongs under it, such as a to-do for it. */
+function ItemRow({ item, runId, index, file, timed, under, verb, name, open, setOpen, editable, edit, sending, ticked, note, onEdit, onSave, onTick, onNote, onMove }: {
   item: CardItem;
+  runId: string;
+  index: number;
   /** The item's own file, shown inside it, so you watch and tick in one place. */
   file: ReactNode;
   timed: boolean;
   under: ReactNode;
   verb: string;
   name: string;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  editable: boolean;
+  edit: Edit | undefined;
   sending: boolean;
   ticked: boolean;
   note: string | undefined;
+  onEdit: (edit: Edit | undefined) => void;
+  onSave: () => Promise<boolean>;
   onTick: () => void;
   onNote: (note: string | undefined) => void;
   onMove: (by: 1 | -1) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const row = useRef<HTMLLIElement>(null);
+  const slot = `item:${item.id}`;
+  useEditBox(runId, index, slot, !!edit, onSave);
   const noteInput = useRef<HTMLInputElement>(null);
   const addNote = () => { setOpen(true); if (note === undefined) onNote(""); else noteInput.current?.focus(); };
   const onKey = (ev: KeyboardEvent<HTMLLIElement>) => {
@@ -664,7 +716,7 @@ function ItemRow({ item, file, timed, under, verb, name, sending, ticked, note, 
     ev.preventDefault();
   };
   return (
-    <li ref={row} className={`card-item ${ticked ? "card-item-on" : ""} ${open ? "card-item-open" : ""}`} tabIndex={0} aria-expanded={open} onKeyDown={onKey}>
+    <li ref={row} className={`card-item ${ticked ? "card-item-on" : ""} ${item.edited ? "card-item-edited" : ""} ${open ? "card-item-open" : ""}`} tabIndex={0} aria-expanded={open} onKeyDown={onKey}>
       <div className="card-item-row" onClick={() => setOpen(!open)}>
         <label className="card-check" onClick={(ev) => ev.stopPropagation()}>
           <input type="checkbox" tabIndex={-1} checked={ticked} disabled={sending} aria-label={`${verb} ${item.id}`} onChange={onTick} />
@@ -673,13 +725,27 @@ function ItemRow({ item, file, timed, under, verb, name, sending, ticked, note, 
         <b className="card-item-id" title={item.id}>{item.id}</b>
         {timed ? <span className="card-item-when">{item.when}</span> : null}
         <span className="card-item-about">{item.about ?? (open ? null : item.text)}</span>
+        {item.edited ? <span className="card-file-edited">Edited by you</span> : null}
         <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
       </div>
       {open ? (
         <div className="card-item-body">
-          <div className="card-item-text">{item.text}</div>
+          {edit ? (
+            <div className="card-item-editing">
+              <EditBox
+                what={item.id} edit={edit} onText={(text) => onEdit({ ...edit, text })}
+                onSave={() => void saveBox(runId, index, slot).then((ok) => { if (ok) row.current?.focus(); })}
+                onCancel={() => { onEdit(undefined); row.current?.focus(); }}
+              />
+            </div>
+          ) : <div className="card-item-text">{item.text}</div>}
           {file ? <div className="card-item-file">{file}</div> : null}
-          {note === undefined ? <button className="btn btn-ghost btn-sm card-item-note" disabled={sending} onClick={addNote}>Note</button> : null}
+          {!edit && (editable || note === undefined) ? (
+            <div className="card-item-acts">
+              {editable ? <button className="btn btn-ghost btn-sm" title="Change the words yourself" disabled={sending} onClick={() => onEdit(startEdit(item.text))}><Icon name="edit" size={12} /> Edit</button> : null}
+              {note === undefined ? <button className="btn btn-ghost btn-sm" disabled={sending} onClick={addNote}>Note</button> : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {note !== undefined ? (

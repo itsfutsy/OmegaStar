@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(phrases.len(), 9, "a new quoted phrase needs a first message that says it: {phrases:?}");
         let mut card = Card::new("Pay the invoice?", None, None, CardAsk::Choices { choices: vec!["Pay".into()], recommended: 0, details: vec![] });
         crate::cards::answer(&mut card, &CardReply::Choice { index: 0 }, "Pat", chrono::Utc::now()).unwrap();
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None, edited: false };
         let mut list = Card::new("Post these?", None, None, CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2")] });
         let tick = CardReply::Items { picks: vec![ItemPick { id: "d1".into(), tick: true, note: None }] };
         crate::cards::answer(&mut list, &tick, "Pat", chrono::Utc::now()).unwrap();
