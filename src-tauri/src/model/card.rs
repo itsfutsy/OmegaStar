@@ -304,6 +304,9 @@ pub struct CardItem {
     /// `file` is.
     #[serde(default)]
     pub file: Option<String>,
+    /// You changed its text yourself with Edit before answering, so `text` is your words.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -467,7 +470,7 @@ mod tests {
         let CardAsk::Choices { details, .. } = old.ask else { panic!("choices") };
         assert!(details.is_empty(), "choices saved before details");
         let item: CardItem = serde_json::from_value(json!({ "id": "d1", "text": "Post it." })).unwrap();
-        assert_eq!((item.file, item.when), (None, None), "an item saved before item files and times");
+        assert_eq!((item.file, item.when, item.edited), (None, None, false), "an item saved before item files, times and Edit");
         assert_eq!(ask(json!({ "type": "task", "steps": "Sign it." })), CardAsk::Task { steps: "Sign it.".into(), url: None, after: None }, "a task saved before after");
         let detailed = CardAsk::Choices { choices: vec!["Go".into(), "Wait".into()], recommended: 0, details: vec![Some("Starts today.".into()), None] };
         assert_eq!(serde_json::to_value(&detailed).unwrap(), json!({ "type": "choices", "choices": ["Go", "Wait"], "recommended": 0, "details": ["Starts today.", null] }));
@@ -479,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_card_finds_each_of_its_files_by_slot() {
-        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from), when: None };
+        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from), when: None, edited: false };
         let mut card = Card::new("Post these?", None, Some("ask:clips".into()), CardAsk::Items { verb: "Post".into(), items: vec![item("a", Some("/w/a.mp4")), item("b", None)] });
         card.file = Some("/w/draft.md".into());
         card.files = vec![LabelledFile { label: "Before".into(), path: "/w/before.mp4".into() }, LabelledFile { label: "After".into(), path: "/w/after.mp4".into() }];

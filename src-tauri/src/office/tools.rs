@@ -552,8 +552,11 @@ impl Office {
             .collect();
         let grown = match &mut card.ask {
             CardAsk::Items { items, .. } if !open_lists.is_empty() => {
+                let raised: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
                 *items = cards::grow(open_lists.into_iter().chain([std::mem::take(items)]))?;
-                Some(items.len())
+                let kept: Vec<&str> = items.iter().filter(|i| i.edited && raised.contains(&i.id)).map(|i| i.id.as_str()).collect();
+                let kept = if kept.is_empty() { String::new() } else { format!(" {ceo} edited {} on the card, so it keeps their words there, not yours.", cards::listed(&kept)) };
+                Some((items.len(), kept))
             }
             _ => None,
         };
@@ -566,7 +569,7 @@ impl Office {
         let chore = matches!(card.ask, CardAsk::Chore { .. });
         let (first, notified) = self.ask_card(caller_run, caller, card, !mine.is_empty())?;
         let note = match (grown, chore, first) {
-            (Some(n), ..) => format!("Added to your open list about this: the card now holds {n} items, one item in {ceo}'s Inbox, and they were not notified again. Finish this run now; do not wait for it."),
+            (Some((n, kept)), ..) => format!("Added to your open list about this: the card now holds {n} items, one item in {ceo}'s Inbox, and they were not notified again.{kept} Finish this run now; do not wait for it."),
             (_, true, true) => format!("Recorded. {ceo} has been asked. When they press Done, this conversation carries on with a short message. Carry on without it now, or finish."),
             (_, true, false) => format!("{ceo} has already been asked to do this for another run. When they press Done, this conversation carries on too. Carry on without it now, or finish."),
             _ if news => format!("Recorded. {ceo} sees it in their Inbox until they mark it seen. Nothing comes back to you."),
@@ -1583,6 +1586,14 @@ mod tests {
         let CardAsk::Items { items, .. } = saved(&o.db, &later.id).cards.remove(0).ask else { panic!("items") };
         let items: Vec<(&str, &str)> = items.iter().map(|i| (i.id.as_str(), i.text.as_str())).collect();
         assert_eq!(items, vec![("pr:1", "Fix the footer."), ("pr:2", "New prices, with tax."), ("pr:3", "Faster search.")], "the newer text wins");
+        assert!(!grown["note"].as_str().unwrap().contains("edited"), "{grown}");
+        office.save_card_item(&later.id, 0, "pr:1", "Fix the footer.", "Fix the footer links.").unwrap();
+        office.save_card_item(&later.id, 0, "pr:3", "Faster search.", "Search in half the time.").unwrap();
+        let again = office.notify_tool(&later.id, &ada, &list(&[("pr:2", "New prices."), ("pr:3", "Quicker search.")])).unwrap();
+        assert!(again["note"].as_str().unwrap().contains(" Pat edited pr:3 on the card, so it keeps their words there, not yours. Finish"), "only what it raised again: {again}");
+        let CardAsk::Items { items, .. } = saved(&o.db, &later.id).cards.remove(0).ask else { panic!("items") };
+        let items: Vec<(&str, bool)> = items.iter().map(|i| (i.text.as_str(), i.edited)).collect();
+        assert_eq!(items, vec![("Fix the footer links.", true), ("New prices.", false), ("Search in half the time.", true)]);
 
         // Asking again with the same key edits the card in place, and so does raising it again soon after closing it.
         let venue = |why: &str| json!({ "message": "Book the hall?", "key": "venue", "why": why, "choices": [{ "label": "Book it" }] });

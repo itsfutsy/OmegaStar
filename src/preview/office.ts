@@ -556,10 +556,10 @@ export function fullOffice(): World {
     end: lastAt(1, 38), mins: 38, summary: flakySummary,
     cards: [card("Quarantine these flaky tests until I fix them?", {
       type: "items", verb: "Quarantine", items: [
-        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null },
-        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null },
-        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", when: null, recommended: false, file: null },
-        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null },
+        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null, edited: false },
+        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null, edited: false },
+        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", when: null, recommended: false, file: null, edited: false },
+        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null, edited: false },
       ],
     }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
   }));
@@ -572,11 +572,11 @@ export function fullOffice(): World {
     cards: [
       card("Schedule next week's posts?", {
         type: "items", verb: "Schedule", items: [
-          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt` },
-          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null },
-          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md` },
-          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null },
-          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null },
+          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt`, edited: false },
+          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null, edited: false },
+          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md`, edited: false },
+          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null, edited: false },
+          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null, edited: false },
         ],
       }, { key: "ask:posts:next-week", why: "One a day keeps the accounts growing. Pricing waits until the price change is out." }),
       card("Send the studio photo for Wednesday's post", { type: "task", after: "Studio story", url: "https://drive.example.com/fernbrook/social", steps: "Drop the front-desk photo into the social folder." }),
@@ -1077,6 +1077,16 @@ export function inboxMoreOffice(): World {
   // Two more runs break on staging within the hour, so with Rafi's widget check they are one entry.
   addOpen(w, mk("smoke-1", "otto", { type: "manual" }, "Smoke-test staging after this morning's deploy.", { state: "failed", end: ago(70), mins: 1, error: offline }));
   addOpen(w, mk("links-1", "mae", { type: "manual" }, "Check the help-centre links against staging.", { state: "failed", end: ago(61), mins: 1, error: offline }));
+  addOpen(w, mk("replies-1", "mae", { type: "manual" }, "Answer the studios still waiting on a reply.", {
+    end: ago(3), mins: 12, summary: "Three replies are drafted.",
+    cards: [card("Send these replies to Nina, Paul and Grace?", {
+      type: "items", verb: "Send", items: [
+        { id: "Nina", text: "Hi Nina,\n\nGood news, one waitlist can cover both studios. Go to Settings, then Waitlists, and tick the second studio. Anyone already waiting keeps their place.\n\nTexts are included, up to 500 a month. You sent 212 in October, so you're well inside it.\n\nIf a spot opens in both studios at once, the first person in line gets the choice. We don't have a way to change that order yet.\n\nCheers,\nMaren", about: "Runs two studios. Wants one waitlist across both, and asked if texts cost extra.", when: null, recommended: true, file: null, edited: false },
+        { id: "Paul", text: "Hi Paul,\n\nSorry about the 6 pm class. Two bookings landed in the same second and both got the last spot. We've found the cause and the fix goes out this week.\n\nUntil then, setting the class to one below its real size leaves you a spare spot.\n\nCheers,\nMaren", about: "Two people got the last spot in his 6 pm class. Asked if it's fixed.", when: null, recommended: true, file: null, edited: false },
+        { id: "Grace", text: "Hi Grace,\n\nYou can pay for the year up front. I'm checking whether we can take a bank transfer and will come back to you this week.\n\nCheers,\nMaren", about: "Wants to pay yearly by bank transfer. Waits on your answer, so it starts unticked.", when: null, recommended: false, file: null, edited: false },
+      ],
+    }, { key: "ask:replies", why: "They're the only three studios still waiting on a reply." })],
+  }));
   // Theo's two cards about the launch, asked from two runs: listed together.
   addOpen(w, mk("launch-1", "theo", { type: "manual" }, "Plan the waitlist launch post.", {
     end: ago(35), mins: 8, summary: "The launch post is drafted. Two choices about the launch:",
@@ -1231,9 +1241,9 @@ export function reviewCardsOffice(clips: { count: string; bars: string; colours:
     end: ago(40), mins: 31, summary: "Three clips are cut, one for each day.",
     cards: [card("Post these clips this week?", {
       type: "items", verb: "Post", items: [
-        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", when: null, recommended: true, file: at("clip-monday.mp4", clips.count) },
-        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", when: null, recommended: true, file: at("clip-wednesday.mp4", clips.bars) },
-        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", when: null, recommended: false, file: at("clip-friday.mp4", clips.colours) },
+        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", when: null, recommended: true, file: at("clip-monday.mp4", clips.count), edited: false },
+        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", when: null, recommended: true, file: at("clip-wednesday.mp4", clips.bars), edited: false },
+        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", when: null, recommended: false, file: at("clip-friday.mp4", clips.colours), edited: false },
       ],
     }, { key: "ask:week-clips", why: "One a day keeps the account growing without repeating the same clip." })],
   }));

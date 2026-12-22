@@ -231,6 +231,12 @@ async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
     assert_eq!((&saved_file["ok"], &saved_file["ret"]), (&json!(true), &Value::Null));
     assert_eq!(std::fs::read_to_string(f.dir.join("order.md")).unwrap(), "Two belts, a pump and a seal kit.");
     assert!(f.office.run(&f.carded).unwrap().cards[0].edited);
+    let reworded = "Tuesday after ten suits us, thank you.";
+    let save = json!({ "runId": f.listed, "card": 0, "item": "r1", "base": "Tuesday morning suits us, thank you.", "text": reworded });
+    let saved_item = phone.call("save_card_item", save, Some("6f8b2d3c-4e5a-4b7c-8d9e-1f2a3b4c5d6e")).await;
+    assert_eq!((&saved_item["ok"], &saved_item["ret"]), (&json!(true), &Value::Null));
+    let list = phone.call("thread", json!({ "runId": f.listed }), None).await["ret"]["root"]["cards"][0]["ask"]["items"].clone();
+    assert_eq!((&list[0]["text"], &list[0]["edited"], &list[1]["edited"]), (&json!(reworded), &json!(true), &json!(false)));
     let answer = json!({ "runId": f.carded, "card": 0, "answer": { "type": "choice", "index": 1 } });
     assert_eq!(phone.call("answer_card", answer, Some("0b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], true);
     assert!(f.office.run(&f.carded).unwrap().cards[0].answer.is_some());

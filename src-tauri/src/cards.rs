@@ -27,7 +27,7 @@ const DETAIL_CHARS: usize = 140;
 const MAX_ITEMS: usize = 10;
 const ITEM_ID_CHARS: usize = 20;
 /// An item's text in full, never clipped: what you tick is what goes out.
-const ITEM_CHARS: usize = 2000;
+pub const ITEM_CHARS: usize = 2000;
 const ABOUT_CHARS: usize = 200;
 const WHEN_CHARS: usize = 24;
 const VERB_CHARS: usize = 20;
@@ -398,19 +398,25 @@ fn items_ask(raw: &[Value], verb: Option<&str>) -> Result<CardAsk> {
         if file.is_some_and(|f| file_kind(f).is_none()) {
             return Err(AppError::invalid(format!("Item '{id}': file must be {KINDS_SAID}, so it shows in the item.")));
         }
-        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, when, recommended, file: file.map(String::from) });
+        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, when, recommended, file: file.map(String::from), edited: false });
     }
     Ok(CardAsk::Items { verb: verb.to_string(), items })
 }
 
 /// The items of a list card raised while the same employee's list about the same thing is open: `lists`, oldest first
 /// and the new card's last, as one list in the order each item first came, an item with an id already there taking the
-/// newer text. Err past `MAX_ITEMS`.
+/// newer one's place. One you edited keeps your words. Err past `MAX_ITEMS`.
 pub fn grow(lists: impl IntoIterator<Item = Vec<CardItem>>) -> Result<Vec<CardItem>> {
     let mut items: Vec<CardItem> = vec![];
     for i in lists.into_iter().flatten() {
         match items.iter_mut().find(|x| x.id == i.id) {
-            Some(x) => *x = i,
+            Some(x) => {
+                let yours = (x.edited && !i.edited).then(|| std::mem::take(&mut x.text));
+                *x = i;
+                if let Some(text) = yours {
+                    (x.text, x.edited) = (text, true);
+                }
+            }
             None => items.push(i),
         }
     }
@@ -973,10 +979,52 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
     Ok(())
 }
 
+/// What an answer that goes on tells the employee you changed on the card first: its file, to read again, and each
+/// list item you edited, in full.
 pub fn edited_text(card: &Card, answer: &CardAnswer, ceo: &str) -> Option<String> {
     let goes_on = matches!(answer.how, AnswerHow::Tapped | AnswerHow::Typed) && !answer.text.is_empty();
-    let path = card.file.as_deref().filter(|_| card.edited && card.proposal.is_none() && goes_on)?;
-    Some(format!("{ceo} edited {path} before answering: read it again and use it exactly as it is now."))
+    if !goes_on || card.proposal.is_some() {
+        return None;
+    }
+    let file = card.file.as_deref().filter(|_| card.edited).map(|path| format!("{ceo} edited {path} before answering: read it again and use it exactly as it is now."));
+    let said: Vec<String> = file.into_iter().chain(edited_items_text(&card.ask, ceo)).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+fn edited_items_text(ask: &CardAsk, ceo: &str) -> Option<String> {
+    let edited = edited_items(ask);
+    let ids: Vec<&str> = edited.iter().map(|i| i.id.as_str()).collect();
+    let texts: String = edited.iter().map(|i| format!("\n\n{}:\n{}", i.id, i.text)).collect();
+    (!ids.is_empty()).then(|| {
+        format!("{ceo} edited {} before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.{texts}", listed(&ids))
+    })
+}
+
+/// The items of a list you edited, in the card's order.
+pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
+    match ask {
+        CardAsk::Items { items, .. } => items.iter().filter(|i| i.edited).collect(),
+        _ => vec![],
+    }
+}
+
+/// "d1", "d1 and d3", or "d1, d3 and d4".
+pub fn listed(ids: &[&str]) -> String {
+    match ids {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => ids.concat(),
+    }
+}
+
+/// Puts the items you edited on `from` in place of the same items on `to`, another card about the same thing.
+pub fn share_edits(from: &Card, to: &mut Card) {
+    let CardAsk::Items { items, .. } = &mut to.ask else { return };
+    for yours in edited_items(&from.ask) {
+        if let Some(i) = items.iter_mut().find(|i| i.id == yours.id) {
+            i.text.clone_from(&yours.text);
+            i.edited = true;
+        }
+    }
 }
 
 /// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
@@ -1077,7 +1125,7 @@ fn items_text(verb: &str, items: &[CardItem], picks: &[ItemPick], ceo: &str) -> 
 }
 
 /// Whether `ceo` decided `card` as the employee recommended, read from its stored answer: Some(true) when they tapped
-/// the recommended choice, or ticked exactly the recommended items with no note, and left its file as it was. None
+/// the recommended choice, or ticked exactly the recommended items with no note, and edited nothing on it. None
 /// when the card is no decision of theirs to count: not a choice or a list, a proposal OmegaStar carries out, not
 /// answered yet, put off with Later, or settled without them (replaced or withdrawn). A list with no item
 /// recommended, a typed answer and a No are Some(false). Pure.
@@ -1094,7 +1142,7 @@ pub fn as_recommended(card: &Card, ceo: &str) -> Option<bool> {
         AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn => None,
         AnswerHow::Typed | AnswerHow::Rejected => Some(false),
         // The fixed text a tap sends is the only trace of which button it was, so the tap is compared by it.
-        AnswerHow::Tapped => Some(!card.edited && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
+        AnswerHow::Tapped => Some(!card.edited && edited_items(&card.ask).is_empty() && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
     }
 }
 
@@ -1143,7 +1191,7 @@ mod tests {
         let about = " 1 star, 3 May:\n\"Too slow.\" ";
         let CardAsk::Items { verb, items } = ask_of(json!({ "items": [{ "id": " d1 ", "text": "Reply to the launch post", "about": about, "recommended": true }, { "id": "d2", "text": long, "about": " " }], "itemVerb": " Post " })) else { panic!("items") };
         assert_eq!(verb, "Post");
-        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None, when: None });
+        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None, when: None, edited: false });
         assert!(!items[1].recommended && items[1].text.chars().count() == 2000, "never clipped");
         assert_eq!(items[1].about, None, "a blank about counts as left out");
         assert!(err(json!({ "items": [{ "id": "d1", "text": "y".repeat(2001) }] })).starts_with("Item 'd1': text is at most 2000 characters (it has 2001)"));
@@ -1347,8 +1395,19 @@ mod tests {
     }
 
     fn items() -> CardAsk {
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None, edited: false };
         CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2"), item("d3"), item("d4")] }
+    }
+
+    /// `ask` with these items edited to these texts.
+    fn edit(mut ask: CardAsk, edits: &[(&str, &str)]) -> CardAsk {
+        let CardAsk::Items { items, .. } = &mut ask else { panic!("items") };
+        for i in items {
+            if let Some((_, text)) = edits.iter().find(|(id, _)| *id == i.id) {
+                (i.text, i.edited) = (text.to_string(), true);
+            }
+        }
+        ask
     }
 
     fn pick(id: &str, tick: bool, note: Option<&str>) -> ItemPick {
@@ -1469,11 +1528,13 @@ mod tests {
         proposal.proposal = Some(Proposal::Owns);
         assert_eq!(as_recommended(&proposal, "Pat"), None, "OmegaStar's proposal, not the routine's decision");
         assert_eq!(as_recommended(&answered(CardAsk::Question, AnswerHow::Typed, "Six."), "Pat"), None);
-        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: "Hi Bo".into(), about: None, when: None, recommended, file: None };
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: "Hi Bo".into(), about: None, when: None, recommended, file: None, edited: false };
         let items = |recommended: bool| CardAsk::Items { verb: "Send".into(), items: vec![item("d1", recommended), item("d2", false)] };
         assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(true));
         assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1, d2."), "Pat"), Some(false));
         assert_eq!(as_recommended(&answered(items(false), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(false), "nothing was recommended");
+        let edited = edit(items(true), &[("d1", "Hi Zoë")]);
+        assert_eq!(as_recommended(&answered(edited, AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(false), "Pat changed an item first");
     }
 
     #[test]
@@ -1497,12 +1558,53 @@ mod tests {
 
     #[test]
     fn a_list_grows_by_id_and_the_newer_text_wins() {
-        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None, when: None, edited: false };
         let grown = grow([vec![item("pr:1", "Old one"), item("pr:2", "Two")], vec![item("pr:1", "New one"), item("pr:3", "Three")]]).unwrap();
         assert_eq!(grown, vec![item("pr:1", "New one"), item("pr:2", "Two"), item("pr:3", "Three")]);
         let many: Vec<CardItem> = (0..8).map(|i| item(&format!("a{i}"), "x")).collect();
         let more: Vec<CardItem> = (0..3).map(|i| item(&format!("b{i}"), "x")).collect();
         assert!(grow([many, more]).unwrap_err().message.contains("it would hold 11, past the 10 a card holds"));
+    }
+
+    #[test]
+    fn a_list_that_grows_keeps_the_words_you_edited() {
+        let item = |text: &str, edited: bool| CardItem { id: "d1".into(), text: text.into(), about: None, recommended: false, file: None, when: None, edited };
+        let newer = CardItem { about: Some("Asks again".into()), when: Some("Mon 7 Dec".into()), recommended: true, file: Some("/w/d1.md".into()), ..item("New draft", false) };
+        let kept = CardItem { text: "Hi Zoë".into(), edited: true, ..newer.clone() };
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![newer.clone()]]).unwrap(), vec![kept.clone()], "your words, and the rest as the employee has it now");
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![item("Second draft", false)], vec![newer]]).unwrap(), vec![kept], "however often it is raised again");
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![item("Hi Al", true)]]).unwrap(), vec![item("Hi Al", true)], "your newer edit wins");
+    }
+
+    #[test]
+    fn an_answer_that_goes_on_gives_the_items_you_edited_word_for_word() {
+        let told = |ask: CardAsk, how: AnswerHow| {
+            let c = Card::new("Post these?", None, Some("ask:drafts".into()), ask);
+            edited_text(&c, &CardAnswer { at: Utc::now(), how, text: "Post d1.".into(), held: false }, "Pat")
+        };
+        let rule = "before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.";
+        let long = "é".repeat(ITEM_CHARS);
+        let one = edit(items(), &[("d3", &long)]);
+        assert_eq!(told(one, AnswerHow::Tapped).unwrap(), format!("Pat edited d3 {rule}\n\nd3:\n{long}"), "in full, never clipped");
+        let two = edit(items(), &[("d3", "Three"), ("d1", "Hi Zoë,\n\nIt ships Tuesday.")]);
+        assert_eq!(told(two.clone(), AnswerHow::Typed).unwrap(), format!("Pat edited d1 and d3 {rule}\n\nd1:\nHi Zoë,\n\nIt ships Tuesday.\n\nd3:\nThree"));
+        let three = edit(items(), &[("d1", "One"), ("d3", "Three"), ("d4", "Four")]);
+        assert_eq!(told(three, AnswerHow::Tapped).unwrap(), format!("Pat edited d1, d3 and d4 {rule}\n\nd1:\nOne\n\nd3:\nThree\n\nd4:\nFour"));
+        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced] {
+            assert_eq!(told(two.clone(), how), None, "{how:?} sends nothing out");
+        }
+        assert_eq!(told(items(), AnswerHow::Tapped), None, "nothing edited");
+    }
+
+    #[test]
+    fn an_item_you_edited_reaches_another_card_that_holds_it() {
+        let card = |ask: CardAsk| Card::new("Post these?", None, Some("ask:drafts".into()), ask);
+        let mut other = card(edit(items(), &[("d2", "Theirs, edited")]));
+        share_edits(&card(edit(items(), &[("d1", "Hi Zoë")])), &mut other);
+        assert_eq!(other.ask, edit(items(), &[("d1", "Hi Zoë"), ("d2", "Theirs, edited")]));
+        let mut question = card(CardAsk::Question);
+        share_edits(&card(edit(items(), &[("d1", "Hi Zoë")])), &mut question);
+        assert_eq!(question.ask, CardAsk::Question);
     }
 
     #[test]
@@ -1528,7 +1630,7 @@ mod tests {
         let mut compared = card("Which video goes out?", go());
         compared.files = vec![LabelledFile { label: "A".into(), path: "/w/a.mp4".into() }, LabelledFile { label: "B".into(), path: "/w/b.mp4".into() }];
         assert!(!wants_attachment(&compared));
-        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()), when: None };
+        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()), when: None, edited: false };
         assert!(!wants_attachment(&card("Post these clips?", CardAsk::Items { verb: "Post".into(), items: vec![clip] })), "each item carries its own");
     }
 

@@ -401,6 +401,49 @@ impl Office {
         Ok(())
     }
 
+    /// Puts your `text` in place of `base` as list item `item` of card `index`, and in the item's own file when that
+    /// holds `base` exactly once.
+    pub fn save_card_item(&self, run_id: &str, index: usize, item: &str, base: &str, text: &str) -> Result<()> {
+        let db = self.db();
+        let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+        let finished = run.state.is_finished();
+        let card = run.cards.get_mut(index).ok_or_else(|| AppError::invalid("That run has no such card."))?;
+        let waiting = card.waiting();
+        let i = match &mut card.ask {
+            CardAsk::Items { items, .. } => items.iter_mut().find(|i| i.id == item),
+            _ => None,
+        }
+        .ok_or_else(|| AppError::invalid("That card has no such item."))?;
+        if !waiting {
+            return Err(AppError::conflict("That card was already answered."));
+        }
+        if !finished {
+            return Err(AppError::conflict("It is still working, so edit the item when it finishes."));
+        }
+        if i.text != base {
+            return Err(AppError::conflict("The item changed since you opened it, so your text was not saved. Copy it, then press Edit again."));
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::invalid("There is no text to save. To leave this one out, press Cancel and untick it."));
+        }
+        let n = text.chars().count();
+        if n > cards::ITEM_CHARS {
+            return Err(AppError::invalid(format!("An item is at most {} characters, and this has {n}. Shorten it, then save it again.", cards::ITEM_CHARS)));
+        }
+        if text == base {
+            return Ok(());
+        }
+        if let Some((path, now)) = i.file.as_deref().and_then(|path| Some((path, replaced_once(&read_card_file(path).ok()?, base, text)?))) {
+            replace_file(Path::new(path), &now)?;
+        }
+        (i.text, i.edited) = (text.to_string(), true);
+        db.save_run(&run)?;
+        drop(db);
+        self.sink().run_updated(&run);
+        Ok(())
+    }
+
     /// Your answer on card `index` of a run. A run still asking something else holds it back; once its last card is
     /// answered it hears every answer at once, in one fixed message through `reply_with`, and its row is archived.
     /// Everyone waiting on the same thing (a chore, or a card with the same key) hears the same answer where it fits
@@ -464,6 +507,7 @@ impl Office {
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
+                cards::share_edits(&card, &mut c);
                 if !answer.text.is_empty() {
                     let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Some(&c)) else { continue };
                     submitted.push((id.clone(), event));
@@ -822,6 +866,12 @@ fn read_card_file(path: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| AppError::invalid("It is no longer plain text. Open it instead."))
 }
 
+/// `text` with `new` in place of `old`, or None unless `old` is there exactly once.
+fn replaced_once(text: &str, old: &str, new: &str) -> Option<String> {
+    let at = text.find(old).filter(|at| text.rfind(old) == Some(*at))?;
+    Some(format!("{}{new}{}", &text[..at], &text[at + old.len()..]))
+}
+
 fn replace_file(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     let failed = |e: std::io::Error| AppError::internal(format!("Could not save it: {e}"));
@@ -862,9 +912,9 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 
 /// Puts your `reply` on `card`, card `index` of the first run, and on every other card about the same thing still waiting
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
-/// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
-/// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
-/// sends (`take_held`). Call inside a transaction.
+/// (`cards::answer`) and with the items you edited on `card` (`cards::share_edits`), and saves them. A finished run
+/// still asking something else holds it back. A question in your own words keeps its thread in the Inbox for the answer
+/// (`wait_for_reply`). Returns, in the runs' order, what each now sends (`take_held`). Call inside a transaction.
 fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
     let Given { reply, ceo, at, told, ref topic } = *given;
     let topic = topic.clone();
@@ -881,6 +931,7 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
                 if answered(c, &fits, ceo, at, told).is_err() {
                     continue;
                 }
+                cards::share_edits(card, c);
             } else {
                 continue;
             }
@@ -2549,7 +2600,7 @@ mod tests {
     async fn an_answer_that_sends_the_edited_draft_tells_the_employee_to_read_it_again() {
         let dir = temp_dir("card-edited-answers");
         let e = employee_named("Cy");
-        let items = CardAsk::Items { verb: "Send".into(), items: vec![CardItem { id: "r1".into(), text: "The reply".into(), about: None, when: None, recommended: true, file: None }] };
+        let items = CardAsk::Items { verb: "Send".into(), items: vec![CardItem { id: "r1".into(), text: "The reply".into(), about: None, when: None, recommended: true, file: None, edited: false }] };
         let until = now() + chrono::Duration::days(2);
         let cases: Vec<(&str, CardAsk, bool, CardReply, bool)> = vec![
             ("choice", CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] }, true, CardReply::Choice { index: 0 }, true),
@@ -2573,6 +2624,199 @@ mod tests {
             }
             let stored = office.db().run(&report.id).unwrap().unwrap().run;
             assert!(!stored.cards[0].answer.as_ref().unwrap().text.contains("edited"), "{name}: the card's record keeps only your answer");
+            drop(office);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A finished run of `e` asking about the replies r1 to r3 on one list, each `Reply <id>`; `file` is r1's own.
+    fn listing(e: &Employee, file: Option<String>) -> Run {
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended: true, file: None, edited: false };
+        let mut items = vec![item("r1"), item("r2"), item("r3")];
+        items[0].file = file;
+        let mut r = carded(e);
+        r.needs_you = vec!["Send these?".into()];
+        r.cards = vec![Card::new("Send these?", None, Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items })];
+        r
+    }
+
+    fn items_of(office: &Office, run: &Run) -> Vec<(String, bool)> {
+        let CardAsk::Items { items, .. } = office.run(&run.id).unwrap().cards.remove(0).ask else { panic!("items") };
+        items.into_iter().map(|i| (i.text, i.edited)).collect()
+    }
+
+    fn tick(id: &str) -> CardReply {
+        CardReply::Items { picks: vec![ItemPick { id: id.into(), tick: true, note: None }] }
+    }
+
+    /// What an answer adds once r1 reads `text`.
+    fn told_r1(text: &str) -> String {
+        format!(" the person you work for edited r1 before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.\n\nr1:\n{text}")
+    }
+
+    #[tokio::test]
+    async fn an_item_you_edit_keeps_your_words_and_the_answer_carries_them() {
+        let dir = temp_dir("item-edit");
+        let e = employee_named("Cy");
+        let report = listing(&e, None);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let as_raised = |id: &str| (format!("Reply {id}"), false);
+        office.save_card_item(&report.id, 0, "r1", "Reply r1", "\n Reply r1  ").unwrap();
+        assert_eq!(items_of(&office, &report)[0], as_raised("r1"), "the same words mark nothing");
+
+        let yours = "é".repeat(cards::ITEM_CHARS);
+        office.save_card_item(&report.id, 0, "r1", "Reply r1", &format!(" {yours}\n")).unwrap();
+        assert_eq!(items_of(&office, &report), vec![(yours.clone(), true), as_raised("r2"), as_raised("r3")]);
+        assert!(office.run(&report.id).unwrap().cards[0].is_open(), "it still waits on your answer");
+
+        // Put off with Later, it can still be edited.
+        office.answer_card(&report.id, 0, CardReply::Later { until: now() + chrono::Duration::days(2) }).unwrap();
+        office.save_card_item(&report.id, 0, "r1", &yours, "Hi Bo,\n\nTuesday.").unwrap();
+
+        let replies = office.answer_card(&report.id, 0, tick("r1")).unwrap();
+        assert!(replies[0].prompt.ends_with(&format!("Your card: \"Send these?\"\nSend r1. No answer on r2, r3.{}", told_r1("Hi Bo,\n\nTuesday."))), "{}", replies[0].prompt);
+        assert_eq!(office.run(&report.id).unwrap().cards[0].answer.as_ref().unwrap().text, "Send r1. No answer on r2, r3.", "the card keeps only your answer");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_item_edit_is_refused_where_your_words_could_be_lost() {
+        let dir = temp_dir("item-edit-no");
+        let e = employee_named("Cy");
+        let (report, chosen) = (listing(&e, None), carded(&e));
+        let office = held_office(&dir, &e, &[&report, &chosen]).await;
+        let save = |base: &str, text: &str| office.save_card_item(&report.id, 0, "r1", base, text).unwrap_err();
+        let set = |state: RunState| {
+            let run = Run { state, ..office.run(&report.id).unwrap() };
+            office.db().save_run(&run).unwrap();
+        };
+        assert_eq!(office.save_card_item("nope", 0, "r1", "Reply r1", "x").unwrap_err().message, "run not found");
+        assert_eq!(office.save_card_item(&report.id, 3, "r1", "Reply r1", "x").unwrap_err().message, "That run has no such card.");
+        assert_eq!(office.save_card_item(&report.id, 0, "r9", "Reply r1", "x").unwrap_err().message, "That card has no such item.");
+        assert_eq!(office.save_card_item(&chosen.id, 0, "r1", "Reply r1", "x").unwrap_err().message, "That card has no such item.", "no list");
+
+        set(RunState::Running);
+        assert_eq!(save("Reply r1", "x").message, "It is still working, so edit the item when it finishes.");
+        set(RunState::Succeeded);
+
+        let changed = save("An older reply", "x");
+        assert_eq!((changed.code, changed.message.as_str()), (crate::error::ErrorCode::Conflict, "The item changed since you opened it, so your text was not saved. Copy it, then press Edit again."));
+        assert_eq!(save("Reply r1", " \n ").message, "There is no text to save. To leave this one out, press Cancel and untick it.");
+        assert_eq!(save("Reply r1", &"é".repeat(2001)).message, "An item is at most 2000 characters, and this has 2001. Shorten it, then save it again.");
+        assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false), "nothing refused was kept");
+
+        office.answer_card(&report.id, 0, tick("r1")).unwrap();
+        assert_eq!(save("Reply r1", "x").message, "That card was already answered.");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_items_own_file_takes_your_words_when_it_holds_the_old_ones_once() {
+        let dir = temp_dir("item-edit-file");
+        let e = employee_named("Cy");
+        /// A file's name, what it held, and what your edit leaves in it.
+        type Case = (&'static str, Option<&'static [u8]>, Option<&'static [u8]>);
+        let cases: Vec<Case> = vec![
+            ("once.md", Some("# Zoë\n\nReply r1\n\nBye".as_bytes()), Some("# Zoë\n\nHi Bo\n\nBye".as_bytes())),
+            ("twice.md", Some(b"Reply r1\nReply r1"), Some(b"Reply r1\nReply r1")),
+            ("without.md", Some(b"Another reply"), Some(b"Another reply")),
+            ("clip.mp4", Some(b"Reply r1"), Some(b"Reply r1")),
+            ("unreadable.txt", Some(b"\xff Reply r1"), Some(b"\xff Reply r1")),
+            ("gone.md", None, None),
+        ];
+        for (name, was, now) in cases {
+            let sub = dir.join(name.replace('.', "-"));
+            fs::create_dir_all(&sub).unwrap();
+            let path = fs::canonicalize(&sub).unwrap().join(name);
+            if let Some(was) = was {
+                fs::write(&path, was).unwrap();
+            }
+            let report = listing(&e, Some(path.to_string_lossy().into_owned()));
+            let office = held_office(&sub, &e, &[&report]).await;
+            office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap();
+            assert_eq!(items_of(&office, &report)[0], ("Hi Bo".to_string(), true), "{name}: the card has your words");
+            assert_eq!(fs::read(&path).ok().as_deref(), now, "{name}");
+            drop(office);
+        }
+        assert_eq!(replaced_once("aaa", "aa", "b"), None, "found at two places, though they overlap");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_item_is_not_saved_when_its_file_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("item-edit-locked");
+        let e = employee_named("Cy");
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        let path = fs::canonicalize(&locked).unwrap().join("reply.md");
+        fs::write(&path, "Reply r1").unwrap();
+        let report = listing(&e, Some(path.to_string_lossy().into_owned()));
+        let office = held_office(&dir, &e, &[&report]).await;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap_err().message;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.starts_with("Could not save it"), "{refused}");
+        assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Reply r1");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn every_way_an_answer_reaches_its_employee_carries_the_items_you_edited() {
+        let dir = temp_dir("item-edit-paths");
+        let e = employee_named("Cy");
+        let two = |topic: &str| {
+            let mut r = listing(&e, None);
+            r.cards[0].key = Some(topic.into());
+            r.cards.push(Card::new("Post the recap?", None, None, CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] }));
+            r
+        };
+        let (held, typed) = (two("ask:held"), two("ask:typed"));
+        // Three asking the same thing: the one you answer, one that finished and one still working.
+        let (asked, same) = (listing(&e, None), listing(&e, None));
+        let office = held_office(&dir, &e, &[&held, &typed, &asked, &same]).await;
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let live = Run { state: RunState::Running, ..listing(&e, None) };
+        lock(&office.0.active).insert(live.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), cards: live.cards.clone(), input: Some(input), ..Default::default() });
+        for r in [&held, &typed, &asked] {
+            office.save_card_item(&r.id, 0, "r1", "Reply r1", "Hi Zoë").unwrap();
+        }
+        let told = told_r1("Hi Zoë");
+
+        assert!(office.answer_card(&held.id, 0, tick("r1")).unwrap().is_empty(), "held for the other card");
+        let replies = office.answer_card(&held.id, 1, CardReply::Choice { index: 0 }).unwrap();
+        assert!(replies[0].prompt.contains(&format!("{told}\n\nYour card: \"Post the recap?\"")), "{}", replies[0].prompt);
+
+        office.answer_card(&typed.id, 0, tick("r1")).unwrap();
+        let reply = office.reply_to_run(&typed.id, "Thanks.", false, vec![]).unwrap();
+        assert!(reply.prompt.ends_with(&format!("{told}\n\nThanks.")), "{}", reply.prompt);
+
+        let replies = office.answer_card(&asked.id, 0, tick("r1")).unwrap();
+        assert_eq!(replies.iter().filter(|r| r.prompt.ends_with(&told)).count(), 2, "the same item on another card goes out in your words too");
+        assert_eq!(items_of(&office, &same)[0], ("Hi Zoë".to_string(), true));
+        let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
+        assert!(message["message"]["content"].as_str().unwrap().ends_with(&told), "{message}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_no_or_later_says_nothing_of_the_items_you_edited() {
+        let dir = temp_dir("item-edit-no-answer");
+        let e = employee_named("Cy");
+        for (name, reply) in [("no", CardReply::Reject), ("later", CardReply::Later { until: now() + chrono::Duration::days(2) })] {
+            let sub = dir.join(name);
+            fs::create_dir_all(&sub).unwrap();
+            let report = listing(&e, None);
+            let office = held_office(&sub, &e, &[&report]).await;
+            office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap();
+            let replies = office.answer_card(&report.id, 0, reply).unwrap();
+            assert!(replies.iter().all(|r| !r.prompt.contains("edited")), "{name}: {:?}", replies.iter().map(|r| &r.prompt).collect::<Vec<_>>());
             drop(office);
         }
         let _ = fs::remove_dir_all(&dir);

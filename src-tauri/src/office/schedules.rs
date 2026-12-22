@@ -1688,7 +1688,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         };
         let agreed = || choice(AnswerHow::Tapped, "Chose: Order 6.");
         let news = Card::new("Oat milk is in.", None, Some("ask:oat-milk-in".into()), CardAsk::News);
-        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended, file: None };
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended, file: None, edited: false };
         let mut replies = Card::new("Send these replies?", None, Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items: vec![item("d1", true), item("d2", true), item("d3", false)] });
         replies.answer = Some(CardAnswer { at: t, how: AnswerHow::Tapped, text: "Send d1, d2. No answer on d3.".into(), held: false });
         let mut edited = agreed();
