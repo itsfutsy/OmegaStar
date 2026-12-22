@@ -236,13 +236,15 @@ export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replace
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
- *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
+ *  version of what the employee owns or of the company page, which the card's file holds. reference: a new shared
+ *  reference, whose text the card's file holds, kept by the employee who proposed it. profile: the employee's own
  *  title or description, each given one replacing theirs; the card's file shows each now and proposed (objective: only on
  *  a card an older build raised, and it goes onto what they own). responsibility: a card an older build raised, which
  *  now writes that section of what they own from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
+  | { type: "reference"; name: string }
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };

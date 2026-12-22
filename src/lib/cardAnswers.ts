@@ -2,7 +2,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, Run } from "../api/types";
 import { whenInline } from "./format";
 import { createStore, useStore } from "./store";
-import { isOpen } from "./threads";
+import { asks, isOpen } from "./threads";
 import { toast } from "./toasts";
 
 /** How long an answer waits, with Undo, before it goes. */
@@ -34,11 +34,11 @@ export function undoLatest(): boolean {
   return !!p;
 }
 
-/** Your own words that end in a question: they answer the card, but its row stays in the Inbox for the reply. */
-export const asksBack = (reply: CardReply): boolean => reply.type === "text" && reply.text.trim().endsWith("?");
+/** Your own words that ask something: they answer the card, but its row stays in the Inbox for the reply. */
+export const asksBack = (reply: CardReply): boolean => reply.type === "text" && asks(reply.text);
 
 /** One of `run`'s cards was answered with a question in your own words, so its row waits in the Inbox for the reply. */
-export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && c.answer.text.endsWith("?"));
+export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && asks(c.answer.text));
 
 /** Your answer on the card at `index` of `run`'s cards. It waits `UNDO_MS`, shown as on its way with Undo, then goes,
  *  and says what went. Resolves true once it went; false when you took it back, or when it failed, having said why. */

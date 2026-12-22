@@ -2,6 +2,7 @@
 
 use super::*;
 use super::handoffs::{day_start, TASKS_PER_DAY};
+use super::inbox::asks_back;
 use crate::cards;
 use crate::own_page;
 
@@ -19,6 +20,9 @@ const CONDITION_NEEDS_AUTONOMY: &str = "Only an autonomous employee's routine ca
 const FOR_NO_CONDITION: &str = "A routine you set for a report cannot have a condition: OmegaStar would run the command as them. Make the check the routine's first step instead.";
 /// How far ahead the unattended limit on a report's routines looks for a day with too many runs, at least.
 const ROUTINE_HORIZON_DAYS: i64 = 366;
+
+/// How the `why` of a card starts when it asks again what you have already answered (`settled_since`).
+const CHANGED: &str = "What changed";
 
 impl Office {
     /// The live run a token belongs to, and its employee.
@@ -516,7 +520,8 @@ impl Office {
     /// Puts something in front of you as a card on the calling run: an item in your Inbox with the answer built in, and a
     /// desktop notification (`ask_card`). A question someone already asked you (same key, or the same chore) joins that
     /// item and notifies nobody again, and so does an edit of the caller's own card about the same thing. A list raised
-    /// while the caller's list about the same thing is open grows it (`cards::grow`).
+    /// while the caller's list about the same thing is open grows it (`cards::grow`). A question you have settled since the
+    /// calling run started is not asked again: the caller hears your answer instead (`settled_since`).
     pub fn notify_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let mut card = cards::card(args)?;
         let home = self.employee_dir(&caller.id);
@@ -531,18 +536,22 @@ impl Office {
             }
         }
         card.images = card.images.iter().map(|raw| Ok(card_image_path(&home, &caller.workspaces, raw)?.to_string_lossy().into_owned())).collect::<Result<_>>()?;
-        let ceo = {
-            let db = self.db();
-            // A turn of an older build's chat: a card there would never reach them.
-            if db.run(caller_run)?.map(|r| r.run.kind.lane()) == Some(Lane::Chat) {
-                return Err(AppError::invalid(format!("Ask {} in your reply instead: a card from this run would not reach them.", ceo_of(&db)?)));
-            }
-            ceo_of(&db)?
-        };
+        let run = self.run(caller_run)?;
+        let ceo = ceo_of(&self.db())?;
+        // A turn of an older build's chat: a card there would never reach them.
+        if run.kind.lane() == Lane::Chat {
+            return Err(AppError::invalid(format!("Ask {ceo} in your reply instead: a card from this run would not reach them.")));
+        }
         let mine = match card.topic() {
-            Some(t) => self.own_pending(caller, &t)?,
+            Some(t) => self.own_cards(caller, &t)?,
             None => vec![],
         };
+        let (mine, answered): (Vec<Card>, Vec<Card>) = mine.into_iter().partition(Card::waiting);
+        if mine.is_empty() {
+            if let Some(note) = self.settled_since(run.started_at.unwrap_or(run.created_at), &answered, &card, &ceo)? {
+                return Ok(json!({ "notified": false, "note": note }));
+            }
+        }
         let open_lists: Vec<Vec<CardItem>> = mine
             .iter()
             .filter_map(|c| match &c.ask {
@@ -767,13 +776,55 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok((first, notified))
     }
 
-    /// The caller's own cards about `topic` still waiting on you (`Card::waiting`), oldest first: on their runs that
-    /// finished (or went back to the queue) and on those still working, this one included.
-    fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
-        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
-        let mut out: Vec<Card> = self.db().open_topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
+    /// The caller's own cards about `topic`, answered or not, oldest first: on their runs that finished (or went back to
+    /// the queue) and on those still working, this one included.
+    fn own_cards(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
+        let about = |c: &Card| c.topic().as_deref() == Some(topic);
+        let mut out: Vec<Card> = self.db().topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
         out.extend(lock(&self.0.active).values().filter(|a| a.employee_id == caller.id).flat_map(|a| a.cards.iter().filter(|c| about(c)).cloned()));
         Ok(out)
+    }
+
+    /// The caller's own cards about `topic` still waiting on you (`Card::waiting`), oldest first.
+    fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
+        Ok(self.own_cards(caller, topic)?.into_iter().filter(Card::waiting).collect())
+    }
+
+    /// What a run started at `since` hears instead of asking `card`, when you already settled it: your newest answer
+    /// since then to the same question (`cards::same_question`) on `answered`, the caller's own cards about the same
+    /// thing. `None`, so the card goes up, when it asks anything else, when that
+    /// answer asks something back, when the card is a list of items you have not decided, when it asks you nothing to
+    /// decide (a chore or news), and when its `why` starts with what changed since (`CHANGED`).
+    fn settled_since(&self, since: Ts, answered: &[Card], card: &Card, ceo: &str) -> Result<Option<String>> {
+        let decides = |c: &Card| !matches!(c.ask, CardAsk::Chore { .. } | CardAsk::News);
+        if !decides(card) || card.why.as_deref().is_some_and(|w| w.to_lowercase().starts_with(&CHANGED.to_lowercase())) {
+            return Ok(None);
+        }
+        let ids = |c: &Card| match &c.ask {
+            CardAsk::Items { items, .. } => items.iter().map(|i| i.id.to_lowercase()).collect(),
+            _ => vec![],
+        };
+        let asked = ids(card);
+        let mut settled: Vec<(&Card, &CardAnswer)> = answered
+            .iter()
+            .filter(|c| cards::same_question(c, card))
+            .filter_map(|c| Some((c, c.answer.as_ref()?)))
+            .filter(|(_, a)| a.at > since && matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected))
+            .collect();
+        settled.sort_by_key(|(_, a)| a.at);
+        if settled.last().is_some_and(|(_, a)| asks_back(a)) {
+            return Ok(None);
+        }
+        // Items you have not decided are a new question, even under the key of a list you answered.
+        let again = |c: &Card| ids(c).into_iter().filter(|id| asked.contains(id)).collect::<Vec<_>>();
+        let Some((c, a)) = settled.into_iter().rev().find(|(c, _)| asked.is_empty() || !again(c).is_empty()) else { return Ok(None) };
+        let at = a.at.with_timezone(&self.settings()?.zone()).format("%A %-d %B at %-I:%M %P");
+        let said = if a.how == AnswerHow::Typed { format!("Answered: \"{}\"", a.text) } else { a.text.clone() };
+        let edited = cards::edited_text(c, a, ceo).map(|t| format!(" {t}")).unwrap_or_default();
+        let new_items = if again(c).is_empty() { String::new() } else { format!(" To ask about new items, leave out {}.", again(c).join(", ")) };
+        Ok(Some(format!(
+            "{ceo} already answered this on {at}, so no card was raised. {said}{edited} The run that asked hears it too, so check what is already done before you act.{new_items} To ask again, start why with \"{CHANGED}: \" and say it."
+        )))
     }
 
     /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
@@ -1604,6 +1655,121 @@ mod tests {
         office.close_ask_tool(&ada, "venue", "Asked it wrongly.").unwrap();
         assert_eq!(office.notify_tool(&later.id, &ada, &venue("Cheapest in July.")).unwrap()["notified"], false, "soon after closing it");
         assert_eq!(told.0.lock().unwrap().clone(), vec!["Merge these?".to_string(), "Book the hall?".to_string()]);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_card_you_answered_since_the_run_started_is_not_asked_again_unless_something_changed() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let began = |e: &Employee, ago: i64| {
+            let mut r = saved_run(&o.db, e, RunKind::Manual, "Review the pull requests.", RunState::Succeeded, 60, None);
+            r.started_at = Some(now() - chrono::Duration::minutes(ago));
+            o.db.save_run(&r).unwrap();
+            r
+        };
+        let (asker, beside, bos) = (began(&ada, 60), began(&ada, 30), began(&bo, 60));
+        let (office, told) = told_office(&o).await;
+        let ask = |key: &str| json!({ "message": format!("Merge {key}?"), "key": key, "choices": [{ "label": "Merge" }] });
+        let raise = |r: &Run, args: &Value| office.notify_tool(&r.id, if r.employee_id == bo.id { &bo } else { &ada }, args).unwrap();
+        let open = |r: &Run| saved(&o.db, &r.id).cards.iter().filter(|c| c.is_open()).count();
+        let answer = |r: &Run, reply: CardReply| {
+            let index = saved(&o.db, &r.id).cards.iter().rposition(|c| c.is_open()).unwrap();
+            office.answer_card(&r.id, index, reply).unwrap();
+        };
+        let text = |t: &str| CardReply::Text { text: t.into() };
+
+        // Settled by a tap, by No or in your own words: neither the run that asked nor another of theirs that was
+        // working then asks again, and each hears what you said.
+        for (key, reply, said) in [("pr:1", CardReply::Choice { index: 0 }, "Chose: Merge."), ("pr:2", CardReply::Reject, "No. Do not do it"), ("pr:3", text("Only on Friday."), "\"Only on Friday.\"")] {
+            raise(&asker, &ask(key));
+            answer(&asker, reply);
+            let before = told.0.lock().unwrap().len();
+            for r in [&asker, &beside] {
+                let v = raise(r, &ask(key));
+                let note = v["note"].as_str().unwrap();
+                assert_eq!(v["notified"], false, "{key}: {v}");
+                assert!(note.starts_with("Pat already answered this on ") && note.contains(said) && note.contains("What changed"), "{key}: {note}");
+                assert_eq!(open(r), 0, "{key}: nothing raised");
+            }
+            assert_eq!(told.0.lock().unwrap().len(), before, "{key}");
+        }
+        // A run that starts after your answer asks again under the same key, as a daily card does, and so does a colleague.
+        let next = began(&ada, -1);
+        raise(&next, &ask("pr:1"));
+        raise(&bos, &ask("pr:1"));
+        assert_eq!((open(&next), open(&bos)), (1, 1));
+
+        // Saying what changed since asks again. While that card is open, changing it needs no such words.
+        let mut changed = ask("pr:2");
+        changed["why"] = "The checks pass. What changed: nothing.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], false, "it starts with it, or it does not count");
+        changed["why"] = "what changed: the checks pass now.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], true);
+        raise(&beside, &ask("pr:2"));
+        assert_eq!(open(&beside), 1);
+        assert!(saved(&o.db, &beside.id).cards.last().unwrap().why.is_none(), "changed in place");
+
+        // Another question under the same key is one you have not answered: other words, other choices, or another file.
+        let about = |message: &str, choice: &str, link: &str| json!({ "message": message, "key": "launch", "link": link, "choices": [{ "label": choice }] });
+        let (draft, pull) = (about("Draft the email to customers?", "Go on", "https://a.test/1"), "https://a.test/1");
+        raise(&asker, &draft);
+        answer(&asker, CardReply::Choice { index: 0 });
+        assert_eq!(raise(&asker, &about("draft the  email to customers?", "Go on", pull))["notified"], false, "the same words, however they are spaced");
+        for other in [about("Send the email to all 4,000 customers?", "Go on", pull), about("Draft the email to customers?", "Send it", pull), about("Draft the email to customers?", "Go on", "https://a.test/2")] {
+            assert_eq!(raise(&asker, &other)["notified"], true, "{other}");
+            answer(&asker, CardReply::Reject);
+        }
+        raise(&asker, &json!({ "message": "Draft the email to customers?", "key": "launch", "question": true }));
+        assert_eq!(open(&asker), 1, "an open question is not the choice you made");
+        answer(&asker, text("On Friday."));
+
+        // A question of yours, or Later, settles nothing.
+        raise(&asker, &ask("pr:4"));
+        answer(&asker, text("What does it cost? I like it."));
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "the follow-up to your question");
+        answer(&asker, CardReply::Later { until: now() + chrono::Duration::days(1) });
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "a card put off is changed in place");
+        answer(&asker, CardReply::Choice { index: 0 });
+
+        // A list asks for what you have not decided yet, and news about a settled card still reaches you.
+        let list = |ids: &[&str]| json!({ "message": "Merge these?", "key": "merges", "items": ids.iter().map(|id| json!({ "id": id, "text": "Ready." })).collect::<Vec<_>>() });
+        raise(&asker, &list(&["pr:7", "pr:8"]));
+        answer(&asker, CardReply::Items { picks: vec![ItemPick { id: "pr:7".into(), tick: true, note: None }, ItemPick { id: "pr:8".into(), tick: false, note: None }] });
+        assert_eq!(raise(&asker, &list(&["pr:8", "pr:9"]))["notified"], false);
+        assert_eq!(open(&asker), 0, "pr:8 is decided");
+        raise(&asker, &list(&["pr:9"]));
+        assert_eq!(open(&asker), 1);
+        let v = raise(&asker, &json!({ "message": "PR 1 is live", "key": "pr:1", "news": true }));
+        assert!(v["note"].as_str().unwrap().starts_with("Recorded."), "{v}");
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_working_run_heard_is_not_asked_for_again_by_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let mut asker = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Succeeded, 60, None);
+        let (office, _) = told_office(&o).await;
+        let mut working = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Running, 60, None);
+        for r in [&mut asker, &mut working] {
+            r.started_at = Some(now() - chrono::Duration::minutes(60));
+            o.db.save_run(r).unwrap();
+        }
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), input: Some(input), ..Default::default() });
+        let ask = json!({ "message": "Merge PR 1?", "key": "pr:1", "choices": [{ "label": "Merge" }] });
+        office.notify_tool(&asker.id, &ada, &ask).unwrap();
+        office.notify_tool(&working.id, &ada, &ask).unwrap();
+        office.answer_card(&asker.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(heard.try_recv().unwrap().contains("Chose: Merge."));
+        // Only the working run has the answer now.
+        o.db.save_run(&Run { cards: vec![], ..saved(&o.db, &asker.id) }).unwrap();
+        let v = office.notify_tool(&working.id, &ada, &ask).unwrap();
+        assert!(v["note"].as_str().unwrap().contains("Chose: Merge."), "{v}");
+        assert!(lock(&office.0.active)[&working.id].cards.iter().all(|c| !c.is_open()));
         drop(office);
     }
 

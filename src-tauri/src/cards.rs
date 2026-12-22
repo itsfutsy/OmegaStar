@@ -1043,6 +1043,7 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::CompanyLine { replaces, .. }, false) if !replaces.is_empty() => "Not updated.".into(),
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
+        (Proposal::Reference { name }, true) => format!("Used: the shared reference {name} is there now, and you keep it."),
         (Proposal::CompanyPage { .. }, true) => "Used: your change to the company page is on it now.".into(),
         (Proposal::Profile(_), true) => "Used: your profile reads your update now, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: Some(_), .. }, true) => "Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run.".into(),
@@ -1050,6 +1051,22 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::Responsibility { after: None, .. }, false) => "Not used: that responsibility stays yours.".into(),
         (_, false) => "Not used.".into(),
     }
+}
+
+/// Whether two cards ask the same question: the same words and choices, whatever their case and spacing, about the same
+/// files and link. Two cards about one thing can ask different ones: to draft an email, then to send it. Pure.
+pub fn same_question(a: &Card, b: &Card) -> bool {
+    let plain = |s: &String| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let choices = |c: &Card| match &c.ask {
+        CardAsk::Choices { choices, .. } => choices.iter().map(plain).collect(),
+        _ => vec![],
+    };
+    let files = |c: &Card| c.file.iter().chain(c.files.iter().map(|f| &f.path)).cloned().collect::<Vec<_>>();
+    std::mem::discriminant(&a.ask) == std::mem::discriminant(&b.ask)
+        && plain(&a.message) == plain(&b.message)
+        && choices(a) == choices(b)
+        && files(a) == files(b)
+        && a.link == b.link
 }
 
 /// Your reply on a card that asks `ask`, as it reaches another card about the same thing that asks `other`, or None

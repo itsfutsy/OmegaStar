@@ -185,6 +185,8 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// Makes the shared reference `name`, which nobody has yet, from the card's file, and its proposer the keeper.
+    Reference { name: String },
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
     /// Changes the employee's own title or description (`update_profile`).

@@ -11,22 +11,35 @@ const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 360
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
+/// What the words sent into a run at work are.
+#[derive(Clone, Copy)]
+pub(super) enum Sent<'a> {
+    /// You typed them.
+    Typed,
+    /// Your answers on cards of an earlier turn. A run that ends without taking them hands them to a turn of their own.
+    Answers,
+    /// Your answer on this card, which the run itself asked with.
+    OwnCard(&'a Card),
+}
+
 impl Active {
     /// The journal and pending list are updated under the same lock used to
     /// accept an acknowledgement. A card answer is a steer with its decision
     /// attached, so recovery can also keep the corresponding card closed.
-    pub(super) fn submit(&mut self, text: &str, card: Option<&Card>) -> Option<RunEvent> {
+    pub(super) fn submit(&mut self, text: &str, sent: Sent) -> Option<RunEvent> {
         let id = uuid::Uuid::new_v4().to_string();
         self.input.as_ref()?.send(self.harness.unwrap_or_default().message(text, Some(&id))).ok()?;
         self.waiting.push(id.clone());
         let event = RunEvent::User { text: text.into(), id: Some(id) };
         if let Some(file) = &self.transcript {
-            let line = match card {
-                Some(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
-                None => harness::omega_line(&event),
+            let line = match sent {
+                Sent::Typed => harness::omega_line(&event),
+                Sent::Answers => json!({"type":"omega", "event":event, harness::CARD_ANSWER:true}).to_string(),
+                Sent::OwnCard(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
             };
             append_line(file, &line);
         }
+        let card = if let Sent::OwnCard(card) = sent { Some(card) } else { None };
         Some(harness::display_event(event, card))
     }
 }
@@ -226,6 +239,9 @@ impl Office {
                 // As a run's end does: an ask it brought is stamped, and reports an earlier attempt took in are held again.
                 if let Err(e) = self.deliver_answers(&r) {
                     log!("delivering answers after cancelling run {} failed: {e}", r.id);
+                }
+                if let Err(e) = self.resend_answers(&r) {
+                    log!("sending on your answers after cancelling run {} failed: {e}", r.id);
                 }
                 self.0.finished.send_modify(|n| *n += 1);
                 self.sink().org_changed();
@@ -440,13 +456,25 @@ impl Office {
         full
     }
 
-    /// Sends your message into a run that is still working: the employee takes it at their next step, as Claude Code
+    /// Sends your words into a run that is still working: the employee takes them at their next step, as Claude Code
     /// takes a message typed while it works, and `RunEvent::Heard` marks when. `false` when the run no longer takes
     /// messages (its turn is over, or it has not started).
-    pub(super) fn steer(&self, run_id: &str, text: &str) -> bool {
-        let Some(ev) = lock(&self.0.active).get_mut(run_id).and_then(|a| a.submit(text, None)) else { return false };
+    pub(super) fn steer(&self, run_id: &str, text: &str, sent: Sent) -> bool {
+        let Some(ev) = lock(&self.0.active).get_mut(run_id).and_then(|a| a.submit(text, sent)) else { return false };
         self.sink().run_events(run_id, &[ev]);
         true
+    }
+
+    /// Your answers on earlier cards that `ended`, a turn that is over, never took get a turn of their own, as they do
+    /// when nothing is at work: the card is closed, so nothing else would show they were lost. The row stays filed or
+    /// open, as it is.
+    pub(super) fn resend_answers(&self, ended: &Run) -> Result<()> {
+        let unread = harness::unheard_answers(&fs::read_to_string(self.run_dir(&ended.id).join(TRANSCRIPT)).unwrap_or_default());
+        if !unread.is_empty() {
+            let filed = self.thread(&ended.id)?.root.archived_at.is_some();
+            self.reply_with(&ended.id, &unread.join("\n\n"), filed, vec![], vec![], super::inbox::ReplyBy::Card)?;
+        }
+        Ok(())
     }
 
     /// Writes into a run's open stdin without recording it as your message: for notes OmegaStar writes,
@@ -842,6 +870,9 @@ impl Office {
         }
         if let Err(e) = self.deliver_answers(&run) {
             log!("delivering answers after run {} failed: {e}", run.id);
+        }
+        if let Err(e) = self.resend_answers(&run) {
+            log!("sending on your answers after run {} failed: {e}", run.id);
         }
         self.0.finished.send_modify(|n| *n += 1);
         self.pump();
@@ -2307,6 +2338,220 @@ mod tests {
         assert_eq!(office.thread(&run.id).unwrap().replies.len(), 1);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_reply_passes_a_turn_omegastar_queued_but_never_your_own_earlier_words() {
+        let dir = temp_path("steer-past");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A conversation at work on its first message, or with `replied` on a reply to it, and `behind` queued after that.
+        let conversation = |replied: bool, behind: Vec<Run>| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let mut root = Run::new(&ada.id, RunKind::Task { label: "Count the stock".into(), from: None, context: String::new() }, "Count the stock.".into(), at(30));
+            let reply = |text: &str, mins: i64| Run::new(&ada.id, RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card: false }, text.into(), at(mins));
+            let mut second = reply("The back room too.", 20);
+            let turns: Vec<Run> = behind.into_iter().enumerate().map(|(i, r)| {
+                let kind = match r.kind {
+                    RunKind::Answered { asked_run_id, from, task, chat, .. } => RunKind::Answered { asked_run_id, from, task, chat, thread: Some(root.id.clone()) },
+                    RunKind::Reply { card, .. } => RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card },
+                    other => other,
+                };
+                Run { kind, created_at: at(10 - i as i64), ..r }
+            }).collect();
+            let working_on = if replied { &mut second } else { &mut root };
+            working_on.state = RunState::Running;
+            if replied {
+                root.state = RunState::Succeeded;
+                root.ended_at = Some(at(21));
+            }
+            let mut all = vec![root.clone()];
+            all.extend(replied.then(|| second.clone()));
+            all.extend(turns);
+            for r in &all {
+                assert!(office.db().insert_run(r, &root.id).unwrap());
+            }
+            (root.id.clone(), if replied { second } else { root })
+        };
+        let queued = |card: bool| Run::new(&ada.id, RunKind::Reply { to_run_id: String::new(), label: String::new(), task: true, card }, "Next.".into(), now());
+        let check = || Run { omega_wrote: true, check: Some("c1".into()), ..queued(false) };
+        let answer = || Run { omega_wrote: true, ..Run::new(&ada.id, RunKind::Answered { asked_run_id: "r9".into(), from: "e2".into(), task: true, chat: false, thread: None }, "Bo answered.".into(), now()) };
+
+        for (replied, behind) in [(false, vec![check()]), (false, vec![answer()]), (true, vec![check(), answer()])] {
+            let (root, at_work) = conversation(replied, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            assert_eq!(office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "it goes in now, with {} queued behind", behind.len());
+            assert!(heard.try_recv().unwrap().contains("Skip the shop floor."));
+            assert_eq!(office.thread(&root).unwrap().replies.len(), behind.len() + usize::from(replied), "and starts no turn");
+            assert_eq!(office.run(&root).unwrap().steered, !replied, "only a first message you wrote into waits like a reply");
+        }
+
+        // What you said or tapped first is heard first, wherever a turn of OmegaStar's sits beside it.
+        let card = || Run { omega_wrote: true, ..queued(true) };
+        let pressed = || Run { omega_wrote: true, ..queued(false) };
+        for behind in [vec![queued(false)], vec![card()], vec![pressed()], vec![card(), check()], vec![check(), queued(false)]] {
+            let (root, at_work) = conversation(false, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            let sent = office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap();
+            assert_eq!((sent.state, heard.try_recv().is_err()), (RunState::Queued, true), "it waits its turn");
+            assert_eq!(office.thread(&root).unwrap().replies.last().unwrap().id, sent.id);
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_reaches_a_later_turn_as_it_works() {
+        let dir = temp_path("steer-answer");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A report that asked two things on cards, and a later turn of its conversation, `state` now.
+        let conversation = |state: RunState| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let ask = |message: &str| Card::new(message, None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), at(30));
+            report.cards = vec![ask("Boost the post?"), ask("Order the paper?")];
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(at(20)));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), at(10));
+            later.state = state;
+            later.ended_at = state.is_finished().then(|| at(5));
+            for r in [&report, &later] {
+                assert!(office.db().insert_run(r, &report.id).unwrap());
+            }
+            (report.id, later)
+        };
+        let go = |report: &str| {
+            assert_eq!(office.answer_card(report, 0, CardReply::Choice { index: 1 }).unwrap(), [], "held until the last card is answered");
+            office.answer_card(report, 1, CardReply::Choice { index: 0 }).unwrap()
+        };
+        let said = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Order the paper?\"\nChose: Not now.";
+
+        // It goes into the turn at work, and so does what you type next, in the order you gave them.
+        let (report, at_work) = conversation(RunState::Running);
+        let mut heard = working(&office, &at_work, true);
+        assert_eq!(go(&report).iter().map(|r| &r.id).collect::<Vec<_>>(), [&at_work.id], "your answers go in now");
+        assert_eq!(office.reply_to_run(&report, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "nothing is left to wait behind");
+        let transcript = fs::read_to_string(office.run_dir(&at_work.id).join("transcript.jsonl")).unwrap();
+        assert_eq!(harness::steered(&transcript), [said, "Skip the shop floor."]);
+        assert!(heard.try_recv().unwrap().contains("Chose: Go.") && heard.try_recv().unwrap().contains("Skip the shop floor."));
+        let thread = office.thread(&report).unwrap();
+        assert_eq!((thread.replies.len(), thread.root.steered), (1, false), "it starts no turn, and a tap is no message of yours");
+        assert!(thread.root.replied_at.is_some());
+
+        // With nothing at work, or a turn that takes no more messages, it is a turn of its own.
+        for state in [RunState::Succeeded, RunState::Running] {
+            let (report, later) = conversation(state);
+            if state == RunState::Running {
+                working(&office, &later, false);
+            }
+            let started = go(&report);
+            assert!(matches!(&started[..], [r] if r.id != later.id && r.state == RunState::Queued && r.prompt.ends_with(said) && matches!(r.kind, RunKind::Reply { card: true, .. })), "{started:?}");
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_ends_without_taking_it() {
+        let dir = temp_path("unheard-answer");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, String::new())]));
+        let mut report = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+        report.cards = vec![Card::new("Boost the post?", None, None, CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] })];
+        report.ended_at = Some(now());
+        office.db().save_run(&report).unwrap();
+        let kind = RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false };
+        let later = queue(&office, &ada, kind, Some(&report.id), RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        let going = start_holding(&office, &dir, started[0].clone()).await;
+
+        // Your answer goes into the turn at work, and so does what you type. Then you stop it before it reads either.
+        assert_eq!(office.answer_card(&report.id, 0, CardReply::Choice { index: 0 }).unwrap()[0].id, later.id);
+        office.reply_to_run(&report.id, "Skip the shop floor.", false, vec![]).unwrap();
+        let filed = office.run(&report.id).unwrap().archived_at.is_some();
+        // No turn starts while the test looks.
+        office.db().set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+        office.cancel_run(&later.id).unwrap();
+        going.await.unwrap();
+        assert_eq!(office.run(&later.id).unwrap().state, RunState::Cancelled);
+        let thread = office.thread(&report.id).unwrap();
+        let [_, own] = &thread.replies[..] else { panic!("one turn of its own: {:?}", thread.replies) };
+        assert!(own.state == RunState::Queued && own.omega_wrote && matches!(own.kind, RunKind::Reply { card: true, .. }), "{own:?}");
+        assert!(own.prompt.ends_with("Your card: \"Boost the post?\"\nChose: Go."), "{}", own.prompt);
+        assert_eq!(thread.root.archived_at.is_some(), filed, "it stays where your answer left it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_is_lost_at_start_up() {
+        let dir = temp_path("lost-answer");
+        let ada = fixtures::employee();
+        let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
+        (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
+        let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
+        (later.state, later.started_at, later.restarts) = (RunState::Running, Some(now()), RESTART_RETRIES);
+        let folder = dir.join("runs").join(&later.id);
+        fs::create_dir_all(&folder).unwrap();
+        let typed = |id: &str, text: &str| RunEvent::User { text: text.into(), id: Some(id.into()) };
+        let answer = |id: &str, text: &str| json!({ "type": "omega", "event": typed(id, text), harness::CARD_ANSWER: true }).to_string();
+        let lines = [answer("a1", "Chose: Go."), harness::omega_line(&RunEvent::Heard { id: "a1".into() }), answer("a2", "Chose: Wait."), harness::omega_line(&typed("m1", "Skip the shop floor."))];
+        fs::write(folder.join(TRANSCRIPT), lines.join("\n")).unwrap();
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            for r in [&report, &later] {
+                assert!(db.insert_run(r, &report.id).unwrap());
+            }
+        }
+        let office = held_office(&dir, &[&ada], &[]).await;
+        assert_eq!(office.run(&later.id).unwrap().state, RunState::Lost);
+        let replies = office.thread(&report.id).unwrap().replies;
+        assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Wait.") && !own.prompt.contains("Go.")), "only the one it never took: {replies:?}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_outlives_a_turn_put_back_in_the_queue_that_never_starts_again() {
+        // The turn that held your unread answer was cut off by a restart. Its next attempt cannot start, or you cancel it first.
+        for cancelled in [false, true] {
+            let dir = temp_path("requeued-answer");
+            let ada = fixtures::employee();
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
+            (later.state, later.started_at) = (RunState::Running, Some(now()));
+            let folder = dir.join("runs").join(&later.id);
+            fs::create_dir_all(&folder).unwrap();
+            let answer = json!({ "type": "omega", "event": RunEvent::User { text: "Chose: Go.".into(), id: Some("a1".into()) }, harness::CARD_ANSWER: true });
+            fs::write(folder.join(TRANSCRIPT), format!("{answer}\n")).unwrap();
+            {
+                let db = Store::open(&dir.join("office.db")).unwrap();
+                for r in [&report, &later] {
+                    assert!(db.insert_run(r, &report.id).unwrap());
+                }
+            }
+            let office = claiming_office(&dir, &[&ada]).await;
+            assert_eq!(office.run(&later.id).unwrap().state, RunState::Queued, "it carries on after the restart");
+            let settings = AppSettings { claude_path: Some("/nonexistent/claude".into()), ..office.settings().unwrap() };
+            office.db().set_settings(&settings).unwrap();
+            let started = if cancelled { vec![] } else { office.claim_runnable().unwrap().0 };
+            // No other turn starts while the test looks.
+            office.db().set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+            match &started[..] {
+                [r] => office.clone().execute(r.clone()).await,
+                _ => office.cancel_run(&later.id).unwrap(),
+            }
+            assert_eq!(office.run(&later.id).unwrap().state, if cancelled { RunState::Cancelled } else { RunState::Failed });
+            let replies = office.thread(&report.id).unwrap().replies;
+            assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Go.")), "cancelled {cancelled}: {replies:?}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]
@@ -4019,6 +4264,92 @@ mod tests {
             }
             assert_eq!(records(), [Some("bo".into()), None]);
         }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_new_shared_reference_is_proposed_on_a_card_and_your_yes_makes_it() {
+        let dir = temp_path("reference-new");
+        let (office, [ada, bo, _], forums, was) = keeper_office(&dir, true).await;
+        let folder = forums.parent().unwrap().to_path_buf();
+        let page = office.company_page().unwrap().text;
+        let alone = |e: &Employee| queue(&office, e, RunKind::Manual, None, RunState::Succeeded);
+        let propose = |run: &Run, e: &Employee, name: &str, text: &str| office.edit_reference_tool(&run.id, e, &json!({ "name": name, "text": text })).map_err(|e| e.to_string());
+        let open = |run: &Run| office.run(&run.id).unwrap().cards.into_iter().filter(|c| c.is_open()).collect::<Vec<_>>();
+        let day = signing_day(&office);
+
+        // The card shows the whole text, with its proposer as keeper whoever the text names, and nothing is written yet.
+        let run = alone(&bo);
+        let v = propose(&run, &bo, "suppliers.md", "---\nkeeper: ada\n---\n# Suppliers\n\n- Zoë replies in a week (Ada, 2 Nov 2026)\n").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool()), (Some(false), Some(true)), "{v}");
+        let full = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Zoë replies in a week (Bo, {day})\n");
+        let card = open(&run).remove(0);
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), full);
+        assert!(card.message.contains("suppliers.md") && card.why.as_deref().unwrap().contains("Bo"), "{card:?}");
+        assert!(!folder.join("suppliers.md").exists() && office.db().reference_keeper("suppliers.md").unwrap().is_none());
+
+        // A newer version takes the older one's place, and No makes nothing.
+        propose(&run, &bo, "Suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        assert_eq!(open(&run).len(), 1);
+        office.answer_card(&run.id, 0, CardReply::Reject).unwrap();
+        assert_eq!(own_skills::references(&office.0.data_dir.join("employees")).len(), 1, "forums.md only");
+
+        // Yes makes it as the card shows it, kept by whoever proposed it, even when the saved text was changed to name
+        // someone else.
+        let run = alone(&bo);
+        propose(&run, &bo, "suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        let saved = open(&run)[0].file.clone().unwrap();
+        fs::write(&saved, fs::read_to_string(&saved).unwrap().replace("keeper: bo", "keeper: ada")).unwrap();
+        let replies = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(replies[0].prompt.contains("suppliers.md") && replies[0].prompt.contains("Used"), "{}", replies[0].prompt);
+        let made = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Ring first (Bo, {day})\n");
+        assert_eq!(fs::read_to_string(folder.join("suppliers.md")).unwrap(), made);
+        assert_eq!(office.db().reference_keeper("suppliers.md").unwrap().as_deref(), Some("bo"));
+        assert!(office.skill_history(&bo.id).unwrap().iter().any(|r| r.change.file == "references/suppliers.md"), "a revision, so it can be undone");
+        let more = json!({ "name": "suppliers.md", "old": "# Suppliers\n", "new": "# Suppliers\n\n- Pay on Fridays\n" });
+        assert_eq!(office.edit_reference_tool(&alone(&bo).id, &bo, &more).unwrap()["changed"], true, "and they keep it from then on");
+        assert!(office.edit_reference_tool(&alone(&ada).id, &ada, &more).unwrap_err().to_string().contains("Bo keeps suppliers.md"));
+
+        // A file made meanwhile, whatever its case, is never written over, nor does its keeper change.
+        let run = alone(&bo);
+        propose(&run, &bo, "couriers.md", "- Mine\n").unwrap();
+        fs::write(folder.join("Couriers.md"), "- Yours\n").unwrap();
+        let refused = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().to_string();
+        assert!(refused.contains("Nothing was changed"), "{refused}");
+        assert_eq!(fs::read_to_string(folder.join("Couriers.md")).unwrap(), "- Yours\n");
+        assert!(office.db().reference_keeper("couriers.md").unwrap().is_none() && office.db().reference_keeper("Couriers.md").unwrap().is_none());
+        let told = office.runs(Some(&bo.id), 100).unwrap().into_iter().any(|r| r.prompt.contains("Not used") && r.prompt.contains("couriers.md"));
+        assert!(told, "Bo hears why");
+
+        // Two employees' versions of one new file are two cards: yes to one answers only that one.
+        let (adas, bos) = (alone(&ada), alone(&bo));
+        propose(&adas, &ada, "hall.md", "- Ada's\n").unwrap();
+        propose(&bos, &bo, "hall.md", "- Bo's\n").unwrap();
+        office.answer_card(&bos.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert_eq!(open(&adas).len(), 1);
+        assert!(office.answer_card(&adas.id, 0, CardReply::Choice { index: 0 }).is_err());
+        assert!(fs::read_to_string(folder.join("hall.md")).unwrap().contains("Bo's"));
+
+        // The guard stands: no name leaves the folder, a file on disk is never proposed over, nothing is swapped in or
+        // handed on in a file that is not there, and none of it touches another proposal, the page or another reference.
+        let run = alone(&ada);
+        for name in ["../CLAUDE.md", "a/b.md", "..", ".md", "notes.txt", "/tmp/x.md", ""] {
+            assert!(propose(&run, &ada, name, "- More\n").unwrap_err().contains("is not a reference name"), "{name}");
+        }
+        assert!(propose(&run, &ada, "SUPPLIERS.md", "- More\n").unwrap_err().contains("Bo keeps suppliers.md"));
+        assert!(propose(&run, &ada, "blank.md", " \n").is_err());
+        let gone = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap_err().to_string();
+        assert!(gone(json!({ "name": "gone.md", "old": "a", "new": "b" })).contains("There is no shared reference gone.md."));
+        assert!(gone(json!({ "name": "gone.md", "text": "- More\n", "keeper": "ada" })).contains("gone.md is not in the shared references folder now"));
+        assert!(open(&run).is_empty());
+        let pages = office.employee_dir(&ada.id).join("workspace").join("proposals").join("company-page.md");
+        fs::write(&pages, "The page Ada proposed.\n").unwrap();
+        propose(&run, &ada, "company-page.md", "- More\n").unwrap();
+        assert_eq!(fs::read_to_string(&pages).unwrap(), "The page Ada proposed.\n");
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        assert!(propose(&chat, &ada, "chat.md", "- More\n").unwrap_err().contains("is in this conversation, so change the reference directly."));
+        assert_eq!((office.company_page().unwrap().text, fs::read_to_string(&forums).unwrap()), (page, was));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

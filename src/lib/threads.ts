@@ -39,6 +39,14 @@ export function askedText(r: Run): string {
   return last?.index === undefined ? r.prompt : r.prompt.slice(last.index + last[0].length);
 }
 
+/** `s` reads as a web address: it names a protocol, or a dot in it runs straight on into more, as in `example.com`. */
+const isLink = (s: string): boolean => s.includes("://") || /\.[\p{L}\p{N}]/u.test(s);
+
+/** Your own words ask something: there is a question mark in them that is not inside a link. One that ends a link may be
+ *  yours, so it counts. Mirrors Rust `asks`. */
+export const asks = (text: string): boolean =>
+  text.split(/\s+/).some((w) => w.includes("?") && (!isLink(w.slice(0, w.indexOf("?"))) || !/[\p{L}\p{N}]/u.test(w.slice(w.lastIndexOf("?")))));
+
 /** A conversation you started begins with `r`: a task, or an older build's chat message an answer came back into,
  *  which is one now. Mirrors Rust `threads::talking`. */
 export const startedByYou = (r: Run): boolean => r.kind.type === "task" || r.kind.type === "chat";

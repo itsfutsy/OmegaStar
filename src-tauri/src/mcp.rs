@@ -238,12 +238,12 @@ pub(crate) fn tools() -> Value {
     ];
     let edit_reference = json!({
         "name": "edit_reference",
-        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
+        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. For a reference that does not exist yet, send its whole `text`: the person you work for sees it on a card, and their yes makes it, with you as its keeper, so never ask them on a card of your own first. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
         "inputSchema": obj(json!({
             "name": { "type": "string", "description": "The reference's file name, such as forums.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the reference." },
             "new": { "type": "string", "description": "What goes in its place." },
-            "text": { "type": "string", "description": "The whole reference, instead of old and new." },
+            "text": { "type": "string", "description": "The whole reference, instead of old and new. The only way to propose a new one." },
             "keeper": { "type": "string", "description": "The slug of the colleague who keeps it from now on, or empty for nobody. Only in a conversation, when the person you work for says so." }
         }), &["name"]),
     });
@@ -282,7 +282,7 @@ pub(crate) fn tools() -> Value {
         json!({
             "message": { "type": "string", "description": "The question itself, at most 80 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12'. For news, the headline. Never a code or password." },
             "why": { "type": "string", "description": "Optional. One line, at most 140 characters: what it changes or costs, e.g. 'Our busiest page. Built and reviewed.'" },
-            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them." },
+            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
             "files": {
                 "type": "array", "minItems": 2, "maxItems": 4,

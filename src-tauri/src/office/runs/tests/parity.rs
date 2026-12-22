@@ -224,11 +224,12 @@ fn a_live_card_answer_is_pending_until_acknowledged_and_never_answers_a_later_ca
         let mut card = cards::card(&args).unwrap();
         card.answer = Some(CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Review.".into(), held: false });
         let text = "Your card: Send the draft?\nChose: Review.\nInternal note.";
-        let visible = active.submit(text, Some(&card)).unwrap();
+        let visible = active.submit(text, Sent::OwnCard(&card)).unwrap();
         let id = active.waiting[0].clone();
         assert_eq!(messages.try_recv().unwrap(), provider.message(text, Some(&id)));
         let log = format!("{notify}\n{}", fs::read_to_string(&path).unwrap());
         assert_eq!(harness::unheard(&log), [(id.clone(), text.to_string())]);
+        assert!(harness::unheard_answers(&log).is_empty(), "the run's own card keeps this answer");
         assert_eq!(harness::replay(&log, &dir).last(), Some(&visible));
         assert!(matches!(visible,RunEvent::User{text,..} if !text.contains("Internal note")));
         let log = format!("{log}{}\n", harness::omega_line(&RunEvent::Heard { id }));
