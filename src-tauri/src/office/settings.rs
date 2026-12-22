@@ -1169,6 +1169,7 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let skill = restored.join("employees").join(&ada.id).join("skills/ada-books/SKILL.md");
         assert_eq!(fs::read_to_string(skill).unwrap(), "# Books\n");
         assert!(restored.join("backup.json").is_file());
+        again.backup_now().await.expect("a restored office backs up again");
         drop(again);
         for d in [dir, backups, restored] {
             let _ = fs::remove_dir_all(d);

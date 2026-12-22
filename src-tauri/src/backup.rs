@@ -25,6 +25,8 @@ const STAMP: &str = "%Y%m%d-%H%M%S";
 pub const PARTIAL: &str = ".partial";
 /// The live database and its journals. The snapshot goes in as `office.db` instead.
 const DB_FILES: [&str; 4] = ["office.db", "office.db-wal", "office.db-shm", "office.db-journal"];
+/// What the zip says about itself. A restored office holds the one it came from, which stays out of the next backup.
+const MANIFEST: &str = "backup.json";
 /// Each employee's folder (skills, notes, workspace), which every restorable backup holds.
 const EMPLOYEES: &str = "employees";
 /// Backed up, but it changes on its own every session, so the fingerprint ignores it.
@@ -268,8 +270,9 @@ fn items(root: &Path, dir: &Path, whole: bool) -> Option<Vec<Item>> {
         }
         let Some(name) = entry_name(root, &path) else { continue };
         // The clean-exit marker is always there while OmegaStar runs: restored, it would read as a crash. A restored
-        // phone pairing, or its copy mid-save, would bring a second computer into the same relay room.
-        if dir == root && (DB_FILES.contains(&name.as_str()) || name == RUNNING_MARKER || name == remote::FILE || name == remote::TEMP) {
+        // phone pairing, or its copy mid-save, would bring a second computer into the same relay room. An office restored
+        // from a backup holds that backup's manifest, and this one writes its own.
+        if dir == root && (DB_FILES.contains(&name.as_str()) || [RUNNING_MARKER, remote::FILE, remote::TEMP, MANIFEST].contains(&name.as_str())) {
             continue;
         }
         let meta = e.metadata().ok();
@@ -435,7 +438,7 @@ pub(crate) fn finish_archive(partial: &Path, file: &Path, skipped: u32) -> Resul
 }
 
 /// Writes a new zip at `dest`: the database snapshot as `office.db`, everything else in `data_dir`
-/// except the live database, links and bulk, and `backup.json` (the manifest plus the counts).
+/// except the live database, links and bulk, and `MANIFEST` (the manifest plus the counts).
 pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manifest: serde_json::Value) -> Result<Summary> {
     let mut options_file = fs::OpenOptions::new();
     options_file.write(true).create_new(true);
@@ -457,7 +460,7 @@ pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manif
     manifest["skipped"] = s.skipped.into();
     manifest["leftOut"] = s.left_out.into();
     manifest["leftOutNote"] = LEFT_OUT_NOTE.into();
-    zip.start_file("backup.json", options(None))?;
+    zip.start_file(MANIFEST, options(None))?;
     zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
     let file = zip.finish()?.into_inner().map_err(|e| e.into_error())?;
     file.sync_all()?;
