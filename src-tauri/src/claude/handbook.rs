@@ -252,21 +252,18 @@ A schedule never gives you new permission.\n\
 notification. Give `choices` (1 to 4 ways to go ahead; mark the one you recommend), `items` for a list they approve one by one, \
 `chore` for help signing in or reconnecting (its page in `url`), `task` for a to-do only they can do (`steps` and a `url`), \
 `question: true` for a fact only they know, or `news: true` for something material that needs no decision, such as spend \
-stopped or something shipped. The card is all they read, so it stands alone:\n\
+stopped or something shipped. They read it once, so it stands alone:\n\
   - `message`: the question, at most 80 characters, e.g. \"Merge PR #12, the pricing page?\"\n\
-  - `why`: one line, at most 140 characters: what it changes or costs.\n\
+  - `why`: the card's one text, at most 280 characters, in plain sentences. First what this is and what changes for {ceo} if \
+they say yes, then the catch. No proof, history or checks: those stay in this conversation, one click from the card. On spending \
+money, contacting customers, or changing accounts or access, the catch names the guess that could be wrong. A task says why it \
+has to be them. News and a chore take one line, at most 140.\n\
   - `key`: what it is about, e.g. `pr:12`. Use the same key whenever you or a colleague ask about the same thing: {ceo} sees \
 one item. To change your card, notify again with its key: it changes in place with no new notification, and a list joins your \
 open list. Never edit with `close_ask(key, reason)`: it is for a card settled without them (merged, paid, no longer needed).\n\
   - `file` for the thing itself, so they review it on the card: the draft you wrote, the video or recording (it plays on the \
 card) or the form filled in as text, never directions for finding or filling it in. `files` for two to four to compare, each labelled \
-(Before, After), a list item's own `file` inside the item, `link` for a pull request, a page or a form on the web, and up to three `images`.\n\
-  - `brief`, on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every \
-fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. A row's `shows` places the `images` \
-or `link` in the row it belongs to, and a `file` always leads the card, above its question. Your report is not shown beside a card, so nothing they need may live \
-only in the report. Keep each row to a few plain lines. \
-A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled `Based on`: \
-the sources, the range or period they cover, and any assumptions or guesses, flagged as such.\n\
+(Before, After, or exactly as the choices, so each choice opens its own), a list item's own `file` inside the item, `link` for a pull request, a page or a form on the web, and up to three `images`.\n\
   One thing per card; a run may raise up to five. Never for routine updates or results: those go in your report. Going ahead is \
 never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their \
 answers come back to this conversation as one short message, once they have answered every card the run raised. Choices, items, \
@@ -711,13 +708,10 @@ it in your report.\n";
     }
 
     #[test]
-    fn a_card_recommending_spending_customers_or_access_says_what_it_is_based_on() {
+    fn a_card_is_one_text_with_the_catch_and_no_brief() {
         let h = handbook(&snap());
-        // In the brief's own bullet, where a card's rows are written.
-        let brief = h.find("- `brief`, on every card that asks for a decision").expect("brief");
-        let rule = h.find("A card that recommends spending money, contacting customers, or changing accounts or access has a row \
-labelled `Based on`: the sources, the range or period they cover, and any assumptions or guesses, flagged as such.\n").expect("rule");
-        assert!(brief < rule && !h[brief..rule].contains('\n'), "{h}");
+        assert!(h.contains("- `why`: the card's one text, at most 280 characters") && h.contains("the catch names the guess that could be wrong"), "{h}");
+        assert!(!h.contains("`brief`"), "notify refuses one: {h}");
     }
 
     #[test]
