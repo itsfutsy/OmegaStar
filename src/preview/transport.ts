@@ -861,6 +861,24 @@ export function previewTransport(): Transport {
       emitRun(r);
       return null;
     },
+    save_card_item: ({ runId, card, item, base, text }) => {
+      const r = need(runId);
+      const c = r.cards[card];
+      const i = c?.ask.type === "items" ? c.ask.items.find((x) => x.id === item) : undefined;
+      const words = text.trim();
+      if (!i) throw notFound("That card has no such item.");
+      if (c.answer && !c.parked) throw { code: "conflict", message: "That card was already answered." };
+      if (isLive(r)) throw { code: "conflict", message: "It is still working, so edit the item when it finishes." };
+      if (i.text !== base) throw { code: "conflict", message: "The item changed since you opened it, so your text was not saved. Copy it, then press Edit again." };
+      if (!words) throw { code: "invalid", message: "There is no text to save. To leave this one out, press Cancel and untick it." };
+      if ([...words].length > 2000) throw { code: "invalid", message: `An item is at most 2000 characters, and this has ${[...words].length}. Shorten it, then save it again.` };
+      if (words === base) return null;
+      const file = i.file ? w.textFiles[i.file]?.split(base) : undefined;
+      if (i.file && file?.length === 2) w.textFiles[i.file] = file.join(words);
+      Object.assign(i, { text: words, edited: true });
+      emitRun(r);
+      return null;
+    },
     card_media: () => {
       throw notFound("The preview plays a card's file from its address.");
     },
