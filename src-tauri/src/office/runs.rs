@@ -1236,7 +1236,7 @@ impl Office {
             // with nobody watching that the tidy was handed to keep or remove.
             let (superseded, unattended) =
                 lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
-            let approved = plan.as_deref().map(|p| tidy::quoted_rules(p, &before)).unwrap_or_default();
+            let approved = plan.as_deref().map(|p| tidy::let_go(p, &before, &after)).unwrap_or_default();
             let lost = tidy::dropped(&before, &after, &[superseded.as_slice(), &approved].concat(), &unattended);
             let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
             let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
@@ -3336,7 +3336,8 @@ mod tests {
         let quoting = format!("Shorter wording in `ada`, since every run reads it:\n\n{}\n- Would read: {short}", long.replacen("- ", "- Now: ", 1));
         for (why, plan, written, mut kept) in [
             ("your yes lets the rule it quotes go", Some(quoting.clone()), vec![short, other], vec![short, other]),
-            ("but not a rule it does not quote", Some(quoting), vec![short], vec![short, other]),
+            ("but not a rule it does not quote", Some(quoting.clone()), vec![short], vec![short, other]),
+            ("nor one whose shorter wording never went in", Some(quoting), vec![other], vec![other, long]),
             ("nor one a plan only mentions", Some("Shorten the invoice rule in `ada`.".to_string()), vec![short, other], vec![short, other, long]),
             ("and with no yes the old wording comes back", None, vec![short, other], vec![short, other, long]),
         ] {

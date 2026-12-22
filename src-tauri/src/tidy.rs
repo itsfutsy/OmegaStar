@@ -613,15 +613,29 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
-/// The lines a proposed `plan` would reword or remove, as it quotes them after `Now:`. Pure.
-fn quoted(plan: &str) -> impl Iterator<Item = &str> {
-    plan.lines().filter_map(|l| l.split_once(':')).filter(|(label, _)| words(label).last() == Some(&"Now")).map(|(_, line)| line.trim_matches([' ', '*']))
+/// The lines of a proposed `plan` after a label ending in `label`, such as `Now:`, each with where it is. Pure.
+fn labelled<'a>(plan: &'a str, label: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+    let at = plan.lines().enumerate().filter_map(|(n, l)| Some((n, l.split_once(':')?)));
+    at.filter(move |(_, (head, _))| words(head).last() == Some(&label)).map(|(n, (_, line))| (n, line.trim_matches([' ', '*'])))
 }
 
-/// The taught lines of `snap` that `plan` quotes in full to reword or remove: once you approve the plan, these may
-/// go. Pure.
+/// The lines `plan` would reword or remove, as it quotes them after `Now:`. Pure.
+fn quoted(plan: &str) -> impl Iterator<Item = &str> {
+    labelled(plan, "Now").map(|(_, line)| line)
+}
+
+/// The taught lines of `snap` that `plan` quotes in full to reword or remove. Pure.
 pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
     taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and what it says after the next
+/// `Would read:` is in `after`, or is that the rule goes. Pure.
+pub fn let_go(plan: &str, before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let family = Family::new(after);
+    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || family.keeps(new) || family.near(new);
+    let made: Vec<&str> = labelled(plan, "Now").filter(|(n, _)| labelled(plan, "read").find(|(m, _)| m > n).is_some_and(|(_, new)| done(new))).map(|(_, q)| q).collect();
+    taught_in(before).into_iter().filter(|rule| made.iter().any(|q| in_order(q) == in_order(rule))).collect()
 }
 
 /// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
@@ -756,6 +770,10 @@ mod tests {
             assert_eq!((quoted_rules(plan, &s), misquoted(plan, &s)), (vec![], Some(wrong)), "{plan}");
         }
         assert_eq!(misquoted("Merge `ada` into `bo`. Drop the café rule.", &s), None);
+        let after = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{near}\n- Spell it café everywhere (taught 2026-03-04)\n"))]);
+        for (would, gone) in [("- Would read: Spell it café everywhere (taught 2026-03-04)", true), ("- Would read: nothing, it goes", true), ("- Would read: Accents stay on printed names (taught 2026-03-04)", false), ("", false)] {
+            assert_eq!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).contains(&long.to_string()), gone, "{would}");
+        }
     }
 
     #[test]
