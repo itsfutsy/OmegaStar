@@ -4070,6 +4070,92 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn a_new_shared_reference_is_proposed_on_a_card_and_your_yes_makes_it() {
+        let dir = temp_path("reference-new");
+        let (office, [ada, bo, _], forums, was) = keeper_office(&dir, true).await;
+        let folder = forums.parent().unwrap().to_path_buf();
+        let page = office.company_page().unwrap().text;
+        let alone = |e: &Employee| queue(&office, e, RunKind::Manual, None, RunState::Succeeded);
+        let propose = |run: &Run, e: &Employee, name: &str, text: &str| office.edit_reference_tool(&run.id, e, &json!({ "name": name, "text": text })).map_err(|e| e.to_string());
+        let open = |run: &Run| office.run(&run.id).unwrap().cards.into_iter().filter(|c| c.is_open()).collect::<Vec<_>>();
+        let day = signing_day(&office);
+
+        // The card shows the whole text, with its proposer as keeper whoever the text names, and nothing is written yet.
+        let run = alone(&bo);
+        let v = propose(&run, &bo, "suppliers.md", "---\nkeeper: ada\n---\n# Suppliers\n\n- Zoë replies in a week (Ada, 2 Nov 2026)\n").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool()), (Some(false), Some(true)), "{v}");
+        let full = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Zoë replies in a week (Bo, {day})\n");
+        let card = open(&run).remove(0);
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), full);
+        assert!(card.message.contains("suppliers.md") && card.why.as_deref().unwrap().contains("Bo"), "{card:?}");
+        assert!(!folder.join("suppliers.md").exists() && office.db().reference_keeper("suppliers.md").unwrap().is_none());
+
+        // A newer version takes the older one's place, and No makes nothing.
+        propose(&run, &bo, "Suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        assert_eq!(open(&run).len(), 1);
+        office.answer_card(&run.id, 0, CardReply::Reject).unwrap();
+        assert_eq!(own_skills::references(&office.0.data_dir.join("employees")).len(), 1, "forums.md only");
+
+        // Yes makes it as the card shows it, kept by whoever proposed it, even when the saved text was changed to name
+        // someone else.
+        let run = alone(&bo);
+        propose(&run, &bo, "suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        let saved = open(&run)[0].file.clone().unwrap();
+        fs::write(&saved, fs::read_to_string(&saved).unwrap().replace("keeper: bo", "keeper: ada")).unwrap();
+        let replies = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(replies[0].prompt.contains("suppliers.md") && replies[0].prompt.contains("Used"), "{}", replies[0].prompt);
+        let made = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Ring first (Bo, {day})\n");
+        assert_eq!(fs::read_to_string(folder.join("suppliers.md")).unwrap(), made);
+        assert_eq!(office.db().reference_keeper("suppliers.md").unwrap().as_deref(), Some("bo"));
+        assert!(office.skill_history(&bo.id).unwrap().iter().any(|r| r.change.file == "references/suppliers.md"), "a revision, so it can be undone");
+        let more = json!({ "name": "suppliers.md", "old": "# Suppliers\n", "new": "# Suppliers\n\n- Pay on Fridays\n" });
+        assert_eq!(office.edit_reference_tool(&alone(&bo).id, &bo, &more).unwrap()["changed"], true, "and they keep it from then on");
+        assert!(office.edit_reference_tool(&alone(&ada).id, &ada, &more).unwrap_err().to_string().contains("Bo keeps suppliers.md"));
+
+        // A file made meanwhile, whatever its case, is never written over, nor does its keeper change.
+        let run = alone(&bo);
+        propose(&run, &bo, "couriers.md", "- Mine\n").unwrap();
+        fs::write(folder.join("Couriers.md"), "- Yours\n").unwrap();
+        let refused = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().to_string();
+        assert!(refused.contains("Nothing was changed"), "{refused}");
+        assert_eq!(fs::read_to_string(folder.join("Couriers.md")).unwrap(), "- Yours\n");
+        assert!(office.db().reference_keeper("couriers.md").unwrap().is_none() && office.db().reference_keeper("Couriers.md").unwrap().is_none());
+        let told = office.runs(Some(&bo.id), 100).unwrap().into_iter().any(|r| r.prompt.contains("Not used") && r.prompt.contains("couriers.md"));
+        assert!(told, "Bo hears why");
+
+        // Two employees' versions of one new file are two cards: yes to one answers only that one.
+        let (adas, bos) = (alone(&ada), alone(&bo));
+        propose(&adas, &ada, "hall.md", "- Ada's\n").unwrap();
+        propose(&bos, &bo, "hall.md", "- Bo's\n").unwrap();
+        office.answer_card(&bos.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert_eq!(open(&adas).len(), 1);
+        assert!(office.answer_card(&adas.id, 0, CardReply::Choice { index: 0 }).is_err());
+        assert!(fs::read_to_string(folder.join("hall.md")).unwrap().contains("Bo's"));
+
+        // The guard stands: no name leaves the folder, a file on disk is never proposed over, nothing is swapped in or
+        // handed on in a file that is not there, and none of it touches another proposal, the page or another reference.
+        let run = alone(&ada);
+        for name in ["../CLAUDE.md", "a/b.md", "..", ".md", "notes.txt", "/tmp/x.md", ""] {
+            assert!(propose(&run, &ada, name, "- More\n").unwrap_err().contains("is not a reference name"), "{name}");
+        }
+        assert!(propose(&run, &ada, "SUPPLIERS.md", "- More\n").unwrap_err().contains("Bo keeps suppliers.md"));
+        assert!(propose(&run, &ada, "blank.md", " \n").is_err());
+        let gone = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap_err().to_string();
+        assert!(gone(json!({ "name": "gone.md", "old": "a", "new": "b" })).contains("There is no shared reference gone.md."));
+        assert!(gone(json!({ "name": "gone.md", "text": "- More\n", "keeper": "ada" })).contains("gone.md is not in the shared references folder now"));
+        assert!(open(&run).is_empty());
+        let pages = office.employee_dir(&ada.id).join("workspace").join("proposals").join("company-page.md");
+        fs::write(&pages, "The page Ada proposed.\n").unwrap();
+        propose(&run, &ada, "company-page.md", "- More\n").unwrap();
+        assert_eq!(fs::read_to_string(&pages).unwrap(), "The page Ada proposed.\n");
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        assert!(propose(&chat, &ada, "chat.md", "- More\n").unwrap_err().contains("is in this conversation, so change the reference directly."));
+        assert_eq!((office.company_page().unwrap().text, fs::read_to_string(&forums).unwrap()), (page, was));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The first time the office opens, it records each shared reference's keeper as its top line names it, when that
     /// is a current colleague's slug: a reference with no such line, or one naming a slug nobody has (zoe), has none,
     /// so Zoe, hired later with that slug, never keeps it. Opening it again records nothing, whatever the top lines say.
