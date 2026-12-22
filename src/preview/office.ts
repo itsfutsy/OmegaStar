@@ -490,17 +490,11 @@ export function fullOffice(): World {
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,
     cards: [card("Upgrade the staging database to Postgres 16 this weekend?", {
-      type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0,
-      details: ["Staging is down about 20 minutes while nobody books. Production isn't touched.", "Staging runs a week without security fixes."],
+      type: "choices", choices: ["Upgrade on Saturday night", "Wait until after the price change"], recommended: 0,
+      details: ["About 20 minutes with no staging, while nobody books", "No security fixes until then"],
     }, {
-      why: "Postgres 14 stops getting security fixes next week. Staging would be down for about 20 minutes.", key: "ask:staging-db:upgrade",
-      link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
-      brief: [
-        { label: "The problem", text: "Staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.", shows: null },
-        { label: "The fix", text: "Upgrade staging to 16 on Saturday night, when nobody books classes. The change is ready to merge.", shows: "link" },
-        { label: "If you go ahead", text: "Staging is down for about 20 minutes. Production and bookings aren't touched.", shows: null },
-        { label: "Checked", text: "- Last night's backup restored cleanly on the test server (3.1 GB, 4 minutes)\n- The upgrade ran on that restored copy with no errors", shows: null },
-      ],
+      why: "Staging, the copy we test on, runs a database version that stops getting security fixes next week. A yes moves it to the version bookings already use. If the move fails, testing waits until Monday.",
+      key: "ask:staging-db:upgrade", link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
     })],
   }), [init(8), ...tool("g1", "Bash", "pg_restore --list nightly.dump", "Restored to test-db"), ...tool("g2", "Bash", "psql -c 'select version()'", "PostgreSQL 14.13"), said(pgSummary)]);
   const slowAnswer = "One slow query made the booking page drag on Tuesday evening. It's fixed: the page opens in 310 ms again, down from 2.3 s.\n\n- The class list counted every past booking, with no index to help.\n- I added the index and limited the count to the last 90 days.\n- Three studios noticed. Mae has answered all three.\n\nThe timings and what's still open: `~/Fernbrook/ops/slow-booking-tuesday.md`";
@@ -560,12 +554,12 @@ export function fullOffice(): World {
     end: lastAt(1, 38), mins: 38, summary: flakySummary,
     cards: [card("Quarantine these flaky tests until I fix them?", {
       type: "items", verb: "Quarantine", items: [
-        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null, edited: false },
-        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null, edited: false },
-        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", when: null, recommended: false, file: null, edited: false },
-        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null, edited: false },
+        { id: "Waitlist", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null, edited: false },
+        { id: "Calendar", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null, edited: false },
+        { id: "Refunds", text: "payments/partial-refund", about: "Guards real money, so I'd leave it running", when: null, recommended: false, file: null, edited: false },
+        { id: "Reminders", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null, edited: false },
       ],
-    }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
+    }, { why: "These tests fail about one run in five and hide real failures. A yes stops them holding up a release until each one is fixed. Until then, nothing checks the parts you tick.", link: "https://ci.fernbrook.app/runs/2291" })],
   }));
   const posts = `${HOME}/Fernbrook/social/next-week`;
   const waitlistPost = "Your 6 am class filled up? Join the waitlist and we'll text you the moment a spot opens.";
@@ -682,11 +676,7 @@ export function fullOffice(): World {
         ],
       }),
       card("Send it Tuesday or Thursday morning?", { type: "choices", choices: ["Tuesday 7 am", "Thursday 7 am"], recommended: 1, details: [] }, {
-        why: "Thursday sends got 9% more opens over the last six issues.", key: "ask:newsletter:day",
-        brief: [
-          { label: "The numbers", text: "Thursday sends got 9% more opens over the last six issues.", shows: null },
-          { label: "If Thursday", text: "It goes out at 7 am on Thursday. Nothing else is due to studios that week.", shows: null },
-        ],
+        why: "It goes to all 212 studios and can't be called back. Thursday's sends were opened a little more often, though six issues is a small sample.", key: "ask:newsletter:day",
       }),
     ],
   }), [
@@ -729,8 +719,8 @@ export function fullOffice(): World {
     end: onDay(-3, 9, 48), mins: 48, summary: "October is closed apart from one thing only you can do. Everything else is in the pack for Lena.",
     cards: [card("Pay Lena's October invoice", {
       type: "task", url: "https://bank.example.com/payments/new", after: null,
-      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it\n4. Tap I've done it here. It's due on Friday.",
-    }, { why: "It's the last thing holding up October's close." })],
+      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it",
+    }, { why: "October's books can't close until Lena is paid, and only you can approve a payment at the bank. It's due on Friday." })],
   }));
   add(mk("nudge-1", "ines", { type: "nudge", requestId: "req-lena", personId: "lena" }, "Nudge Lena about the annual-plan question.", {
     end: ago(185), mins: 1, summary: "Sent Lena a short reminder on Teams.", omegaWrote: true,

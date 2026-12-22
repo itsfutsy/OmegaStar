@@ -19,7 +19,8 @@ fn chore_key(subject: &str) -> String {
 pub struct Card {
     /// The question, as the Inbox item's title.
     pub message: String,
-    /// One line on why it matters, under the question.
+    /// The one text under the question. On a card that asks, what a yes does and then the catch; on news and chores,
+    /// one line.
     #[serde(default)]
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
@@ -55,8 +56,8 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// The facts needed to decide, each said once in a labelled row; the Inbox shows it under the card. Empty on cards
-    /// without one.
+    /// Labelled rows shown under the card: what a proposal OmegaStar raised conflicts with, or the facts to decide on
+    /// from a card asked before `why` held them. `notify` no longer takes it, so it is empty on every new ask.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
     #[serde(default)]

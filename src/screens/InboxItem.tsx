@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
 import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, Thread } from "../api/types";
@@ -22,7 +22,7 @@ import { extendeeName, pickedWay, wayOptions } from "../components/HireWays";
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardList, CardProposal, CardText, CardView, CardWork, ChoiceRows, keepFocus } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardText, CardView, CardWork, ChoiceRows, choiceOptions, filesAreChoices, keepFocus } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WeekRows } from "../components/conversation/WeekRows";
@@ -31,10 +31,6 @@ import type { Item } from "../components/conversation/useStatuses";
 import { sentence } from "./settings/rows";
 
 // ---------------------------------------------------------------- the model: what each row is and needs
-
-/** What an item needs from you, in one word. */
-export type Word = "Hire" | "Decide" | "Approve" | "Do" | "Answer" | "Know" | "Reply" | "Failed";
-export const WORDS: Word[] = ["Hire", "Decide", "Approve", "Do", "Answer", "Know", "Reply", "Failed"];
 
 /** One row of the list: something OmegaStar itself needs you for, a hire proposal, a decision (with the group of one
  *  employee's cards it is in), a run holding cards you parked, or a line of the Archive under its day. */
@@ -88,27 +84,14 @@ function names(ids: string[], employees: EmployeeView[]): string {
   return listNames(ns);
 }
 
+/** Everyone whose review is in a team's week, by first name. */
+const weekNames = (week: Thread, employees: EmployeeView[]) => names(rowThreads(week).map((t) => t.root.employeeId), employees);
+
 /** OmegaStar's own offer to finish what a run's stopped helpers left: no employee picked it, and its No dismisses it. */
 const resume = (c: Card) => c.proposal?.type === "resume";
 const NUMS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 /** A count at the start of a sentence: "Two", and "12" past nine. */
 const Count = (n: number) => NUMS[n] ?? String(n);
-
-/** The word for what a decision needs. */
-function wordOf(d: Decision<Item>): Word {
-  switch (d.type) {
-    case "card": {
-      const a = leadOf(d.cards).card.ask.type;
-      return a === "choices" ? "Decide" : a === "items" ? "Approve" : a === "task" || a === "chore" ? "Do" : a === "question" ? "Answer" : "Know";
-    }
-    case "flag": return "Know";
-    case "proposal": case "blocked": return "Approve";
-    case "broken": case "failures": return "Failed";
-    case "answered": return "Reply";
-  }
-}
-
-export const rowWord = (r: Row): Word | null => (r.kind === "alert" ? "Failed" : r.kind === "hire" ? "Hire" : r.kind === "decision" ? wordOf(r.d) : null);
 
 /** An alert's row id: one per kind, since each kind shows once at most. */
 export const alertId = (a: Alert) => `alert:${a.kind}`;
@@ -161,17 +144,6 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
   }
 }
 
-/** How the open item's first line says what the employee did: "flagged this", "was blocked". */
-function verbOf(d: Exclude<Decision<Item>, CardDecision<Item>>): string {
-  switch (d.type) {
-    case "flag": return "flagged this";
-    case "proposal": return "proposes skill changes";
-    case "blocked": return "was blocked";
-    case "broken": case "failures": return "couldn't finish";
-    case "answered": return "replied";
-  }
-}
-
 /** When a decision started waiting on you. */
 const since = (d: Decision<Item>) => (d.type === "card" ? leadOf(d.cards).card.saidAt : null) ?? d.run.endedAt ?? activityAt(d.item.thread);
 
@@ -191,20 +163,21 @@ function ageLong(iso: string | null): string {
  *  about; empty while they load. */
 export type RowContext = { employees: EmployeeView[]; people: PersonView[]; routines?: CardRoutine[] };
 
-/** What a row shows in the list: who, the title, the line under it, its word (or, in Later, the parked tag) and its age. */
-type RowView = { title: string; meta: string; avatar: ReactNode; word: Word | "Parked" | null; side: string; sideTip: string; unread: boolean };
+/** What a row shows in the list: the title, whose it is under it, and its age. A row waiting on you is only that; in
+ *  Later a parked card is tagged so, and in the Archive a run that failed. */
+type RowView = { title: string; meta: string; avatar: ReactNode; tag: "Parked" | "Failed" | null; side: string; sideTip: string; unread: boolean };
 
 export function rowView(row: Row, { employees, people, routines = [] }: RowContext): RowView {
   if (row.kind === "alert") {
     return {
-      title: "Backups aren't working", meta: `OmegaStar · ${lastGood(row.a.lastAt)}`, avatar: <OmegaAvatar size={28} />, word: "Failed",
+      title: "Backups aren't working", meta: "OmegaStar", avatar: <OmegaAvatar size={28} />, tag: null,
       side: shortAge(row.a.since), sideTip: dateLong(row.a.since), unread: true,
     };
   }
   if (row.kind === "hire") {
     const by = employees.find((e) => e.id === row.p.employeeId);
     return {
-      title: hireTitle(row.p), meta: `${by ? firstName(by.name) : "An employee"} wants to hire`, word: "Hire",
+      title: hireTitle(row.p), meta: by ? firstName(by.name) : "Former employee", tag: null,
       avatar: <Avatar name={row.p.draft.name} hue={row.p.draft.hue} size={28} proposed />,
       side: shortAge(row.p.createdAt), sideTip: dateLong(row.p.createdAt), unread: false,
     };
@@ -215,19 +188,19 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
     const at = row.run.endedAt ?? row.run.createdAt;
     return {
       title: cards.length === 1 ? cards[0].message : `${Count(cards.length)} parked questions`,
-      meta: `${e ? firstName(e.name) : "Former employee"} · ${topic({ root: row.run, replies: [], related: [] }, employees, people)}`,
+      meta: e ? firstName(e.name) : "Former employee",
       avatar: e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={28} /> : <span className="irow-noav" />,
-      word: "Parked", side: shortAge(at), sideTip: dateLong(at), unread: false,
+      tag: "Parked", side: shortAge(at), sideTip: dateLong(at), unread: false,
     };
   }
   if (row.kind === "archived") {
     const { thread: t, employee: e } = row.item;
     const team = isTeamWeek(t);
     const run = latestFinished(t);
-    const text = team ? names(rowThreads(t).map((x) => x.root.employeeId), employees) : run.cards[0] && !lines(run.summary).length ? run.cards[0].message : firstLine(run);
+    const text = team ? weekNames(t, employees) : run.cards[0] && !lines(run.summary).length ? run.cards[0].message : firstLine(run);
     return {
       title: text, meta: team ? `Your team's week · ${rowThreads(t).length} reviews` : `${firstName(e.name)} · ${topic(t, employees, people)}`,
-      avatar: <Avatar name={e.name} hue={e.hue} image={e.image} size={28} />, word: didNotFinish(run) ? "Failed" : null,
+      avatar: <Avatar name={e.name} hue={e.hue} image={e.image} size={28} />, tag: didNotFinish(run) ? "Failed" : null,
       side: "", sideTip: dateLong(activityAt(t)), unread: false,
     };
   }
@@ -237,11 +210,11 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
   const week = weekCard(d);
   const lead = week ? week.item.employee : e;
   const { title } = week ? { title: "Your team's week" } : ask(d, who, employees, people);
-  const meta = week ? `${plural(rowThreads(week.item.thread).length, "review")} · ${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards), routines, employees))}`
-    : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees) : `${who} · ${topic(d.thread, employees, people)}`;
+  const meta = week ? `${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards), routines, employees))}`
+    : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees) : who;
   const snoozed = d.item.status.snoozedUntil;
   return {
-    title, meta, avatar: <Avatar name={lead.name} hue={lead.hue} image={lead.image} size={28} />, word: wordOf(d),
+    title, meta, avatar: <Avatar name={lead.name} hue={lead.hue} image={lead.image} size={28} />, tag: null,
     side: snoozed ? `Back ${whenInline(snoozed).replace(/^(today|tomorrow) /, "")}` : shortAge(since(d)),
     sideTip: snoozed ? `Comes back ${whenInline(snoozed)}` : dateLong(since(d)), unread: d.item.status.unread,
   };
@@ -249,8 +222,8 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
 
 // ---------------------------------------------------------------- a row in the list
 
-/** One row of the list: avatar, the title (two lines at most), who and what about, and its word and age in a fixed
- *  right track. It only selects. `held`: it left while the pointer was over the list, so it keeps its place, faded. */
+/** One row of the list: avatar, the title (two lines at most), whose it is, and its age in a fixed right
+ *  track. It only selects. `held`: it left while the pointer was over the list, so it keeps its place, faded. */
 export function InboxRow({ id, view, selected, held, onSelect }: { id: string; view: RowView; selected: boolean; held: boolean; onSelect: () => void }) {
   return (
     <div
@@ -264,7 +237,7 @@ export function InboxRow({ id, view, selected, held, onSelect }: { id: string; v
       <span className="irow-r">
         {held ? <span className="irow-cleared"><Icon name="check" size={12} /> Cleared</span> : (
           <>
-            {view.word ? <span className={`tag ${view.word === "Hire" ? "tag-hire" : view.word === "Failed" ? "tag-attn" : ""}`}>{view.word}</span> : null}
+            {view.tag ? <span className={`tag ${view.tag === "Failed" ? "tag-attn" : ""}`}>{view.tag}</span> : null}
             {view.side ? <span className="irow-age num" title={view.sideTip}>{view.side}</span> : null}
           </>
         )}
@@ -280,7 +253,7 @@ export function RowSkeleton({ w }: { w: number }) {
       <span className="skeleton skeleton-c" style={{ width: 28, height: 28 }} />
       <span className="irow-t"><span className="skeleton" style={{ width: `${w}%`, height: 10 }} /></span>
       <span className="irow-m"><span className="skeleton" style={{ width: `${w - 24}%`, height: 8 }} /></span>
-      <span className="irow-r"><span className="skeleton" style={{ width: 44, height: 20 }} /></span>
+      <span className="irow-r"><span className="skeleton irow-age" style={{ width: 18, height: 8 }} /></span>
     </div>
   );
 }
@@ -296,7 +269,7 @@ export type DetailContext = RowContext & {
   /** Settle entries `ids` while `go` runs; they come back if it resolves false. */
   settle: (ids: string[], go: () => Promise<boolean>) => void;
   /** Every other row from this employee, for a hire proposal's "Also waiting from". */
-  alsoFrom: (employeeId: string, except: string) => { id: string; title: string; word: RowView["word"]; age: string }[];
+  alsoFrom: (employeeId: string, except: string) => { id: string; title: string; age: string }[];
   select: (id: string) => void;
   reviewProposal: (p: HireProposal, from: HTMLElement | null) => void;
   reopen: (id: string) => void;
@@ -306,8 +279,8 @@ export type DetailContext = RowContext & {
 
 type Portal = (node: ReactNode) => ReactNode;
 
-/** The open item's body, and through `foot` (a portal) its actions in the bar at the foot. `slot`: the bar's place for
- *  the open card's own buttons (CardView's actionsSlot), so the answer sits where Enter presses it. */
+/** The open item's body, and through `foot` (a portal) its actions in the answer row under it. `slot`: the row's place
+ *  for the open card's own buttons (CardView's actionsSlot), so the answer sits where Enter presses it. */
 export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailContext; foot: HTMLElement | null; slot: HTMLElement | null }) {
   const actions: Portal = (node) => (foot ? createPortal(node, foot) : null);
   if (row.kind === "alert") return <AlertBody a={row.a} ctx={ctx} actions={actions} />;
@@ -317,45 +290,39 @@ export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailCont
   return <DecisionBody d={row.d} group={row.group} ctx={ctx} actions={actions} slot={slot} />;
 }
 
-/** The open item's first line: who, what they did, what about and when, on one line with even space round each dot.
- *  When what it is about doesn't fit whole, it is left out (the list's row says it), never cut short. */
-function From({ e, avatar, verb, about, at }: {
-  e: { name: string; hue: number; image?: string | null } | null; avatar?: ReactNode; verb: ReactNode; about: string | null; at: string | null;
-}) {
-  const line = useRef<HTMLDivElement>(null);
-  const [fits, setFits] = useState(true);
-  useLayoutEffect(() => {
-    const el = line.current;
-    if (!el || !about) return;
-    const check = () => {
-      // Measure with it shown; keep it only if the whole line fits.
-      el.dataset.measure = "";
-      const over = el.scrollWidth > el.clientWidth + 1;
-      delete el.dataset.measure;
-      setFits(!over);
-    };
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [about]);
-  const shown = about && fits;
+/** The open item's first line, in its bar: whose it is, and how long ago it came. */
+export function Byline({ row, ctx: { employees } }: { row: Row; ctx: RowContext }) {
+  const of = (id: string) => employees.find((x) => x.id === id) ?? null;
+  const by = (): { e?: EmployeeView | null; many?: string; at: string | null } => {
+    switch (row.kind) {
+      case "alert": return { many: "OmegaStar", at: row.a.since };
+      case "hire": return { e: of(row.p.employeeId), at: row.p.createdAt };
+      case "parked": return { e: of(row.run.employeeId), at: row.run.endedAt ?? row.run.createdAt };
+      case "archived": return { ...(isTeamWeek(row.item.thread) ? { many: weekNames(row.item.thread, employees) } : { e: row.item.employee }), at: activityAt(row.item.thread) };
+      case "decision": {
+        const d = row.d;
+        if (weekCard(d)) return { many: weekNames(d.item.thread, employees), at: since(d) };
+        if (d.type === "failures") return { many: names(d.failures.map((f) => f.run.employeeId), employees), at: since(d) };
+        return { e: of(d.run.employeeId) ?? d.item.employee, at: since(d) };
+      }
+    }
+  };
+  const { e, many, at } = by();
   return (
-    <div ref={line} className="d-from">
-      {avatar ?? (e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null)}
-      <span className="d-who">{e ? <><b>{e.name}</b> </> : null}{verb}</span>
-      {about ? <><span className={`d-sep ${shown ? "" : "d-off"}`} aria-hidden>·</span><span className={`d-about ${shown ? "" : "d-off"}`}>{about}</span></> : null}
-      {at ? <><span className="d-sep" aria-hidden>·</span><span className="d-at" title={dateLong(at)}>{ageLong(at)}</span></> : null}
+    <div className="d-by">
+      {row.kind === "alert" ? <OmegaAvatar size={24} /> : e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null}
+      <b>{many ?? e?.name ?? "Former employee"}</b>
+      {at ? <span className="d-at" title={dateLong(at)}>{ageLong(at)}</span> : null}
     </div>
   );
 }
 
-/** The open item's title: Display, a step smaller when it is a long question in the employee's own words, or over a
- *  card's brief. */
-const Title = ({ text, memo = false }: { text: string; memo?: boolean }) => <h2 className={`d-title ${text.length > 90 ? "d-title-sm" : memo ? "d-title-memo" : ""}`}>{text}</h2>;
+/** The open item's title, a step smaller when it is a long question in the employee's own words. */
+const Title = ({ text }: { text: string }) => <h2 className={`d-title ${text.length > 90 ? "d-title-sm" : ""}`}>{text}</h2>;
 
-/** A card's brief: each fact once, in labelled rows, with the attachment a row shows under its text. Its file is not
- *  one: it leads the card, above the question (`CardWork`). */
+/** The brief of a card asked before cards were one text: each fact once, in labelled rows, with the attachment a row
+ *  shows under its text. Such a card keeps the layout it was written for until you answer it: its file above the
+ *  question, the brief under the answers. */
 function Brief({ card }: { card: Card }) {
   const link = webUrl(card.link);
   const shown = (shows: BriefRow["shows"]): ReactNode => {
@@ -415,7 +382,7 @@ function Asked({ runs, who }: { runs: Run[]; who: string }) {
   );
 }
 
-/** The main action's button for the action bar: black, with ↵ on it. */
+/** The main action's button for the answer row: black, with ↵ on it. */
 function Main({ label, icon, disabled, title, onClick }: { label: string; icon?: IconName; disabled?: boolean; title?: string; onClick: () => void }) {
   return (
     <button type="button" className="btn btn-primary" data-main disabled={disabled} title={title} onClick={onClick}>
@@ -443,7 +410,6 @@ function AlertBody({ a, ctx, actions }: { a: Alert; ctx: DetailContext; actions:
   };
   return (
     <>
-      <From e={null} avatar={<OmegaAvatar size={24} />} verb={<><b>OmegaStar</b> couldn't back up the office</>} about={null} at={a.since} />
       <Title text="Backups aren't working" />
       <p className="d-why">{lastGood(a.lastAt)}. {sentence(a.error)}</p>
       {actions(
@@ -473,8 +439,7 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
   const pick = Math.max(0, ways.findIndex((o) => o.way === way));
   return (
     <>
-      <From e={proposer ?? null} verb="wants to hire" about={null} at={p.createdAt} />
-      <h2 className="d-title">{hireTitle(p)}</h2>
+      <Title text={hireTitle(p)} />
       {ways.length ? (
         <div className="hire-ways">
           <ChoiceRows label={hireTitle(p)} options={ways} pick={pick} onPick={(k) => setWay(ways[k]?.way ?? "hire")} disabled={false} />
@@ -489,7 +454,6 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
               <li key={a.id}>
                 <button type="button" className="d-also-row" onClick={() => ctx.select(a.id)}>
                   <span className="d-also-t">{a.title}</span>
-                  {a.word ? <span className={`tag ${a.word === "Failed" ? "tag-attn" : ""}`}>{a.word}</span> : null}
                   <span className="d-also-age num">{a.age}</span>
                 </button>
               </li>
@@ -507,13 +471,17 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
   );
 }
 
-/** A card decision's cards, answered in place: its lead card with its buttons in the bar (`slot`), or a run's several
- *  questions together, the to-dos that go with them, and who else asks the same. */
+/** A card decision's cards, answered in place: its lead card with its buttons in the answer row (`slot`), or under the card
+ *  when someone asks the same with other choices; or a run's several questions together. Then the to-dos that go with
+ *  them, and who else asks the same. */
 function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }: {
   d: CardDecision<Item>; group: Group<Item> | null; e: EmployeeView; employees: EmployeeView[]; act: ItemActions; actions: Portal; slot: HTMLElement | null;
-  /** A choice is answered in the bar alone (`CardView`'s `inBar`). */
+  /** A choice is answered in the answer row alone (`CardView`'s `inBar`). */
   inBar?: boolean;
 }) {
+  // Beside another's choices the answers stay with their own question, so you never read them as the other's.
+  const [own, setOwn] = useState<HTMLElement | null>(null);
+  const beside = d.differ.length > 0;
   const who = firstName(e.name);
   const also = names(d.also.map((r) => r.employeeId).filter((id) => id !== e.id), employees);
   const c = leadOf(d.cards);
@@ -529,9 +497,10 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
         <>
           <div className="d-card d-card-main">
             <CardView
-              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot} inBar={inBar}
+              card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={beside ? own : slot} inBar={inBar}
               under={(id) => tasks.filter((x) => after(x) === id).map((x) => line(x))}
             />
+            {beside ? <div className="d-slot cv-slot" ref={setOwn} /> : null}
           </div>
           {c.card.brief.length ? <Brief card={c.card} /> : null}
         </>
@@ -539,23 +508,20 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
       {loose.length ? <div className="d-subs">{loose.map((x) => line(x, true))}</div> : null}
       {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
       {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
-      {group ? <GroupMore d={d} group={group} who={who} act={act} actions={actions} /> : null}
+      {group ? <GroupMore d={d} group={group} who={who} act={act} /> : null}
     </>
   );
 }
 
-/**
- * The team's week with a card from one of its reviews waiting on you: everyone's names and when, the title, how many
- * things need a yes and where each is, then that review's question under who asks, answered in the bar. Beside its
- * buttons, whose routine the yes is about, by name. Under it, the week as one list, each asking review's row saying
- * what it asks and where. A review's news, which asks no yes, sits where the question would.
- */
+/** The team's week with a card from one of its reviews waiting on you: the title, how many things need a yes and where
+ *  each is, then that review's question under who asks, answered in the answer row. Beside its buttons, whose routine
+ *  the yes is about, by name. Under it, the week as one list, each asking review's row saying what it asks and where.
+ *  A review's news, which asks no yes, sits where the question would. */
 function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>; group: Group<Item> | null; ctx: DetailContext; actions: Portal; slot: HTMLElement | null }) {
   const { employees, routines = [] } = ctx;
   const e = employees.find((x) => x.id === d.run.employeeId) ?? d.item.employee;
   const who = firstName(e.name);
   const act = ctx.actionsFor(d);
-  const week = rowThreads(d.item.thread);
   const lead = leadOf(d.cards);
   const asks = isOpen(lead.card);
   const routine = routineOf(lead, routines, employees);
@@ -563,7 +529,6 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
   const heading = asks ? "Needs your yes" : `News from ${who}`;
   return (
     <>
-      <From e={null} verb={<b>{names(week.map((t) => t.root.employeeId), employees)}</b>} about={null} at={since(d)} />
       <Title text="Your team's week" />
       <p className="d-why">{where.line}</p>
       <section className="d-sec" aria-label={heading}>
@@ -576,9 +541,9 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
       <Asked runs={askedAbout(d.thread, d.run)} who={who} />
       <section className="d-sec" aria-label="This week's reviews">
         <h3 className="d-sec-h">This week's reviews</h3>
-        <WeekRows week={week} employees={employees} asks={where.rows} />
+        <WeekRows week={rowThreads(d.item.thread)} employees={employees} asks={where.rows} />
       </section>
-      {asks ? actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>) : null}
+      {asks && !d.differ.length ? actions(<span className="wk-for" title={yesFor(lead.card, e, routine)}>{routine ? <><b>{firstName(routine.owner.name)}'s</b> {routine.label}</> : yesFor(lead.card, e, routine)}</span>) : null}
     </>
   );
 }
@@ -635,17 +600,16 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       foot = archive(true);
       break;
   }
-  const memo = !!lead?.card.brief.length;
+  const brief = !!lead?.card.brief.length;
+  const work = lead && !filesAreChoices(lead.card) ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} /> : null;
   const asked = d.type === "card" ? askedAbout(d.thread, d.run) : [];
   const report = d.type === "answered" || d.type === "proposal" || d.type === "card" || failures ? null : d.run.summary;
   return (
     <>
-      {failures
-        ? <From e={null} verb={<><b>{names(failures.map((f) => f.run.employeeId), employees)}</b> couldn't finish</>} about={null} at={since(d)} />
-        : <From e={e} verb={d.type === "card" ? null : verbOf(d)} about={d.type === "answered" ? null : topic(d.thread, employees, people)} at={since(d)} />}
-      {lead ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} /> : null}
-      <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} memo={memo} />
+      {brief ? work : null}
+      <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} />
       {why ? <p className="d-why">{why}</p> : null}
+      {brief ? null : work}
       {body}
       <Asked runs={asked} who={who} />
       <Report who={who} text={report} run={d.run} />
@@ -686,13 +650,12 @@ function recommends(card: Card): string | null {
   return n ? `${a.verb} ${n} of ${a.items.length}` : null;
 }
 
-/**
- * A run's several questions, one under another, the first the entry's title. A choice shows its options as rows, and
- * No, with the employee's pick already chosen; change any, then one Send answers them all, after an Undo window. Reply in words answers a choice in your own words
- * instead, or asks about it first. A question that needs words, a list or a to-do is answered on its own card, and Send
- * waits for it. Reply to the employee, beside Send, opens a line under them all: your words about every card at once (a
- * question, or more to go on), sent now and answering none. While the run is still working nothing is answered yet.
- */
+/** A run's several questions, one under another, the first the entry's title. A choice shows its options as rows, and
+ *  No, with the employee's pick already chosen; change any, then one Send answers them all, after an Undo window.
+ *  Reply answers a choice in your own words instead, or asks about it first. A question that needs words, a list or a
+ *  to-do is answered on its own card, and Send waits for it. Reply to the employee, beside Send, opens a line under
+ *  them all: your words about every card at once (a question, or more to go on), sent now and answering none. While
+ *  the run is still working nothing is answered yet. */
 function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: OpenCard[]; e: EmployeeView; act: ItemActions; actions: Portal }) {
   const who = firstName(e.name);
   const going = usePendingAnswers();
@@ -727,17 +690,21 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
         {cards.map((c, n) => {
           const a = c.card.ask;
           const titled = n === 0;
+          const brief = c.card.brief.length > 0;
+          const work = titled || filesAreChoices(c.card) ? null : <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} working={isLive(c.run)} />;
           return (
             <li key={c.index} className="d-q">
-              {titled ? null : <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} working={isLive(c.run)} />}
+              {brief ? work : null}
               {titled ? null : <div className="d-q-t">{c.card.message}</div>}
               {!titled && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
+              {brief ? null : work}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
+                {brief ? null : <CardContext card={c.card} />}
                 <CardProposal proposal={c.card.proposal} />
-                <ChoiceRows
+                <ChoiceRows<number | "no">
                   label={c.card.message} pick={picks[c.index] ?? a.recommended} disabled={working} onPick={(pick) => setPicks((p) => ({ ...p, [c.index]: pick }))}
                   options={[
-                    ...a.choices.map((label, i) => ({ key: i as number | "no", label, detail: a.details[i], tag: i === a.recommended && !resume(c.card) ? `${who}'s pick` : null })),
+                    ...choiceOptions(c.card, c.run.id, c.index),
                     { key: "no", label: resume(c.card) ? "Dismiss" : "No" },
                   ]}
                 />
@@ -746,7 +713,7 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
                     type="button" className="btn btn-ghost btn-sm" aria-expanded={!!writing[c.index]} disabled={working}
                     onClick={() => setWriting((w) => ({ ...w, [c.index]: !w[c.index] }))}
                   >
-                    <Icon name="reply" size={14} /> Reply in words
+                    Reply
                   </button>
                 </div>
                 {writing[c.index] ? (
@@ -759,11 +726,11 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
                     />
                   </div>
                 ) : null}
-                <CardContext card={unshown(c.card)} />
+                {brief ? <CardContext card={unshown(c.card)} /> : null}
               </>) : (
                 <div className="d-card"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
               )}
-              {c.card.brief.length ? <Brief card={c.card} /> : null}
+              {brief ? <Brief card={c.card} /> : null}
             </li>
           );
         })}
@@ -773,13 +740,13 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
         <>
           {n ? (
             <Main
-              label={label} icon="send" disabled={working || waiting.length > 0}
+              label={label} disabled={working || waiting.length > 0}
               title={working ? `Waiting for ${who} to finish` : waiting.length ? `Answer ${who}'s other ${waiting.length === 1 ? "question" : "questions"} first` : undefined}
               onClick={send}
             />
           ) : null}
-          <button type="button" className="btn" aria-expanded={replying} disabled={working} data-entry-reply onClick={() => setReplying((r) => !r)}>
-            <Icon name="reply" size={14} /> Reply to {who}
+          <button type="button" className="btn btn-ghost" aria-expanded={replying} disabled={working} data-entry-reply onClick={() => setReplying((r) => !r)}>
+            Reply to {who}
           </button>
         </>,
       ) : null}
@@ -817,7 +784,7 @@ function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; o
   );
 }
 
-/** A to-do that goes with the entry's lead card, on one line: what to do, then Open and I've done it. Under an item
+/** A to-do that goes with the entry's lead card, on one line: what to do, then Open and Done. Under an item
  *  its steps are its tooltip; on its own (`steps`) they show under the line, since nothing else says them. */
 function TaskLine({ c, e, act, steps: shown }: { c: OpenCard; e: EmployeeView; act: ItemActions; steps: boolean }) {
   const steps = c.card.ask.type === "task" ? c.card.ask.steps.trim() : "";
@@ -831,8 +798,7 @@ function TaskLine({ c, e, act, steps: shown }: { c: OpenCard; e: EmployeeView; a
   );
 }
 
-/** What a choice card is about, under its choices: its link and up to three images, as the card shows them in a
- *  conversation. Its file leads it, above its question. */
+/** What a choice card is about: its link and up to three images, as the card shows them in a conversation. */
 function CardContext({ card }: { card: Card }) {
   const link = webUrl(card.link);
   if (!link && !card.images.length) return null;
@@ -848,7 +814,7 @@ function CardContext({ card }: { card: Card }) {
 
 /** The others in a group: one employee's cards about the same thing. Each shows its pick, and one button answers the
  *  whole group with them. */
-function GroupMore({ d, group, who, act, actions }: { d: CardDecision<Item>; group: Group<Item>; who: string; act: ItemActions; actions: Portal }) {
+function GroupMore({ d, group, who, act }: { d: CardDecision<Item>; group: Group<Item>; who: string; act: ItemActions }) {
   const going = usePendingAnswers();
   const others = group.decisions.filter((x) => x.id !== d.id);
   if (!others.length) return null;
@@ -859,24 +825,22 @@ function GroupMore({ d, group, who, act, actions }: { d: CardDecision<Item>; gro
   const recommended = (c: OpenCard): CardReply => ({ type: "choice", index: c.card.ask.type === "choices" ? c.card.ask.recommended : 0 });
   const about = group.about.replace(/[-_]+/g, " ");
   return (
-    <>
-      <section className="d-sec" aria-label={`${others.length} more from ${who} about ${about}`}>
-        <h3 className="d-sec-h">{Count(others.length)} more from {who} about {about}</h3>
-        <ul className="d-also-list">
-          {others.map((x) => (
-            <li key={x.id} className="d-also-row d-also-still">
-              <span className="d-also-t">{x.cards[0].card.message}</span>
-              <span className="d-also-pick">{recommends(x.cards[0].card)}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-      {ready.length > 1 ? actions(
-        <button type="button" className="btn" onClick={() => act.answerMany(ready.map((x) => ({ card: x.cards[0], reply: recommended(x.cards[0]) })), ready.map((x) => x.id))}>
+    <section className="d-sec" aria-label={`${others.length} more from ${who} about ${about}`}>
+      <h3 className="d-sec-h">{Count(others.length)} more from {who} about {about}</h3>
+      <ul className="d-also-list">
+        {others.map((x) => (
+          <li key={x.id} className="d-also-row d-also-still">
+            <span className="d-also-t">{x.cards[0].card.message}</span>
+            <span className="d-also-pick">{recommends(x.cards[0].card)}</span>
+          </li>
+        ))}
+      </ul>
+      {ready.length > 1 ? (
+        <button type="button" className="btn d-also-all" onClick={() => act.answerMany(ready.map((x) => ({ card: x.cards[0], reply: recommended(x.cards[0]) })), ready.map((x) => x.id))}>
           <Icon name="checklist" size={14} /> Answer {ready.length === 2 ? "both" : `all ${ready.length}`} with {who}'s picks
-        </button>,
+        </button>
       ) : null}
-    </>
+    </section>
   );
 }
 
@@ -933,20 +897,20 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
   const one = cards.length === 1 ? cards[0] : null;
   const working = isLive(run);
   const answer = (index: number, reply: CardReply) => ctx.answerParked(run, index, reply);
-  const memo = !!one?.card.brief.length;
+  const brief = !!one?.card.brief.length;
+  const work = one && !filesAreChoices(one.card) ? <CardWork card={one.card} runId={run.id} index={one.index} name={who} working={working} /> : null;
   return (
     <>
-      <From e={e} verb="asked, and you parked it" about={topic({ root: run, replies: [], related: [] }, ctx.employees, ctx.people)} at={run.endedAt ?? run.createdAt} />
-      {one ? <CardWork card={one.card} runId={run.id} index={one.index} name={who} working={working} /> : null}
-      <Title text={one ? one.card.message : `${Count(cards.length)} parked questions`} memo={memo} />
-      {one?.card.why && !memo ? <p className="d-why">{one.card.why}</p> : null}
-      {one && memo ? <Brief card={one.card} /> : null}
+      {brief ? work : null}
+      <Title text={one ? one.card.message : `${Count(cards.length)} parked questions`} />
+      {one?.card.why && !brief ? <p className="d-why">{one.card.why}</p> : null}
+      {brief ? null : work}
+      {one && brief ? <Brief card={one.card} /> : null}
       <div className="d-card d-card-main">
         {one
           ? <CardView card={unshown(one.card)} runId={run.id} index={one.index} e={e} working={working} onAnswer={(reply) => answer(one.index, reply)} actionsSlot={slot} />
           : <CardList runId={run.id} cards={cards} e={e} working={working} onAnswer={answer} />}
       </div>
-      <Report who={who} text={memo ? null : run.summary} run={run} />
     </>
   );
 }
@@ -955,12 +919,8 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
 function ArchivedBody({ row, ctx, actions }: { row: Extract<Row, { kind: "archived" }>; ctx: DetailContext; actions: Portal }) {
   const { thread: t, employee: e } = row.item;
   const team = isTeamWeek(t);
-  const view = rowView(row, ctx);
   return (
     <>
-      {team
-        ? <From e={null} verb={<b>{view.title}</b>} about={null} at={activityAt(t)} />
-        : <From e={e} verb="reported" about={null} at={activityAt(t)} />}
       {/* Named by what it was about; the report under it says what it said, once. */}
       <Title text={team ? "Your team's week" : topic(t, ctx.employees, ctx.people)} />
       {team ? <FiledWeek week={t} employees={ctx.employees} routines={ctx.routines ?? []} /> : <ItemThread item={row.item} e={e} onSendDone={null} />}

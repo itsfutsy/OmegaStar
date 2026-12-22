@@ -258,8 +258,6 @@
 .wk-yes-t b { font-weight: 650; margin-right: 6px; }
 .wk-yes-t + .d-q-why { margin-top: 2px; }
 .wk-yes-t ~ .d-card-main { margin-top: 14px; }
-/* Its choices are all in the bar, so a card with nothing else to show leaves no gap on the page. */
-.wk-yes-t ~ .d-card-main:not(:has(.cv-card > *)) { display: none; }
 .wk-for { min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wk-for b { font-weight: 650; color: var(--ink); }
 .wk-done { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 0; font-size: var(--t-md); line-height: 1.5; color: var(--ink); }

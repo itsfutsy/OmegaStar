@@ -1,6 +1,6 @@
 /* ------------------------------------------------ cards: what an employee asks you, with the answer built in.
    Rules are scoped under .cv-card / .cv-ask. Shared by threads and the Inbox, which puts a card's buttons in its
-   action bar (CardView's actionsSlot); that bar's slot carries .cv-slot, so the buttons keep their card styles there. */
+   answer row (CardView's actionsSlot); that row's slot carries .cv-slot, so the buttons keep their card styles there. */
 
 /* A card in a thread: its question and why, then what it is about, then the answer. One level, no box around it. */
 .cv-ask { display: flex; flex-direction: column; gap: 2px; margin: 0; }
@@ -29,7 +29,7 @@
 /* The employee's pick: outlined and labelled, never filled, so no option looks chosen before you choose. */
 :is(.cv-card, .cv-slot) .card-pick { box-shadow: inset 0 0 0 1.5px var(--ink); }
 :is(.cv-card, .cv-slot) .card-choices .btn[aria-pressed="true"] { background: var(--sunken); color: var(--ink); }
-/* What each choice means, when the choices are answered in the bar: read on the card, never only in a tip. */
+/* What each choice means, when the choices are answered in the row alone: read on the card, never only in a tip. */
 .card-choice-notes { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13.5px; line-height: 1.45; }
 .card-choice-notes > div { display: contents; }
 .card-choice-notes dt { font-weight: 600; color: var(--ink); }
@@ -69,16 +69,9 @@
 }
 :is(.cv-card, .cv-slot) .card-steps .md, :is(.cv-card, .cv-slot, .d-q) .card-proposal-line .md { font-size: 14px; color: inherit; }
 :is(.cv-card, .cv-slot) .card-steps:has(.md > ol) { padding-left: 0; border-left: 0; }
-:is(.cv-card, .cv-slot) .card-steps .md > ol { list-style: none; margin: 0; padding: 0; max-width: 68ch; counter-reset: step; }
-:is(.cv-card, .cv-slot) .card-steps .md > ol > li {
-  counter-increment: step; position: relative; margin: 0; padding: 10px 0 10px 32px;
-  border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.5; color: var(--ink);
-}
-/* The number sits beside the step's text, which may run as inline text and marks, so it is placed, not a grid cell. */
-:is(.cv-card, .cv-slot) .card-steps .md > ol > li::before {
-  content: counter(step); position: absolute; left: 0; top: 10px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 600;
-  color: var(--ink-2); background: color-mix(in srgb, var(--ink) 4%, var(--canvas)); box-shadow: inset 0 0 0 1px var(--line);
-}
+:is(.cv-card, .cv-slot) .card-steps .md > ol { margin: 0; padding-left: 24px; max-width: 720px; font-size: var(--t-md); line-height: 1.5; color: var(--ink); }
+:is(.cv-card, .cv-slot) .card-steps .md > ol > li { margin: 0; padding: 4px 0 4px 8px; }
+:is(.cv-card, .cv-slot) .card-steps .md > ol > li::marker { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
 :is(.cv-card, .cv-slot, .d-q) .card-proposal { margin: 0; display: flex; flex-direction: column; gap: 6px; }
 :is(.cv-card, .cv-slot, .d-q) .card-proposal-head { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
 :is(.cv-card, .cv-slot, .d-q) .card-proposal-head b { font-weight: 650; color: var(--ink-2); }
@@ -102,36 +95,30 @@
 :is(.cv-card, .cv-slot) .card-item { position: relative; outline: none; }
 :is(.cv-card, .cv-slot) .card-item + .card-item { border-top: 1px solid var(--line); }
 :is(.cv-card, .cv-slot) .card-item:focus-visible { box-shadow: inset 0 0 0 2px var(--ink-2); }
-:is(.cv-card, .cv-slot) .card-item-row {
-  --id-col: min(160px, calc(var(--id-ch, 8) * 1.1ch + 4px));
-  display: grid; grid-template-columns: 16px var(--id-col) minmax(0, 1fr) 14px; align-items: center; column-gap: 10px;
-  padding: 10px 14px; font-size: 13.5px; line-height: 1.45; cursor: pointer; transition: background var(--d-ui) var(--ease);
-}
-:is(.cv-card, .cv-slot) .card-items-timed .card-item-row { grid-template-columns: 16px var(--id-col) min(140px, calc(var(--when-ch, 8) * 1ch + 4px)) minmax(0, 1fr) 14px; }
-:is(.cv-card, .cv-slot) .card-item-edited .card-item-row { grid-template-columns: 16px var(--id-col) minmax(0, 1fr) auto 14px; }
-:is(.cv-card, .cv-slot) .card-items-timed .card-item-edited .card-item-row { grid-template-columns: 16px var(--id-col) min(140px, calc(var(--when-ch, 8) * 1ch + 4px)) minmax(0, 1fr) auto 14px; }
+:is(.cv-card, .cv-slot) .card-item-row { display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 14px; cursor: pointer; transition: background var(--d-ui) var(--ease); }
 :is(.cv-card, .cv-slot) .card-item-row:hover { background: var(--raised); }
-:is(.cv-card, .cv-slot) .card-item-row > svg { color: var(--faint); }
+:is(.cv-card, .cv-slot) .card-item-row > .btn { flex: none; }
+:is(.cv-card, .cv-slot) .card-item-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+:is(.cv-card, .cv-slot) .card-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 :is(.cv-card, .cv-slot) :is(.card-item-id, .card-item-when, .card-item-about) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:is(.cv-card, .cv-slot) .card-item-id { font-weight: 650; color: var(--ink); }
-:is(.cv-card, .cv-slot) .card-item-when { font-size: 13px; color: var(--muted); }
-:is(.cv-card, .cv-slot) .card-item-about { color: var(--muted); }
+:is(.cv-card, .cv-slot) .card-item-id { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
+:is(.cv-card, .cv-slot) .card-item-when { flex: none; font-size: 13px; color: var(--muted); }
+:is(.cv-card, .cv-slot) .card-item-about { font-size: 14px; line-height: 20px; color: var(--muted); }
 :is(.cv-card, .cv-slot) .card-item-open .card-item-about { white-space: normal; }
 :is(.cv-card, .cv-slot) .card-check { position: relative; flex: none; display: inline-flex; cursor: pointer; }
 :is(.cv-card, .cv-slot) .card-check input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 :is(.cv-card, .cv-slot) .card-check-box {
   width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-inner);
-  box-shadow: inset 0 0 0 1.5px var(--line-strong); background: var(--surface); color: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--faint); background: var(--surface); color: transparent;
   transition: background var(--d-ui) var(--ease), box-shadow var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
 }
-:is(.cv-card, .cv-slot) .card-check input:checked + .card-check-box { background: var(--accent); box-shadow: none; color: var(--accent-ink); }
+:is(.cv-card, .cv-slot) .card-check input:checked + .card-check-box { background: var(--ink); box-shadow: none; color: var(--canvas); }
 :is(.cv-card, .cv-slot) .card-check input:disabled + .card-check-box { opacity: 0.5; }
-:is(.cv-card, .cv-slot) .card-item-body { padding: 2px 14px 14px 40px; }
+:is(.cv-card, .cv-slot) .card-item-body { padding: 0 14px 14px 42px; }
 :is(.cv-card, .cv-slot) .card-item-text { max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
 :is(.cv-card, .cv-slot) .card-item-acts { display: flex; gap: 4px; margin: 8px 0 0 -11px; }
-:is(.cv-card, .cv-slot) .card-item-noted { display: block; width: calc(100% - 54px); margin: 0 14px 12px 40px; height: 30px; font-size: 13px; }
+:is(.cv-card, .cv-slot) .card-item-noted { display: block; width: calc(100% - 56px); margin: 0 14px 12px 42px; height: 30px; font-size: 13px; }
 :is(.cv-card, .cv-slot) .card-items-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--line); background: var(--raised); font-size: var(--t-sm); }
-.card-items-count { margin-left: auto; color: var(--muted); }
 :is(.cv-card, .cv-slot) .card-kbd, .card-items-foot .card-kbd { margin-left: 8px; font-size: var(--t-xs); opacity: 0.6; }
 
 /* Later's menu (it opens in a popover, outside the card): when it comes back, or a day you pick. */
@@ -140,7 +127,7 @@
 .card-later-pick { display: flex; align-items: center; gap: 6px; padding: 4px; }
 .card-later-pick .input { height: 28px; font-size: var(--t-sm); }
 
-/* "Reply in words" keeps its pressed look while its line is open. */
+/* "Reply" keeps its pressed look while its line is open. */
 :is(.cv-card, .cv-slot) .card-choices .btn[aria-expanded="true"], .card-items-foot .btn[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
 
 /* The work a card is about (a draft, a video, files to compare) leads it, so each question sits directly over its options. */
@@ -179,10 +166,11 @@
 :is(.cv-card, .cv-slot) .card-chosen { background: var(--sel); color: var(--sel-ink); box-shadow: none; }
 :is(.cv-card, .cv-slot) .card-chosen svg { color: var(--sel-ink); }
 
-.card-options { display: grid; gap: 8px; max-width: 70ch; }
+.card-options { display: grid; gap: 8px; max-width: 720px; }
+.card-option-w { position: relative; min-width: 0; }
 .card-option {
   display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 12px; row-gap: 2px; align-items: start;
-  width: 100%; padding: 12px 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); text-align: left; color: var(--ink);
+  width: 100%; padding: 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); text-align: left; color: var(--ink);
   transition: box-shadow var(--d-ui) var(--ease);
 }
 .card-option:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -195,13 +183,19 @@
 .card-option-t { grid-column: 2; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
 .card-option-tag { grid-column: 3; grid-row: 1 / span 2; align-self: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
+/* The way into a choice's own file, at the end of its row; the file opens under it. */
+.card-option-w:has(> .card-option-read) > .card-option { padding-right: 88px; }
+.card-option-read { position: absolute; top: 14px; right: 14px; border-radius: var(--r-inner); font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.card-option-read:hover { text-decoration-color: currentColor; }
+.card-option-w > .cv-work { margin: 8px 0 4px; }
+
 .card-sub { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; font-size: 13.5px; line-height: 1.45; }
 .card-sub-mark { color: var(--muted); text-align: center; }
 .card-sub-t { min-width: 0; color: var(--ink); }
 .card-sub .cv-card { gap: 0; }
 .card-sub .card-choices { flex-wrap: nowrap; }
 .card-sub-steps { grid-column: 2 / -1; margin-top: 6px; }
-.card-item > .card-sub { padding: 2px 14px 10px 40px; }
+.card-item > .card-sub { padding: 0 14px 12px 42px; }
 
 :is(.cv-card, .cv-slot, .cv-work) .card-file-editing { padding: 10px; }
 :is(.cv-card, .cv-slot, .cv-work) .card-file-edit { display: block; width: 100%; min-height: 160px; resize: vertical; padding: 10px 12px; font: inherit; font-size: 14px; line-height: 1.6; }

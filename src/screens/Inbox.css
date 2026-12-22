@@ -1,13 +1,14 @@
 /* ================================================ The Inbox: the list on the left, one item open on the right.
-   The list says what each item needs in one word; the open item has its evidence above and its actions in a bar at
-   the foot. Settling an item closes its row as the next rises into place (see Inbox.tsx). */
+   The open item is its question, one short text and what you choose from, with its answers straight under them.
+   Settling an item closes its row as the next rises into place (see Inbox.tsx). */
 .ibx { height: 100%; display: grid; grid-template-columns: clamp(300px, 26% + 100px, 420px) minmax(0, 1fr); min-height: 0; }
-/* A toast lands above the open item's action bar, never on its buttons (.toasts reads --toasts-bottom). */
-:root:has(.ibx) { --toasts-bottom: 92px; }
+/* The answers sit wherever the open item's words end, so a toast lands over the foot of the list, never on them. */
+:root:has(.ibx):not(:has(.slideover-on)) .toasts { left: calc(var(--toasts-left) + 16px); translate: none; align-items: flex-start; }
+:root:has(.ibx):not(:has(.slideover-on)) .toast { max-width: calc(clamp(300px, (100vw - var(--toasts-left)) * 0.26 + 100px, 420px) - 32px); }
 
 /* ------------------------------------------------ the list */
 .ilist { container: ilist / inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
-/* The list's bar, level with the open item's: the Inbox's filters, or the other view's name and count, then the way
+/* The list's bar, level with the open item's: how many wait, or the other view's name and count, then the way
    to Later and the Archive. */
 .ilist-bar { flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); padding: 0 12px 0 20px; }
 .ilist-name { flex: 1; min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: var(--t-md); font-weight: 650; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
@@ -15,19 +16,14 @@
 .ilist-views { flex: none; display: flex; gap: 2px; margin-left: auto; }
 .ilist-views .btn { color: var(--muted); }
 .ilist-views .btn[aria-pressed="true"] { background: var(--sel); color: var(--sel-ink); }
-/* The filters take the room the bar has; the 4px each side keeps a chip's focus ring from being cut. */
-.ilist-chips { flex: 1; min-width: 0; height: 100%; position: relative; display: flex; align-items: center; gap: 6px; margin: 0 -4px; padding: 0 4px; overflow: hidden; }
-.ilist-chips .chip { flex: none; }
-.ilist-chips .chip svg { margin-right: -2px; color: currentColor; opacity: 0.7; }
 /* Later and the Archive say what they hold in a line under the bar. */
 .ilist-note { flex: none; margin: 0; padding: 0 20px 14px; font-size: var(--t-sm); color: var(--muted); }
-.ilist-ruler { position: absolute; top: 0; left: 0; display: flex; gap: 6px; visibility: hidden; pointer-events: none; }
 
 .irows { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 6px 8px 24px; border-top: 1px solid var(--line); outline: none; }
 /* The open row's grey: one highlight under the rows, in the open row's slot. It holds still while a settled row closes
    and the next rises into it, and slides when you move. Quiet, so the open item's title and its button lead. */
 .irow-hl { position: absolute; top: 0; left: 0; z-index: 0; border-radius: var(--r-card); background: var(--sunken); opacity: 0; pointer-events: none; }
-/* A row: avatar, title (two lines at most) over who and what about, and its word and age in a fixed right track. */
+/* A row: avatar, title (two lines at most) over whose it is, and its age in a fixed right track. */
 .irow {
   position: relative; z-index: 1;
   display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 12px; row-gap: 2px; align-items: start;
@@ -41,7 +37,7 @@
 .irow-noav { width: 28px; height: 28px; border-radius: 50%; background: var(--sunken); }
 /* OmegaStar's own avatar, on what it needs you for: its mark on the sidebar's ultramarine. */
 .irow-noav.omega-av { display: inline-flex; align-items: center; justify-content: center; flex: none; background: var(--side); color: var(--side-ink); }
-.d-from > .omega-av { width: 24px; height: 24px; margin-right: 10px; }
+.d-by > .omega-av { width: 24px; height: 24px; }
 .irow-t {
   grid-column: 2; min-width: 0; font-size: var(--t-base); font-weight: 560; line-height: 1.35; color: var(--ink);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
@@ -51,7 +47,7 @@
 /* At the smallest width a question gets a third line, so it keeps its end. */
 @container ilist (max-width: 360px) { .irow-t { -webkit-line-clamp: 3; } }
 .irow-m { grid-column: 2; min-width: 0; font-size: var(--t-sm); line-height: 16px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The word sits on the title's first line and the time on the row's last line, whatever the title's length. */
+/* The time sits on the row's last line, whatever the title's length; a tag (parked, failed) on the title's first. */
 .irow-r { grid-column: 3; grid-row: 1 / span 2; align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 5px; font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
 .irow-age { margin-top: auto; line-height: 16px; }
 .irow-unread .irow-age { color: var(--ink); }
@@ -67,8 +63,8 @@
 /* The focus ring shows for Tab focus only (the grey says where J and K are), inset with the row's radius, over the fill. */
 .irow:focus-visible { box-shadow: none; }
 .irows[data-tab] .irow:focus-visible { box-shadow: inset 0 0 0 2px var(--live); }
-/* On the open row's grey a word's fill steps up, so it stays a tag. */
-.irow-on .tag:not(.tag-hire, .tag-attn) { background: var(--surface); }
+/* On the open row's grey a tag's fill steps up, so it stays a tag. */
+.irow-on .tag:not(.tag-attn) { background: var(--surface); }
 .irow-on .av-proposed { background: var(--surface); }
 /* A row that left while the pointer was over the list keeps its place, faded, until the pointer leaves. */
 .irow-held { opacity: 0.45; }
@@ -87,18 +83,13 @@
 
 /* ------------------------------------------------ the open item */
 .ibx-detail { container: detail / inline-size; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
-/* One centred column for bar, body and foot, so a wide window has no dead band. */
+/* One centred column for bar, body and answers, so a wide window has no dead band and everything shares two edges. */
 .ibx-detail { --d-pad: max(40px, calc((100% - 720px) / 2)); }
-.d-bar { flex: none; display: flex; align-items: center; gap: 4px; height: var(--head-h); padding: 0 calc(var(--d-pad) - 8px) 0 var(--d-pad); font-size: 12.5px; color: var(--muted); }
-.d-num { min-width: 52px; margin-right: 4px; white-space: nowrap; }
-.d-nav { display: inline-flex; gap: 2px; }
-.d-bar .btn-icon { color: var(--muted); }
-.d-bar .btn-icon:hover:not(:disabled) { color: var(--ink); }
-.d-bar .btn-icon svg { width: 16px; height: 16px; }
-.d-bar [aria-label="More for this item"] svg path { stroke-width: 2.6; }
-.d-bar .btn[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
-/* Keys on the controls they press: L on Later. */
-.d-bar [data-later]::after, .d-bar [data-card-later]::after { content: "L"; font: 600 11px/1 var(--font-ui); padding: 3px 5px; margin-left: 3px; border-radius: 3px; box-shadow: inset 0 0 0 1px currentColor; opacity: 0.55; }
+.d-bar { flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); padding: 0 var(--d-pad); }
+/* A quiet button's words, not its box, line up with the column's edge. */
+.d-bar > .btn:last-of-type { margin-right: -12px; }
+.d-by { min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.d-by b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 650; color: var(--ink); }
 
 /* The open item and, while it gives way, the one leaving under it: they overlap, so no frame is empty. */
 .d-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -114,34 +105,32 @@
   .d-swap.leave-rise { animation-duration: 100ms; }
   .d-swap.enter-rise { animation-delay: 70ms; }
 }
-.d-body { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--d-pad) 48px; }
-.d-foot { flex: none; display: flex; align-items: center; gap: 8px; min-height: 68px; padding: 14px var(--d-pad); border-top: 1px solid var(--line); }
+/* The answers follow the words. An item taller than the window scrolls, and they stay at its foot. */
+.d-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 4px var(--d-pad); }
+.d-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 20px var(--d-pad) 24px; }
+:is(.d-foot, .d-slot) .btn { height: 38px; padding: 0 16px; font-size: 14px; }
+.d-foot > .btn:last-child { align-self: flex-end; margin-left: auto; margin-right: -16px; }
 .d-slot:empty { display: none; }
 .d-slot, .d-acts { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .d-acts:empty { display: none; }
-/* Next takes the bar's free width before it gives way. */
-.d-next { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding: 4px 0 4px 16px; font-size: 12.5px; color: var(--muted); border-radius: var(--r-inner); }
-.d-next:hover { color: var(--ink); }
-.d-next-t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* One line: who and what they did, what about (which gives way first), and when; a dot with even space each side. */
-.d-from { display: flex; align-items: center; min-width: 0; overflow: hidden; font-size: 13px; line-height: 1.45; color: var(--muted); white-space: nowrap; }
-.d-from .d-off { display: none; }
-.d-from[data-measure] .d-off { display: inline; }
-.d-from > .av { margin-right: 10px; }
-.d-from b { font-weight: 700; color: var(--ink); }
-.d-who { flex: none; }
-.d-about { flex: none; }
-.d-at { flex: none; }
-.d-sep { flex: none; margin: 0 8px; color: var(--faint); }
-/* The work a card is about leads it, under who asks. */
-.d-from + .cv-work { margin: 14px 0 24px; }
-.d-title { margin: 14px 0 0; font-size: 34px; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.04em; line-height: 1.12; color: var(--ink); text-wrap: balance; overflow-wrap: anywhere; }
-.d-title-sm { font-size: 26px; letter-spacing: -0.035em; line-height: 1.2; }
-.d-title-memo { max-width: 20em; font-size: 28px; letter-spacing: -0.035em; line-height: 1.18; }
-.d-why { margin: 12px 0 0; max-width: 64ch; font-size: var(--t-md); line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+/* A card that asks for words is answered on the row itself; in a narrow window its line takes a row of its own. */
+.d-slot:has(> .card-text), .d-slot > .card-text { flex: 1; }
+.d-slot > .card-text { flex-wrap: wrap; }
+.d-slot > .card-text .input { flex-basis: 240px; }
+.d-title { margin: 0; max-width: 720px; font-size: 28px; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.035em; line-height: 1.18; color: var(--ink); text-wrap: pretty; overflow-wrap: anywhere; }
+.d-title-sm { font-size: 24px; line-height: 1.22; }
+.d-why { margin: 16px 0 0; max-width: 720px; font-size: 17px; line-height: 1.55; color: var(--ink-2); text-wrap: pretty; }
+/* What it is about sits between its text and its answers; on a card with a brief, above the question. */
+.d-body > .cv-work { margin: 24px 0 0; }
+.d-body > .cv-work:first-child { margin: 0 0 24px; }
 .d-card { margin-top: 24px; }
-/* A card's brief: a label column and a text column, a row for each fact, the attachment a row shows under its text. */
+.d-card-main > .cv-card { gap: 24px; }
+/* A card whose answers are all in the row under it leaves no gap on the page. */
+.d-card-main:has(> .cv-card:empty) { display: none; }
+/* A link is a line of text here, so the answers stay the only buttons. */
+.d-card .card-link { height: auto; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.d-card .card-link:hover { text-decoration-color: currentColor; }
+/* An older card's brief: a label column and a text column, a row for each fact, the attachment a row shows under its text. */
 .d-brief { display: grid; grid-template-columns: 96px minmax(0, 1fr); column-gap: 24px; max-width: 780px; margin: 20px 0 0; }
 .d-brief > dt { padding: 12px 0; border-top: 1px solid var(--line); font-size: 12.5px; font-weight: 600; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .d-brief > dd { min-width: 0; margin: 0; padding: 12px 0; border-top: 1px solid var(--line); }
@@ -153,32 +142,28 @@
 .d-brief-att { margin-top: 12px; max-width: 760px; }
 .d-qs .d-brief { margin-top: 10px; }
 .d-card .card-choices, .d-card .card-items, .d-card .card-answered { margin-bottom: 0; }
-.d-card .card-items { max-width: 860px; border-radius: 0; box-shadow: none; background: none; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow: visible; }
-.d-card .card-item-row { padding: 10px 2px; }
+.d-card .card-items { max-width: 720px; border-radius: 0; box-shadow: none; background: none; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow: visible; }
+.d-card .card-item-row { padding: 12px 0; }
 .d-card .card-item-row:hover { background: none; }
-.d-card .card-item-row:hover .card-item-id { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
-.d-card .card-item-body { padding: 2px 2px 16px 28px; }
-.d-card .card-item-noted { width: calc(100% - 30px); margin: 0 2px 12px 28px; }
-.d-card .card-item > .card-sub { padding: 2px 2px 10px 28px; }
-.d-subs { max-width: 860px; margin-top: 16px; }
-.d-subs > .card-sub { padding: 8px 2px; border-top: 1px solid var(--line); }
+/* The button's words, not its box, line up with the column's edge. */
+.d-card .card-item-row > .btn { margin-right: -12px; }
+.d-card .card-item-body { padding: 0 0 16px 28px; }
+.d-card .card-item-noted { width: calc(100% - 28px); margin: 0 0 12px 28px; }
+.d-card .card-item > .card-sub { padding: 0 0 12px 28px; }
+:is(.d-card, .d-slot) .card-text :is(.input, .btn) { height: 38px; font-size: 14px; }
+.d-subs { max-width: 720px; margin-top: 16px; }
+.d-subs > .card-sub { padding: 8px 0; border-top: 1px solid var(--line); }
 .d-subs > .card-sub:last-child { border-bottom: 1px solid var(--line); }
-/* The card's own Later is the bar's Later here. */
-.d-body [data-card-later], .d-slot [data-card-later] { display: none; }
-/* Enter presses the main card's black button when the bar has no main action of its own; it wears the key. */
-/* The card's buttons in the bar: the bar's size, no box of their own, and the key Enter here is (plain ↵, not the
-   thread's ⌘↵). For a choice, Enter is the employee's pick. */
-.d-slot .btn-sm { height: 32px; padding: 0 12px; font-size: 13px; }
-/* The card's controls wrap inside the bar rather than run past its edge. */
+/* The card's own buttons in the answer row wrap inside it rather than run past its edge. */
 .d-slot { flex: 0 1 auto; }
-.d-slot > .card-choices, .d-slot > .card-items-foot { row-gap: 8px; }
+.d-card-main > .d-slot { margin-top: 16px; }
+.d-slot > .card-choices, .d-slot > .card-items-foot { gap: 8px; }
 .d-slot .card-items-foot { padding: 0; border: 0; background: none; }
-.d-slot .card-kbd { display: none; }
-.ibx-detail:not(:has([data-main])) .d-slot :is(.btn-primary, .card-pick):not(:disabled, :has(.kbd, .kc))::after,
+/* Enter presses the main card's black button when the answer row has none of its own; it wears the key. */
 .ibx-detail:not(:has([data-main], .d-slot > *)) :is(.d-card-main, .d-thread .tp) .btn-primary:not(:disabled, :has(.kbd, .kc, .card-kbd))::after { content: "↵"; font: 600 11px/1 var(--font-ui); padding: 3px 5px; margin-left: 6px; border-radius: 3px; box-shadow: inset 0 0 0 1px currentColor; opacity: 0.55; }
-.ibx-detail:has(.d-slot .btn-primary) .d-slot .card-pick::after { content: none; }
-/* Next gives way when the card's own controls fill the bar. */
-.d-foot:has(.d-slot > * > :nth-child(4)) .d-next { display: none; }
+/* The team's week: whose routine the yes is about, on a line over the answers. */
+.d-foot:has(.wk-for) { flex-wrap: wrap; }
+.d-foot:has(.wk-for) .d-acts { order: -1; flex: 1 0 100%; }
 .d-note { margin: 12px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .d-error { margin: 20px 0 0; max-height: 240px; overflow: auto; padding: 12px 16px; border-radius: var(--r-card); background: var(--sunken); font: 12px/1.6 var(--font-mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -208,6 +193,7 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-also-t b { font-weight: 600; }
 .d-also-age { width: 28px; text-align: right; font-size: var(--t-sm); color: var(--muted); }
 .d-also-still { grid-template-columns: minmax(0, 1fr) auto; }
+.d-also-all { margin-top: 12px; }
 .d-also-pick { font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); }
 .d-fails .d-also-row { grid-template-columns: auto minmax(0, 1fr) auto; }
 .d-fails .d-also-t { font-weight: 500; }
@@ -218,9 +204,9 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-other .cv-work { margin-top: 12px; }
 
 /* A run's several questions: each with its choices, the employee's pick already chosen. */
-.d-qs { list-style: none; margin: 28px 0 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
+.d-qs { list-style: none; margin: 24px 0 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
 .d-q-t { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
-.d-q-why { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.d-q-why { margin: 4px 0 0; max-width: 720px; font-size: var(--t-base); line-height: 1.55; color: var(--ink-2); text-wrap: pretty; }
 .d-q-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
 .d-q-words { margin-top: 10px; }
 .d-entry-reply { margin-top: 28px; }
@@ -262,17 +248,9 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 
 @container detail (max-width: 640px) {
   .ibx-detail, .d-bar, .d-body, .d-foot { --d-pad: 28px; }
-  .d-title { font-size: 26px; letter-spacing: -0.035em; line-height: 1.18; }
+  .d-title { font-size: 24px; }
   .d-title-sm { font-size: 22px; }
-  .d-foot:has(.d-acts > *, .d-slot > * > :not([data-card-later])) .d-next { display: none; }
-  /* The items card's count gives way first: its button already says how many. */
-  .d-slot .card-items-count { display: none; }
-  /* The team's week: whose routine the yes is about goes above the buttons, which wrap rather than run past the
-     edge, Reply in words down to its icon. */
-  .d-foot:has(.wk-for) { flex-wrap: wrap; row-gap: 10px; }
-  .d-foot:has(.wk-for) .d-acts { order: -1; flex: 1 0 100%; }
-  .d-foot:has(.wk-for) .d-slot { min-width: 0; }
-  .d-foot:has(.wk-for) .d-slot .tip-words { display: none; }
+  .d-foot { gap: 0; }
+  :is(.d-foot, .d-slot) .kc { display: none; }
+  .d-slot, .d-slot > .card-choices, .d-slot > .card-items-foot { gap: 4px; }
 }
-/* The slot counts as holding something only for what shows there (the card's own Later is the bar's Later). */
-.d-foot:not(:has(.d-acts > *, .d-slot > * > :not([data-card-later]), .d-next)) { display: none; }

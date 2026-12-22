@@ -637,7 +637,7 @@ impl Office {
             .map(|(who, line)| BriefRow { label: "Conflicts with".into(), text: format!("{who}'s line, also waiting for you: \"{line}\". If you add both, the page says both."), shows: None })
             .collect();
         rows.append(&mut card.brief);
-        rows.truncate(*cards::BRIEF_ROWS.end());
+        rows.truncate(cards::MAX_BRIEF_ROWS);
         card.brief = rows;
         #[cfg(test)]
         if let Some(hook) = lock(&self.0.line_checked).clone() {
@@ -658,7 +658,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         }
         // The card's rows are the conflicts, then the close page lines, cut at the card's limit: whether a line made the
         // cut is its place in that order.
-        let room = *cards::BRIEF_ROWS.end();
+        let room = cards::MAX_BRIEF_ROWS;
         for (i, (who, line)) in conflicts.iter().enumerate() {
             let named = if i < room { format!("Your card names it, so {ceo} sees both and decides.") } else { format!("Your card has no room to name it, and both wait for {ceo}.") };
             note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". {named}"));

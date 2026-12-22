@@ -3,11 +3,11 @@
 // and answering it answers them all; where one of them offers other choices, their card shows in it too. Runs that
 // didn't finish on the same error close together are one entry. Pure.
 import type { Card, Run, Thread } from "../api/types";
-import { activityAt, blockedNow, broken, flags, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads";
+import { activityAt, blockedNow, broken, flags, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
 
 /** Something waiting on you in a row (`item`). `thread`: the row's thread it is in; `run`: the run it is about. */
 export type Decision<T> = { id: string; item: T; thread: Thread; run: Run } & (
-  | { type: "card"; cards: OpenCard[]; also: Run[]; differ: OpenCard[] }   // cards: the run's, open or held; also: other runs asking the same; differ: other runs' cards on it with other choices
+  | { type: "card"; cards: OpenCard[]; also: Run[]; differ: OpenCard[]; joined: T[] }   // cards: the run's, open or held; also: other runs asking the same; differ: other runs' cards on it with other choices; joined: the rows of both that hold nothing else
   | { type: "flag"; text: string }                            // something OmegaStar flagged
   | { type: "proposal" }                                       // a tidy's bigger changes wait for your OK; run: the tidy
   | { type: "blocked" }                                        // blocked on a tool you could allow
@@ -43,7 +43,7 @@ function rowDecisions<T extends { thread: Thread }>(item: T): Decision<T>[] {
   for (const x of open) {
     for (const run of [...x.replies].reverse().concat(x.root)) {
       const cards = unsent(run);
-      if (cards.some((c) => !c.card.answer)) out.push({ type: "card", id: `${run.id}:cards`, item, thread: x, run, cards, also: [], differ: [] });
+      if (cards.some((c) => !c.card.answer)) out.push({ type: "card", id: `${run.id}:cards`, item, thread: x, run, cards, also: [], differ: [], joined: [] });
     }
     const last = latestFinished(x);
     if (tidyAsks(x.root)) out.push({ type: "proposal", id: `${x.root.id}:proposal`, item, thread: x, run: x.root });
@@ -87,6 +87,7 @@ export function decisions<T extends { thread: Thread }>(items: T[]): Decision<T>
         const theirs = seen.cards.find((c) => !c.card.answer && topic(c.card) === key);
         if (theirs && differs(theirs.card, d.cards[0].card)) seen.differ.push(d.cards[0]);
         else seen.also.push(d.run);
+        if (all.every((x) => x === d || x.item !== d.item)) seen.joined.push(d.item);
         continue;
       }
       claim(d);
@@ -94,6 +95,13 @@ export function decisions<T extends { thread: Thread }>(items: T[]): Decision<T>
     out.push(d);
   }
   return failuresTogether(out);
+}
+
+/** The rows an entry stands for, by their threads' first runs: Later puts them all away, so nothing the entry shows
+ *  comes straight back as one of its own. */
+export function rowsOf<T extends { thread: Thread }>(d: Decision<T>): string[] {
+  const items = d.type === "failures" ? d.failures.map((f) => f.item) : d.type === "card" ? [d.item, ...d.joined] : [d.item];
+  return [...new Set(items.map((i) => i.thread.root.id))];
 }
 
 /** When a decision started waiting on you: when its run ended. */

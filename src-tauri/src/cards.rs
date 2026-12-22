@@ -16,8 +16,10 @@ const SIGN_IN: &str = "sign-in:";
 const LOOSE_ENDS: &str = "loose-ends:";
 /// A card's question, as the Inbox item's title.
 const QUESTION_CHARS: usize = 80;
-/// The one line under the question.
+/// The one line under the question of news, a chore or a proposal OmegaStar raises.
 pub const WHY_CHARS: usize = 140;
+/// The one text under the question of a card that asks something: what a yes does, and the catch.
+const ASK_WHY_CHARS: usize = 280;
 const KEY_CHARS: usize = 60;
 const MAX_CHOICES: usize = 4;
 /// The buttons every decision card has already, so never one of its choices.
@@ -53,10 +55,8 @@ const IMAGE_KINDS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 /// A company page heading a line is proposed for, and the line.
 const SECTION_CHARS: usize = 60;
 const LINE_CHARS: usize = 300;
-/// A brief's rows, a row's label and its text.
-pub(crate) const BRIEF_ROWS: std::ops::RangeInclusive<usize> = 2..=5;
-const BRIEF_LABEL_CHARS: usize = 24;
-const BRIEF_TEXT_CHARS: usize = 400;
+/// Most labelled rows on a proposal OmegaStar raises.
+pub(crate) const MAX_BRIEF_ROWS: usize = 5;
 /// The question a line for the company page is put to you with.
 pub const ADD_LINE: &str = "Add to the company page?";
 /// The question a line that replaces lines already on the company page is put to you with.
@@ -125,7 +125,7 @@ pub fn close_key(raw: &str) -> Result<String> {
 }
 
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
-/// question, an optional line on why, and for anything but a chore a key naming what it is about. Any card may carry a
+/// question, an optional why, and for anything but a chore a key naming what it is about. Any card may carry a
 /// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
 /// labelled files to compare; files and images are as given (the caller checks where they are). An empty list or text,
 /// or false, counts as left out.
@@ -138,17 +138,11 @@ pub fn card(args: &Value) -> Result<Card> {
     if n > QUESTION_CHARS {
         return Err(AppError::invalid(format!(
             "message is the question itself, at most {QUESTION_CHARS} characters (yours has {n}), e.g. 'Merge PR #12, the pricing page?'. \
-Put the reason in why, at most {WHY_CHARS}."
+What a yes does goes in why."
         )));
     }
     if message.matches('?').count() > 1 {
         return Err(AppError::invalid("A card asks one thing. Raise one card for each decision."));
-    }
-    let why = text("why").map(one_line);
-    if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > WHY_CHARS) {
-        return Err(AppError::invalid(format!(
-            "why is one line of at most {WHY_CHARS} characters (yours has {n}): what it changes or costs. The rest stays in your report."
-        )));
     }
     let task = args.get("task").filter(|t| !t.is_null());
     let given = [list("choices").is_some(), list("items").is_some(), text("chore").is_some(), task.is_some(), flag("question"), flag("news")];
@@ -174,6 +168,22 @@ Put the reason in why, at most {WHY_CHARS}."
         (ask, None) => ask,
     };
     let chore = matches!(ask, CardAsk::Chore { .. });
+    let why = text("why").map(one_line);
+    let (most, says) = match ask {
+        CardAsk::Chore { .. } | CardAsk::News => (WHY_CHARS, "one line on what it changes"),
+        _ => (ASK_WHY_CHARS, "what a yes does, then the catch"),
+    };
+    if args.get("brief").is_some_and(|b| !b.is_null() && b.as_array().is_none_or(|rows| !rows.is_empty())) {
+        return Err(AppError::invalid(format!(
+            "A card has no brief any more. Put it in why, at most {most} characters: {says}. \
+Proof, history and sources stay in this conversation, one click from the card."
+        )));
+    }
+    if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > most) {
+        return Err(AppError::invalid(format!(
+            "why is at most {most} characters on this card (yours has {n}): {says}. The rest stays in this conversation."
+        )));
+    }
     let key = match (chore, text("key")) {
         (true, _) => None,
         (false, Some(k)) => Some(ask_key(k)?),
@@ -209,56 +219,7 @@ Put the reason in why, at most {WHY_CHARS}."
     card.files = files;
     card.link = text("link").map(web_link).transpose()?;
     card.images = images;
-    card.brief = match args.get("brief") {
-        None | Some(Value::Null) => vec![],
-        Some(Value::Array(rows)) if rows.is_empty() => vec![],
-        Some(Value::Array(rows)) => brief(rows, &card)?,
-        Some(_) => return Err(AppError::invalid("brief is a list of rows, e.g. [{\"label\": \"The fix\", \"text\": \"...\"}], not text.")),
-    };
     Ok(card)
-}
-
-/// A card's brief: 2 to 5 rows, each a one-line label and its text, and optionally which of the card's attachments it
-/// shows, each attachment shown by one row at most.
-fn brief(raw: &[Value], card: &Card) -> Result<Vec<BriefRow>> {
-    if !BRIEF_ROWS.contains(&raw.len()) {
-        return Err(AppError::invalid(format!(
-            "brief is {} to {} labelled rows, e.g. [{{\"label\": \"The problem\", \"text\": \"...\"}}, {{\"label\": \"The fix\", \"text\": \"...\", \"shows\": \"link\"}}]. Leave it out on a card that needs none.",
-            BRIEF_ROWS.start(),
-            BRIEF_ROWS.end()
-        )));
-    }
-    let mut rows: Vec<BriefRow> = vec![];
-    for r in raw {
-        if !r.is_object() || r.get("shows").is_some_and(|v| !v.is_string() && !v.is_null()) {
-            return Err(AppError::invalid("Each brief row is {\"label\": \"...\", \"text\": \"...\"}, with shows, if given, one of images, file or link."));
-        }
-        let field = |k: &str| r.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
-        let label = one_line(field("label"));
-        if label.is_empty() || label.chars().count() > BRIEF_LABEL_CHARS {
-            return Err(AppError::invalid(format!("Each brief row needs a label of 1 to {BRIEF_LABEL_CHARS} characters on one line, e.g. 'The fix'.")));
-        }
-        let text = field("text");
-        let n = text.chars().count();
-        if n == 0 || n > BRIEF_TEXT_CHARS {
-            return Err(AppError::invalid(format!(
-                "Brief row '{label}': text is 1 to {BRIEF_TEXT_CHARS} characters (it has {n}). Say each fact once; a longer draft goes in file."
-            )));
-        }
-        let shows = match field("shows") {
-            "" => None,
-            "images" if !card.images.is_empty() => Some(Shows::Images),
-            "file" if card.file.is_some() || !card.files.is_empty() => Some(Shows::File),
-            "link" if card.link.is_some() => Some(Shows::Link),
-            s @ ("images" | "file" | "link") => return Err(AppError::invalid(format!("Brief row '{label}' shows the card's {s}, but the card has none. Add it, or leave shows out."))),
-            _ => return Err(AppError::invalid(format!("Brief row '{label}': shows is one of images, file or link."))),
-        };
-        if let Some(other) = rows.iter().find(|x| shows.is_some() && x.shows == shows) {
-            return Err(AppError::invalid(format!("One brief row at most shows each attachment: '{}' and '{label}' both show it.", other.label)));
-        }
-        rows.push(BriefRow { label, text: text.to_string(), shows });
-    }
-    Ok(rows)
 }
 
 /// The files a card compares: 2 to 4, each a short label of its own and a path of a kind a card shows.
@@ -712,12 +673,12 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
 }
 
 /// The bullets of `page` that `line` shares most of its words with (`tidy::near_duplicate`) and does not replace: on a
-/// line the page check let through, the ones that name something else. At most `BRIEF_ROWS` of them.
+/// line the page check let through, the ones that name something else. At most `MAX_BRIEF_ROWS` of them.
 pub fn close_on_page<'a>(line: &str, replaces: &[String], page: &'a str) -> Vec<&'a str> {
     page.lines()
         .filter_map(page_bullet)
         .filter(|b| !replaces.iter().any(|r| r == b) && crate::tidy::near_duplicate(line, b))
-        .take(*BRIEF_ROWS.end())
+        .take(MAX_BRIEF_ROWS)
         .collect()
 }
 
@@ -1280,7 +1241,6 @@ mod tests {
         assert_eq!(err(json!({ "question": true, "news": true })), several);
         assert!(err(json!({ "message": "x".repeat(81), "choices": yes_no })).contains("at most 80 characters (yours has 81)"));
         assert_eq!(err(json!({ "message": "Merge #12? And #13?", "choices": yes_no })), "A card asks one thing. Raise one card for each decision.");
-        assert!(err(json!({ "why": "y".repeat(141), "choices": yes_no })).starts_with("why is one line of at most 140 characters (yours has 141)"));
         let c = card(&json!({ "message": " Merge PR #12? ", "why": "Busiest page.\nReviewed.", "key": "PR #12", "choices": yes_no })).unwrap();
         assert_eq!((c.message.as_str(), c.why.as_deref(), c.key.as_deref()), ("Merge PR #12?", Some("Busiest page. Reviewed."), Some("ask:pr-#12")));
         assert!(card(&json!({ "message": "Merge PR #12?", "choices": yes_no })).unwrap_err().message.starts_with("Add a key"));
@@ -1366,8 +1326,6 @@ mod tests {
         assert!(files_err(json!(["a.mp4", "b.mp4"])).starts_with("files is 2 to 4 labelled files to compare"));
         assert_eq!(err(json!({ "choices": go, "files": pair, "file": "draft.md" })), "Give file for one file, or files to compare several, not both.");
         assert!(card(&json!({ "message": "Reconnect Chrome.", "chore": "chrome", "files": pair })).unwrap_err().message.starts_with("files go with any card but a chore"));
-        let shows = json!([{ "label": "Why", "text": "Shorter." }, { "label": "Takes", "text": "Two cuts.", "shows": "file" }]);
-        assert_eq!(card(&asked(json!({ "choices": go, "files": pair, "brief": shows }))).unwrap().brief[1].shows, Some(Shows::File), "a brief row shows the files as it shows a file");
     }
 
     #[test]
@@ -1399,36 +1357,42 @@ mod tests {
     }
 
     #[test]
-    fn a_brief_is_a_few_labelled_rows_placing_the_attachments() {
+    fn a_card_that_asks_has_room_for_the_catch_and_news_for_a_line() {
+        let asks = [
+            json!({ "choices": [{ "label": "Merge", "recommended": true }] }),
+            json!({ "items": [{ "id": "c1", "text": "Post it." }] }),
+            json!({ "task": { "steps": "Open the app." } }),
+            json!({ "question": true }),
+        ];
+        let news = json!({ "news": true });
+        for (kind, most) in asks.iter().map(|a| (a, 280)).chain([(&news, 140)]) {
+            let why = |n: usize| {
+                let mut args = asked(kind.clone());
+                args["why"] = "é".repeat(n).into();
+                card(&args)
+            };
+            assert!(why(most).is_ok(), "{kind}");
+            let refused = why(most + 1).unwrap_err().message;
+            assert!(refused.starts_with(&format!("why is at most {most} characters on this card (yours has {})", most + 1)), "{refused}");
+        }
+        assert!(card(&json!({ "message": "Reconnect Chrome.", "chore": "chrome", "why": "y".repeat(141) })).unwrap_err().message.contains("at most 140 characters"));
+    }
+
+    #[test]
+    fn a_brief_is_refused_saying_where_its_words_go_now() {
         let go = json!([{ "label": "Merge", "recommended": true }]);
-        let rows = json!([
-            { "label": " The problem ", "text": " Grouped cards leave out the line.\n\n- One\n- Two " },
-            { "label": "The fix", "text": "Show it.", "shows": "images" },
-            { "label": "If you\nmerge", "text": "Only the Inbox changes.", "shows": "link" },
-        ]);
-        let c = card(&asked(json!({ "choices": go, "brief": rows, "images": ["a.png"], "link": "https://example.com/pull/12" }))).unwrap();
-        assert_eq!(c.brief[0], BriefRow { label: "The problem".into(), text: "Grouped cards leave out the line.\n\n- One\n- Two".into(), shows: None });
-        assert_eq!((c.brief[1].shows, c.brief[2].label.as_str(), c.brief[2].shows), (Some(Shows::Images), "If you merge", Some(Shows::Link)));
-        assert!(card(&asked(json!({ "choices": go, "brief": [] }))).unwrap().brief.is_empty(), "an empty brief counts as left out");
-        let row = |label: &str, text: &str| json!({ "label": label, "text": text });
-        let brief_err = |brief: Value| err(json!({ "choices": go, "brief": brief, "file": "draft.md" }));
-        assert!(brief_err(json!([row("Who", "Tim")])).starts_with("brief is 2 to 5 labelled rows"));
-        assert!(brief_err(json!((0..6).map(|i| row(&format!("Row {i}"), "x")).collect::<Vec<_>>())).starts_with("brief is 2 to 5 labelled rows"));
-        assert!(brief_err(json!([row(" ", "x"), row("B", "y")])).starts_with("Each brief row needs a label of 1 to 24 characters"));
-        assert!(brief_err(json!([row(&"l".repeat(25), "x"), row("B", "y")])).starts_with("Each brief row needs a label"));
-        assert_eq!(brief_err(json!([row("Who", " "), row("B", "y")])), "Brief row 'Who': text is 1 to 400 characters (it has 0). Say each fact once; a longer draft goes in file.");
-        assert!(brief_err(json!([row("Who", &"y".repeat(401)), row("B", "y")])).starts_with("Brief row 'Who': text is 1 to 400 characters (it has 401)"));
-        assert!(card(&asked(json!({ "choices": go, "brief": [row("Who", &"y".repeat(400)), row("B", "y")] }))).is_ok());
-        let shows = |s: &str| json!([row("Who", "Tim"), { "label": "Draft", "text": "Here.", "shows": s }]);
-        assert_eq!(brief_err(shows("images")), "Brief row 'Draft' shows the card's images, but the card has none. Add it, or leave shows out.");
-        assert!(brief_err(shows("link")).starts_with("Brief row 'Draft' shows the card's link, but the card has none"));
-        assert_eq!(brief_err(shows("picture")), "Brief row 'Draft': shows is one of images, file or link.");
-        assert_eq!(card(&asked(json!({ "choices": go, "brief": shows("file"), "file": "draft.md" }))).unwrap().brief[1].shows, Some(Shows::File));
-        let twice = json!([{ "label": "Who", "text": "Tim", "shows": "file" }, { "label": "Draft", "text": "Here.", "shows": "file" }]);
-        assert_eq!(brief_err(twice), "One brief row at most shows each attachment: 'Who' and 'Draft' both show it.");
-        assert!(brief_err(json!("The fix: show it.")).starts_with("brief is a list of rows"));
-        assert!(brief_err(json!([row("Who", "Tim"), "Draft"])).starts_with("Each brief row is"));
-        assert!(brief_err(json!([row("Who", "Tim"), { "label": "Draft", "text": "Here.", "shows": true }])).starts_with("Each brief row is"));
+        for brief in [json!([{ "label": "The fix", "text": "Show it." }]), json!("The fix: show it.")] {
+            let refused = err(json!({ "choices": go, "brief": brief }));
+            assert!(refused.contains("in why, at most 280 characters: what a yes does") && refused.contains("stay in this conversation"), "{refused}");
+        }
+        for short in [json!({ "news": true }), json!({ "chore": "chrome" })] {
+            let mut args = asked(short);
+            args["brief"] = json!([{ "label": "What changed", "text": "It shipped." }]);
+            assert!(err(args).contains("in why, at most 140 characters: one line"));
+        }
+        for left_out in [json!([]), json!(null)] {
+            assert!(card(&asked(json!({ "choices": go, "brief": left_out }))).is_ok());
+        }
     }
 
     #[test]
