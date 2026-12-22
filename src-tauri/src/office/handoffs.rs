@@ -1011,8 +1011,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
         Some((r, employee)) => match &r.kind {
             RunKind::Manual if r.prompt == DEFAULT_PROMPT => format!("This began when {ceo} started a run for {employee} from the app, with no instructions."),
             RunKind::Manual | RunKind::Chat | RunKind::Task { .. } | RunKind::Reply { .. } => {
-                let words: Vec<String> = std::iter::once(r.prompt.clone()).chain(steered(&r.id)).collect();
-                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&words.join(" ")))
+                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&r.prompt))
             }
             RunKind::HireDecided { .. } => {
                 let mut t = format!("This began with {ceo}'s decision on a hire {employee} proposed; OmegaStar wrote the message.");
@@ -1038,9 +1037,8 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
             RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. } => missing,
         },
     };
-    // A run OmegaStar began can take your words as it works too, and your answers on cards.
-    let began = chain.origin.iter().filter(|(r, _)| r.omega_wrote);
-    for (r, employee) in began.chain(chain.handoffs.iter().rev()) {
+    // Each is quoted by itself, so a long first message never crowds out what you decided after it.
+    for (r, employee) in chain.origin.iter().chain(chain.handoffs.iter().rev()) {
         let said = steered(&r.id);
         if !said.is_empty() {
             text += &format!("\n{ceo} also wrote into {employee}'s run on the way:");
@@ -1590,15 +1588,16 @@ before you finish. Otherwise finish now: OmegaStar starts a new run for you when
 
         let d = saved_run(&o.db, &bo, delegated(&delegating), "Count the stock.", RunState::Running, 30, None);
         steer(&o, &d, &["Use last week's sheet."]);
-        assert_eq!(source(&o, &d), "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"");
+        let began = "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock.\"\nPat also wrote into Ada's run on the way:\n> \"Only the warehouse.\"";
+        assert_eq!(source(&o, &d), began);
         // Bo asks Cy on: what Pat wrote into Bo's run on the way comes with it.
         let a = saved_run(&o.db, &cy, asked(&d, false), "Where is last week's sheet?", RunState::Running, 20, None);
-        assert_eq!(
-            source(&o, &a),
-            "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"\n\
-Pat also wrote into Bo's run on the way:\n\
-> \"Use last week's sheet.\""
-        );
+        assert_eq!(source(&o, &a), format!("{began}\nPat also wrote into Bo's run on the way:\n> \"Use last week's sheet.\""));
+        // A long first message never crowds out a yes that came after it.
+        let long = saved_run(&o.db, &ada, RunKind::Manual, &"Plan the launch. ".repeat(50), RunState::Succeeded, 15, None);
+        steer(&o, &long, &["Your card: \"Post it?\"\nChose: Post."]);
+        let d = saved_run(&o.db, &bo, delegated(&long), "Post it.", RunState::Running, 12, None);
+        assert!(source(&o, &d).ends_with("> \"Your card: \"Post it?\" Chose: Post.\""), "{}", source(&o, &d));
         // A hand-off from an older build's chat quotes the message it began with.
         let chat = saved_run(&o.db, &ada, RunKind::Chat, "Ask Bo for a date.", RunState::Succeeded, 10, Some(&ada.chat_session));
         let d = saved_run(&o.db, &bo, delegated(&chat), "Find a date.", RunState::Running, 5, None);
