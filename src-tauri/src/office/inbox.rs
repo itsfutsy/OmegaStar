@@ -1928,6 +1928,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_anywhere_in_your_own_words_waits_in_the_inbox_unless_the_mark_is_in_a_link() {
+        let dir = temp_dir("card-question-anywhere");
+        let e = employee_named("Cy");
+        let words = [
+            ("What did the last boost get us? I liked it.", true),
+            ("Fine by me.\nBut why now? Friday is busy", true),
+            ("Really?! Go ahead then.", true),
+            ("Go (or is it too soon?).", true),
+            ("Is it like https://example.com/a?b=1 or not? Go if so.", true),
+            ("Did you mean https://example.com/a?b=1?", true),
+            ("Use https://example.com/a?b=1 for it.", false),
+            ("Use (www.example.com/a?b=1&c=é), please.", false),
+            ("Use example.com/a?b=1", false),
+            ("Go ahead.", false),
+        ];
+        let runs: Vec<Run> = words.iter().map(|_| carded(&e)).map(|mut r| { r.cards[0].key = None; r }).collect();
+        let office = held_office(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        for ((text, asks), run) in words.iter().zip(&runs) {
+            let replies = office.answer_card(&run.id, 0, CardReply::Text { text: (*text).into() }).unwrap();
+            let s = office.db().run(&run.id).unwrap().unwrap().run;
+            assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
+            assert_eq!(replies[0].prompt.contains("this thread stays in their Inbox for your reply"), *asks, "{text}");
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn your_own_words_on_a_card_answer_it_and_wait_for_the_rest_like_a_tap() {
         let dir = temp_dir("card-text");
         let e = employee_named("Cy");
