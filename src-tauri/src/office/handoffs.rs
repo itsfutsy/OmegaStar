@@ -1038,7 +1038,9 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
             RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. } => missing,
         },
     };
-    for (r, employee) in chain.handoffs.iter().rev() {
+    // A run OmegaStar began can take your words as it works too, and your answers on cards.
+    let began = chain.origin.iter().filter(|(r, _)| r.omega_wrote);
+    for (r, employee) in began.chain(chain.handoffs.iter().rev()) {
         let said = steered(&r.id);
         if !said.is_empty() {
             text += &format!("\n{ceo} also wrote into {employee}'s run on the way:");

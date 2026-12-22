@@ -405,7 +405,7 @@ impl Office {
     /// answered it hears every answer at once, in one fixed message through `reply_with`, and its row is archived.
     /// Everyone waiting on the same thing (a chore, or a card with the same key) hears the same answer where it fits
     /// their card (a choice only where they offer it, `cards::same_reply`), and those still working hear it straight
-    /// away. Returns the reply runs it started.
+    /// away. Returns the runs `send_card_answers` gave it to.
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
@@ -586,7 +586,8 @@ impl Office {
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
     /// and archives its row (but not a conversation you are in, nor what still needs you), carrying on past a run that
     /// fails. A run still asking something else waits for its last card. A run back in the queue after the usage limit
-    /// only keeps its answered card: its retry carries on anyway. Returns the reply runs it started.
+    /// only keeps its answered card: its retry carries on anyway. Returns the runs that take the answers: a later turn
+    /// of the conversation at work now, else the reply run it started.
     pub(super) fn send_card_answers(&self, targets: &[(Run, Option<String>)]) -> Vec<Run> {
         let mut replies = vec![];
         for (t, said) in targets {
@@ -671,9 +672,9 @@ Approval covers only what is listed, so if something else is blocked, stop and s
     }
 
     /// `run_id` may be any run in the thread. The reply answers the thread's root and resumes the
-    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply
-    /// goes into that session's run while it works (`speaks_to`); one that carries files or rules, or that OmegaStar
-    /// wrote (`by`), is a run of its own.
+    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply, your answer
+    /// on an earlier turn's card included, goes into that session's run while it works (`speaks_to`); one that carries
+    /// files or rules, or that OmegaStar wrote for a button (`ReplyBy::App`), is a run of its own.
     fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
@@ -681,7 +682,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
         }
         let files = Self::decode_attachments(&attachments)?;
         let own_words = matches!(by, ReplyBy::Ceo | ReplyBy::Question);
-        let plain = files.is_empty() && allow_once.is_empty() && own_words;
+        let plain = files.is_empty() && allow_once.is_empty() && by != ReplyBy::App;
         let (root, mut reply, session, turns) = {
             let db = self.db();
             let t = Self::thread_in(&db, run_id)?;
