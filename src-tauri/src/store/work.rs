@@ -76,6 +76,13 @@ impl Store {
         Ok(self.conn.query_row("SELECT data FROM work WHERE id = ?", [id], |r| from_row(r, 0)).optional()?)
     }
 
+    /// The pieces of work run `run_id` closed, oldest first.
+    pub fn work_closed_in(&self, run_id: &str) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE state != 'open' AND json_valid(data) AND json_extract(data, '$.closedIn') = ? ORDER BY created_at")?;
+        let v = readable("work", st.query_map([run_id], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// The open pieces of work `owner` answers for, oldest first.
     pub fn open_work_of(&self, owner: &str) -> Result<Vec<Work>> {
         let mut st = self.conn.prepare("SELECT data FROM work WHERE owner = ? AND state = 'open' ORDER BY created_at")?;

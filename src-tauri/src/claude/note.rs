@@ -652,6 +652,7 @@ Decides alone: Pay a timesheet up to 40 hours for Zoë.\n\nAsks first: A new pay
             run_id: "r1".into(),
             closed_at: Some(now),
             result: Some(format!("Printed. {}", "é".repeat(400))),
+            closed_in: None,
         };
         let steps = (0..10).map(|i| Step { who: "Bo".into(), asked: format!("Price dish {i}."), state: StepState::of(RunState::Running) }).collect();
         let cards = (0..9).map(|i| Card::new(&format!("Approve dish {i}?"), None, Some(format!("dish-{i}")), CardAsk::Question)).collect();

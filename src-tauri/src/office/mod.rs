@@ -23,6 +23,7 @@ mod tidying;
 mod tools;
 mod visuals;
 mod work;
+mod work_lines;
 
 pub use handoffs::Handoff;
 pub use visuals::{image_data_url, image_mime, PAGE_CSP};
@@ -664,7 +665,7 @@ impl Office {
     fn recover(&self) -> Result<Vec<Run>> {
         let lost = if self.0.crashed { "OmegaStar closed unexpectedly while this run was in progress." } else { "OmegaStar stopped while this run was in progress." };
         let db = self.db();
-        let mut settled = vec![];
+        let (mut settled, mut lines) = (vec![], vec![]);
         for mut r in db.runs_in_state(RunState::Running)? {
             let run_dir = self.run_dir(&r.id);
             let home = self.employee_dir(&r.employee_id);
@@ -708,10 +709,12 @@ impl Office {
                 }
                 c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
             }
-            db.tx(|| {
+            lines.extend(db.tx(|| {
                 runs::record_changes(&db, &home, &r.employee_id, &r.id, since, changes)?;
-                db.save_run(&r)
-            })?;
+                work_lines::keep(&db, &mut r);
+                db.save_run(&r)?;
+                Ok(work_lines::at_end(&db, &r, now()))
+            })?);
             let _ = fs::remove_file(&before_path);
             match r.state {
                 RunState::Queued => log!("requeued {} after OmegaStar stopped (attempt {})", r.id, r.restarts),
@@ -724,6 +727,8 @@ impl Office {
         if unreadable > 0 {
             log!("lost {unreadable} running runs this build cannot read");
         }
+        drop(db);
+        self.show_lines(lines);
         Ok(settled)
     }
 }

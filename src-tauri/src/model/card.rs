@@ -24,7 +24,7 @@ pub struct Card {
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
     /// `ask:<what the employee named it>`, `chore:<subject>`, or for a proposal OmegaStar raised `company:`,
-    /// `owns:` or `company-page:` and what it is about, or `loose-ends:<run id>`. None on cards asked before keys.
+    /// `owns:` or `company-page:` and what it is about, `loose-ends:<run id>`, or `work:<work id>`. None on cards asked before keys.
     #[serde(default)]
     pub key: Option<String>,
     /// The file it is about, e.g. a draft to approve, which the card shows as it is now: a full path in the

@@ -804,13 +804,18 @@ impl Office {
                 if let Ok(e) = ended {
                     record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at), e.changes)?;
                 }
+                work_lines::keep(&db, &mut run);
                 db.save_run(&run)?;
-                db.employee(&run.employee_id)
+                Ok((db.employee(&run.employee_id)?, work_lines::at_end(&db, &run, ended_at)))
             })
         };
         match saved {
-            Ok(e) if matches!(run.state, RunState::Failed | RunState::Lost) => log_failed(&run, e.as_ref().map_or(&run.employee_id, |e| &e.slug), limit),
-            Ok(_) => {}
+            Ok((e, lines)) => {
+                if matches!(run.state, RunState::Failed | RunState::Lost) {
+                    log_failed(&run, e.as_ref().map_or(&run.employee_id, |e| &e.slug), limit);
+                }
+                self.show_lines(lines);
+            }
             Err(e) => log!("saving run {} failed: {e}", run.id),
         }
         if let Some((name, card)) = loose_ends {
@@ -859,6 +864,7 @@ impl Office {
             let db = self.db();
             db.tx(|| {
                 record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, since, e.changes)?;
+                work_lines::keep(&db, &mut run);
                 db.save_run(&run)?;
                 let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
                 db.session_started_for(&session, db.execution(&run.id)?.map(|c| c.harness))

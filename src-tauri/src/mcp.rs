@@ -150,7 +150,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
             office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner"), &waiting, s("waitingFor"))
         }
         "my_work" => office.my_work_tool(&run_id, &me, s("id")),
-        "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
+        "work_done" => office.work_done_tool(&run_id, &me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
     }
 }
