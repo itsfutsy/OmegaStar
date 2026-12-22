@@ -1,58 +1,57 @@
-type Save = () => Promise<boolean>;
+/** An open edit box: `save` stores its words and says whether they were kept. `saving`: a save under way, or done. */
+type Box = { save: () => Promise<boolean>; saving?: Promise<boolean> };
 
 /** The edit boxes open on each card, by their slot: `file` for its draft, `item:<id>` for one on its list. */
-const openBoxes = new Map<string, Map<string, Save>>();
+const openBoxes = new Map<string, Map<string, Box>>();
 const savesInFlight = new Map<string, Promise<boolean>>();
 
 const cardKey = (runId: string, index: number) => `${runId}:${index}`;
 
-/** Runs `save` as `key`, or joins the one already under way. */
-function once(key: string, save: Save): Promise<boolean> {
-  let going = savesInFlight.get(key);
-  if (!going) {
-    going = save().finally(() => savesInFlight.delete(key));
-    savesInFlight.set(key, going);
-  }
-  return going;
-}
-
-export function registerEditBox(runId: string, index: number, slot: string, save: Save): () => void {
+export function registerEditBox(runId: string, index: number, slot: string, save: () => Promise<boolean>): () => void {
   const card = cardKey(runId, index);
-  const boxes = openBoxes.get(card) ?? new Map<string, Save>();
-  openBoxes.set(card, boxes.set(slot, save));
+  const box: Box = { save };
+  const boxes = openBoxes.get(card) ?? new Map<string, Box>();
+  openBoxes.set(card, boxes.set(slot, box));
   return () => {
-    if (boxes.get(slot) === save) boxes.delete(slot);
+    if (boxes.get(slot) === box) boxes.delete(slot);
     if (!boxes.size && openBoxes.get(card) === boxes) openBoxes.delete(card);
   };
 }
 
+/** Saves a box once, however often it is asked: it only closes on the next render. A refused save can be tried again. */
+function saveOnce(box: Box): Promise<boolean> {
+  return (box.saving ??= box.save().then((saved) => {
+    if (!saved) box.saving = undefined;
+    return saved;
+  }));
+}
+
+async function saveInTurn(boxes: Box[]): Promise<boolean> {
+  for (const box of boxes) if (!(await saveOnce(box))) return false;
+  return true;
+}
+
 /** Saves one open box of a card. True when nothing is left to save. */
 export function saveBox(runId: string, index: number, slot: string): Promise<boolean> {
-  const card = cardKey(runId, index);
-  const boxes = openBoxes.get(card);
-  const save = boxes?.get(slot);
-  if (!boxes || !save) return Promise.resolve(true);
-  return once(`${card}/${slot}`, async () => {
-    const saved = await save();
-    // The box itself only closes on the next render, and an answer before then would save it again.
-    if (saved) boxes.delete(slot);
-    return saved;
-  });
+  const box = openBoxes.get(cardKey(runId, index))?.get(slot);
+  return box ? saveOnce(box) : Promise.resolve(true);
 }
 
-/** Saves every open box of a card, one after another, and stops at the first that fails. */
+/** Saves every box open on a card now, one after another, and stops at the first that fails. Leaving the card before
+ *  the last is saved closes them all, but their words still go out with the answer, so they are saved all the same. */
 export function saveEdit(runId: string, index: number): Promise<boolean> {
   const card = cardKey(runId, index);
-  return once(card, async () => {
-    for (const slot of [...(openBoxes.get(card)?.keys() ?? [])]) if (!(await saveBox(runId, index, slot))) return false;
-    return true;
-  });
+  let going = savesInFlight.get(card);
+  if (!going) {
+    going = saveInTurn([...(openBoxes.get(card)?.values() ?? [])]).finally(() => savesInFlight.delete(card));
+    savesInFlight.set(card, going);
+  }
+  return going;
 }
 
-/** Saves every open box of these cards, and stops at the first that fails. */
+/** Saves every box open on these cards now. True when all of them were kept. */
 export async function saveEdits(cards: { run: { id: string }; index: number }[]): Promise<boolean> {
-  for (const c of cards) if (!(await saveEdit(c.run.id, c.index))) return false;
-  return true;
+  return (await Promise.all(cards.map((c) => saveEdit(c.run.id, c.index)))).every(Boolean);
 }
 
 export const savingEdit = (runId: string, index: number): boolean => savesInFlight.has(cardKey(runId, index));
