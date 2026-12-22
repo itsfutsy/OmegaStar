@@ -144,12 +144,6 @@ What a yes does goes in why."
     if message.matches('?').count() > 1 {
         return Err(AppError::invalid("A card asks one thing. Raise one card for each decision."));
     }
-    if args.get("brief").is_some_and(|b| !b.is_null() && b.as_array().is_none_or(|rows| !rows.is_empty())) {
-        return Err(AppError::invalid(format!(
-            "A card has no brief any more. Say what a yes does and then the catch in why, at most {ASK_WHY_CHARS} characters. \
-Proof, history and sources stay in this conversation, one click from the card."
-        )));
-    }
     let task = args.get("task").filter(|t| !t.is_null());
     let given = [list("choices").is_some(), list("items").is_some(), text("chore").is_some(), task.is_some(), flag("question"), flag("news")];
     let ask = match given.iter().filter(|g| **g).count() {
@@ -179,6 +173,12 @@ Proof, history and sources stay in this conversation, one click from the card."
         CardAsk::Chore { .. } | CardAsk::News => (WHY_CHARS, "one line on what it changes"),
         _ => (ASK_WHY_CHARS, "what a yes does, then the catch"),
     };
+    if args.get("brief").is_some_and(|b| !b.is_null() && b.as_array().is_none_or(|rows| !rows.is_empty())) {
+        return Err(AppError::invalid(format!(
+            "A card has no brief any more. Put it in why, at most {most} characters: {says}. \
+Proof, history and sources stay in this conversation, one click from the card."
+        )));
+    }
     if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > most) {
         return Err(AppError::invalid(format!(
             "why is at most {most} characters on this card (yours has {n}): {says}. The rest stays in this conversation."
@@ -1337,7 +1337,12 @@ mod tests {
         let go = json!([{ "label": "Merge", "recommended": true }]);
         for brief in [json!([{ "label": "The fix", "text": "Show it." }]), json!("The fix: show it.")] {
             let refused = err(json!({ "choices": go, "brief": brief }));
-            assert!(refused.contains("in why, at most 280 characters") && refused.contains("stay in this conversation"), "{refused}");
+            assert!(refused.contains("in why, at most 280 characters: what a yes does") && refused.contains("stay in this conversation"), "{refused}");
+        }
+        for short in [json!({ "news": true }), json!({ "chore": "chrome" })] {
+            let mut args = asked(short);
+            args["brief"] = json!([{ "label": "What changed", "text": "It shipped." }]);
+            assert!(err(args).contains("in why, at most 140 characters: one line"));
         }
         for left_out in [json!([]), json!(null)] {
             assert!(card(&asked(json!({ "choices": go, "brief": left_out }))).is_ok());
