@@ -45,12 +45,11 @@ fn assemble(roots: Vec<Run>, replies: Vec<Run>) -> Vec<Thread> {
         .collect()
 }
 
-/// When a thread last moved: its newest reply (sent or finished), else the report itself.
+/// When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
 pub fn activity_at(root: &Run, replies: &[Run]) -> Ts {
-    replies
-        .iter()
-        .map(|r| r.ended_at.unwrap_or(r.created_at))
-        .chain(std::iter::once(root.ended_at.unwrap_or(root.created_at)))
+    std::iter::once(root)
+        .chain(replies)
+        .flat_map(|r| r.cards.iter().filter_map(|c| c.said_at).chain([r.ended_at.unwrap_or(r.created_at)]))
         .max()
         .unwrap_or(root.created_at)
 }

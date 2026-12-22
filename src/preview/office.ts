@@ -200,7 +200,7 @@ export function mk(id: string, employeeId: string, kind: RunKind, prompt: string
 }
 
 function card(message: string, ask: CardAsk, extra: Partial<Card> = {}): Card {
-  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, ...extra };
+  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, saidAt: null, ...extra };
 }
 
 const sched = (s: Schedule, slot: string): RunKind => ({ type: "scheduled", scheduleId: s.id, slot, label: s.label, quiet: s.quiet, ...(s.review ? { review: true } : {}) });
@@ -699,6 +699,12 @@ export function fullOffice(): World {
     end: ago(170), mins: 8, summary: "Eight questions, most of them from Mae's tickets.",
     cards: [card("Keep \"Can I pay yearly?\" now that yearly is by request?", { type: "choices", choices: ["Keep it", "Take it out"], recommended: 0, details: [] }, { key: "ask:pricing-page:faq", why: "Two studios asked this week." })],
   }));
+  // ---- Theo: a job Maren asked for in a conversation, finished in another run: OmegaStar says so here in one line
+  add(mk("story-1", "theo", { type: "task", label: "Riverbend case study", from: null, context: "" },
+    "Can you get the Riverbend Pilates case study onto the blog?", { end: onDay(-2, 11, 20), mins: 9, title: "Riverbend case study",
+    summary: "The draft is written and with Riverbend for their OK. I'll publish it once they say yes.",
+    cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos.", saidAt: ago(95) })],
+  }));
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
     end: ago(410), mins: 2, summary: "I need you to sign in first; the analytics session ran out.",
     cards: [card("Sign in to the analytics dashboard so I can pull October's numbers", { type: "chore", subject: "sign-in:analytics.fernbrook.app", url: "https://analytics.fernbrook.app/login" }, { key: "chore:sign-in:analytics.fernbrook.app" })],
@@ -808,8 +814,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 

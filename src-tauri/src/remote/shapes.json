@@ -340,6 +340,7 @@
               "message": "string",
               "parked": "boolean",
               "proposal": "null",
+              "saidAt": "null",
               "timesBack": "number",
               "why": "string"
             }
@@ -709,6 +710,7 @@
           "message": "string",
           "parked": "boolean",
           "proposal": "null",
+          "saidAt": "null",
           "timesBack": "number",
           "why": "string"
         }

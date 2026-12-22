@@ -150,7 +150,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
             office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner"), &waiting, s("waitingFor"))
         }
         "my_work" => office.my_work_tool(&run_id, &me, s("id")),
-        "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
+        "work_done" => office.work_done_tool(&run_id, &me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
     }
 }
@@ -214,7 +214,7 @@ pub(crate) fn tools() -> Value {
             "name": "track_work",
             "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague, and its owner or anyone holding a hand-off in it adds colleagues to waiting.",
             "inputSchema": obj(json!({
-                "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing'. Required to start one." },
+                "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing', in words the person who asked would know. Required to start one." },
                 "id": { "type": "string", "description": "Omit to start a piece of work; pass a work id of yours to change it." },
                 "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." },
                 "waiting": { "type": "array", "items": { "type": "string" }, "description": "Colleagues, by name, slug or id, that OmegaStar tells once when it closes, done or dropped, with what came of it. It is news at the top of their next run and wakes nobody. Added to a closed piece, they are told at once." },
@@ -228,10 +228,10 @@ pub(crate) fn tools() -> Value {
         }),
         json!({
             "name": "work_done",
-            "description": "Close a piece of work you own, as done, or as dropped. Hand-offs, checks and waits still open in it carry on.",
+            "description": "Close a piece of work you own, as done, or as dropped. When the person you work for asked for it in a conversation, OmegaStar tells them there, so raise no news of it. Hand-offs, checks and waits still open in it carry on.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "The work id." },
-                "result": { "type": "string", "description": "What came of it, in a sentence or two (at most 500 characters)." },
+                "result": { "type": "string", "description": "What came of it, written for the person who asked, in a sentence or two (at most 500 characters)." },
                 "dropped": { "type": "boolean", "description": "true when it was given up, not finished." }
             }), &["id", "result"]),
         }),
