@@ -794,7 +794,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
 
         // Closed from another run, with the first conversation long over.
         let later = saved_run(&o.db, &ada, standup("s1"), "Stand-up.", RunState::Running, 0, None);
-        let closed = office.work_done_tool(&talk.id, &ada, &id, "All checks pass.", false).unwrap();
+        let closed = office.work_done_tool(&later.id, &ada, &id, "All checks pass.", false).unwrap();
         assert_eq!(
             closed,
             json!({ "closed": "done", "note": "Closed. OmegaStar tells Bo at the top of their next run; nobody was woken. Hand-offs, checks and waits still open in it carry on." })

@@ -72,12 +72,11 @@ fn closed_by(db: &Store, run: &Run, at: Ts) -> Result<Vec<Line>> {
     Ok(lines)
 }
 
-/// Whether `run`, a run in `work`, raised a card of its own that you have or had in front of you. The chores and loose
-/// ends OmegaStar raises on a run say nothing of what came of it.
+/// Whether `run`, a run in `work`, raised news of its own that you have or had in front of you. A card that asks you for
+/// something does not say the work is closed, and news from a run outside `work` may be about anything.
 fn told_you(run: &Run, work: &Work) -> bool {
     let shown = |c: &Card| c.answer.as_ref().is_none_or(|a| !matches!(a.how, AnswerHow::Withdrawn | AnswerHow::Replaced));
-    let own = |c: &Card| !matches!(c.ask, CardAsk::Chore { .. }) && !matches!(c.proposal, Some(Proposal::Resume { .. }));
-    run.work.as_deref() == Some(work.id.as_str()) && run.cards.iter().any(|c| shown(c) && own(c))
+    run.work.as_deref() == Some(work.id.as_str()) && run.cards.iter().any(|c| c.ask == CardAsk::News && shown(c))
 }
 
 /// The line when `run` broke in an open piece that began in another conversation and nobody else hears of it.
@@ -423,19 +422,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_chore_the_closing_run_raised_does_not_count_as_telling_you() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let root = asked(&o.db, &ada);
-        let (office, _) = opened(&o).await;
-        let id = begun(&office, &root, &ada);
+    async fn a_card_that_asks_you_for_something_does_not_count_as_telling_you() {
+        for case in ["a chore", "a question"] {
+            let o = office();
+            let ada = employee(&o.db, "Ada", None);
+            let root = asked(&o.db, &ada);
+            let (office, _) = opened(&o).await;
+            let id = begun(&office, &root, &ada);
 
-        works(&office, &o.dir, &ada, standup("s1"), Some(&id), &result(None), |run| {
-            office.raise_chrome_chore(&run.id, "It could not open the page.").unwrap();
-            office.work_done_tool(&run.id, &ada, &id, "The listing is live.", false).unwrap();
-        })
-        .await;
-        assert_eq!(lines(&o.db, &root.id).len(), 1);
+            works(&office, &o.dir, &ada, standup("s1"), Some(&id), &result(None), |run| {
+                if case == "a chore" {
+                    office.raise_chrome_chore(&run.id, "It could not open the page.").unwrap();
+                } else {
+                    office.ask_card(&run.id, &ada, Card::new("Which plan is the studio on?", None, Some("ask:plan".into()), CardAsk::Question), false).unwrap();
+                }
+                office.work_done_tool(&run.id, &ada, &id, "The listing is live.", false).unwrap();
+            })
+            .await;
+            assert_eq!(lines(&o.db, &root.id), line("Done: Android store listing", "The listing is live."), "{case}");
+        }
     }
 
     #[tokio::test]

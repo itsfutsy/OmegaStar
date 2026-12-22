@@ -228,7 +228,7 @@ pub(crate) fn tools() -> Value {
         }),
         json!({
             "name": "work_done",
-            "description": "Close a piece of work you own, as done, or as dropped. When the person you work for asked for it in a conversation, OmegaStar tells them there. Hand-offs, checks and waits still open in it carry on.",
+            "description": "Close a piece of work you own, as done, or as dropped. When the person you work for asked for it in a conversation, OmegaStar tells them there, so raise no news of it. Hand-offs, checks and waits still open in it carry on.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "The work id." },
                 "result": { "type": "string", "description": "What came of it, written for the person who asked, in a sentence or two (at most 500 characters)." },
