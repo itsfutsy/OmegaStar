@@ -2,6 +2,7 @@
 
 use super::*;
 use super::guarded::Carried;
+use super::runs::Sent;
 use crate::cards;
 use crate::threads::View;
 
@@ -448,7 +449,7 @@ impl Office {
     /// answered it hears every answer at once, in one fixed message through `reply_with`, and its row is archived.
     /// Everyone waiting on the same thing (a chore, or a card with the same key) hears the same answer where it fits
     /// their card (a choice only where they offer it, `cards::same_reply`), and those still working hear it straight
-    /// away. Returns the reply runs it started.
+    /// away. Returns the runs `send_card_answers` gave it to.
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
@@ -509,7 +510,7 @@ impl Office {
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
                 cards::share_edits(&card, &mut c);
                 if !answer.text.is_empty() {
-                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Some(&c)) else { continue };
+                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Sent::OwnCard(&c)) else { continue };
                     submitted.push((id.clone(), event));
                 }
                 // Answered, so it no longer needs you for it. A question in your
@@ -630,7 +631,8 @@ impl Office {
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
     /// and archives its row (but not a conversation you are in, nor what still needs you), carrying on past a run that
     /// fails. A run still asking something else waits for its last card. A run back in the queue after the usage limit
-    /// only keeps its answered card: its retry carries on anyway. Returns the reply runs it started.
+    /// only keeps its answered card: its retry carries on anyway. Returns the runs that take the answers: a later turn
+    /// of the conversation at work now, else the reply run it started.
     pub(super) fn send_card_answers(&self, targets: &[(Run, Option<String>)]) -> Vec<Run> {
         let mut replies = vec![];
         for (t, said) in targets {
@@ -715,37 +717,38 @@ Approval covers only what is listed, so if something else is blocked, stop and s
     }
 
     /// `run_id` may be any run in the thread. The reply answers the thread's root and resumes the
-    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply
-    /// goes into that session's run while it works; one that carries files or rules, or that OmegaStar
-    /// wrote (`by`), is a run of its own.
-    fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
+    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply, your answer
+    /// on an earlier turn's card included, goes into that session's run while it works (`speaks_to`); one that carries
+    /// files or rules, or that OmegaStar wrote for a button (`ReplyBy::App`), is a run of its own.
+    pub(super) fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
             return Err(AppError::invalid("reply is empty"));
         }
         let files = Self::decode_attachments(&attachments)?;
         let own_words = matches!(by, ReplyBy::Ceo | ReplyBy::Question);
-        let plain = files.is_empty() && allow_once.is_empty() && own_words;
+        let plain = files.is_empty() && allow_once.is_empty() && by != ReplyBy::App;
         let (root, mut reply, session, turns) = {
             let db = self.db();
             let t = Self::thread_in(&db, run_id)?;
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
-            let latest = t.replies.last().cloned().unwrap_or_else(|| root.clone());
+            let at_work = speaks_to(&t).clone();
             // Sending and archiving counts as seeing the thread's news.
             let at = now();
             let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
-            if plain && latest.state == RunState::Running && self.steer(&latest.id, text) {
+            let sent = if by == ReplyBy::Card { Sent::Answers } else { Sent::Typed };
+            if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text, sent) {
                 root.replied_at = Some(at);
                 root.archived_at = archive.then_some(at);
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
-                root.steered |= !archive && latest.id == root.id;
+                root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
                 drop(db);
                 for r in std::iter::once(&root).chain(&turns) {
                     self.sink().run_updated(r);
                 }
-                return Ok(latest);
+                return Ok(at_work);
             }
             let (rec, mut resumes) = Self::next_turn(&db, &t)?;
             if by == ReplyBy::App {
@@ -792,6 +795,14 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             self.enqueue(reply, session)
         }
     }
+}
+
+/// The turn of `t` your next words go to: its newest, passing over any still queued that OmegaStar added by itself (a due
+/// check, an answer brought back). One you typed or pressed for is not passed over, so what you said first is heard
+/// first. Pure.
+fn speaks_to(t: &Thread) -> &Run {
+    let added = |r: &Run| r.state == RunState::Queued && (r.check.is_some() || !matches!(r.kind, RunKind::Reply { .. }));
+    t.replies.iter().rev().find(|r| !added(r)).unwrap_or(&t.root)
 }
 
 /// Archiving a thread (`archived`, at `at`) counts as seeing its news, and moving it back out of the Archive unsees
@@ -1007,13 +1018,25 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
 const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
 
-/// What follows your own words on a card when they end in a question: they closed it, but its thread waits in the
+/// What follows your own words on a card when they ask something (`asks_back`): they closed it, but its thread waits in the
 /// Inbox for the reply (`wait_for_reply`), so the answer and the decision go there instead of on a new card.
 const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
 
-/// Your own words on a card that end in a question: they still close it, but you wait for the answer.
-fn asks_back(answer: &CardAnswer) -> bool {
-    answer.how == AnswerHow::Typed && answer.text.ends_with('?')
+/// Your own words on a card that ask something: they still close it, but you wait for the answer.
+pub(super) fn asks_back(answer: &CardAnswer) -> bool {
+    answer.how == AnswerHow::Typed && asks(&answer.text)
+}
+
+/// `text` has a question mark that is not inside a link. One that ends a link may be yours, so it counts. A word reads
+/// as a link when it names a protocol, or a dot in it runs straight on into more, as in `example.com`. Mirrored by
+/// `asks` in `threads.ts`. Pure.
+fn asks(text: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric();
+    let is_link = |s: &str| s.contains("://") || s.split('.').skip(1).any(|p| p.starts_with(in_word));
+    text.split_whitespace().any(|w| match (w.split_once('?'), w.rsplit_once('?')) {
+        (Some((before, _)), Some((_, after))) => !is_link(before) || !after.contains(in_word),
+        _ => false,
+    })
 }
 
 /// Marks `run`'s thread `Run::steered`, so its row waits for you in the Inbox like a reply you wrote and the employee's
@@ -1966,6 +1989,34 @@ mod tests {
         assert_eq!(inbox, want);
         office.set_archived(&asked.id, true).unwrap();
         assert!(stored(&asked).archived_at.is_some(), "Done files it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_question_anywhere_in_your_own_words_waits_in_the_inbox_unless_the_mark_is_in_a_link() {
+        let dir = temp_dir("card-question-anywhere");
+        let e = employee_named("Cy");
+        let words = [
+            ("What did the last boost get us? I liked it.", true),
+            ("Fine by me.\nBut why now? Friday is busy", true),
+            ("Really?! Go ahead then.", true),
+            ("Go (or is it too soon?).", true),
+            ("Is it like https://example.com/a?b=1 or not? Go if so.", true),
+            ("Did you mean https://example.com/a?b=1?", true),
+            ("Use https://example.com/a?b=1 for it.", false),
+            ("Use (www.example.com/a?b=1&c=é), please.", false),
+            ("Use example.com/a?b=1", false),
+            ("Go ahead.", false),
+        ];
+        let runs: Vec<Run> = words.iter().map(|_| carded(&e)).map(|mut r| { r.cards[0].key = None; r }).collect();
+        let office = held_office(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        for ((text, asks), run) in words.iter().zip(&runs) {
+            let replies = office.answer_card(&run.id, 0, CardReply::Text { text: (*text).into() }).unwrap();
+            let s = office.db().run(&run.id).unwrap().unwrap().run;
+            assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
+            assert_eq!(replies[0].prompt.contains("this thread stays in their Inbox for your reply"), *asks, "{text}");
+        }
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

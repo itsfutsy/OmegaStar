@@ -7,12 +7,12 @@ import type { Card, Run, Thread } from "../api/types";
 export const isLive = (r: Run): boolean => r.state === "running" || r.state === "queued";
 export const didNotFinish = (r: Run): boolean => r.state === "failed" || r.state === "lost" || r.state === "cancelled";
 
-/** When a thread last moved: its newest reply (sent or finished), else the report itself. */
+/** When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
+ *  Mirrors Rust `threads::activity_at`. */
 export function activityAt(t: Thread): string {
   let at = t.root.endedAt ?? t.root.createdAt;
-  for (const r of t.replies) {
-    const x = r.endedAt ?? r.createdAt;
-    if (x > at) at = x;
+  for (const r of [t.root, ...t.replies]) {
+    for (const x of [r.endedAt ?? r.createdAt, ...r.cards.map((c) => c.saidAt)]) if (x && x > at) at = x;
   }
   return at;
 }
@@ -38,6 +38,14 @@ export function askedText(r: Run): string {
   const last = [...r.prompt.matchAll(ASKED)].pop();
   return last?.index === undefined ? r.prompt : r.prompt.slice(last.index + last[0].length);
 }
+
+/** `s` reads as a web address: it names a protocol, or a dot in it runs straight on into more, as in `example.com`. */
+const isLink = (s: string): boolean => s.includes("://") || /\.[\p{L}\p{N}]/u.test(s);
+
+/** Your own words ask something: there is a question mark in them that is not inside a link. One that ends a link may be
+ *  yours, so it counts. Mirrors Rust `asks`. */
+export const asks = (text: string): boolean =>
+  text.split(/\s+/).some((w) => w.includes("?") && (!isLink(w.slice(0, w.indexOf("?"))) || !/[\p{L}\p{N}]/u.test(w.slice(w.lastIndexOf("?")))));
 
 /** A conversation you started begins with `r`: a task, or an older build's chat message an answer came back into,
  *  which is one now. Mirrors Rust `threads::talking`. */

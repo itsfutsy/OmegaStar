@@ -287,7 +287,8 @@ impl Office {
     /// place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it as
     /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
     /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
-    /// the reference is not on disk now, as when another run deleted or moved it. `name` is first resolved to the one
+    /// the reference is not on disk now, as when another run deleted or moved it. One that never was there, sent whole, is
+    /// put to you on a card instead (`propose_reference`). `name` is first resolved to the one
     /// file on disk it means, whatever its case (`reference_on_disk`), and that exact name is the one every keeper
     /// record, write and answer uses, so `Forums.md` never makes a second record beside `forums.md`.
     pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
@@ -314,7 +315,12 @@ impl Office {
         }
         let edit = SkillEdit::from_args(args)?;
         let since = run.started_at.unwrap_or(run.created_at);
-        let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else { return Err(AppError::not_found(format!("There is no shared reference {name}."))) };
+        let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else {
+            return match edit {
+                SkillEdit::Whole { text, .. } if on_disk.is_none() => self.propose_reference(&run, caller, name, text),
+                _ => Err(AppError::not_found(format!("There is no shared reference {name}."))),
+            };
+        };
         if on_disk.is_none() {
             return Err(AppError::invalid(absent(name)));
         }
@@ -335,8 +341,7 @@ impl Office {
         if own_skills::front_matter(&wanted).0.trim_end() != own_skills::front_matter(&base).0.trim_end() {
             return Err(AppError::invalid(format!("Leave the front matter of {name} as it is: only a conversation with {ceo} changes who keeps it.")));
         }
-        let date = now().with_timezone(&self.settings()?.zone()).format("%-d %b %Y").to_string();
-        let signed = signed(&wanted, &base, &caller.name, &date, &signers(&self.db())?);
+        let signed = signed(&wanted, &base, &caller.name, &self.signing_date()?, &signers(&self.db())?);
         if signed == base {
             return Ok(json!({ "changed": false, "reference": name }));
         }
@@ -361,6 +366,31 @@ impl Office {
             vec![]
         });
         Ok(json!({ "changed": true, "reference": name, "told": told }))
+    }
+
+    /// Puts the new shared reference `name` to you on a card that shows its whole `text`, each line signed and `caller`
+    /// named as its keeper, for Use it to make it (`carry_out`). Nothing is written to the shared references until then.
+    /// The card's topic names the caller, so a newer version of theirs takes its place, and a colleague's is another card.
+    fn propose_reference(&self, run: &Run, caller: &Employee, name: &str, text: &str) -> Result<Value> {
+        if text.trim().is_empty() {
+            return Err(AppError::invalid("text is the whole reference as it should read"));
+        }
+        let ceo = ceo_of(&self.db())?;
+        let signed = signed(&text.replace("\r\n", "\n"), "", &caller.name, &self.signing_date()?, &signers(&self.db())?);
+        let full = with_keeper(&signed, Some(&caller.slug.to_lowercase()));
+        let lower = name.to_lowercase();
+        let message = claude::clip(&format!("Add {}'s new shared file {name}?", caller.name), 80);
+        let why = format!("Everyone can read it, and {} keeps it up to date.", caller.name);
+        let proposal = Proposal::Reference { name: name.to_string() };
+        let card = self.proposal_card(caller, (&format!("new-references/{lower}"), &full), format!("new-reference:{}:{lower}", caller.slug), &message, Some(why), proposal)?;
+        self.ask_card(&run.id, caller, card, false)?;
+        let note = format!("{name} is new, so {ceo} sees it on a card. It is made, and yours to keep, when they press Use it, and their answer comes back to you here. Do not write it yourself.");
+        Ok(json!({ "changed": false, "proposed": true, "reference": name, "note": note }))
+    }
+
+    /// Today in the office's time zone, as a signed line dates it (`signed`).
+    fn signing_date(&self) -> Result<String> {
+        Ok(now().with_timezone(&self.settings()?.zone()).format("%-d %b %Y").to_string())
     }
 
     /// `edit_reference` with `keeper` in `args`: makes the colleague with that slug keeper of the shared reference
@@ -592,8 +622,8 @@ impl Office {
     /// the card to show: Use it carries it out (`carry_out`).
     pub(super) fn proposal_card(&self, e: &Employee, (name, text): (&str, &str), key: String, message: &str, why: Option<String>, proposal: Proposal) -> Result<Card> {
         let dir = self.employee_dir(&e.id).join("workspace").join("proposals");
-        fs::create_dir_all(&dir)?;
         let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap_or(&dir))?;
         own_skills::write_recorded(&path, own_skills::NOTES, Some(text))?;
         let why = why.map(|w| claude::clip(&w, cards::WHY_CHARS));
         let mut card = Card::new(message, why, Some(key), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
@@ -638,8 +668,8 @@ impl Office {
     }
 
     /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, writes the
-    /// employee's saved version (the card's file) into what they own or the company page, or changes their profile
-    /// exactly as the card shows. You decided, so it stands like your own edit: a run that
+    /// employee's saved version (the card's file) into what they own, the company page or a new shared reference, or
+    /// changes their profile exactly as the card shows. You decided, so it stands like your own edit: a run that
     /// changed the same file meanwhile has its change shown to you, not put back over it. The company page and its shared
     /// references keep what changed on them since the proposal (`reconciled`). When that cannot be done safely, or a
     /// later proposal of the same employee's took its files' place (the base kept beside them is not its own), nothing is
@@ -711,6 +741,21 @@ impl Office {
                     self.record_together(db, &run.employee_id, &texts)?;
                 }
                 return Ok(carried);
+            }
+            Some(Proposal::Reference { name: file }) => {
+                let text = saved()?;
+                let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                let _writing = lock(&self.0.company_writing);
+                if own_skills::resolve_reference(&self.0.data_dir.join("employees"), file) != own_skills::ReferenceMatch::None {
+                    return Ok(Carried::Stale {
+                        told: format!("Not used, and nothing was changed: a shared reference called {file} was made since you proposed this. Read it, and ask its keeper to add what is missing."),
+                        why: format!("Nothing was changed, because a shared file called {file} was made since {} proposed this. {} was told to read that one.", e.name, e.name),
+                    });
+                }
+                // The keeper is whoever proposed it, by the run's own record, whatever the saved text names now.
+                let slug = e.slug.to_lowercase();
+                self.record_together(db, &e.id, &[(format!("{}/{file}", own_skills::REFERENCES), with_keeper(&text, Some(&slug)))])?;
+                db.set_reference_keeper(file, Some(&slug))?;
             }
             Some(Proposal::Owns) => {
                 record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?), None)?;

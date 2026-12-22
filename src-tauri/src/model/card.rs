@@ -25,7 +25,7 @@ pub struct Card {
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
     /// `ask:<what the employee named it>`, `chore:<subject>`, or for a proposal OmegaStar raised `company:`,
-    /// `owns:` or `company-page:` and what it is about, or `loose-ends:<run id>`. None on cards asked before keys.
+    /// `owns:` or `company-page:` and what it is about, `loose-ends:<run id>`, or `work:<work id>`. None on cards asked before keys.
     #[serde(default)]
     pub key: Option<String>,
     /// The file it is about, e.g. a draft to approve, which the card shows as it is now: a full path in the
@@ -62,6 +62,9 @@ pub struct Card {
     pub brief: Vec<BriefRow>,
     #[serde(default)]
     pub edited: bool,
+    /// When OmegaStar put this line on a turn that had already ended (`office::work_lines`). None on a card its own run raised.
+    #[serde(default)]
+    pub said_at: Option<Ts>,
 }
 
 /// One of a card's files to compare: a short label shown above it, and its full path.
@@ -113,6 +116,7 @@ impl Card {
             proposal: None,
             brief: vec![],
             edited: false,
+            said_at: None,
         }
     }
 
@@ -186,6 +190,8 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// Makes the shared reference `name`, which nobody has yet, from the card's file, and its proposer the keeper.
+    Reference { name: String },
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
     /// Changes the employee's own title or description (`update_profile`).
@@ -410,7 +416,7 @@ mod tests {
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
-                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false
+                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false, "saidAt": null
             })
         );
         assert_eq!(serde_json::from_value::<Card>(v).unwrap(), card);

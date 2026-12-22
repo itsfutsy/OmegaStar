@@ -158,6 +158,15 @@ pub fn unheard(transcript: &str) -> Vec<(String, String)> {
     sent.into_iter().filter(|(id, _)| !heard.contains(id)).collect()
 }
 
+/// Marks the line of your answers on cards a run did not ask with, which no card of its own keeps for you.
+pub const CARD_ANSWER: &str = "card_answer";
+
+/// Your answers on earlier cards the employee never took, as `unheard` reads them. Pure.
+pub fn unheard_answers(transcript: &str) -> Vec<String> {
+    let answers: HashSet<String> = json_lines_with(transcript, CARD_ANSWER).filter(|v| v["type"] == "omega" && v[CARD_ANSWER] == true).filter_map(|v| Some(v["event"]["id"].as_str()?.to_string())).collect();
+    unheard(transcript).into_iter().filter(|(id, _)| answers.contains(id)).map(|(_, text)| text).collect()
+}
+
 fn omega_events(transcript: &str) -> impl Iterator<Item = RunEvent> + '_ {
     json_lines_with(transcript, "\"omega\"").filter(|v| v["type"] == "omega").filter_map(|v| serde_json::from_value::<RunEvent>(v["event"].clone()).ok())
 }

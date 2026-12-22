@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// What a tidy decided about the long file `f` points to, if one did; none for any other finding. Pure.
+fn decision_on<'a>(f: &HealthFinding, decided: &'a [SizeDecision]) -> Option<&'a SizeDecision> {
+    let at = (f.skill.as_deref()?, f.file.as_deref()?);
+    decided.iter().find(|d| f.kind == HealthKind::TooLong && (d.skill.as_str(), d.file.as_str()) == at)
+}
+
 impl Office {
     fn employee(&self, id: &str) -> Result<Employee> {
         self.db().employee(id)?.ok_or_else(|| AppError::not_found("employee not found"))
@@ -18,14 +24,29 @@ impl Office {
     pub fn skill_health(&self, employee_id: &str) -> Result<SkillHealth> {
         let mut h = self.measured_health(employee_id)?;
         let decided = self.db().size_decisions(employee_id)?;
-        let dir = self.employee_dir(employee_id);
-        let settled = |f: &HealthFinding| {
-            let (Some(skill), Some(file)) = (f.skill.as_deref(), f.file.as_deref()) else { return false };
-            let size = tidy::file_size(&dir, skill, file);
-            decided.iter().any(|d| d.skill == skill && d.file == file && size.is_some_and(|n| !tidy::grew_by_half(d.size, n)))
-        };
-        h.findings.retain(|f| f.kind != HealthKind::TooLong || !settled(f));
+        h.findings.retain(|f| !decision_on(f, &decided).is_some_and(|d| self.still_holds(employee_id, d)));
         Ok(h)
+    }
+
+    /// The findings a tidy is shown: those of `skill_health`, and each long file an earlier tidy kept as it was, with
+    /// the reason it gave, so it is kept for a reason once and not for ever. None of these starts a tidy by itself.
+    pub(super) fn findings_for_tidy(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
+        let mut findings = self.measured_health(employee_id)?.findings;
+        let decided = self.db().size_decisions(employee_id)?;
+        findings.retain_mut(|f| match decision_on(f, &decided) {
+            Some(d) if d.outcome == SizeOutcome::Kept => {
+                f.detail += &format!(" You already kept it long once, saying: \"{}\" Do not give a reason again: cut it now, or propose a split or shorter wording.", d.reason);
+                true
+            }
+            Some(d) => !self.still_holds(employee_id, d),
+            None => true,
+        });
+        Ok(findings)
+    }
+
+    /// Whether what a tidy decided about a long file still stands: the file has not grown by more than half since.
+    pub(super) fn still_holds(&self, employee_id: &str, d: &SizeDecision) -> bool {
+        tidy::file_size(&self.employee_dir(employee_id), &d.skill, &d.file).is_some_and(|n| !tidy::grew_by_half(d.size, n))
     }
 
     /// Everything the health check finds on the employee's skills and notes, long files a tidy decided about included.

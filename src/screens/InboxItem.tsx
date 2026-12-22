@@ -145,7 +145,7 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
 }
 
 /** When a decision started waiting on you. */
-const since = (d: Decision<Item>) => d.run.endedAt ?? activityAt(d.item.thread);
+const since = (d: Decision<Item>) => (d.type === "card" ? leadOf(d.cards).card.saidAt : null) ?? d.run.endedAt ?? activityAt(d.item.thread);
 
 /** "just now", "5 minutes ago", "3 hours ago", "2 days ago", else the date. */
 function ageLong(iso: string | null): string {

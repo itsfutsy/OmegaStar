@@ -4,7 +4,7 @@ import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
 import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
-import { firstName, MOD } from "../../lib/format";
+import { dateLong, firstName, MOD, relTime } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
 import { isLive, isOpen } from "../../lib/threads";
@@ -40,7 +40,7 @@ function answered(c: Card, a: CardAnswer): string {
   if (c.parked) return `Parked${tail}`;
   // Put off to a day still ahead when you answered: Later, not an answer given once it came back.
   if (c.backAt && Date.parse(c.backAt) > Date.parse(a.at)) return `Later: back on ${backDay(c.backAt)}${tail}`;
-  if (c.ask.type === "news" && a.how !== "typed") return "Got it";
+  if (c.ask.type === "news" && a.how !== "typed" && a.how !== "replaced") return "Got it";
   switch (a.how) {
     case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : `Sent: ${a.text}`;
     // A dismissed chore sends nothing and does not come back.
@@ -53,7 +53,7 @@ function answered(c: Card, a: CardAnswer): string {
 }
 
 /** A run's cards, each with its question and the answer built in, as a thread shows them: what each needs from you
- *  leads it in coral. */
+ *  leads it in coral, and news is one line. */
 export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
   const name = firstName(e.name);
   // The card itself is the record of what you answered, so a thread adds no toast.
@@ -79,11 +79,12 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false }: {
     const open = (isOpen(c) || c.parked) && !pending.some(onCard(runId, index));
     const needs = lead && open ? NEEDS[c.ask.type] : undefined;
     return (
-      <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""}`}>
+      <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""} ${lead && c.ask.type === "news" ? "cv-ask-news" : ""}`}>
         <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} working={working} />
         {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
         <div className="card-q">{keepIds(c.message)}</div>
         {c.why ? <div className="card-why">{keepIds(c.why)}</div> : null}
+        {lead && c.saidAt ? <span className="cv-when" title={dateLong(c.saidAt)}>{relTime(c.saidAt)}</span> : null}
         <CardView card={c} runId={runId} index={index} e={e} working={working} onAnswer={(reply) => onAnswer(index, reply)} />
       </div>
     );
@@ -269,10 +270,11 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
       );
       // Your answer is your words: in a thread the composer takes them; elsewhere the reply line, first.
       case "question": return aimer ? <div className="card-choices">{wordsButton("Answer", true)}</div> : line("Your answer");
+      // In a thread its composer is right there for a follow-up, so news keeps only a quiet Got it.
       case "news": return (
         <div className="card-choices">
-          <button className="btn btn-primary btn-sm" disabled={busy} data-card-recommended onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it{enter}</button>
-          {inWords}
+          <button className={`btn btn-sm ${aimer ? "" : "btn-primary"}`} disabled={busy} data-card-recommended onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it{enter}</button>
+          {aimer ? null : inWords}
         </div>
       );
       case "chore": return (
@@ -386,6 +388,7 @@ export function CardProposal({ proposal }: { proposal: Proposal | null }) {
 /** What a proposal's file holds, as its label: the version it proposes. */
 function proposedVersion(p: Proposal | null, name: string): string | undefined {
   if (p?.type === "owns") return `Proposed version of what ${name} owns`;
+  if (p?.type === "reference") return `New shared file ${p.name}`;
   return p?.type === "profile" ? `Proposed update to ${name}'s profile` : undefined;
 }
 

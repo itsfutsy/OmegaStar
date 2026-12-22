@@ -28,8 +28,12 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  starters?: Starter[];                     // at most four, set by them alone; unset: none yet
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+/** A job a new conversation offers: its row's words, and the message a tap starts. A text that ends in a space waits for
+ *  the rest to be typed; any other can be sent as it is. */
+export type Starter = { label: string; text: string };
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "starters">;
 /** One section of what an employee owns, as a proposal to widen someone's role shows it (`HireExtend`): its name is the
  *  section's heading. routines: the schedules it names. decides: what they may decide alone in it. */
 export type Responsibility = {
@@ -236,13 +240,15 @@ export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replace
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
- *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
+ *  version of what the employee owns or of the company page, which the card's file holds. reference: a new shared
+ *  reference, whose text the card's file holds, kept by the employee who proposed it. profile: the employee's own
  *  title or description, each given one replacing theirs; the card's file shows each now and proposed (objective: only on
  *  a card an older build raised, and it goes onto what they own). responsibility: a card an older build raised, which
  *  now writes that section of what they own from before (none: new) to exactly after (none: dropped). resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
+  | { type: "reference"; name: string }
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
@@ -253,7 +259,8 @@ export type Proposal =
  *  is about, such as a pull request. images: up to 3 full local image paths. backAt: when a card you put off comes
  *  back; timesBack: how often it has; parked: you put it off again once it came back, so it waits in Later, marked
  *  parked, and never comes back by itself. edited: you changed its file yourself with Edit before answering
- *  (`save_card_file`). */
+ *  (`save_card_file`). saidAt: when OmegaStar put this line on a turn that had
+ *  already ended; null on a card its own run raised. */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -261,6 +268,7 @@ export type Card = {
   proposal: Proposal | null;
   brief: BriefRow[];
   edited: boolean;
+  saidAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
@@ -473,7 +481,7 @@ export type BusinessHours = { startMinute: number; endMinute: number; days: IsoW
 export type WatchSettings = { hours: BusinessHours; frequency: CheckFrequency; nudgeAfterDays: number; giveUpAfterDays: number };
 
 export type BackupFrequency = "off" | "hourly" | "daily" | "weekly";
-export type BackupSettings = { includeProxyKeys: boolean; frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
+export type BackupSettings = { frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
 export type BackupStatus = {
   running: boolean;
   lastAt: string | null;          // the last successful backup
