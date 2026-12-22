@@ -19,11 +19,11 @@ import { archiveAt, archivable, isLive, isOpen, threadFocus, wasArchived, type O
 import { useShell } from "../Shell";
 import { TEMPLATES } from "../components/HireSheet";
 import { Icon } from "../components/Icon";
-import { Avatar, MenuButton, Popover, Roll, type MenuItem } from "../components/ui";
+import { Avatar, Popover, Roll } from "../components/ui";
 import { LaterMenu } from "../components/conversation/LaterMenu";
 import { markDone, reopen, sendAndDone, SnoozeButton } from "../components/conversation/ThreadView";
 import { toItem, useStatuses, type Item } from "../components/conversation/useStatuses";
-import { alertId, DetailBody, InboxRow, RowSkeleton, rowView, rowWord, WORDS, type DetailContext, type ItemActions, type Row, type RowContext, type Word } from "./InboxItem";
+import { alertId, Byline, DetailBody, InboxRow, RowSkeleton, rowView, type DetailContext, type ItemActions, type Row, type RowContext } from "./InboxItem";
 import "./Inbox.css";
 
 /** What each view is called. Snoozed is Later, as the button that puts things there. */
@@ -63,7 +63,7 @@ const KEYS: [ReactNode, string][] = [
   [kbd("↵"), "The main action"],
   [<>{kbd("1")} to {kbd("4")}</>, "Pick that choice"],
   [kbd("L"), "Later"],
-  [kbd("X"), "No, Can't, Not now or Decline"],
+  [kbd("X"), "No, Can't do this, Not now or Decline"],
   [kbd("R"), "Reply in your own words"],
   [kbd("E"), "Archive, or in the Archive reopen"],
   [kbd("Z"), "Undo your last answer before it goes"],
@@ -72,7 +72,7 @@ const KEYS: [ReactNode, string][] = [
 ];
 
 /** One open item on the right: the current one, and while it gives way, the one leaving. */
-type Layer = { id: string; phase: "none" | "fade" | "fadeout" | "out" | "in"; leaving: boolean; next: string | null };
+type Layer = { id: string; phase: "none" | "fade" | "fadeout" | "out" | "in"; leaving: boolean };
 /** How long an entry you settled stays hidden if the Inbox never hears it went; then it shows again. */
 const PENDING_MAX_MS = UNDO_MS + 15_000;
 
@@ -109,15 +109,14 @@ function inPlace(before: string[], now: Row[], extra: Map<string, Row>): Row[] {
   return out;
 }
 
-/**
- * The Inbox: what needs you, one item at a time. The list on the left holds every row, each saying in one word what it
- * needs (what OmegaStar itself needs first, then hire proposals, then decisions oldest waiting first, then replies newest
- * first); the item you are on is
- * open on the right, its evidence above and its actions in a bar at the foot, the main one on Enter. Settling an item
- * takes it out of the list at once (an answer still inside its Undo window included, with Undo in a toast), and the
- * next rises into its place. Later (with the cards you parked) and the Archive are views in the list's head. Keys act on
- * the open item; an entry that leaves while the pointer is over the list keeps its place, faded, so nothing moves under it.
- */
+/** The Inbox: what needs you, one item at a time. The list on the left says how many wait and holds every row (what
+ *  OmegaStar itself needs first, then hire proposals, then decisions oldest waiting first, then replies newest first);
+ *  the item you are on is open on the right, its question and one short text above, and its answers straight under
+ *  them, the main one on Enter; they stay in view when the item is taller than the window. Settling an item takes it
+ *  out of the list at once (an answer still inside its Undo window included, with Undo in a toast), and the next rises
+ *  into its place. Later (with the cards you parked) and the Archive are views in the list's head. Keys act on the
+ *  open item; an entry that leaves while the pointer is over the list keeps its place, faded, so nothing moves under
+ *  it. */
 export function InboxScreen() {
   const route = useRoute();
   const view: InboxView = route.page === "inbox" ? route.view ?? "inbox" : "inbox";
@@ -135,13 +134,12 @@ export function InboxScreen() {
   // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
   const shownRoutines = view === "archive" ? archive.data?.routines : routines;
   const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
-  const [filter, setFilter] = useState<Word | null>(null);
   // The Archive can show one employee's conversations only (their earlier conversations open it that way).
   const archiveWho = useArchiveWho();
   const whoEmployee = view === "archive" ? employees.find((e) => e.id === archiveWho) ?? null : null;
   const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
-  const keysAnchor = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   /** Entries this screen settled, hidden (as the badge hides them) until the Inbox no longer has them. */
   const marked = useRef(new Set<string>());
@@ -223,19 +221,8 @@ export function InboxScreen() {
     for (const r of shownRows) lastRows.current.set(r.id, r);
   });
 
-  // The filter by what each needs: only in the Inbox, and a filter you emptied by answering stays until you leave it.
-  const counts = useMemo(() => {
-    const m = new Map<Word, number>();
-    for (const r of inboxRows ?? []) {
-      const w = rowWord(r);
-      if (w) m.set(w, (m.get(w) ?? 0) + 1);
-    }
-    return m;
-  }, [inboxRows]);
-  const activeFilter = view === "inbox" ? filter : null;
-  const listed = shownRows?.filter((r) => !activeFilter || rowWord(r) === activeFilter) ?? null;
-  const live = listed?.filter((r) => !held.current.has(r.id)) ?? [];
-  // The counts per project over a grouped Inbox count what the list shows under the chip, less the rows that already
+  const live = shownRows?.filter((r) => !held.current.has(r.id)) ?? [];
+  // The counts per project over a grouped Inbox count what the list shows, less the rows that already
   // left, just as the headings do, so the two always agree.
   const projects = view === "inbox" && groupOf ? grouped(live, projectOfRow, NO_PROJECT).groups : [];
   const inboxCount = inboxRows?.length ?? 0;
@@ -255,21 +242,19 @@ export function InboxScreen() {
   }, [selId, selIndex, view, routeItem, route.page]);
 
   // The open item gives way to the next, the two overlapping so no frame is empty: when it left the list (settled) it
-  // rises out as the next rises in from just below; when you moved, a quick crossfade; the first one simply shows. The
-  // leaving one keeps what it showed, its own Next included.
+  // rises out as the next rises in from just below; when you moved, a quick crossfade; the first one simply shows.
   const [layers, setLayers] = useState<Layer[]>([]);
   const ghosts = useRef(new Map<string, Row>());
   const settledByKeys = useRef(false);
-  const lastNext = useRef<string | null>(null);
   const current = layers.find((l) => !l.leaving) ?? null;
   useLayoutEffect(() => {
     const next = sel?.id ?? null;
     const cur = current?.id ?? null;
     if (next === cur) return;
-    if (!cur || !next || !viewRows) { setLayers(next ? [{ id: next, phase: "none", leaving: false, next: null }] : []); return; }
+    if (!cur || !next || !viewRows) { setLayers(next ? [{ id: next, phase: "none", leaving: false }] : []); return; }
     const settled = !allIds.has(cur) && !held.current.has(cur);
-    const leaving: Layer = { id: cur, phase: settled ? "out" : "fadeout", leaving: true, next: lastNext.current };
-    setLayers([leaving, { id: next, phase: settled ? "in" : "fade", leaving: false, next: null }]);
+    const leaving: Layer = { id: cur, phase: settled ? "out" : "fadeout", leaving: true };
+    setLayers([leaving, { id: next, phase: settled ? "in" : "fade", leaving: false }]);
     if (settled && settledByKeys.current) focusRow(next);
     const t = window.setTimeout(() => setLayers((ls) => ls.filter((l) => l !== leaving)), settled ? 220 : 160);
     return () => window.clearTimeout(t);
@@ -281,10 +266,6 @@ export function InboxScreen() {
   }
   for (const id of [...ghosts.current.keys()]) if (!layers.some((l) => l.id === id)) ghosts.current.delete(id);
   const shownRow = current ? rowOf(current.id) : null;
-  const shownIndex = shownRow ? live.findIndex((r) => r.id === shownRow.id) : -1;
-  const nextRow = shownIndex >= 0 ? live[shownIndex + 1] ?? null : null;
-  const nextTitle = nextRow ? rowView(nextRow, rowCtx).title : null;
-  lastNext.current = nextTitle;
 
   // Your settles leave the list at once; they stay out until the Inbox no longer has them, or come back.
   const liveIds = useMemo(() => {
@@ -301,7 +282,6 @@ export function InboxScreen() {
   }, [liveIds]);
 
   const select = (id: string, byKeys = false) => {
-    if (!live.some((r) => r.id === id) && shownRows?.some((r) => r.id === id)) setFilter(null);
     openInbox(view, id, true);
     if (byKeys) focusRow(id);
   };
@@ -313,7 +293,6 @@ export function InboxScreen() {
   const pickView = (v: InboxView) => {
     over.current = false;
     held.current.clear();
-    setFilter(null);
     // Leaving the Archive, or opening it from here, shows everyone's again.
     setArchiveWho(null);
     openInbox(v, lastOpen.get(v) ?? null);
@@ -427,7 +406,7 @@ export function InboxScreen() {
     settle: (ids, go) => settle(ids, go),
     alsoFrom: (employeeId, except) => (inboxRows ?? []).filter((r) => r.id !== except && r.kind === "decision" && r.d.run.employeeId === employeeId).map((r) => {
       const v = rowView(r, rowCtx);
-      return { id: r.id, title: v.title, word: v.word, age: v.side };
+      return { id: r.id, title: v.title, age: v.side };
     }),
     select: (id) => select(id),
     reviewProposal: (p: HireProposal, from) => shell.reviewProposal(p, from),
@@ -445,7 +424,7 @@ export function InboxScreen() {
 
   // ---------------------------------------------------------------- keys
   // J and K (or the arrows) move; Enter presses the main action (A too); 1 to 4 pick a choice; L is Later;
-  // X is No, Can't, Not now or Decline; R replies; E archives, or in the Archive reopens; Z takes back your newest
+  // X is No, Can't do this, Not now or Decline; R replies; E archives, or in the Archive reopens; Z takes back your newest
   // answer still waiting to go; Escape goes back to the list; ? lists the keys. Nothing acts while you type or while
   // a sheet is open.
   const latest = useRef({ move, sel, shownRow, detailCtx });
@@ -476,10 +455,11 @@ export function InboxScreen() {
       const detail = detailRef.current;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const inDetail = !!detail && !!active && detail.contains(active);
-      const q = (s: string) => detail?.querySelector<HTMLElement>(s) ?? null;
-      // The main action: the bar's own, else the card's in the bar (its buttons sit in .d-slot: its black button, or for a
-      // choice the employee's pick), else in the card.
-      const main = () => q("[data-main]:not(:disabled)") ?? q(".d-slot .btn-primary:not(:disabled)") ?? q(".d-slot .card-pick:not(:disabled)")
+      // The open item alone: one still leaving is under it, and takes no key.
+      const item = detail?.querySelector(".d-swap:not(.d-swap-leaving)");
+      const q = (s: string) => item?.querySelector<HTMLElement>(s) ?? null;
+      // The main action: the answer row's own, else the card's there (its buttons sit in .d-slot), else in the card.
+      const main = () => q("[data-main]:not(:disabled)") ?? q(".d-slot .btn-primary:not(:disabled)")
         ?? q(":is(.d-card-main, .d-thread .tp) .btn-primary:not(:disabled)");
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       switch (key) {
@@ -500,7 +480,7 @@ export function InboxScreen() {
           if (!press(q(`:is(.d-slot, .d-card-main) [data-card-choice="${Number(key) - 1}"]:not(:disabled)`))) return;
           break;
         case "l": {
-          const later = q(".d-bar [data-later], .d-bar [data-card-later]");
+          const later = q(".d-foot :is([data-later], [data-card-later])");
           if (!later || (later as HTMLButtonElement).disabled) return;
           later.click();
           break;
@@ -515,7 +495,7 @@ export function InboxScreen() {
           break;
         }
         case "r": {
-          const reply = q("[data-card-reply]") ?? q("[data-entry-reply]:not(:disabled)") ?? q(".d-thread textarea");
+          const reply = q("[data-card-reply]") ?? q(".d-foot [data-entry-reply]:not(:disabled)") ?? q(".d-thread textarea");
           if (!reply) return;
           if (reply.matches("[data-entry-reply]")) reply.click();
           else reply.focus();
@@ -558,16 +538,15 @@ export function InboxScreen() {
 
   // ---------------------------------------------------------------- the page
   const loading = !viewRows && !loadError;
-  const emptied = !!activeFilter && listed?.length === 0 && inboxCount > 0;
   const snoozedNext = snoozedDecisions?.find((d) => d.item.status.snoozedUntil) ?? null;
   const viewCount = viewRows?.length ?? 0;
   const viewTitle = VIEW_LABEL[view];
-  // The list's bar: the Inbox's filters (left out when it has nothing to filter), or the other view's name and how
-  // many it holds, since nothing else on the page says which one is open. The switch to Later and the Archive ends it.
-  const bar = (filters: boolean) => (
+  // The list's bar: how many wait for you, or the other view's name and how many it holds, since nothing else on the
+  // page says which one is open. The switch to Later and the Archive ends it.
+  const bar = (
     <header className="ilist-bar">
       {view === "inbox" ? (
-        <><h1 className="sr-only">{viewTitle}</h1>{filters ? <Chips counts={counts} total={inboxCount} active={activeFilter} onPick={setFilter} loading={!inboxRows} /> : null}</>
+        inboxCount ? <h1 className="ilist-name"><span><Roll value={inboxCount} /> to answer</span></h1> : <h1 className="sr-only">{viewTitle}</h1>
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
@@ -577,22 +556,14 @@ export function InboxScreen() {
     </header>
   );
 
-  // Nothing to list: one pane, its bar, and a card saying what this is for and one way on. A filter you emptied
-  // keeps its chips.
-  if (!loading && (loadError || (listed && listed.length === 0))) {
+  // Nothing to list: one pane, its bar, and a card saying what this is for and one way on.
+  if (!loading && (loadError || (shownRows && shownRows.length === 0))) {
     let card: ReactNode;
     if (loadError) {
       card = (
         <EmptyCard title={`Couldn't load ${view === "archive" ? "the Archive" : view === "snoozed" ? "Later" : "the Inbox"}`} alert>
           <p>{loadError}</p>
           <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={reload}><Icon name="refresh" size={14} /> Try again</button></div>
-        </EmptyCard>
-      );
-    } else if (emptied && activeFilter) {
-      card = (
-        <EmptyCard title={`That was the last one to ${activeFilter}`}>
-          <p>{inboxCount} more {inboxCount === 1 ? "waits" : "wait"} in All.</p>
-          <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={() => setFilter(null)}>Show all {inboxCount}</button></div>
         </EmptyCard>
       );
     } else if (whoEmployee) {
@@ -607,24 +578,25 @@ export function InboxScreen() {
     }
     return (
       <div className="ibx-one">
-        {bar(emptied)}
+        {bar}
         <div className="ibx-one-body">{card}</div>
       </div>
     );
   }
 
+  const talk = shownRow ? conversationOf(shownRow, detailCtx) : null;
   return (
     <div className="ibx">
       <section className="ilist" aria-label={viewTitle}>
-        {bar(true)}
+        {bar}
         {whoEmployee ? <p className="ilist-note">Only {firstName(whoEmployee.name)}'s. <button type="button" className="linkish" onClick={() => pickWho(null)}>Show everyone's</button></p>
           : view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
           : projects.length ? <p className="ilist-note ilist-sum num" aria-label="Open by project">{projects.map((g) => `${g.name} ${g.count}`).join(" · ")}</p> : null}
         {loading ? (
           <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>
-        ) : listed ? (
+        ) : shownRows ? (
           <RowList
-            key={`${view}:${activeFilter ?? "all"}:${grouping}`} rows={listed} selId={sel?.id ?? null} held={held.current}
+            key={`${view}:${grouping}`} rows={shownRows} selId={sel?.id ?? null} held={held.current}
             groupOf={view === "archive" ? (r) => (r.kind === "archived" ? r.day : null) : view === "inbox" ? groupOf : null} counted={view === "inbox"}
             ctx={rowCtx} onSelect={(id) => select(id)}
             onEnter={() => { over.current = true; }}
@@ -641,39 +613,21 @@ export function InboxScreen() {
       <section ref={detailRef} className="ibx-detail" aria-label="Open item">
         {shownRow ? (
           <>
-            <div className="d-bar">
-              <span className="d-num num">
-                <Roll value={(shownIndex >= 0 ? shownIndex : Math.max(selIndex, 0)) + 1} /> of <Roll value={live.length} />
-              </span>
-              <span className="d-nav">
-                <button type="button" className="btn btn-ghost btn-icon btn-sm" data-tip="Previous" data-tip-key="K" aria-label="Previous (K)" disabled={shownIndex <= 0} onClick={() => move(-1)}>
-                  <Icon name="chevronUp" size={16} />
-                </button>
-                <button type="button" className="btn btn-ghost btn-icon btn-sm" data-tip="Next" data-tip-key="J" aria-label="Next (J)" disabled={shownIndex < 0 || shownIndex >= live.length - 1} onClick={() => move(1)}>
-                  <Icon name="chevronDown" size={16} />
-                </button>
-              </span>
+            <div className="d-bar" ref={barRef}>
+              <Byline row={shownRow} ctx={rowCtx} />
               <span className="grow" />
-              <LaterControl row={shownRow} ctx={detailCtx} onSnooze={snooze} onWake={wake} />
-              <button
-                ref={keysAnchor} type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="Keyboard shortcuts"
-                data-tip={keysOpen ? undefined : "Keyboard shortcuts"} data-tip-key={keysOpen ? undefined : "?"}
-                aria-haspopup="dialog" aria-expanded={keysOpen} onClick={() => setKeysOpen((k) => !k)}
-              >
-                <Icon name="help" size={16} />
-              </button>
-              <Popover anchor={keysAnchor} open={keysOpen} onClose={() => setKeysOpen(false)} width={320}>
+              {talk ? <button type="button" className="btn btn-ghost btn-sm" onClick={talk}><Icon name="chat" size={14} /> Open the conversation</button> : null}
+              <Popover anchor={barRef} open={keysOpen} onClose={() => setKeysOpen(false)} width={320}>
                 <dl className="ibx-keys" aria-label="Keyboard shortcuts">
                   {KEYS.map(([k, does], i) => <div key={i}><dt>{k}</dt><dd>{does}</dd></div>)}
                 </dl>
               </Popover>
-              <MenuButton items={moreFor(shownRow, detailCtx)} label="More for this item" />
             </div>
             <div className="d-stage">
               {layers.map((l) => {
                 const row = rowOf(l.id);
                 return row ? (
-                  <Swap key={l.id} row={row} phase={l.phase} leaving={l.leaving} ctx={detailCtx} next={l.leaving ? l.next : nextTitle} onNext={() => move(1)} />
+                  <Swap key={l.id} row={row} phase={l.phase} leaving={l.leaving} ctx={detailCtx} onSnooze={snooze} onWake={wake} />
                 ) : null;
               })}
             </div>
@@ -690,32 +644,30 @@ function focusRow(id: string) {
   document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
-/** The ⋯ menu's actions for the open item: the conversation it came from. */
-function moreFor(row: Row, ctx: DetailContext): MenuItem[] {
-  if (row.kind === "alert") return [];
-  const talk = (employeeId: string, focus: string): MenuItem[] =>
-    ctx.employees.some((x) => x.id === employeeId) ? [{ label: "Open the conversation", icon: "chat", onSelect: () => openChat(employeeId, focus) }] : [];
-  if (row.kind === "hire") {
-    const runId = row.p.runId;
-    return runId ? [{ label: "Open the conversation that asked", icon: "chat", onSelect: () => openRun(runId) }] : [];
+/** Opens the conversation the open item came from; null when it has none, or its employee has left. */
+function conversationOf(row: Row, ctx: DetailContext): (() => void) | null {
+  const talk = (employeeId: string, focus: string) => (ctx.employees.some((x) => x.id === employeeId) ? () => openChat(employeeId, focus) : null);
+  switch (row.kind) {
+    case "alert": return null;
+    case "hire": {
+      const { runId } = row.p;
+      return runId ? () => openRun(runId) : null;
+    }
+    case "decision": return row.d.type === "failures" ? () => openRun(row.d.run.id) : talk(row.d.run.employeeId, threadFocus(row.d.thread.root.id));
+    case "parked": return talk(row.run.employeeId, threadFocus(row.run.id));
+    case "archived": return talk(row.item.employee.id, threadFocus(row.item.thread.root.id));
   }
-  if (row.kind === "decision") {
-    const d = row.d;
-    return d.type === "failures" ? [{ label: "Open the conversation", icon: "chat", onSelect: () => openRun(d.run.id) }] : talk(d.run.employeeId, threadFocus(d.thread.root.id));
-  }
-  if (row.kind === "parked") return talk(row.run.employeeId, threadFocus(row.run.id));
-  return talk(row.item.employee.id, threadFocus(row.item.thread.root.id));
 }
 
-/** Later in the bar: a card's own Later (it comes back, and once it has, Later parks it), or Later for the whole row
- *  (Wake now while it is away). None for a hire proposal, a parked card or the Archive. */
+/** Later, at the end of the answer row: a card's own Later (it comes back, and once it has, Later parks it), or Later
+ *  for the whole row (Wake now while it is away). None for a hire proposal, a parked card or the Archive. */
 function LaterControl({ row, ctx, onSnooze, onWake }: {
   row: Row; ctx: DetailContext; onSnooze: (d: Decision<Item>, until: Date) => void; onWake: (d: Decision<Item>) => void;
 }) {
   if (row.kind !== "decision") return null;
   const d = row.d;
   // Later puts the row away, so what you have typed on its cards is saved first, as any answer does.
-  const saved = (go: () => void) => void saveEdits(d.type === "card" ? d.cards : []).then((ok) => { if (ok) go(); });
+  const saved = (go: () => void) => void saveEdits(d.type === "card" ? [...d.cards, ...d.differ] : []).then((ok) => { if (ok) go(); });
   // While it is away (in Later), Wake now brings it back.
   if (d.type === "card" && d.cards.length === 1 && !d.item.status.snoozedUntil) {
     const c: OpenCard = d.cards[0];
@@ -727,9 +679,12 @@ function LaterControl({ row, ctx, onSnooze, onWake }: {
   return <SnoozeButton snoozedUntil={d.item.status.snoozedUntil} onSnooze={(until) => saved(() => onSnooze(d, until))} onWake={() => onWake(d)} />;
 }
 
-/** The open item's body and its action bar, giving way to the next as one: out with a short rise when it was settled
- *  as the next rises in from just below, or a quick crossfade when you moved. A leaving one lies under the next, inert. */
-function Swap({ row, phase, leaving, ctx, next, onNext }: { row: Row; phase: Layer["phase"]; leaving: boolean; ctx: DetailContext; next: string | null; onNext: () => void }) {
+/** The open item's body and its answer row straight under it, giving way to the next as one: out with a short rise
+ *  when it was settled as the next rises in from just below, or a quick crossfade when you moved. A leaving one lies
+ *  under the next, inert. */
+function Swap({ row, phase, leaving, ctx, onSnooze, onWake }: {
+  row: Row; phase: Layer["phase"]; leaving: boolean; ctx: DetailContext; onSnooze: (d: Decision<Item>, until: Date) => void; onWake: (d: Decision<Item>) => void;
+}) {
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const fade = useScrollFade<HTMLDivElement>();
@@ -743,11 +698,7 @@ function Swap({ row, phase, leaving, ctx, next, onNext }: { row: Row; phase: Lay
         {/* The open card's own buttons (CardView's actionsSlot), then the item's actions. */}
         <div className="d-slot cv-slot" ref={setSlot} />
         <div className="d-acts" ref={setFoot} />
-        {next ? (
-          <button type="button" className="d-next" onClick={onNext}>
-            <span className="d-next-t">Next: {next}</span>{kbd("J")}
-          </button>
-        ) : null}
+        <LaterControl row={row} ctx={ctx} onSnooze={onSnooze} onWake={onWake} />
       </div>
     </div>
   );
@@ -892,76 +843,6 @@ function useLeaving(rows: Row[]): { row: Row; leaving: boolean }[] {
   return merged.map((row) => ({ row, leaving: gone.current.has(row.id) }));
 }
 
-/** The filters by what each item needs: All, then each word present, with its count. Those that don't fit go under
- *  More. A filter you emptied keeps its chip until you leave it. */
-function Chips({ counts, total, active, onPick, loading }: { counts: Map<Word, number>; total: number; active: Word | null; onPick: (w: Word | null) => void; loading: boolean }) {
-  const words = WORDS.filter((w) => (counts.get(w) ?? 0) > 0 || w === active);
-  const box = useRef<HTMLDivElement>(null);
-  const ruler = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState(words.length);
-  const moreAnchor = useRef<HTMLButtonElement>(null);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const key = words.map((w) => `${w}${counts.get(w) ?? 0}`).join(",");
-  // A hidden copy of every chip is measured; as many as fit show, with room kept for More when some don't.
-  useLayoutEffect(() => {
-    const el = box.current;
-    const r = ruler.current;
-    if (!el || !r) return;
-    const measure = () => {
-      const widths = [...r.children].map((c) => (c as HTMLElement).offsetWidth);
-      const gap = 6;
-      const room = el.clientWidth;
-      const all = widths.reduce((s, w) => s + w + gap, -gap);
-      if (all <= room) { setFit(words.length); return; }
-      let used = widths[0] + gap + 76;
-      let n = 0;
-      for (const w of widths.slice(1)) {
-        if (used + w + gap > room) break;
-        used += w + gap;
-        n++;
-      }
-      setFit(n);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (loading) return <div className="ilist-chips" />;
-  const hidden = words.slice(fit);
-  const hiddenActive = active && hidden.includes(active) ? active : null;
-  const chip = (w: Word | null, n: number) => (
-    <button key={w ?? "all"} type="button" className="chip" aria-pressed={active === w} onClick={() => onPick(w)}>
-      {w ?? "All"} <span className="n num"><Roll value={n} /></span>
-    </button>
-  );
-  return (
-    <div className="ilist-chips" ref={box} role="toolbar" aria-label="Show only">
-      <div className="ilist-ruler" ref={ruler} aria-hidden>
-        {[null, ...words].map((w) => <span key={w ?? "all"} className="chip">{w ?? "All"} <span className="n">{w ? counts.get(w) ?? 0 : total}</span></span>)}
-      </div>
-      {chip(null, total)}
-      {words.slice(0, fit).map((w) => chip(w, counts.get(w) ?? 0))}
-      {hidden.length ? (
-        <>
-          <button ref={moreAnchor} type="button" className="chip" aria-pressed={!!hiddenActive} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((o) => !o)}>
-            {hiddenActive ?? "More"} <Icon name="chevronDown" size={12} />
-          </button>
-          <Popover anchor={moreAnchor} open={moreOpen} onClose={() => setMoreOpen(false)} width={180} align="end">
-            <div className="menu" role="menu" aria-label="More filters">
-              {hidden.map((w) => (
-                <button key={w} type="button" role="menuitem" className="menu-item" onClick={() => { setMoreOpen(false); onPick(w); }}>
-                  <span className="grow">{w}</span><span className="faint num">{counts.get(w) ?? 0}</span>
-                </button>
-              ))}
-            </div>
-          </Popover>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
 /** The way to Later and the Archive, at the end of the list's bar. The open one stays lit, and pressing it again goes
  *  back to the Inbox. Each says how many it holds, the Archive's once it has been read. */
 function ViewSwitch({ view, counts, onPick, lead }: { view: InboxView; counts: Record<Exclude<InboxView, "inbox">, number | null>; onPick: (v: InboxView) => void; lead: ReactNode }) {
@@ -1097,10 +978,9 @@ function EmptyView({ view, hired, snoozedNext, laterCount, onView, onHire }: {
 function DetailSkeleton() {
   return (
     <div className="d-skel" aria-hidden>
-      <div className="d-bar" />
+      <div className="d-bar"><span className="skeleton skeleton-c" style={{ width: 24, height: 24 }} /><span className="skeleton" style={{ width: 160, height: 10 }} /></div>
       <div className="d-body">
-        <div className="d-from"><span className="skeleton skeleton-c" style={{ width: 24, height: 24 }} /><span className="skeleton" style={{ width: 220, height: 10 }} /></div>
-        <span className="skeleton" style={{ width: "72%", height: 30, marginTop: 18 }} />
+        <span className="skeleton" style={{ width: "72%", height: 30 }} />
         <span className="skeleton" style={{ width: "46%", height: 30, marginTop: 10 }} />
         {[92, 84, 88, 60].map((w, i) => <span key={i} className="skeleton" style={{ width: `${w}%`, height: 10, marginTop: i ? 12 : 32 }} />)}
       </div>

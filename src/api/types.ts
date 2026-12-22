@@ -246,13 +246,14 @@ export type Proposal =
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
-/** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
- *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
- *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
- *  labelled files to compare, in place of file (slot `files/<n>`). link: a web address it is about, such as a
- *  pull request. images: up to 3 full local image paths. backAt: when a card you put off comes back; timesBack: how
- *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself.
- *  edited: you changed its file yourself with Edit before answering (`save_card_file`). */
+/** message: the question. why: its one text: what a yes does and the catch. key: what it is about (`ask:<name>` or
+ *  `chore:<subject>`), so the same question from anyone is one Inbox item; null on cards asked before keys. file: the
+ *  file it is about, as a full path: a draft (`card_file` reads it) or a video or recording (it plays from
+ *  `omega-media`). files: two to four labelled files to compare, in place of file (slot `files/<n>`). link: a web address it
+ *  is about, such as a pull request. images: up to 3 full local image paths. backAt: when a card you put off comes
+ *  back; timesBack: how often it has; parked: you put it off again once it came back, so it waits in Later, marked
+ *  parked, and never comes back by itself. edited: you changed its file yourself with Edit before answering
+ *  (`save_card_file`). */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -264,7 +265,7 @@ export type Card = {
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
- *  under the text. A card with a brief shows it in place of its why and the run's report. */
+ *  under the text. Only cards asked before `why` became the card's one text have rows, and the app's own proposals. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for the Inbox's team week, with the review's lines:
  *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
