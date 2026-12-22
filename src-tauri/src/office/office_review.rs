@@ -22,7 +22,7 @@ pub(super) fn office_instruction(ceo: &str) -> String {
         "Your monthly office review. You look after the whole office, so OmegaStar counts what every employee did over the last {OFFICE_DAYS} days below.
 1. Read what OmegaStar counted. Find the few changes that would help the office most: a routine to reshape or stop, a hand-off to cut, a line kept in two places or in a colleague's folder, something an employee owns with no routine, a routine under nothing its owner owns, or work piling up on one employee.
 2. A routine that rarely reaches anyone, or that hands most of its runs to one colleague, is first a question to its owner or their manager with ask_colleague (kind question): what it does on those runs. Their answer, never the count alone, is grounds for a recommendation.
-3. Put at most three recommendations to {ceo}, each a card of its own with the evidence from the counts and a row labelled Based on: the counts it rests on, the {OFFICE_DAYS} days they cover, and anything you assumed.
+3. Put at most three recommendations to {ceo}, each a card of its own whose why says what a yes changes and names anything you assumed. The counts it rests on stay in this conversation.
 4. When {ceo} approves one, hand it to the employee whose work it changes with ask_colleague (kind task), saying what done looks like.
 Each recommendation is its card, which already reaches {ceo}, so your report is the usual one or two sentences and never repeats them."
     )
@@ -737,7 +737,7 @@ mod tests {
     fn the_instruction_asks_first_and_caps_the_recommendations() {
         let text = office_instruction("Pat");
         assert!(text.contains("is first a question to its owner or their manager with ask_colleague (kind question)"));
-        assert!(text.contains("Put at most three recommendations to Pat, each a card of its own with the evidence from the counts and a row labelled Based on"));
+        assert!(text.contains("Put at most three recommendations to Pat, each a card of its own whose why says what a yes changes and names anything you assumed."));
         assert!(text.contains("When Pat approves one, hand it to the employee whose work it changes with ask_colleague (kind task)"));
         assert!(text.contains("Each recommendation is its card, which already reaches Pat, so your report is the usual one or two sentences and never repeats them."));
         assert!(!text.contains("one line per"), "the report keeps the format every scheduled run's report has");
