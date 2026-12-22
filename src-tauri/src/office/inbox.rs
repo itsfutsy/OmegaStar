@@ -964,13 +964,25 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
 const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
 
-/// What follows your own words on a card when they end in a question: they closed it, but its thread waits in the
+/// What follows your own words on a card when they ask something (`asks_back`): they closed it, but its thread waits in the
 /// Inbox for the reply (`wait_for_reply`), so the answer and the decision go there instead of on a new card.
 const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
 
-/// Your own words on a card that end in a question: they still close it, but you wait for the answer.
+/// Your own words on a card that ask something: they still close it, but you wait for the answer.
 fn asks_back(answer: &CardAnswer) -> bool {
-    answer.how == AnswerHow::Typed && answer.text.ends_with('?')
+    answer.how == AnswerHow::Typed && asks(&answer.text)
+}
+
+/// `text` has a question mark that is not inside a link. One that ends a link may be yours, so it counts. A word reads
+/// as a link when it names a protocol, or a dot in it runs straight on into more, as in `example.com`. Mirrored by
+/// `asks` in `threads.ts`. Pure.
+fn asks(text: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric();
+    let is_link = |s: &str| s.contains("://") || s.split('.').skip(1).any(|p| p.starts_with(in_word));
+    text.split_whitespace().any(|w| match (w.split_once('?'), w.rsplit_once('?')) {
+        (Some((before, _)), Some((_, after))) => !is_link(before) || !after.contains(in_word),
+        _ => false,
+    })
 }
 
 /// Marks `run`'s thread `Run::steered`, so its row waits for you in the Inbox like a reply you wrote and the employee's
