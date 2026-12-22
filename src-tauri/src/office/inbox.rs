@@ -969,7 +969,7 @@ const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in t
 const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
 
 /// Your own words on a card that ask something: they still close it, but you wait for the answer.
-fn asks_back(answer: &CardAnswer) -> bool {
+pub(super) fn asks_back(answer: &CardAnswer) -> bool {
     answer.how == AnswerHow::Typed && asks(&answer.text)
 }
 
