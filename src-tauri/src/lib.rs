@@ -528,6 +528,7 @@ pub fn run() {
             commands::ask_about_cards,
             commands::card_file,
             commands::save_card_file,
+            commands::save_card_item,
             commands::card_media,
             commands::parked_runs,
             commands::employee_skills,
