@@ -18,8 +18,8 @@ const OPS_KEPT: usize = 200;
 const OPS_FOR: Duration = Duration::from_secs(600);
 
 const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
-const WRITES: [&str; 14] = [
-    "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
+const WRITES: [&str; 15] = [
+    "start_task", "answer_card", "save_card_file", "save_card_item", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
     "backup_now", "archive_alert",
 ];
 
@@ -250,6 +250,16 @@ struct SaveFileArgs {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveItemArgs {
+    run_id: String,
+    card: usize,
+    item: String,
+    base: String,
+    text: String,
+}
+
 /// `reply_to_run`'s arguments: never attachments.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +341,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
             let a: SaveFileArgs = args(req)?;
             ok(office.save_card_file(&a.run_id, a.card, &a.base, &a.text))
         }
+        "save_card_item" => {
+            let a: SaveItemArgs = args(req)?;
+            ok(office.save_card_item(&a.run_id, a.card, &a.item, &a.base, &a.text))
+        }
         "reply_to_run" => {
             let a: ReplyArgs = args(req)?;
             ok(office.reply_to_run(&a.run_id, &a.text, a.archive, vec![]))
@@ -404,7 +418,7 @@ fn too_large() -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Denial, Run, RunKind, RunState, TidyReason};
+    use crate::model::{CardAsk, Denial, Run, RunKind, RunState, TidyReason};
     use crate::remote::fixture::{self, Fixture};
     use crate::store::Store;
 
@@ -501,6 +515,31 @@ mod tests {
         let refused = run(&f.office, &mut ops, Kind::Write, &again, now).await.unwrap_err();
         assert_eq!(serde_json::to_value(&refused).unwrap()["code"], "conflict", "a new op from an old base");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Three belts and a pump.");
+    }
+
+    #[tokio::test]
+    async fn a_resent_save_of_a_list_item_is_answered_from_the_saved_result() {
+        let f = Fixture::new("remote-api-save-item").await;
+        let mut ops = Ops::default();
+        let now = Instant::now();
+        let save = |id: u64, text: &str, op: &str| {
+            let args = json!({"runId": f.listed, "card": 0, "item": "r3", "base": "Not this month, thank you.", "text": text});
+            assert_eq!(check(Room::Paired, "save_card_item"), Ok(Kind::Write));
+            req(id, "save_card_item", args, Some(op))
+        };
+        let r3 = || match f.office.run(&f.listed).unwrap().cards.remove(0).ask {
+            CardAsk::Items { items, .. } => (items[2].text.clone(), items[2].edited),
+            ask => panic!("{ask:?}"),
+        };
+        let first = save(1, "Not before spring, thank you.", OP);
+        for later in [0, 60] {
+            assert_eq!(run(&f.office, &mut ops, Kind::Write, &first, now + Duration::from_secs(later)).await, Ok(Value::Null));
+            assert_eq!(r3(), ("Not before spring, thank you.".to_string(), true));
+        }
+        let again = save(2, "Never.", &uuid::Uuid::new_v4().to_string());
+        let refused = run(&f.office, &mut ops, Kind::Write, &again, now).await.unwrap_err();
+        assert_eq!(serde_json::to_value(&refused).unwrap()["code"], "conflict", "a new op from an old base");
+        assert_eq!(r3().0, "Not before spring, thank you.");
     }
 
     #[tokio::test]

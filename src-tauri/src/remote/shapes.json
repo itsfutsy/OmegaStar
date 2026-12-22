@@ -306,8 +306,20 @@
                   "string"
                 ],
                 "details": [],
+                "items": [
+                  {
+                    "about": "string",
+                    "edited": "boolean",
+                    "file": "null",
+                    "id": "string",
+                    "recommended": "boolean",
+                    "text": "string",
+                    "when": "null"
+                  }
+                ],
                 "recommended": "number",
-                "type": "string"
+                "type": "string",
+                "verb": "string"
               },
               "backAt": "null",
               "brief": [
@@ -323,7 +335,7 @@
               "images": [
                 "string"
               ],
-              "key": "null",
+              "key": "null|string",
               "link": "null",
               "message": "string",
               "parked": "boolean",
@@ -582,6 +594,7 @@
     "turns": "null"
   },
   "save_card_file": "null",
+  "save_card_item": "null",
   "set_archived": [
     "string"
   ],
