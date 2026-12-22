@@ -464,7 +464,7 @@ pub fn starters(args: &Value) -> Result<Option<Vec<Starter>>> {
     let field = |row: &Value, k: &str, max: usize| row.get(k).and_then(Value::as_str).map(one_line).filter(|v| !v.is_empty() && v.chars().count() <= max).ok_or_else(refuse);
     let starter = |row: &Value| {
         let mut text = field(row, "text", STARTER_TEXT_CHARS)?;
-        if !text.ends_with(['.', '?', '!', '。', '？', '！']) {
+        if !text.trim_end_matches(['"', '\'', '”', '’', ')', '»', '」']).ends_with(['.', '?', '!', '。', '？', '！']) {
             text.push(' ');
         }
         Ok(Starter { label: field(row, "label", STARTER_LABEL_CHARS)?, text })

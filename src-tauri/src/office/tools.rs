@@ -665,6 +665,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// new conversation offers.
     pub fn update_profile_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let (change, starters) = (cards::profile_change(args)?, cards::starters(args)?);
+        let (run, ceo) = {
+            let db = self.db();
+            (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
+        };
         let starters_note = if starters.is_some() { "Your starters are saved: a new conversation with you offers them now. " } else { "" };
         if let Some(starters) = starters {
             {
@@ -677,10 +681,6 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                 return Ok(json!({ "updated": true, "note": starters_note.trim_end() }));
             }
         }
-        let (run, ceo) = {
-            let db = self.db();
-            (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
-        };
         let key = format!("profile:{}", caller.slug);
         let pending = self.own_pending(caller, &key)?;
         if ceo_watching(&run) {
@@ -1585,6 +1585,8 @@ mod tests {
         let texts = |rows: Value| set(rows).unwrap().unwrap().into_iter().map(|s| (s.label, s.text)).collect::<Vec<_>>();
         let two = json!([row(" Fix a\nlabel ", " This label is wrong:  "), row("Count the stock", "What is running low?")]);
         assert_eq!(texts(two), [("Fix a label".to_string(), "This label is wrong: ".to_string()), ("Count the stock".into(), "What is running low?".into())]);
+        let quoted = json!([row("Quote it", "What does \"No shows\" mean?"), row("Name it", "Tell them \"We open at nine.\""), row("Send it", "Send them \"the menu\"")]);
+        assert_eq!(texts(quoted).into_iter().map(|(_, t)| t.ends_with(' ')).collect::<Vec<_>>(), [false, false, true], "a sentence can end in a quote");
         assert_eq!(set(json!([])).unwrap(), Some(vec![]), "an empty list clears them");
         assert_eq!(cards::starters(&json!({ "title": "Lead" })).unwrap(), None);
         assert_eq!(texts(json!(vec![row(&"é".repeat(40), &"é".repeat(200)); 4])).len(), 4, "counted in characters");
@@ -1617,6 +1619,7 @@ mod tests {
 
         let bad = json!({ "title": "x".repeat(61), "starters": [] });
         assert!(office.update_profile_tool(&alone.id, &ada, &bad).is_err());
+        assert!(office.update_profile_tool("gone", &ada, &json!({ "title": "Lead", "starters": [] })).is_err());
         assert_eq!(labels(), ["Count the stock"], "a refused call changes nothing");
 
         let before = profile().draft();
