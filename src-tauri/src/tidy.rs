@@ -629,19 +629,23 @@ pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
     taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
 }
 
-/// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and what it says after the next
-/// `Would read:` is in `after`, or is that the rule goes. Pure.
+/// Whether a line of `snap` says `line`, word for word in order. Never for a line with no words. Pure.
+fn holds(snap: &Snapshot, line: &str) -> bool {
+    let want = in_order(line);
+    !want.is_empty() && snap.values().flat_map(|t| t.lines()).any(|l| in_order(l) == want)
+}
+
+/// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and the line it gives after the
+/// next `Would read:` is in `after` word for word, or says the rule goes. Pure.
 pub fn let_go(plan: &str, before: &Snapshot, after: &Snapshot) -> Vec<String> {
-    let family = Family::new(after);
-    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || family.keeps(new) || family.near(new);
+    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || holds(after, new);
     let made: Vec<&str> = labelled(plan, "Now").filter(|(n, _)| labelled(plan, "read").find(|(m, _)| m > n).is_some_and(|(_, new)| done(new))).map(|(_, q)| q).collect();
     taught_in(before).into_iter().filter(|rule| made.iter().any(|q| in_order(q) == in_order(rule))).collect()
 }
 
 /// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
 pub fn misquoted<'a>(plan: &'a str, snap: &Snapshot) -> Option<&'a str> {
-    let held = |q: &str| !in_order(q).is_empty() && snap.values().flat_map(|t| t.lines()).any(|l| in_order(l) == in_order(q));
-    quoted(plan).find(|q| !held(q))
+    quoted(plan).find(|q| !holds(snap, q))
 }
 
 /// A rule line as a run wrote it, in the skill and file it wrote it to.
@@ -771,8 +775,12 @@ mod tests {
         }
         assert_eq!(misquoted("Merge `ada` into `bo`. Drop the café rule.", &s), None);
         let after = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{near}\n- Spell it café everywhere (taught 2026-03-04)\n"))]);
-        for (would, gone) in [("- Would read: Spell it café everywhere (taught 2026-03-04)", true), ("- Would read: nothing, it goes", true), ("- Would read: Accents stay on printed names (taught 2026-03-04)", false), ("", false)] {
-            assert_eq!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).contains(&long.to_string()), gone, "{would}");
+        for would in ["- Would read: Spell it café everywhere (taught 2026-03-04)", "- Would read: nothing, it goes"] {
+            assert_eq!(let_go(&format!("- Now: {long}\n{would}"), &s, &after), [long], "{would}");
+        }
+        // Its new line never came: not written at all, blank, too short to say much, or only like a line that was there.
+        for would in ["", "- Would read:", "- Would read:\n  Spell it café everywhere", "- Would read: Café, always", "- Would read: Spell it café everywhere, on signs too"] {
+            assert!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).is_empty(), "{would}");
         }
     }
 
