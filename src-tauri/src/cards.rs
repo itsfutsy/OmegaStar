@@ -995,6 +995,7 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::CompanyLine { replaces, .. }, false) if !replaces.is_empty() => "Not updated.".into(),
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
+        (Proposal::Reference { name }, true) => format!("Used: the shared reference {name} is there now, and you keep it."),
         (Proposal::CompanyPage { .. }, true) => "Used: your change to the company page is on it now.".into(),
         (Proposal::Profile(_), true) => "Used: your profile reads your update now, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: Some(_), .. }, true) => "Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run.".into(),

@@ -359,6 +359,7 @@ export function CardProposal({ proposal }: { proposal: Proposal | null }) {
 /** What a proposal's file holds, as its label: the version it proposes. */
 function proposedVersion(p: Proposal | null, name: string): string | undefined {
   if (p?.type === "owns") return `Proposed version of what ${name} owns`;
+  if (p?.type === "reference") return `New shared file ${p.name}`;
   return p?.type === "profile" ? `Proposed update to ${name}'s profile` : undefined;
 }
 

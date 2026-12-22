@@ -86,7 +86,7 @@ When it changes a line already on the page, put that line in `replaces`, so the 
 only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
 colleagues need lives in a shared reference: point to it by its path there, never into a colleague's \
 folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
-change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
+change a reference you keep, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
 not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
 line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
@@ -498,7 +498,7 @@ you chase it or drop it."), "{h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
         assert!(h.contains("A fact colleagues need lives in a shared reference: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
-        assert!(h.contains("To change a reference you keep in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
+        assert!(h.contains("To change a reference you keep, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
 
         let mut s = snap();
