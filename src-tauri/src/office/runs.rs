@@ -683,7 +683,7 @@ impl Office {
         if self.0.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, handed, harness, waiting, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
+        let Active { cancelled, needs_you, cards, score, proposed, verdict, title, asked, handed, harness, .. } = lock(&self.0.active).remove(&run.id).unwrap_or_default();
         if let Some(stored) = self.db().run(&run.id).ok().flatten() {
             keep_yours(&mut run, &stored.run);
         }
@@ -870,10 +870,8 @@ impl Office {
         if let Err(e) = self.deliver_answers(&run) {
             log!("delivering answers after run {} failed: {e}", run.id);
         }
-        if !waiting.is_empty() {
-            if let Err(e) = self.resend_answers(&run) {
-                log!("sending on your answers after run {} failed: {e}", run.id);
-            }
+        if let Err(e) = self.resend_answers(&run) {
+            log!("sending on your answers after run {} failed: {e}", run.id);
         }
         self.0.finished.send_modify(|n| *n += 1);
         self.pump();
@@ -2501,6 +2499,46 @@ mod tests {
         assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Wait.") && !own.prompt.contains("Go.")), "only the one it never took: {replies:?}");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_outlives_a_turn_put_back_in_the_queue_that_never_starts_again() {
+        // The turn that held your unread answer was cut off by a restart. Its next attempt cannot start, or you cancel it first.
+        for cancelled in [false, true] {
+            let dir = temp_path("requeued-answer");
+            let ada = fixtures::employee();
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
+            (later.state, later.started_at) = (RunState::Running, Some(now()));
+            let folder = dir.join("runs").join(&later.id);
+            fs::create_dir_all(&folder).unwrap();
+            let answer = json!({ "type": "omega", "event": RunEvent::User { text: "Chose: Go.".into(), id: Some("a1".into()) }, harness::CARD_ANSWER: true });
+            fs::write(folder.join(TRANSCRIPT), format!("{answer}\n")).unwrap();
+            {
+                let db = Store::open(&dir.join("office.db")).unwrap();
+                for r in [&report, &later] {
+                    assert!(db.insert_run(r, &report.id).unwrap());
+                }
+            }
+            let office = claiming_office(&dir, &[&ada]).await;
+            assert_eq!(office.run(&later.id).unwrap().state, RunState::Queued, "it carries on after the restart");
+            let settings = AppSettings { claude_path: Some("/nonexistent/claude".into()), ..office.settings().unwrap() };
+            office.db().set_settings(&settings).unwrap();
+            let started = if cancelled { vec![] } else { office.claim_runnable().unwrap().0 };
+            // No other turn starts while the test looks.
+            office.db().set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+            match &started[..] {
+                [r] => office.clone().execute(r.clone()).await,
+                _ => office.cancel_run(&later.id).unwrap(),
+            }
+            assert_eq!(office.run(&later.id).unwrap().state, if cancelled { RunState::Cancelled } else { RunState::Failed });
+            let replies = office.thread(&report.id).unwrap().replies;
+            assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Go.")), "cancelled {cancelled}: {replies:?}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]
