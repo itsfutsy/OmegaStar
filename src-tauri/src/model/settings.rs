@@ -299,9 +299,6 @@ impl BackupFrequency {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupSettings {
-    /// Missing in older settings. Existing offices with keys keep their restore behavior.
-    #[serde(default)]
-    pub include_proxy_keys: Option<bool>,
     pub frequency: BackupFrequency,
     /// Where backup zips go. Never inside the office folder.
     pub dir: String,
@@ -320,7 +317,7 @@ fn default_backup_dir(base: &std::path::Path) -> std::path::PathBuf {
 impl Default for BackupSettings {
     fn default() -> Self {
         let dir = default_backup_dir(&dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default());
-        BackupSettings { include_proxy_keys: Some(false), frequency: BackupFrequency::Off, dir: dir.to_string_lossy().into_owned(), keep: 7 }
+        BackupSettings { frequency: BackupFrequency::Off, dir: dir.to_string_lossy().into_owned(), keep: 7 }
     }
 }
 

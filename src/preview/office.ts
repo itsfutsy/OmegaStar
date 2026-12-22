@@ -115,7 +115,7 @@ const CODEX: CodexStatus = {
 const SETTINGS: AppSettings = {
   harness: "claude", codexPath: null,
   maxConcurrentRuns: 3, claudePath: null, dataDir: `${HOME}/Library/Application Support/OmegaStar`, paused: false,
-  backup: { includeProxyKeys: false, frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
+  backup: { frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
   watch: { hours: { startMinute: 9 * 60, endMinute: 17 * 60 + 30, days: [1, 2, 3, 4, 5] }, frequency: "normal", nudgeAfterDays: 2, giveUpAfterDays: 5 },
   proxy: { url: "", apiKey: "", managementKey: "" },
   transcriptDays: 90,

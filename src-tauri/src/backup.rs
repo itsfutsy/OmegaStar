@@ -36,7 +36,7 @@ const BULK_DIRS: [&str; 12] = ["node_modules", "target", ".gradle", "DerivedData
 const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup, unless an employee keeps them as a record.";
 const GB: u64 = 1024 * 1024 * 1024;
 pub const RESTORE_STEPS: &str = "Quit OmegaStar from the tray, replace the contents of the office folder with the contents \
-of this zip, then start OmegaStar. If you excluded proxy keys, enter them again in Settings.";
+of this zip, then start OmegaStar. If you use a proxy, enter its keys again in Settings.";
 
 impl From<zip::result::ZipError> for AppError {
     fn from(e: zip::result::ZipError) -> Self {
@@ -391,14 +391,13 @@ fn hash_db(path: &Path, h: &mut DefaultHasher) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Scrub only the private snapshot. Read its own policy so a concurrent settings
-/// change cannot put newer credentials in an archive under an older policy.
+/// Takes the proxy's keys out of the private snapshot, so no backup holds them. The live database keeps them.
 pub(crate) fn prepare_snapshot(path: &Path) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
     let removed = db.execute(
         "UPDATE meta SET value = json_remove(value, '$.proxy.apiKey', '$.proxy.managementKey')
-         WHERE key = 'settings' AND json_extract(value, '$.backup.includeProxyKeys') = 0
+         WHERE key = 'settings'
          AND (coalesce(json_extract(value, '$.proxy.apiKey'), '') <> ''
               OR coalesce(json_extract(value, '$.proxy.managementKey'), '') <> '')", [],
     )?;
@@ -1008,21 +1007,17 @@ mod tests {
         settings.proxy.api_key = "synthetic-proxy-secret".into();
         settings.proxy.management_key = "synthetic-management-secret".into();
         settings.proxy.url = "https://proxy.example".into();
-        for include in [false, true] {
-            settings.backup.include_proxy_keys = Some(include);
-            db.set_settings(&settings).unwrap();
-            let file = dir.join(format!("{include}.db"));
-            db.snapshot_to(&file).unwrap();
-            prepare_snapshot(&file).unwrap();
-            let bytes = fs::read(&file).unwrap();
-            for key in [&settings.proxy.api_key, &settings.proxy.management_key] {
-                assert_eq!(bytes.windows(key.len()).any(|w| w == key.as_bytes()), include);
-            }
-            let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
-            assert_eq!(saved.proxy.url, settings.proxy.url);
-            assert_eq!(saved.proxy.api_key.is_empty(), !include);
-            assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
+        db.set_settings(&settings).unwrap();
+        let file = dir.join("snapshot.db");
+        db.snapshot_to(&file).unwrap();
+        prepare_snapshot(&file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        for key in [&settings.proxy.api_key, &settings.proxy.management_key] {
+            assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()));
         }
+        let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
+        assert_eq!(saved.proxy, ProxySettings { url: settings.proxy.url.clone(), ..Default::default() });
+        assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
         drop(db);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1059,7 +1054,7 @@ mod tests {
     fn backups_alert_once_failing_outlasts_the_copies_kept() {
         let now: Ts = "2026-03-10T09:00:00Z".parse().unwrap();
         let error = "The backup folder is read-only";
-        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3, include_proxy_keys: Some(false) };
+        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3 };
         let failing = |last_at: Option<Ts>| BackupStatus {
             last_at,
             last_attempt_at: Some(now - Duration::hours(1)),

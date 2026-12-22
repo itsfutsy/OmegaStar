@@ -121,7 +121,6 @@ impl Office {
 
     pub fn settings(&self) -> Result<AppSettings> {
         let mut s = self.db().settings()?.unwrap_or_default();
-        s.backup.include_proxy_keys.get_or_insert(!s.proxy.api_key.is_empty() || !s.proxy.management_key.is_empty());
         s.data_dir = self.0.data_dir.to_string_lossy().into_owned();
         Ok(s)
     }
@@ -152,9 +151,6 @@ impl Office {
         let prev = self.settings()?;
         if p.url != prev.proxy.url {
             validate_proxy_url(&p.url)?;
-        }
-        if s.backup.include_proxy_keys.is_none() {
-            s.backup.include_proxy_keys = prev.backup.include_proxy_keys;
         }
         if !p.management_key.is_empty() && p.management_key == p.api_key {
             return Err(AppError::invalid("the management key is the proxy's management secret, not one of its API keys"));
@@ -1130,16 +1126,13 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
     }
 
     #[tokio::test]
-    async fn legacy_proxy_settings_still_save_and_restore_until_the_user_opts_out() {
+    async fn a_proxy_address_from_an_older_build_still_saves_until_it_changes() {
         let dir = temp_dir("proxy-compat");
         let office = open_office(&dir).await;
         let mut old = office.settings().unwrap();
         old.proxy.url = "http://proxy.example".into();
-        old.proxy.api_key = "legacy-test-key".into();
-        old.backup.include_proxy_keys = None;
         office.db().set_settings(&old).unwrap();
         let mut settings = office.settings().unwrap();
-        assert_eq!(settings.backup.include_proxy_keys, Some(true));
         settings.max_concurrent_runs = 2;
         office.save_settings(settings.clone()).unwrap();
         settings.proxy.url = "http://another.example".into();
@@ -1182,6 +1175,36 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         }
     }
 
+    /// An older build had a switch that put the proxy's keys in backups. An office that had it on opens, keeps its keys,
+    /// and backs up without them.
+    #[tokio::test]
+    async fn no_backup_holds_the_proxy_keys_even_where_the_old_switch_was_on() {
+        let (dir, backups, restored) = (temp_dir("keys-from"), temp_dir("keys-zips"), temp_dir("keys-to"));
+        let office = open_office(&dir).await;
+        let mut s = office.settings().unwrap();
+        s.proxy = ProxySettings { url: "https://proxy.example".into(), api_key: "synthetic-proxy-key".into(), management_key: "synthetic-management-key".into() };
+        s.backup.dir = backups.to_string_lossy().into_owned();
+        office.save_settings(s.clone()).unwrap();
+        let old = r#"UPDATE meta SET value = json_set(value, '$.backup.includeProxyKeys', json('true')) WHERE key = 'settings'"#;
+        assert_eq!(rusqlite::Connection::open(dir.join("office.db")).unwrap().execute(old, []).unwrap(), 1);
+        assert_eq!(office.settings().unwrap().proxy, s.proxy, "a row that still holds the switch loads");
+
+        let zip = office.backup_now().await.unwrap().last_file.unwrap();
+        assert_eq!(office.settings().unwrap().proxy, s.proxy, "the office keeps its keys");
+        drop(office);
+        zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap().extract(&restored).unwrap();
+        let bytes = fs::read(restored.join("office.db")).unwrap();
+        for key in ["synthetic-proxy-key", "synthetic-management-key"] {
+            assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()), "{key} is in the zip");
+        }
+        let saved = Store::open(&restored.join("office.db")).unwrap().settings().unwrap().unwrap();
+        assert_eq!(saved.proxy, ProxySettings { url: s.proxy.url, ..Default::default() }, "the address stays, the keys do not");
+        assert_eq!(saved.backup, s.backup);
+        for d in [dir, backups, restored] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
     #[tokio::test]
     async fn a_backup_past_its_limit_fails_and_says_why() {
         let (dir, backups) = (temp_dir("stall-from"), temp_dir("stall-zips"));
@@ -1210,7 +1233,7 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let blocked = backups.join("taken");
         fs::write(&blocked, "").unwrap();
         let backup_to = |to: &Path| {
-            let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: to.to_string_lossy().into_owned(), keep: 3, include_proxy_keys: Some(false) };
+            let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: to.to_string_lossy().into_owned(), keep: 3 };
             office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
         };
         let told_of = || told.0.lock().unwrap().clone();
@@ -1255,7 +1278,7 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         let blocked = backups.join("taken");
         fs::write(&blocked, "").unwrap();
-        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: blocked.to_string_lossy().into_owned(), keep: 3, include_proxy_keys: Some(false) };
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: blocked.to_string_lossy().into_owned(), keep: 3 };
         office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
         // The copies kept stopped covering the last good backup half an hour ago.
         let line = Utc::now() - chrono::Duration::minutes(30);
