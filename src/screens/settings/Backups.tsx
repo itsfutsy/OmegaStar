@@ -3,7 +3,6 @@ import { call, errorMessage } from "../../api/client";
 import type { AppSettings, BackupFrequency, BackupSettings, BackupStatus } from "../../api/types";
 import type { Query } from "../../lib/hooks";
 import { plural, relTime } from "../../lib/format";
-import { Switch } from "../../components/ui";
 import { Icon } from "../../components/Icon";
 import { FailLine, Row, States, Stepper, Swap, dots, sentence, useRowSave, whenAt, type Change, type Saves } from "./rows";
 
@@ -55,7 +54,6 @@ function LastBackup({ st, frequency, hideFailure }: { st: BackupStatus; frequenc
     <>
       <span className="set-note">{st.lastAt ? <>Last backup {whenAt(st.lastAt, true)}{st.lastBytes != null ? `, ${size(st.lastBytes)}` : null}.</> : "No backups yet."}{next}</span>
       {st.skipped > 0 ? <span className="set-note">{plural(st.skipped, "file")} couldn't be read and {st.skipped === 1 ? "was" : "were"} left out.</span> : null}
-      {st.leftOut > 0 ? <span className="set-note">{st.leftOut} installers and build folders were left out.</span> : null}
       {st.lastAt && st.checkedAt && Date.parse(st.checkedAt) > Date.parse(st.lastAt) ? <span className="set-note">Nothing has changed since. Checked {relTime(st.checkedAt)}.</span> : null}
       {failed ? <span className="set-note set-err">Last attempt {relTime(st.lastAttemptAt)} failed: {sentence(st.lastError ?? "")}</span> : null}
     </>
@@ -135,7 +133,7 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
         title={AUTO}
         desc={
           <>
-            <Swap on={String(b.frequency === "off")}>{b.frequency === "off" ? "Only when you back up by hand." : "A copy of the office: employees, their history, skills and notes. Skipped when nothing has changed. App installers and build and cache folders such as node_modules are left out, unless an employee keeps them as a record."}</Swap>
+            <span className="set-note">Everything your team needs to start again: their setup, instructions, routines, notes, files and skills.</span>
             <Swap on={lastKey}>{st ? <LastBackup st={st} frequency={b.frequency} hideFailure={nowSave?.state === "failed"} /> : status.error ? <span className="set-note set-err">{sentence(status.error)}</span> : <span className="set-note">Checking…</span>}</Swap>
             <FailLine id={failId} save={nowSave} />
           </>
@@ -152,13 +150,6 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
           </button>
         </div>
       </Row>
-      {s.proxy.apiKey || s.proxy.managementKey ? (
-        <Row title="Include proxy keys" desc={b.includeProxyKeys
-          ? "Backup ZIPs include your saved proxy keys without encryption. Keep the backup folder private."
-          : "New backups omit saved proxy keys. Enter them again after restoring. Older ZIPs are unchanged."}>
-          <Switch checked={b.includeProxyKeys} onChange={(v) => setBackup("Include proxy keys", { includeProxyKeys: v })} label="Include proxy keys in backups" />
-        </Row>
-      ) : null}
       <Row title="Backup folder" desc={<Swap on={b.dir}><span className="mono">{b.dir}</span></Swap>}>
         <button className="btn" onClick={() => void choose()}>Choose…</button>
         <button className="btn" onClick={() => void open()}><Icon name="folder" size={13} /> Open</button>
@@ -175,5 +166,5 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
 
 /** Under Data and backups' rows: how to restore from a backup. */
 export function Restoring() {
-  return <p className="set-aside"><span className="set-aside-title">Restoring</span> Quit OmegaStar from the tray, replace everything in the office folder with the contents of a backup zip, then start OmegaStar again.</p>;
+  return <p className="set-aside"><span className="set-aside-title">Restoring</span> Quit OmegaStar from the tray, replace everything in the office folder with the contents of a backup zip, then start OmegaStar again. If you use a proxy, enter its keys again in Settings.</p>;
 }

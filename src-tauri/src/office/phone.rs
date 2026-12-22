@@ -24,6 +24,8 @@ pub struct TeamMember {
     /// The project an employee's cards come under (`project_of`). None for you, the people you added, and an employee
     /// nobody up the chain gave a project, which the phone lists under No project.
     pub project: Option<String>,
+    /// The jobs a new conversation with an employee offers. Empty for you and the people you added.
+    pub starters: Vec<Starter>,
 }
 
 /// The project `e`'s cards come under, as the Inbox works it out (`projectOf` in `lib/projects.ts`): their own, else
@@ -147,14 +149,14 @@ impl Office {
     /// You, your employees with what each is doing, and the people you added, without their pictures.
     pub fn members(&self) -> Result<Vec<TeamMember>> {
         let OrgSnapshot { company, employees, people, .. } = self.org()?;
-        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None };
+        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![] };
         let projects: Vec<_> = employees.iter().map(|v| project_of(&v.employee, &employees)).collect();
         let employees = employees.into_iter().zip(projects).map(|(v, project)| {
             let activity = Some(Activity::from(&v));
             let e = v.employee;
-            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project }
+            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project, starters: e.starters }
         });
-        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None });
+        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None, starters: vec![] });
         Ok(std::iter::once(you).chain(employees).chain(people).collect())
     }
 

@@ -32,7 +32,7 @@ impl Office {
                     return Err(AppError::invalid("Edit responsibilities on the employee's page."));
                 }
                 draft.validate()?;
-                draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities)
+                draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities, old.starters)
             };
             let path = self.employee_dir(id).join(own_skills::OWN_FILE);
             let mut restore = None;

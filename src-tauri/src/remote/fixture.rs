@@ -146,13 +146,13 @@ impl Fixture {
         fs::write(dir.join("parts.png"), &png).unwrap();
         fs::write(dir.join("order.md"), "Two belts and a pump.").unwrap();
 
-        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], ..employee() };
+        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], starters: vec![Starter { label: "Order a part".into(), text: "We are out of: ".into() }], ..employee() };
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_held_until(Some(chrono::Utc::now() + chrono::Duration::hours(1))).unwrap();
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();
         db.save_employee(&ada).unwrap();
         db.save_person(&person()).unwrap();
-        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3, include_proxy_keys: Some(false) };
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3 };
         db.set_settings(&AppSettings { backup, ..AppSettings::default() }).unwrap();
         let last_at = chrono::Utc::now() - chrono::Duration::days(4);
         let error = "The drive Travel isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves.";

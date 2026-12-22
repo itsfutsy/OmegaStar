@@ -647,6 +647,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_brings_each_employees_starters_word_for_word() {
+        let f = Fixture::new("remote-api-team-starters").await;
+        let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
+        for m in team.as_array().unwrap() {
+            let starters = if m["id"] == f.ada.as_str() { json!([{ "label": "Order a part", "text": "We are out of: " }]) } else { json!([]) };
+            assert_eq!(m["starters"], starters, "{}", m["name"]);
+        }
+    }
+
+    #[tokio::test]
     async fn team_stays_small_after_a_conversation_started_with_a_huge_message() {
         let f = Fixture::new("remote-api-team-huge").await;
         let mut ops = Ops::default();
