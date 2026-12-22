@@ -411,10 +411,22 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "update_profile",
-            "description": "Change your own profile: your title or the description under it, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. What you look after, decide alone and ask first is in what-you-own.md instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
+            "description": "Change your own profile: your title or the description under it, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. What you look after, decide alone and ask first is in what-you-own.md instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Your starters are saved at once from any run. Give only the fields that change, each written in full as it should now read.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "Optional. Your job title, at most 60 characters, e.g. 'Member of technical staff'." },
-                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." }
+                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." },
+                "starters": {
+                    "type": "array", "maxItems": 4,
+                    "description": "Optional. The jobs a new conversation with you offers, one tap each: what the person you work for really asks you for most, never guessed from your title. Your list replaces the one you have, and [] clears it.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "description": "The job in a few everyday words, at most 40 characters, e.g. 'Fix something broken'." },
+                            "text": { "type": "string", "description": "How their message to you starts, in their words, at most 200 characters. End it where they carry on typing, e.g. 'This is broken:', or write a whole sentence with its full stop or question mark when it can be sent as it is, e.g. 'What is waiting on me?'" }
+                        },
+                        "required": ["label", "text"]
+                    }
+                }
             }), &[]),
         },
         {

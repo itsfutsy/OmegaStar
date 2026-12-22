@@ -28,8 +28,12 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  starters?: Starter[];                     // at most four, set by them alone; unset: none yet
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+/** A job a new conversation offers: its row's words, and the message a tap starts. A text that ends in a space waits for
+ *  the rest to be typed; any other can be sent as it is. */
+export type Starter = { label: string; text: string };
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "starters">;
 /** One section of what an employee owns, as a proposal to widen someone's role shows it (`HireExtend`): its name is the
  *  section's heading. routines: the schedules it names. decides: what they may decide alone in it. */
 export type Responsibility = {
@@ -476,7 +480,7 @@ export type BusinessHours = { startMinute: number; endMinute: number; days: IsoW
 export type WatchSettings = { hours: BusinessHours; frequency: CheckFrequency; nudgeAfterDays: number; giveUpAfterDays: number };
 
 export type BackupFrequency = "off" | "hourly" | "daily" | "weekly";
-export type BackupSettings = { includeProxyKeys: boolean; frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
+export type BackupSettings = { frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
 export type BackupStatus = {
   running: boolean;
   lastAt: string | null;          // the last successful backup

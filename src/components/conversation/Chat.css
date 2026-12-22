@@ -116,22 +116,20 @@
 .thread-earlier { align-self: center; color: var(--muted); }
 
 /* ------------------------------------------------ a conversation before its first message */
-.chat-start { display: flex; flex-direction: column; gap: 18px; }
+/* It sits in the middle of the pane with the message box right under it, and scrolls when the pane is short. */
+.chat-talk:has(.chat-start) { justify-content: center; padding-bottom: 12vh; }
+.chat-talk:has(.chat-start) .chat-scroll { flex: 0 1 auto; }
+.chat-start { display: flex; flex-direction: column; gap: 28px; }
 .chat-start-who { display: flex; align-items: center; gap: 14px; }
 .chat-start-name { font-size: var(--t-lg); line-height: 1.15; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.03em; color: var(--ink); }
 .chat-start-role { margin-top: 3px; font-size: 13px; color: var(--muted); }
-.chat-start-role .status { font-size: 13px; }
-.chat-start-now { cursor: pointer; }
-.chat-start-now:hover { text-decoration: underline; text-underline-offset: 2px; }
-.chat-start-note { max-width: 56ch; font-size: var(--t-md); line-height: 1.6; color: var(--ink-2); }
-.chat-start-sec { padding-top: 6px; font-size: var(--t-sm); font-weight: 700; color: var(--muted); }
+.chat-start-sec { padding: 0 16px 8px; font-size: var(--t-md); font-weight: 650; color: var(--ink); }
 .chat-suggest { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .chat-suggestion {
-  display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 8px; text-align: left; border-bottom: 1px solid var(--line);
-  font-size: 13.5px; color: var(--ink-2); transition: background var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
+  min-height: 48px; padding: 0 16px; text-align: left; border-bottom: 1px solid var(--line);
+  font-size: var(--t-md); color: var(--ink); transition: background var(--d-ui) var(--ease);
 }
-.chat-suggestion > svg { flex: none; color: var(--muted); }
-.chat-suggestion:hover { background: var(--raised); color: var(--ink); }
+.chat-suggestion:hover { background: var(--raised); }
 
 /* ------------------------------------------------ the composer */
 .composer-note { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; padding: 0 2px; font-size: var(--t-sm); color: var(--muted); }
