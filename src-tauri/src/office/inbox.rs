@@ -2,6 +2,7 @@
 
 use super::*;
 use super::guarded::Carried;
+use super::runs::Sent;
 use crate::cards;
 use crate::threads::View;
 
@@ -465,7 +466,7 @@ impl Office {
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
                 if !answer.text.is_empty() {
-                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Some(&c)) else { continue };
+                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Sent::OwnCard(&c)) else { continue };
                     submitted.push((id.clone(), event));
                 }
                 // Answered, so it no longer needs you for it. A question in your
@@ -675,7 +676,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
     /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply, your answer
     /// on an earlier turn's card included, goes into that session's run while it works (`speaks_to`); one that carries
     /// files or rules, or that OmegaStar wrote for a button (`ReplyBy::App`), is a run of its own.
-    fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
+    pub(super) fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
             return Err(AppError::invalid("reply is empty"));
@@ -692,7 +693,8 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             // Sending and archiving counts as seeing the thread's news.
             let at = now();
             let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
-            if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text) {
+            let sent = if by == ReplyBy::Card { Sent::Answers } else { Sent::Typed };
+            if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text, sent) {
                 root.replied_at = Some(at);
                 root.archived_at = archive.then_some(at);
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.

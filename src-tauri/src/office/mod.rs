@@ -422,6 +422,9 @@ impl Office {
             if let Err(e) = office.deliver_answers(&run) {
                 log!("delivering answers after run {} failed: {e}", run.id);
             }
+            if let Err(e) = office.resend_answers(&run) {
+                log!("sending on your answers after run {} failed: {e}", run.id);
+            }
             if run.state == RunState::Lost {
                 continue;
             }
