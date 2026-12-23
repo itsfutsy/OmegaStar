@@ -235,6 +235,9 @@ export function Overlay({ label, onClose, onKey, children }: {
 /** How long a leaving toast stays mounted while it fades (--d-ui, or --d-fade under reduced motion, both shorter). */
 const TOAST_LEAVE_MS = 160;
 
+/** For `onMouseDown` on a button pressed while you type: you stay in the box, so its words aren't saved half written. */
+export const holdFocus = (ev: React.MouseEvent) => ev.preventDefault();
+
 /** Toasts land from just above, one line each, and fade where they are when they go: nothing pops. */
 export function Toasts() {
   const toasts = useToasts();
@@ -263,8 +266,8 @@ export function Toasts() {
           <div key={t.id} className={`toast toast-${t.tone} ${out ? "toast-leave" : ""}`} aria-hidden={out || undefined}>
             {t.tone === "ok" ? <Icon name="checkCircle" size={14} /> : t.tone === "err" ? <Icon name="alert" size={14} /> : null}
             <span>{t.text}</span>
-            {t.action ? <button className="toast-action" tabIndex={out ? -1 : undefined} onClick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button> : null}
-            {t.ms === null ? <button className="toast-close" tabIndex={out ? -1 : undefined} aria-label="Dismiss" onClick={() => dismissToast(t.id)}><Icon name="close" size={13} /></button> : null}
+            {t.action ? <button className="toast-action" tabIndex={out ? -1 : undefined} onMouseDown={holdFocus} onClick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button> : null}
+            {t.ms === null ? <button className="toast-close" tabIndex={out ? -1 : undefined} aria-label="Dismiss" onMouseDown={holdFocus} onClick={() => dismissToast(t.id)}><Icon name="close" size={13} /></button> : null}
           </div>
         );
       })}

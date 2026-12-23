@@ -63,16 +63,17 @@ export function saveDetails(id: string, patch: Partial<EmployeeDraft>, said: str
 }
 
 /** Saves one change to the page of what they own. `edit` gets the page as it is now, which a run may have written to
- *  since it was drawn, and answers null when the line it changes has gone. `show` draws the page that results. */
-export function savePage(id: string, edit: (page: string) => string | null, said: string, show: (page: string | null) => void): Promise<boolean> {
+ *  since it was drawn, and answers null when the line it changes has gone. `show` draws the page that results,
+ *  and again when it is undone. */
+export function savePage(id: string, edit: (page: string) => string | null, said: string, show: (page: string | null, undone: boolean) => void): Promise<boolean> {
   return inTurn(async () => {
     const base = await readOwnPage(id);
     const text = edit(base ?? "");
-    if (text === null) throw new Error("That part of the page changed while you were typing. Copy your words, press Esc and try again.");
+    if (text === null) throw new Error("That part of the page changed while you were typing. Copy your words, then start that line again.");
     const rev = await call("save_skill_file", { employeeId: id, ...OWN, base, text });
-    show(rev ? rev.after : text);
+    show(rev ? rev.after : text, false);
     if (!rev) return;
     refreshOrg();
-    saved(said, async () => { show((await call("revert_revision", { revisionId: rev.id })).after); refreshOrg(); });
+    saved(said, async () => { show((await call("revert_revision", { revisionId: rev.id })).after, true); refreshOrg(); });
   });
 }

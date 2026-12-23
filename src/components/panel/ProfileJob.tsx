@@ -24,12 +24,11 @@ export function ProfileJob({ e, onOpenFile }: { e: EmployeeView; onOpenFile: (sk
   const [drawn, setDrawn] = useState(page.data);
   if (!boxes && drawn !== page.data) setDrawn(page.data);
   const onTyping = useCallback((on: boolean) => setBoxes((n) => n + (on ? 1 : -1)), []);
-  const save: SaveLine = async (edit, said) => {
-    const ok = await savePage(e.id, edit, said, page.set);
-    // Your own change shows at once, unless it would move another line you are typing in.
-    if (ok) setDrawn((d) => { const next = edit(d ?? ""); return next !== null && steady(d ?? "", next) ? next : d; });
-    return ok;
-  };
+  // Your own change shows at once, and so does undoing it, unless that would move another line you are typing in.
+  const save: SaveLine = (edit, said) => savePage(e.id, edit, said, (now, undone) => {
+    page.set(now);
+    setDrawn((d) => { const next = undone ? now : edit(d ?? ""); return next !== null && steady(d ?? "", next) ? next : d; });
+  });
 
   const parts = drawn === undefined ? null : ownParts(drawn ?? "");
   // The first heading starts open, and is still the open one when another arrives above it.

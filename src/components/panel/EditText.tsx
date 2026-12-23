@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "../../lib/toasts";
 import { Icon } from "../Icon";
+import { holdFocus } from "../ui";
 
 /** Words shown on the page that become a box to type in when clicked, in the same place and size. Return or a click
  *  elsewhere saves, Escape puts them back. When a save fails the box stays open with what was typed. A box that goes
@@ -53,9 +54,9 @@ export function EditText({ value, label, onSave, show, className = "", placehold
 
   const send = async (text: string, from: string) => {
     const ok = await onSave(text, from);
-    if (!ok && !box.current) { // The page has gone, so no box is left to keep the words in.
-      toast("What you typed isn't saved.", "err", { label: "Copy it", run: () => void navigator.clipboard.writeText(text) });
-    }
+    // The page has gone, so no box is left to keep the words in. Offered again when the copy fails.
+    const offer = () => { toast("What you typed isn't saved.", "err", { label: "Copy it", run: () => void navigator.clipboard.writeText(text).catch(offer) }); };
+    if (!ok && !box.current) offer();
     return ok;
   };
 
@@ -93,7 +94,6 @@ export function EditText({ value, label, onSave, show, className = "", placehold
       </button>
     );
   }
-  const stay = (ev: React.MouseEvent) => ev.preventDefault(); // Keeps the box focused, so pressing a tool is not a click elsewhere.
   return (
     <span className={`ed ed-on ${onRemove ? "ed-tools" : ""} ${className}`} aria-busy={busy}>
       {/* The same words, unseen, give the box its size as they are typed. */}
@@ -116,8 +116,8 @@ export function EditText({ value, label, onSave, show, className = "", placehold
       />
       {onRemove ? (
         <span className="ed-acts">
-          <button type="button" aria-label="Save this line" data-tip="Save" disabled={busy} onMouseDown={stay} onClick={() => save(true)}><Icon name="check" size={14} /></button>
-          <button type="button" className="ed-remove" aria-label="Remove this line" data-tip="Remove" disabled={busy} onMouseDown={stay} onClick={() => void during(onRemove(edit.from), false)}><Icon name="trash" size={14} /></button>
+          <button type="button" aria-label="Save this line" data-tip="Save" disabled={busy} onMouseDown={holdFocus} onClick={() => save(true)}><Icon name="check" size={14} /></button>
+          <button type="button" className="ed-remove" aria-label="Remove this line" data-tip="Remove" disabled={busy} onMouseDown={holdFocus} onClick={() => void during(onRemove(edit.from), false)}><Icon name="trash" size={14} /></button>
         </span>
       ) : null}
     </span>
