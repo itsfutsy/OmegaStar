@@ -3,7 +3,7 @@ import { call } from "../../api/client";
 import type { EmployeeView, Run } from "../../api/types";
 import { firstName } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
-import { addLine, changeLine, ownParts, readable, type OwnLine, type OwnPart } from "../../lib/ownPage";
+import { addLine, changeLine, ownParts, readable, steady, type OwnLine, type OwnPart } from "../../lib/ownPage";
 import { openRun } from "../../lib/router";
 import { weekNumber } from "../../lib/weekNumber";
 import { workTitle } from "../../lib/workTitle";
@@ -24,16 +24,17 @@ export function ProfileJob({ e, onOpenFile }: { e: EmployeeView; onOpenFile: (sk
   const [drawn, setDrawn] = useState(page.data);
   if (!boxes && drawn !== page.data) setDrawn(page.data);
   const onTyping = useCallback((on: boolean) => setBoxes((n) => n + (on ? 1 : -1)), []);
-  /** `redraw`: show it at once even while another line is being typed, as it moves none of them. */
-  const save: SaveLine = async (edit, said, redraw) => {
+  const save: SaveLine = async (edit, said) => {
     const ok = await savePage(e.id, edit, said, page.set);
-    if (ok && redraw) setDrawn((d) => edit(d ?? "") ?? d);
+    // Your own change shows at once, unless it would move another line you are typing in.
+    if (ok) setDrawn((d) => { const next = edit(d ?? ""); return next !== null && steady(d ?? "", next) ? next : d; });
     return ok;
   };
 
-  const [open, setOpen] = useState<string[] | null>(null);
   const parts = drawn === undefined ? null : ownParts(drawn ?? "");
-  const shown = open ?? parts?.slice(0, 1).map(keyOf) ?? [];
+  // The first heading starts open, and is still the open one when another arrives above it.
+  const [open, setOpen] = useState<string[]>();
+  if (parts && (!open || (open.length && !parts.some((p) => open.includes(keyOf(p)))))) setOpen(parts.slice(0, 1).map(keyOf));
   const failed = e.presence === "attention" && e.lastRun ? e.lastRun : null;
   return (
     <>
@@ -42,29 +43,39 @@ export function ProfileJob({ e, onOpenFile }: { e: EmployeeView; onOpenFile: (sk
       {page.error ? <ErrorNote text={page.error} onRetry={page.reload} /> : null}
       {!parts && !page.error ? <div className="stack" style={{ gap: 12 }}><Skeleton h={28} /><Skeleton h={28} /><Skeleton h={28} /></div> : null}
       {parts?.map((part) => {
-        const key = keyOf(part), on = shown.includes(key);
-        return <JobPart key={key} e={e} part={part} open={on} onToggle={() => setOpen(on ? shown.filter((k) => k !== key) : [...shown, key])} save={save} onTyping={onTyping} />;
+        const key = keyOf(part), on = !!open?.includes(key);
+        return (
+          <JobPart
+            key={key} e={e} part={part} seen={drawn ?? ""} open={on} save={save} onTyping={onTyping}
+            onToggle={() => setOpen((all = []) => on ? all.filter((k) => k !== key) : [...all, key])}
+          />
+        );
       })}
       {page.data ? <button className="linkish pf-quiet" onClick={() => onOpenFile(OWN.skill, OWN.file)}>Whole page and earlier versions</button> : null}
     </>
   );
 }
 
-type SaveLine = (edit: (page: string) => string | null, said: string, redraw: boolean) => Promise<boolean>;
+type SaveLine = (edit: (page: string) => string | null, said: string) => Promise<boolean>;
 
 /** One heading of the page and its lines. The plus adds a line at its foot. */
-function JobPart({ e, part, open, onToggle, save, onTyping }: {
-  e: EmployeeView; part: OwnPart; open: boolean; onToggle: () => void; save: SaveLine; onTyping: (on: boolean) => void;
+function JobPart({ e, part, seen, open, onToggle, save, onTyping }: {
+  e: EmployeeView; part: OwnPart;
+  /** The page as drawn, which `part` was read from. */
+  seen: string;
+  open: boolean; onToggle: () => void; save: SaveLine; onTyping: (on: boolean) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const fold = useRef<HTMLButtonElement>(null);
   const name = firstName(e.name);
   const head = part.title === null ? `What ${name} owns` : readable(part.title);
   const change = (line: OwnLine, from: string, text: string) =>
-    save((page) => changeLine(page, part, { ...line, text: from }, text), text ? "Job updated" : "Line removed", !!text);
+    save((page) => changeLine(page, seen, part, { ...line, text: from }, text), text ? "Job updated" : "Line removed");
   const remove = async (line: OwnLine, from: string) => {
+    const at = document.activeElement;
     const gone = await change(line, from, "");
-    if (gone) fold.current?.focus({ preventScroll: true }); // The line that had focus is not there any more.
+    // The line that had focus is not there any more. Unless you moved on while it saved.
+    if (gone && [at, document.body].includes(document.activeElement)) fold.current?.focus({ preventScroll: true });
     return gone;
   };
   return (
@@ -88,7 +99,7 @@ function JobPart({ e, part, open, onToggle, save, onTyping }: {
               <EditText
                 value="" label={`New line under ${head}`} placeholder={part.lines.length ? "Say it in one line" : `Tell ${name} what to look after, and when to ask you first`}
                 breaks="shift" className="pf-line" start={adding} onEnd={() => setAdding(false)} onTyping={onTyping}
-                onSave={(text) => save((page) => addLine(page, part, text, e.name), "Line added", true)}
+                onSave={(text) => save((page) => addLine(page, seen, part, text, e.name), "Line added")}
               />
             </li>
           ) : null}

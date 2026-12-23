@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "../../lib/toasts";
 import { Icon } from "../Icon";
 
 /** Words shown on the page that become a box to type in when clicked, in the same place and size. Return or a click
@@ -50,11 +51,19 @@ export function EditText({ value, label, onSave, show, className = "", placehold
     return () => onTyping?.(false);
   }, [editing, onTyping]);
 
+  const send = async (text: string, from: string) => {
+    const ok = await onSave(text, from);
+    if (!ok && !box.current) { // The page has gone, so no box is left to keep the words in.
+      toast("What you typed isn't saved.", "err", { label: "Copy it", run: () => void navigator.clipboard.writeText(text) });
+    }
+    return ok;
+  };
+
   /** Saves the words still being typed, or null when there are none to save. */
   const leave = useRef<(() => void) | null>(null);
   useEffect(() => {
     const text = edit?.draft.trim();
-    leave.current = edit && !busy && text && text !== edit.from.trim() ? () => void onSave(text, edit.from) : null;
+    leave.current = edit && !busy && text && text !== edit.from.trim() ? () => void send(text, edit.from) : null;
   });
   useEffect(() => () => leave.current?.(), []);
 
@@ -71,7 +80,7 @@ export function EditText({ value, label, onSave, show, className = "", placehold
     if (!edit || busy) return;
     const text = edit.draft.trim();
     if (text === edit.from.trim() || (!text && required)) close(byKey);
-    else void during(onSave(text, edit.from), byKey);
+    else void during(send(text, edit.from), byKey);
   };
 
   if (!edit) {

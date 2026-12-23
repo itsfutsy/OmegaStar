@@ -1,7 +1,7 @@
 /** An employee's page of what they own, read as headings and lines a person can change one at a time. The page is
  *  Markdown the employee also writes, so a change touches only its own line and leaves every other character alone. */
 
-/** Which one this is of those that read the same, so it is found again on a page that moved on. */
+/** Which one this is of those that read the same. */
 type Twin = { nth: number; of: number };
 type LineWords = {
   /** A list item, a paragraph, or something kept as written (code, a table, a quote). */
@@ -31,7 +31,7 @@ export const ownsBody = (text: string): string => text.replace(GENERATED_TITLE, 
 
 /** The page under a new name: only a title OmegaStar wrote follows it, never one written by hand. */
 export const retitled = (page: string, name: string): string =>
-  GENERATED_TITLE.test(page) ? `${titleFor(name)}${ownsBody(page)}` : page;
+  GENERATED_TITLE.test(page) ? pageOf(rowsOf(`${titleFor(name)}${ownsBody(page)}`), page) : page;
 
 const titleFor = (name: string) => `# What ${name.trim().replace(/\s+/g, " ")} owns\n\n`;
 const rowsOf = (page: string) => page.replace(/\r\n/g, "\n").split("\n");
@@ -88,10 +88,10 @@ const twin = <T>(all: T[], one: T, same: (x: T) => boolean): Twin => {
   const twins = all.filter(same);
   return { nth: twins.indexOf(one), of: twins.length };
 };
-/** Undefined when one like it has come or gone since, so it can't be told which is meant. */
-const again = <T>(all: T[], { nth, of }: Twin, same: (x: T) => boolean): T | undefined => {
+/** On a page that has moved on, undefined when more than one reads the same: it can't be told which was meant. */
+const again = <T>(all: T[], { nth, of }: Twin, same: (x: T) => boolean, moved: boolean): T | undefined => {
   const twins = all.filter(same);
-  return twins.length === of ? twins[nth] : undefined;
+  return !moved || (of === 1 && twins.length === 1) ? twins[nth] : undefined;
 };
 
 /** The page's headings in order, each with its lines. What comes before the first heading has no title, and is left out
@@ -115,20 +115,32 @@ function cut(rows: string[], from: number, to: number) {
   if (rows.length > 1 && !rows[from]?.trim() && !rows[from - 1]?.trim()) rows.splice(from, 1);
 }
 
-/** Change one line, or take it out with empty text. Null when the page no longer has that line, or it can't be told which it is. */
-export function changeLine(page: string, ref: PartRef, was: OwnLine, text: string): string | null {
-  const rows = rowsOf(page), part = again(sections(rows), ref, sameTitle(ref));
-  const row = part && again(part.rows, was, sameWords(was));
+/** Whether a page can be drawn over the one before it without moving a line someone is typing in: at most one line
+ *  reads differently, or new ones follow the last under a heading. */
+export function steady(was: string, now: string): boolean {
+  const before = ownParts(was), after = ownParts(now);
+  const count = (parts: OwnPart[]) => parts.flatMap((p) => p.lines).length;
+  const differ = before.flatMap((p, i) => p.lines.filter((l, j) => l.text !== after[i]?.lines[j]?.text)).length;
+  return before.length === after.length && before.every((p, i) => p.title === after[i].title)
+    && differ <= (count(before) === count(after) ? 1 : 0);
+}
+
+/** Change one line, or take it out with empty text. `seen` is the page `ref` and `was` were read from. Null when the
+ *  page no longer has that line, or it can't be told which it is. */
+export function changeLine(page: string, seen: string, ref: PartRef, was: OwnLine, text: string): string | null {
+  const rows = rowsOf(page), moved = page !== seen, part = again(sections(rows), ref, sameTitle(ref), moved);
+  const row = part && again(part.rows, was, sameWords(was), moved);
   if (!row) return null;
   if (!text.trim()) cut(rows, row.from, row.to);
   else rows.splice(row.from, row.to - row.from, ...(row.kind === "block" ? text.replace(/\s+$/, "").split("\n") : typed(text, row.lead)));
   return pageOf(rows, page);
 }
 
-/** Add a line at the foot of a heading, joining the list there when there is one. Null when that heading has gone. */
-export function addLine(page: string, ref: PartRef, text: string, name: string): string | null {
+/** Add a line at the foot of a heading, joining the list there when there is one. Null when that heading has gone, or it
+ *  can't be told which it is. */
+export function addLine(page: string, seen: string, ref: PartRef, text: string, name: string): string | null {
   if (!page.trim()) return `${titleFor(name)}${typed(text, "- ").join("\n")}\n`;
-  const rows = rowsOf(page), part = again(sections(rows), ref, sameTitle(ref));
+  const rows = rowsOf(page), part = again(sections(rows), ref, sameTitle(ref), page !== seen);
   if (!part) return null;
   const above = part.rows.filter((r) => r.to <= part.end), last = above[above.length - 1];
   const list = last?.kind === "item" ? above.filter((r) => r.kind === "item") : [];
