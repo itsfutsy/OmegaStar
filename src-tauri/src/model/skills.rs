@@ -306,7 +306,8 @@ pub struct CompanyPage {
 }
 
 /// What undoing a run did: how many files it put back, and the files it left as they are because the place the run
-/// changed has changed again since, so putting it back would lose that newer change.
+/// changed, in them or in a file changed together with them, has changed again since, so putting it back would lose
+/// that newer change.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUndone {

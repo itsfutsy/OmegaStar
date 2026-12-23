@@ -364,7 +364,7 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
-/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+/** What undoing a run did: files put back, and files left as they are because the place it changed, in them or in a file changed together with them, has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;

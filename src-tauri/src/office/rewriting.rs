@@ -696,6 +696,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn undo_takes_a_rewrite_back_whole_or_not_at_all() {
+        let (dir, office, e) = billing_office("rewrite-undo").await;
+        office.db().approve_rewrites(&e.id, now()).unwrap();
+        let run = tidying(&office, &e, TidyReason::Auto);
+        office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
+        end(&office, &run);
+        let reworded = short(&WORDS).replace("in peace after", "alone after");
+        write(&office, &e, "ada-billing", "SKILL.md", &reworded);
+        let done = office.revert_run(&run.id).unwrap();
+        assert_eq!((done.undone, done.kept.iter().map(|k| k.file.as_str()).collect::<BTreeSet<_>>()), (0, BTreeSet::from(["SKILL.md", "examples.md"])));
+        assert_eq!(read(&office, &e, "SKILL.md").unwrap(), reworded);
+        assert!(read(&office, &e, "examples.md").unwrap().contains("Zoë closes the till"), "the short page keeps the words behind it");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_run_with_no_room_for_a_card_leaves_the_one_that_waits() {
         let (dir, office, e) = billing_office("rewrite-full").await;
         let first = tidying(&office, &e, TidyReason::Auto);

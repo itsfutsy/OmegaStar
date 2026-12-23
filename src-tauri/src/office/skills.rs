@@ -258,8 +258,9 @@ impl Office {
     }
 
     /// Reverts every skill change a run made, back to the state before it, apart from a file whose place the run
-    /// changed has changed again since: that one stays as it is and is listed in `kept`. For an Organize run, the
-    /// imports it consumed wait in `imports/` again.
+    /// changed has changed again since: that one stays as it is and is listed in `kept`, with the files of its skill
+    /// changed at the same moment, which it may count on. For an Organize run, the imports it consumed wait in
+    /// `imports/` again.
     pub fn revert_run(&self, run_id: &str) -> Result<RunUndone> {
         let run = self.run(run_id)?;
         if !run.state.is_finished() {
@@ -268,10 +269,13 @@ impl Office {
         let revs: Vec<SkillRevision> = self.db().revisions(&run.employee_id)?.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id)).collect();
         // Newest first, each keeping what changed since in other places; one whose place changed again stays.
         let (mut n, mut kept) = (0, Vec::<SkillFileRef>::new());
-        for r in &revs {
+        let dir = self.employee_dir(&run.employee_id);
+        let moved_on = |r: &SkillRevision| own_skills::recorded_path(&dir, &r.change.skill, &r.change.file).is_ok_and(|p| undone(r, fs::read_to_string(p).ok().as_deref()).is_none());
+        let together = revs.chunk_by(|a, b| a.at == b.at && a.change.skill == b.change.skill);
+        for (r, stays) in together.flat_map(|rs| { let stays = rs.iter().any(moved_on); rs.iter().map(move |r| (r, stays)) }) {
             let clashed = std::cell::Cell::new(false);
             let (rev, _) = self.revise(&run.employee_id, &r.change.skill, &r.change.file, None, |now| {
-                let undo = undone(r, now);
+                let undo = undone(r, now).filter(|_| !stays);
                 clashed.set(undo.is_none());
                 Ok(undo.unwrap_or_else(|| now.map(String::from)))
             })?;
