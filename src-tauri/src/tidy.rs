@@ -347,8 +347,20 @@ fn is_taught_heading(heading: &str) -> bool {
 }
 
 fn is_bullet(line: &str) -> bool {
+    without_marker(line) != line.trim_start()
+}
+
+/// `line` without its list marker: "- ", "* ", "+ ", "3. " or "3) ". Pure.
+pub(crate) fn without_marker(line: &str) -> &str {
     let t = line.trim_start();
-    t.starts_with("- ") || t.starts_with("* ") || t.split_once(". ").map(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).unwrap_or(false)
+    let after = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
+    after.and_then(|rest| rest.strip_prefix(' ')).unwrap_or(t)
+}
+
+/// Whether `line`, under `heading`, is a rule the person taught: a bullet under a taught heading, or any line that
+/// carries a `(taught ...)` or `(confirmed by ...)` provenance mark. Pure.
+pub(crate) fn is_rule(heading: &str, line: &str) -> bool {
+    marked(line) || (is_bullet(line) && is_taught_heading(heading))
 }
 
 /// Where a line's provenance starts: "(taught 2026-09-20)" or "(confirmed by Ada 2026-09-20)".
@@ -403,8 +415,7 @@ pub fn said_before(line: &str, earlier: Vec<&BTreeSet<String>>) -> bool {
     family.near(line) || family.keeps(line)
 }
 
-/// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
-/// carries a `(taught ...)` or `(confirmed by ...)` provenance mark.
+/// (heading, line) of every taught line in `text` (`is_rule`) with words enough to look for.
 pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     let (mut heading, mut fence) = (String::new(), false);
@@ -421,7 +432,7 @@ pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
             heading = t.to_string();
             continue;
         }
-        if (marked(t) || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
+        if is_rule(&heading, t) && tokens(t).len() >= 3 {
             out.push((heading.clone(), t.to_string()));
         }
     }
