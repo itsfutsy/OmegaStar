@@ -1,7 +1,6 @@
 /* A routine is a row like a skill's (`pf-row`), which opens to how it runs, how it last went and a box to change it. */
-.sched-more { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 0 0 16px; font-size: var(--t-base); line-height: 1.5; color: var(--ink-2); }
+.sched-more { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 4px 0 20px; font-size: var(--t-base); line-height: 1.5; color: var(--ink-2); }
 .sched-more > p { margin: 0; }
-.sched-line { font-size: var(--t-base); }
 .sched-bad { flex: none; font-size: var(--t-sm); font-weight: 600; color: var(--err-text); }
 .sched-off .pf-row-name { color: var(--muted); }
 .sched-ask { align-self: stretch; display: flex; gap: 8px; }
@@ -20,6 +19,7 @@ button.sched-last:focus-visible { outline: none; box-shadow: var(--focus); }
 .sched-last-what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sched-last-bad { color: var(--err-text); font-weight: 500; }
 .sched-runs { align-self: stretch; display: flex; flex-direction: column; }
+.sched-runs > span { padding: 4px 0 8px; }
 .sched-all { align-self: flex-start; }
 .sched-paused { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 8px 12px; border-radius: var(--r-card); background: var(--warn-soft); color: var(--ink-2); font-size: var(--t-sm); }
 .sched-paused svg { color: var(--warn); }

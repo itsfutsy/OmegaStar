@@ -65,11 +65,11 @@ function JobPart({ e, part, open, onToggle, show }: { e: EmployeeView; part: Own
               />
             </li>
           ))}
-          {!part.lines.length && !adding ? <li className="field-help">Tell {name} what to look after and when to ask you first, one line at a time.</li> : null}
-          {adding ? (
-            <li>
+          {adding || !part.lines.length ? (
+            <li key={adding ? "adding" : "empty"}>
               <EditText
-                value="" label={`New line under ${head}`} placeholder="Say it in one line" breaks="shift" className="pf-line" start onEnd={() => setAdding(false)}
+                value="" label={`New line under ${head}`} placeholder={part.lines.length ? "Say it in one line" : `Tell ${name} what to look after, and when to ask you first`}
+                breaks="shift" className="pf-line" start={adding} onEnd={() => setAdding(false)}
                 onSave={(text) => savePage(e.id, (page) => addLine(page, part, text, e.name), "Line added", show)}
               />
             </li>

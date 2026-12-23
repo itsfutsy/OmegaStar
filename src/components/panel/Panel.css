@@ -35,7 +35,6 @@
 .mpage-state[data-tone="wait"] { color: var(--ink-2); }
 .mpage-state[data-tone="wait"] .mpage-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .mpage-state[data-tone="attn"], .mpage-state[data-tone="fail"] { color: var(--err-text); }
-.mpage-state[data-tone="attn"] .mpage-state-dot, .mpage-state[data-tone="fail"] .mpage-state-dot { background: var(--err); }
 
 /* A person's page keeps its one band (people and you); an employee's state is on their header's line. */
 .band {

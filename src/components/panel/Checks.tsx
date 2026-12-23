@@ -53,7 +53,7 @@ export function Checks({ e }: { e: EmployeeView }) {
     <div className="checks">
       <button type="button" className="checks-summary" aria-expanded={open} onClick={() => setChosen(!open)}>
         <Icon name="chevronRight" size={12} className="checks-chev" />
-        <span>{list.length === 1 ? `1 thing ${name} will check again` : `${list.length} things ${name} will check again`}{overdue ? <span className="checks-late"> · {overdue} overdue</span> : null}{checking ? ` · checking ${checking} now` : null}</span>
+        <span>{list.length === 1 ? `1 thing ${name} will check again` : `${list.length} things ${name} will check again`}{overdue ? <span className="checks-late">, {overdue} overdue</span> : null}{checking ? `, checking ${checking} now` : null}</span>
       </button>
       <div className="collapse" data-open={open} inert={!open}>
         <div>
@@ -65,7 +65,7 @@ export function Checks({ e }: { e: EmployeeView }) {
                 <li key={c.id} className="checks-row">
                   <div className="checks-body">
                     <span className="checks-what">{c.wait ? `Waiting for: ${c.what}` : c.what}</span>
-                    <span className="checks-detail"><span className={due.late ? "checks-late" : ""}>{capitalize(due.text)}</span> · {c.how}</span>
+                    <span className="checks-detail"><span className={due.late ? "checks-late" : ""}>{capitalize(due.text)}.</span> {c.how}</span>
                   </div>
                   <div className="checks-acts">
                     {run ? (

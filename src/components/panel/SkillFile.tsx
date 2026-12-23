@@ -37,7 +37,7 @@ function TimelineItem({ r, run, onOpen }: { r: SkillRevision; run: Run | undefin
             {stats.removed ? <span className="tl-del">−{stats.removed}</span> : null}
           </span>
         </span>
-        <span className="tl-sub">{who} · {relTime(r.at)}</span>
+        <span className="tl-sub">{who}, {relTime(r.at)}</span>
       </button>
     </li>
   );
@@ -190,7 +190,7 @@ export function RevisionView({ e, rev, run, onBack, onOpenFile, onChanged }: {
                 {changeSource(run)} <Icon name="arrowUpRight" size={11} />
               </button>
             ) : "Edited by you"}
-            <span className="muted"> · {dateLong(rev.at)}</span>
+            <span className="muted">{dateLong(rev.at)}</span>
             <span className="mono num rev-lines">{stats.added ? <span className="tl-add">+{stats.added}</span> : null} {stats.removed ? <span className="tl-del">−{stats.removed}</span> : null}</span>
           </span>
         </div>

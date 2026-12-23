@@ -149,7 +149,7 @@ function Model({ e, save }: { e: EmployeeView; save: Save }) {
         label="Model" value={now} options={choices.map(({ id, ...rest }) => ({ value: id, ...rest }))}
         onPick={(id) => { const c = choices.find((x) => x.id === id); if (c) runOn(c.runsOn, c.id ? c.label : "the office default"); }}
         note={failed ? `Couldn't get the model list from ${HARNESS_NAME[harness]}. Type a model ID instead.` : "Work already started keeps its model."}
-        typed={{ label: `Another ${HARNESS_NAME[harness]} model ID`, placeholder: harness === "claude" ? "claude-opus-4-1" : "gpt-5-codex", mono: true, onPick: (model) => runOn({ harness: e.harness, model }, model) }}
+        typed={{ label: `Another ${HARNESS_NAME[harness]} model ID`, placeholder: "Another model ID", mono: true, onPick: (model) => runOn({ harness: e.harness, model }, model) }}
       />
     </Setting>
   );

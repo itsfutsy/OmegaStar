@@ -45,7 +45,10 @@ export function Profile({ e, tab, focus, short, onClose }: { e: EmployeeView; ta
             <h2 ref={heading} tabIndex={-1} className="pf-name"><EditText value={e.name} label="Name" required onSave={(name) => save({ name }, "Name saved")} /></h2>
             <div className="pf-title"><EditText value={e.title} label="Title" required onSave={(title) => save({ title }, "Title saved")} /></div>
             <div className="pf-about"><EditText value={e.description.trim()} label="About" placeholder="Say in a line what they do" onSave={(description) => save({ description }, "Description saved")} /></div>
-            <div className="pf-acts"><Message e={e} /><RunNow e={e} /><StateLine e={e} /></div>
+            <div className="pf-acts">
+              <div className="pf-btns"><Message e={e} /><RunNow e={e} /></div>
+              <StateLine e={e} shown={shown === "job" && e.presence === "attention"} />
+            </div>
           </div>
           <Portrait e={e} onChange={(image) => void save({ image }, image ? "Picture changed" : "Picture removed")} />
           <button className="btn btn-ghost btn-icon pf-close" aria-label="Close" data-tip="Close" onClick={onClose}><Icon name="close" size={16} /></button>

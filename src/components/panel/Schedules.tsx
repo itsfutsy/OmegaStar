@@ -6,7 +6,7 @@ import { harnessFor, modelApplies } from "../../lib/harness";
 import { capitalize, firstName, officeClock, relTime, whenInline } from "../../lib/format";
 import { useNow, useOrg, useQuery } from "../../lib/hooks";
 import { navigate, openChat, openRun } from "../../lib/router";
-import { routineSentence } from "../../lib/routineLine";
+import { routineSentence, type LinePart } from "../../lib/routineLine";
 import { isLive } from "../../lib/threads";
 import { toast } from "../../lib/toasts";
 import { Icon } from "../Icon";
@@ -55,7 +55,7 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus: string | null 
   }, [runs]);
 
   const retired = focused && q.data && !q.data.some((s) => s.id === focused) ? bySchedule.get(focused) : null;
-  const past = (label: string, of: Run[], said: boolean) => <PastRuns label={label} runs={of} said={said} employees={snap?.employees ?? []} people={snap?.people ?? []} />;
+  const past = (label: string, of: Run[], words?: LinePart[]) => <PastRuns label={label} runs={of} words={words} employees={snap?.employees ?? []} people={snap?.people ?? []} />;
   return (
     <>
       {paused ? (
@@ -70,10 +70,11 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus: string | null 
       {q.data?.length === 0 ? <p className="field-help">No recurring work right now.</p> : null}
       <ul className="pf-rows">
         {retired?.length ? (
-          <li ref={mark} className="is-open"><span className="pf-row"><span className="pf-row-name">Former routine</span></span><div className="sched-more">{past("Former routine", retired, false)}</div></li>
+          <li ref={mark} className="is-open"><span className="pf-row"><span className="pf-row-name">Former routine</span></span><div className="sched-more">{past("Former routine", retired)}</div></li>
         ) : null}
         {q.data?.map((s) => {
           const own = bySchedule.get(s.id) ?? [], line = lines.data?.find((l) => l.scheduleId === s.id), on = open === s.id;
+          const words = line && routineSentence(line, Date.now(), office?.zone);
           const next = !s.enabled ? "Off" : paused || !s.nextFire ? "Paused" : null;
           return (
             <li key={s.id} ref={s.id === focused ? mark : undefined} className={`sched ${on ? "is-open" : ""} ${s.enabled ? "" : "sched-off"}`}>
@@ -92,8 +93,7 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus: string | null 
                     s.setByManager && "Set by their manager",
                     runsOn(s, harness) && `Runs on ${runsOn(s, harness)}`,
                   ].filter(Boolean).join(". ")}.</p>
-                  {line ? <RoutineWords className="sched-line" parts={routineSentence(line, Date.now(), office?.zone)} /> : null}
-                  {runs ? past(s.label, own, line !== undefined) : null}
+                  {runs ? past(s.label, own, words) : words ? <RoutineWords parts={words} /> : null}
                   <ChangeIt e={e} label={s.label} />
                 </div>
               ) : null}
@@ -140,22 +140,25 @@ function wentWrong(runs: Run[]): "Failed" | "Interrupted" | "Blocked" | null {
   return state === "failed" ? "Failed" : state === "lost" ? "Interrupted" : state === "succeeded" && denials.length > 0 ? "Blocked" : null;
 }
 
-/** How a schedule last went, in one line under its row; the line opens its past runs in place, newest first, each
- *  opening its conversation. A schedule that has not run says so and opens nothing, unless the sentence of what its
- *  runs did has already said it (`said`). */
-function PastRuns({ label, runs, said, employees, people }: { label: string; runs: Run[]; said: boolean; employees: EmployeeView[]; people: PersonView[] }) {
+/** How a schedule last went, in one line under its row. The line opens what its runs did in all (`words`), then its
+ *  past runs, newest first, each opening its conversation. A failure among the words stays in sight, and so do the
+ *  words of a schedule with no runs to open. */
+function PastRuns({ label, runs, words, employees, people }: { label: string; runs: Run[]; words?: LinePart[]; employees: EmployeeView[]; people: PersonView[] }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const live = runs.find(isLive);
   const last = runs.find((r) => !isLive(r));
   const now = useNow(60_000, runs.length > 0);
-  if (!runs.length) return said ? null : <p className="sched-last sched-last-none">Not run yet</p>;
+  const did = words ? <RoutineWords parts={words} /> : null;
+  if (!runs.length) return did ?? <p className="sched-last sched-last-none">Not run yet</p>;
+  const inSight = words?.some((p) => p.bad);
   const wrong = wentWrong(runs);
   const when = live ? (live.state === "queued" ? "Up next" : "Running now") : last ? `Last run ${relTime(last.endedAt ?? last.startedAt ?? last.createdAt, now)}` : "";
   const what = live ? "" : wrong ?? (last ? runOutcome(last) : "");
   const shown = all ? runs : runs.slice(0, PAST_SHOWN);
   return (
     <>
+      {inSight ? did : null}
       <button type="button" className="sched-last" aria-expanded={open} aria-label={`${label}: ${when}${what ? `, ${what}` : ""}. ${open ? "Hide" : "Show"} past runs`} onClick={() => setOpen((o) => !o)}>
         <Icon name="chevronRight" size={12} className="sched-chev" />
         <span className="sched-last-when">{when}</span>
@@ -164,6 +167,7 @@ function PastRuns({ label, runs, said, employees, people }: { label: string; run
       <div className="collapse" data-open={open} inert={!open}>
         <div>
           {open ? <div className="sched-runs">
+            {inSight ? null : did}
             {shown.map((r) => <RunRow key={r.id} run={r} employees={employees} people={people} />)}
             {runs.length > PAST_SHOWN && !all ? <button type="button" className="btn btn-ghost btn-sm sched-all" onClick={() => setAll(true)}>Show all {runs.length}</button> : null}
           </div> : null}
