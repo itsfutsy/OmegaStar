@@ -68,11 +68,11 @@ function JobPart({ e, part, seen, open, onToggle, save, onTyping }: {
   const fold = useRef<HTMLButtonElement>(null);
   const name = firstName(e.name);
   const head = part.title === null ? `What ${name} owns` : readable(part.title);
-  const change = (line: OwnLine, from: string, text: string) =>
-    save((page) => changeLine(page, seen, part, { ...line, text: from }, text), text ? "Job updated" : "Line removed");
-  const remove = async (line: OwnLine, from: string) => {
+  const change = (line: OwnLine, text: string) =>
+    save((page) => changeLine(page, seen, part, line, text), text ? "Job updated" : "Line removed");
+  const remove = async (line: OwnLine) => {
     const at = document.activeElement;
-    const gone = await change(line, from, "");
+    const gone = await change(line, "");
     // The line that had focus is not there any more. Unless you moved on while it saved.
     if (gone && [at, document.body].includes(document.activeElement)) fold.current?.focus({ preventScroll: true });
     return gone;
@@ -89,7 +89,7 @@ function JobPart({ e, part, seen, open, onToggle, save, onTyping }: {
             <li key={i} style={{ paddingLeft: line.depth * 16 }}>
               <EditText
                 value={line.text} label={head} breaks={line.kind === "block" ? "return" : "shift"} className={`pf-line ${line.kind === "block" ? "pf-block" : ""}`}
-                show={line.kind === "block" ? undefined : readable(line.text)} onSave={(text, from) => change(line, from, text)} onRemove={(from) => remove(line, from)} onTyping={onTyping}
+                show={line.kind === "block" ? undefined : readable(line.text)} onSave={(text) => change(line, text)} onRemove={() => remove(line)} onTyping={onTyping}
               />
             </li>
           ))}

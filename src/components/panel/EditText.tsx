@@ -10,8 +10,8 @@ export function EditText({ value, label, onSave, show, className = "", placehold
   value: string;
   /** What this is, for a screen reader: "Title". */
   label: string;
-  /** Saves the words; false when that failed. `from` is what they were when typing began. */
-  onSave: (text: string, from: string) => Promise<boolean>;
+  /** Saves the words; false when that failed. */
+  onSave: (text: string) => Promise<boolean>;
   /** How it reads while nobody is typing, when that differs from the words themselves. */
   show?: ReactNode;
   className?: string; placeholder?: string;
@@ -20,13 +20,13 @@ export function EditText({ value, label, onSave, show, className = "", placehold
   /** How a new line is typed: not at all, with Shift+Return, or with Return, which leaves Cmd+Return to save. */
   breaks?: "none" | "shift" | "return";
   /** Adds a tick and a bin beside the words being typed. */
-  onRemove?: (from: string) => Promise<boolean>;
+  onRemove?: () => Promise<boolean>;
   /** Opens ready to type, for something being added. `onEnd` runs when it closes. */
   start?: boolean; onEnd?: () => void;
   /** Told true when the box opens and false when it closes or goes away. */
   onTyping?: (on: boolean) => void;
 }) {
-  // The words it opened on go with the draft: a run may change them on the page meanwhile.
+  // `from` is what it opened on, so words nobody changed are never saved.
   const [edit, setEdit] = useState<{ draft: string; from: string } | null>(start ? { draft: value, from: value } : null);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -52,8 +52,8 @@ export function EditText({ value, label, onSave, show, className = "", placehold
     return () => onTyping?.(false);
   }, [editing, onTyping]);
 
-  const send = async (text: string, from: string) => {
-    const ok = await onSave(text, from);
+  const send = async (text: string) => {
+    const ok = await onSave(text);
     // The page has gone, so no box is left to keep the words in. Offered again when the copy fails.
     const offer = () => { toast("What you typed isn't saved.", "err", { label: "Copy it", run: () => void navigator.clipboard.writeText(text).catch(offer) }); };
     if (!ok && !box.current) offer();
@@ -64,7 +64,7 @@ export function EditText({ value, label, onSave, show, className = "", placehold
   const leave = useRef<(() => void) | null>(null);
   useEffect(() => {
     const text = edit?.draft.trim();
-    leave.current = edit && !busy && text && text !== edit.from.trim() ? () => void send(text, edit.from) : null;
+    leave.current = edit && !busy && text && text !== edit.from.trim() ? () => void send(text) : null;
   });
   useEffect(() => () => leave.current?.(), []);
 
@@ -81,7 +81,7 @@ export function EditText({ value, label, onSave, show, className = "", placehold
     if (!edit || busy) return;
     const text = edit.draft.trim();
     if (text === edit.from.trim() || (!text && required)) close(byKey);
-    else void during(send(text, edit.from), byKey);
+    else void during(send(text), byKey);
   };
 
   if (!edit) {
@@ -117,7 +117,7 @@ export function EditText({ value, label, onSave, show, className = "", placehold
       {onRemove ? (
         <span className="ed-acts">
           <button type="button" aria-label="Save this line" data-tip="Save" disabled={busy} onMouseDown={holdFocus} onClick={() => save(true)}><Icon name="check" size={14} /></button>
-          <button type="button" className="ed-remove" aria-label="Remove this line" data-tip="Remove" disabled={busy} onMouseDown={holdFocus} onClick={() => void during(onRemove(edit.from), false)}><Icon name="trash" size={14} /></button>
+          <button type="button" className="ed-remove" aria-label="Remove this line" data-tip="Remove" disabled={busy} onMouseDown={holdFocus} onClick={() => void during(onRemove(), false)}><Icon name="trash" size={14} /></button>
         </span>
       ) : null}
     </span>
