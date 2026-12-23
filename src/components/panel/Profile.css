@@ -1,0 +1,168 @@
+/* An employee's profile: a banner in their picture's colour, then one tab at a time. The page scrolls as one, and the
+   tabs stay at its top. */
+.pf-page { flex: 1; min-height: 0; overflow: auto; }
+.pf ul { list-style: none; margin: 0; padding: 0; }
+
+/* The banner. Everything on it is one ink, black or white, whichever reads on the picture's own colour. */
+.pf-banner {
+  --back: var(--sunken); --on: var(--ink); --on-ink: var(--canvas); --pen: var(--on); --focus: 0 0 0 2px var(--on);
+  position: relative; display: flex; align-items: stretch; justify-content: space-between; min-height: 244px; background: var(--back); color: var(--on);
+}
+.pf-who { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; padding: 24px 24px 24px 32px; }
+.pf-name { max-width: 100%; font-variation-settings: var(--display); font-weight: 700; font-size: 60px; line-height: 1; letter-spacing: -0.05em; }
+/* Focus lands here when the page opens, only to announce it: no ring for that. */
+.pf-name:focus, .pf-name:focus-visible { outline: none; box-shadow: none; }
+.pf-title { max-width: 100%; margin-top: 6px; font-size: 17px; font-weight: 600; line-height: 1.4; }
+.pf-about { max-width: 480px; margin-top: 8px; font-size: var(--t-base); line-height: 1.5; }
+.pf-acts { display: flex; align-items: center; gap: 8px; max-width: 100%; margin-top: 16px; }
+.pf-acts > .btn { flex: none; height: 32px; padding: 0 14px; font-size: var(--t-base); background: transparent; color: var(--on); border-color: transparent; box-shadow: inset 0 0 0 1.5px var(--on); }
+.pf-acts > .btn:hover, .pf-close:hover { background: color-mix(in oklab, var(--on) 14%, transparent); color: var(--on); }
+.pf-acts > .btn:active, .pf-close:active { background: color-mix(in oklab, var(--on) 22%, transparent); }
+.pf-acts > .btn-primary { background: var(--on); color: var(--on-ink); }
+.pf-acts > .btn-primary:hover { background: color-mix(in oklab, var(--on) 88%, var(--back)); color: var(--on-ink); }
+.pf-acts > .btn-primary:active { background: color-mix(in oklab, var(--on) 78%, var(--back)); }
+.pf-acts > .btn:focus-visible { box-shadow: inset 0 0 0 1.5px var(--on), 0 0 0 2px var(--back), 0 0 0 4px var(--on); }
+.pf-acts .mpage-state[data-tone] { margin-left: 8px; font-size: var(--t-base); font-weight: 500; color: var(--on); }
+.pf-acts .mpage-state[data-tone] .mpage-state-dot { background: var(--on); }
+.pf-acts .mpage-state[data-tone="wait"] .mpage-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--on); }
+.pf-acts .mpage-state-what { text-decoration-color: color-mix(in oklab, currentColor 45%, transparent); }
+.pf-acts .mpage-state-what:hover { text-decoration-color: currentColor; }
+.pf-close { position: absolute; top: 14px; right: 16px; color: var(--on); }
+
+/* Their picture, standing in the banner's end. All of it opens the choice of another. */
+.pf-face { position: relative; flex: none; width: 264px; overflow: hidden; }
+.pf-face > img, .pf-face > .av { position: absolute; inset: 0; width: 100% !important; height: 100% !important; border-radius: 0; object-fit: cover; object-position: 50% 0; }
+.pf-face > .av { background: transparent; color: var(--on); font-size: 88px !important; letter-spacing: -0.05em; }
+.pf-face-pen { position: absolute; right: 16px; bottom: 16px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--on); color: var(--on-ink); transition: scale var(--d-ui) var(--ease); }
+.pf-face:hover .pf-face-pen { scale: 1.1; }
+.pf-face:active .pf-face-pen { scale: 1; }
+.pf-face:focus-visible { outline: none; box-shadow: none; }
+.pf-face:focus-visible .pf-face-pen { box-shadow: 0 0 0 2px var(--back), 0 0 0 4px var(--on); }
+.faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; max-height: 248px; overflow: auto; margin: -4px; padding: 4px; }
+.faces button { display: grid; place-items: center; padding: 4px; border-radius: 50%; }
+.faces img { display: block; border-radius: 50%; }
+.faces button:hover { background: var(--sunken); }
+.faces button:active { background: var(--line); }
+.faces button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ink); }
+.faces button:focus-visible { box-shadow: var(--focus); }
+.faces-foot { display: flex; gap: 8px; padding-top: 12px; }
+
+/* One tab at a time, on one column. */
+.pf-tabs { position: sticky; top: 0; z-index: 2; padding: 0 32px; gap: 28px; background: var(--canvas); }
+.pf-tab { width: min(100% - 64px, 680px); margin-left: 32px; padding: 24px 0 48px; animation: m-fade-in var(--d-swap) var(--ease); }
+.linkish.pf-quiet { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
+.linkish.pf-quiet:hover { color: var(--ink); }
+.pf-more { margin-top: 20px; }
+.pf-quiet-row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+
+/* Text you click and type over: the same box while reading and typing, so nothing moves. */
+.ed {
+  position: relative; display: inline-block; max-width: calc(100% + 16px); margin: -3px -8px; padding: 3px 8px; border-radius: var(--r-input);
+  font: inherit; letter-spacing: inherit; color: inherit; text-align: inherit; cursor: text; transition: background var(--d-ui) var(--ease);
+}
+.ed-text { overflow-wrap: anywhere; }
+.ed-pen { position: absolute; margin-left: 6px; margin-top: calc((1lh - 13px) / 2); color: var(--pen, var(--muted)); opacity: 0; transition: opacity var(--d-ui) var(--ease); }
+button.ed:hover { background: color-mix(in oklab, currentColor 8%, transparent); }
+button.ed:active { background: color-mix(in oklab, currentColor 13%, transparent); }
+button.ed:focus-visible { outline: none; box-shadow: var(--focus); }
+button.ed:hover .ed-pen, button.ed:focus-visible .ed-pen { opacity: 1; }
+.ed-on { display: inline-grid; min-width: 80px; background: var(--canvas); box-shadow: 0 0 0 2px var(--live); color: var(--ink); }
+.pf-banner .ed-on { background: color-mix(in oklab, var(--on) 12%, transparent); box-shadow: 0 0 0 2px var(--on); color: inherit; }
+.ed-on[aria-busy="true"] textarea { opacity: 0.6; }
+.ed-grow, .ed-on textarea { grid-area: 1 / 1; font: inherit; letter-spacing: inherit; text-align: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ed-grow { visibility: hidden; }
+.ed-on textarea { width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; resize: none; overflow: hidden; }
+/* The box around it is its focus ring. */
+.ed-on textarea:focus, .ed-on textarea:focus-visible { outline: none; box-shadow: none; }
+.ed-on textarea::placeholder { color: var(--muted); }
+.pf-banner .ed-on textarea::placeholder { color: inherit; opacity: 0.8; }
+.ed-acts { position: absolute; right: 4px; top: 4px; display: flex; gap: 2px; }
+.ed-acts button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-inner); color: var(--muted); }
+.ed-acts button:hover { background: var(--sunken); color: var(--ink); }
+.ed-acts button:active { background: var(--line); }
+.ed-acts .ed-remove:hover { color: var(--err-text); }
+
+/* The job: headed parts that fold, each line one you click and change. */
+.pf-look, .pf-week { margin: 0 0 20px; }
+.pf-week { font-size: var(--t-lg); font-weight: 500; line-height: 1.3; letter-spacing: -0.02em; color: var(--ink-2); text-wrap: balance; }
+.pf-week b { font-weight: 700; color: var(--ink); }
+.pf-part { margin-bottom: 8px; }
+.pf-part:has(.pf-lines) { margin-bottom: 20px; }
+.pf-head { display: flex; align-items: center; gap: 4px; }
+.pf-head h3 { min-width: 0; font-size: var(--t-md); font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
+.pf-fold { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; margin: 0 -8px; padding: 0 10px 0 8px; border-radius: var(--r-input); font: inherit; letter-spacing: inherit; color: inherit; text-align: left; }
+.pf-fold > svg { flex: none; color: var(--muted); transition: transform var(--d-ui) var(--ease); }
+.pf-fold[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.pf-add { flex: none; display: grid; place-items: center; width: 28px; height: 28px; margin-left: 8px; border-radius: var(--r-input); color: var(--muted); }
+.pf-fold:hover, .pf-add:hover { background: var(--sunken); }
+.pf-add:hover { color: var(--ink); }
+.pf-fold:active, .pf-add:active { background: var(--line); }
+.pf-fold:focus-visible, .pf-add:focus-visible { outline: none; box-shadow: var(--focus); }
+.pf-lines { margin-top: 4px !important; padding-left: 22px !important; }
+.pf-line { display: block; width: calc(100% + 20px); max-width: none; margin: 0 -10px; padding: 5px 34px 5px 10px; font-size: var(--t-base); line-height: 1.5; color: var(--ink-2); }
+.pf-line.ed-on { display: grid; }
+.pf-line.ed-tools { padding-right: 62px; }
+.pf-line .ed-pen { right: 12px; top: 5px; }
+.pf-block .ed-text { white-space: pre-wrap; }
+
+/* Skills and routines: a name and when. */
+.pf-rows > li + li { border-top: 1px solid var(--line); }
+.pf-row { display: flex; align-items: baseline; gap: 16px; width: calc(100% + 20px); margin: 0 -10px; padding: 10px; border-radius: var(--r-input); text-align: left; font-size: var(--t-base); }
+.pf-row-name { flex: 1; min-width: 0; font-weight: 550; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-row-when { flex: none; font-size: var(--t-sm); color: var(--muted); }
+button.pf-row:hover { background: var(--sunken); }
+button.pf-row:active { background: var(--line); }
+button.pf-row:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* Settings: what it is, and the value you change. */
+.pf-set { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 52px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.pf-set:last-child { border-bottom: 0; }
+.pf-set-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: var(--t-sm); line-height: 1.45; color: var(--muted); }
+.pf-set-what b { font-size: var(--t-base); font-weight: 550; color: var(--ink); }
+.pf-set-value { flex: none; display: flex; justify-content: flex-end; max-width: 62%; min-width: 0; }
+.pf-set-wide { flex-direction: column; align-items: stretch; gap: 10px; }
+.pf-set-wide .pf-set-value { display: block; max-width: none; }
+.pf-set .rule { max-width: 100%; height: auto; min-height: 24px; overflow-wrap: anywhere; }
+.pf-set .rule button { flex: none; }
+.pf-allow { display: flex; gap: 8px; margin-top: 8px; }
+.pf-allow .input { flex: 1; min-width: 0; }
+
+/* A value you pick: its words and a chevron. */
+.pick { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; max-width: calc(100% + 16px); margin: 0 -8px; padding: 0 8px; border-radius: var(--r-input); font-size: var(--t-base); font-weight: 550; color: var(--ink); transition: background var(--d-ui) var(--ease); }
+.pick > svg { flex: none; color: var(--muted); }
+.pick-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick:hover, .pick[aria-expanded="true"] { background: var(--sunken); }
+.pick:active { background: var(--line); }
+.pick:focus-visible { outline: none; box-shadow: var(--focus); }
+.pick-list { max-height: min(420px, 60vh); overflow: auto; }
+.pick-list > div:not(.pick-group) { display: contents; }
+.pick-group { padding: 10px 10px 4px; font-size: var(--t-sm); color: var(--muted); }
+.pick-item { width: 100%; font-size: var(--t-base); }
+.pick-words { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.pick-words small { font-size: var(--t-sm); font-weight: 450; line-height: 1.4; color: var(--muted); }
+.pick-item .pick-check { color: var(--ink); }
+.pick-note { margin: 0; padding: 8px 10px 4px; font-size: var(--t-sm); line-height: 1.45; color: var(--muted); }
+.pick-typed { display: flex; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pick-typed .input { flex: 1; min-width: 0; }
+
+/* A short window or a narrow page: a smaller banner, so the tab still has room. */
+.pf-short .pf-banner { min-height: 168px; }
+.pf-short .pf-who { padding-block: 16px; }
+.pf-short .pf-name { font-size: 40px; }
+.pf-short .pf-face { width: 184px; }
+.pf-short .pf-face > .av { font-size: 64px !important; }
+.pf-short .pf-acts { margin-top: 12px; }
+@container (max-width: 860px) {
+  .pf-name { font-size: 48px; }
+  .pf-acts { flex-wrap: wrap; }
+}
+@container (max-width: 640px) {
+  .pf-who { padding-left: 24px; }
+  .pf-name, .pf-short .pf-name { font-size: 36px; letter-spacing: -0.04em; }
+  .pf-face, .pf-short .pf-face { width: 150px; }
+  .pf-acts .mpage-state[data-tone] { margin-left: 0; }
+  .pf-tabs { padding: 0 24px; }
+  .pf-tab { width: calc(100% - 48px); margin-left: 24px; }
+  .pf-set { flex-wrap: wrap; }
+  .pf-set-value { max-width: 100%; }
+}

@@ -632,7 +632,7 @@ export function previewTransport(): Transport {
       const current = w.employees.find((e) => e.id === employeeId);
       if (!current) throw notFound("Employee not found.");
       if ((Object.keys(before) as (keyof typeof before)[]).some((k) => JSON.stringify(before[k]) !== JSON.stringify(current[k]))) {
-        throw { code: "conflict", message: "Reopen Details to see the latest version." };
+        throw { code: "conflict", message: "Open their profile again to see the latest version." };
       }
       if (owns) await h.save_skill_file({ employeeId, skill: "@own", file: "what-you-own.md", ...owns });
       const employee = { ...current, ...draft };

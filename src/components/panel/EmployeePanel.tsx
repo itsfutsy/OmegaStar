@@ -1,16 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { call, errorMessage } from "../../api/client";
+import { useEffect, useRef } from "react";
+import { call } from "../../api/client";
 import type { EmployeeView } from "../../api/types";
-import { elapsedMs, firstName, relTime } from "../../lib/format";
-import { useNow, useOrg, useQuery } from "../../lib/hooks";
-import { employeeState } from "../../lib/memberState";
-import { toast } from "../../lib/toasts";
-import { openChat, openMember, openRun, openWork, type PanelTab } from "../../lib/router";
-import { shortTask } from "../../lib/workTitle";
-import { conversationFor, useStatuses } from "../conversation/useStatuses";
+import { useQuery } from "../../lib/hooks";
+import { openMember, type PanelTab } from "../../lib/router";
 import { Icon } from "../Icon";
-import { Avatar, ErrorNote, Popover, Roll, Skeleton } from "../ui";
-import { EmployeePage } from "./EmployeePage";
+import { Avatar, ErrorNote, Skeleton } from "../ui";
+import { Message, RunNow, StateLine } from "./EmployeeActions";
+import { Profile } from "./Profile";
 import { FileView, pseudoFolder, RevisionView } from "./SkillFile";
 import "./Panel.css";
 import "./Skills.css";
@@ -32,13 +28,13 @@ function parseFocus(tab: PanelTab | null, focus: string | null): Opened | null {
 }
 
 /**
- * An employee's page beside the outline: who they are and what they are doing now on one line, then one page that
- * scrolls (see `EmployeePage`). A skill file or one change to it takes the page's place,
- * with a way back. You talk to them in their conversation: Message opens it, on what matters now.
+ * An employee's page beside the outline: their profile (see `Profile`), or a skill file or one change to it in its
+ * place, under a plain header with a way back. You talk to them in their conversation: Message opens it, on what
+ * matters now.
  */
 export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { employee: EmployeeView; tab: PanelTab | null; focus: string | null; short: boolean; onClose: () => void }) {
   const opened = parseFocus(tab, focus);
-  const key = opened?.kind ?? (tab === "profile" ? "editor" : "page");
+  if (!opened) return <Profile key={e.id} e={e} tab={tab} focus={focus} short={short} onClose={onClose} />;
   return (
     <section className={`mpage ${short ? "mpage-short" : ""}`} aria-label={`${e.name}, ${e.title}`}>
       <PageHead
@@ -46,16 +42,7 @@ export function EmployeePanel({ employee: e, tab, focus, short, onClose }: { emp
         name={e.name} role={<><span>{e.title}</span><StateLine e={e} /></>}
         actions={<><Message e={e} /><RunNow e={e} /></>} onClose={onClose}
       />
-      <div key={key} className="mpage-body enter-rise">
-        {opened ? (
-          <SkillView e={e} opened={opened} />
-        ) : (
-          <EmployeePage
-            e={e} part={tab} focus={focus} onGone={onClose}
-            onOpenFile={(skill, file) => openMember(e.id, "skills", `file~${skill}~${file}`)}
-          />
-        )}
-      </div>
+      <div key={opened.kind} className="mpage-body enter-rise"><SkillView e={e} opened={opened} /></div>
     </section>
   );
 }
@@ -122,80 +109,5 @@ export function PageHead({ av, name, role, actions, onClose }: {
         <button className="btn btn-ghost btn-icon" aria-label="Close" data-tip="Close" onClick={onClose}><Icon name="close" size={16} /></button>
       </div>
     </header>
-  );
-}
-
-/** What they are doing now, after their title on the header's one line: working on what and for how long (the task
- *  opens its conversation), up next, needing you, or what is true while they are quiet. Working is ultramarine and
- *  needing you is coral, each with its dot; the rest is quiet. */
-function StateLine({ e }: { e: EmployeeView }) {
-  const { snap } = useOrg();
-  const s = employeeState(e, snap?.employees ?? [], snap?.people ?? []);
-  const now = useNow(15_000, s.tone === "live");
-  const run = s.run;
-  const minutes = run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(run, now) ?? 0) / 60_000)) : null;
-  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Ready to help"}</span>;
-  return (
-    <span className="mpage-state" data-tone={s.tone}>
-      <span className="mpage-state-dot" aria-hidden />
-      <span className="mpage-state-word">{s.word}</span>
-      {run && s.about ? <button className="mpage-state-what" onClick={() => openWork(run)} data-tip={s.about}>{shortTask(s.about)}</button> : null}
-      {minutes !== null ? <span className="num"><Roll value={minutes} /> min</span> : null}
-      {run && (s.tone === "attn" || s.tone === "fail") ? <button className="mpage-state-what" onClick={() => openRun(run.id)}>Take a look</button> : null}
-    </span>
-  );
-}
-
-/** Their conversation, on what matters now: what needs you, what they are working on, else the newest. */
-function Message({ e }: { e: EmployeeView }) {
-  const { items } = useStatuses();
-  return (
-    <button className="btn btn-sm btn-primary" onClick={() => openChat(e.id, conversationFor(e, items))}>
-      <Icon name="chat" size={13} /> Message
-    </button>
-  );
-}
-
-function RunNow({ e }: { e: EmployeeView }) {
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
-  const go = async () => {
-    setBusy(true);
-    try {
-      const r = await call("run_now", { employeeId: e.id, instruction: text.trim() || null });
-      setOpen(false);
-      setText("");
-      toast(r.state === "queued" && e.presence === "working" ? `Up next. ${firstName(e.name)} will start when they finish what they are on` : `${firstName(e.name)} is on it`, "ok", { label: "Open", run: () => openRun(r.id) });
-    } catch (err) {
-      toast(errorMessage(err), "err");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <button ref={ref} className="btn btn-sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <Icon name="play" size={12} /> Run now
-      </button>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340}>
-        <div className="stack" style={{ gap: 10 }} data-esc-stop>
-          <label className="field">
-            <span className="field-label">Anything specific? <span className="hint">optional</span></span>
-            <textarea
-              className="textarea" rows={3} autoFocus value={text} onChange={(ev) => setText(ev.target.value)}
-              placeholder={`Leave empty and ${firstName(e.name)} does their usual work.`}
-              onKeyDown={(ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); void go(); } }}
-            />
-          </label>
-          <div className="row">
-            <span className="muted" style={{ fontSize: "var(--t-sm)" }}>{e.presence === "working" ? "If they're busy with other work, this waits its turn." : "Starts right away."}</span>
-            <span className="grow" />
-            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void go()}>Run {firstName(e.name)}</button>
-          </div>
-        </div>
-      </Popover>
-    </>
   );
 }

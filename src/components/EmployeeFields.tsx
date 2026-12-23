@@ -91,7 +91,7 @@ export function ClearancePicker({ value, onChange }: { value: Clearance; onChang
 const MODEL_DEFAULT = "";
 const MODEL_OTHER = "__other__";
 const HARNESS_OFFICE = "";
-const EFFORTS: { value: Effort | null; label: string }[] = [
+export const EFFORTS: { value: Effort | null; label: string }[] = [
   { value: null, label: "Default" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" },
   { value: "high", label: "High" }, { value: "xhigh", label: "Extra" }, { value: "max", label: "Max" },
 ];
@@ -168,17 +168,10 @@ function HarnessField({ value, office, onChange }: { value: Harness | null; offi
   );
 }
 
-const BROWSER_HELP: Record<Harness, string> = {
+export const BROWSER_HELP: Record<Harness, string> = {
   claude: "Uses your signed-in Chrome through the Claude in Chrome extension.",
   codex: "Codex uses the ChatGPT app's Computer Use to drive your Mac's apps, Chrome included (needs the ChatGPT app).",
 };
-
-/** The Advanced line's summary: what an employee runs on and what is off. */
-export function advancedSummary(a: Advanced, office: Harness): string {
-  const harness = HARNESS_NAME[harnessFor(a, office)];
-  return [a.harness ? harness : `${harness} (office default)`, a.model ?? "Default model", a.effort && `${a.effort} effort`, !a.browser && "Browser off", !a.autoTidy && "Tidying off"]
-    .filter(Boolean).join(" · ");
-}
 
 /** The settings few roles need: the harness, model and effort they run on, browser control, and automatic tidying. */
 export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {

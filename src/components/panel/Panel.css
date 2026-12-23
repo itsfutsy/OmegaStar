@@ -20,19 +20,16 @@
 .mpage-short .mpage-acts { align-self: center; padding-top: 0; }
 
 /* What they are doing now, after the title on the header's line. Nothing in it wraps: the task is its short name. */
-.mpage-role { display: flex; align-items: center; gap: 0 8px; }
+.mpage-role { display: flex; align-items: center; gap: 0 12px; }
 .mpage-role > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* When the line runs out of room the task gives way first, cut with an ellipsis; the title and the state's word stay. */
-.mpage-state { flex: 0 8 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mpage-state { flex: 0 8 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .mpage-state > * { flex: none; }
-.mpage-state::before { content: "·"; flex: none; margin-right: 2px; color: var(--muted); }
 .mpage-state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
 .mpage-state-word { font-weight: 600; }
 .mpage-state > .mpage-state-what { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mpage-state-what { font-weight: 500; border-radius: 4px; color: inherit; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color var(--d-ui) var(--ease); }
-.mpage-state-what::before { content: "· "; }
 .mpage-state-what:hover { text-decoration-color: currentColor; }
-.mpage-state .num::before { content: "· "; }
 .mpage-state[data-tone="live"] { color: var(--live-text); }
 .mpage-state[data-tone="live"] .mpage-state-dot { background: var(--live); }
 .mpage-state[data-tone="wait"] { color: var(--ink-2); }
@@ -58,9 +55,6 @@
 .tab-scroll { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 32px; }
 .tab-scroll .psec + .psec { margin-top: 32px; }
 .psec.tab-form { gap: 16px; }
-.section-note { font-size: var(--t-sm); color: var(--muted); }
-button.section-note { color: var(--muted); font-weight: 500; }
-button.section-note:hover:not(:disabled) { color: var(--ink); text-decoration: none; }
 .crumbs { display: flex; align-items: center; gap: 6px; font-size: var(--t-sm); color: var(--muted); margin-bottom: 14px; min-width: 0; }
 .crumbs button { color: var(--muted); border-radius: 4px; padding: 0 2px; margin-left: -2px; }
 .crumbs button:hover { color: var(--ink); }
@@ -77,23 +71,8 @@ button.section-note:hover:not(:disabled) { color: var(--ink); text-decoration: n
 .you-effect { display: inline-flex; align-items: flex-start; gap: 6px; color: var(--ink-2); }
 .you-effect svg { flex: none; margin-top: 2px; color: var(--muted); }
 
-/* Read the role and the most recent skills first. Long responsibilities expand in place. */
-.emp-page .emp-description { font-size: var(--t-md); line-height: var(--lh-body); overflow-wrap: anywhere; }
-.emp-meta { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
-.emp-remit { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
-.emp-remit > .row { width: 100%; }
-.emp-remit .md { width: 100%; font-size: var(--t-base); }
-.emp-result { display: flex; align-items: baseline; gap: 12px; font-size: var(--t-base); overflow-wrap: anywhere; }
-.emp-part { margin-top: 24px; scroll-margin-top: 16px; }
-.emp-part .set-group-head { grid-template-columns: minmax(164px, auto) minmax(0, 1fr) 16px; }
-.emp-set { display: flex; flex-direction: column; gap: 16px; padding-bottom: var(--sp-4); }
-.emp-set .advanced-body { padding-top: 0; animation: none; }
-.emp-set .danger { margin-top: 0; }
-.emp-set .rule { max-width: 100%; height: auto; min-height: 24px; overflow-wrap: anywhere; }
-.emp-set .rule button { flex: none; }
-.owns-editor { line-height: 1.55; }
 @container (max-width: 540px) {
-  .emp-set .clearance, .tab-form .form-2 { grid-template-columns: minmax(0, 1fr); }
+  .tab-form .form-2 { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* A request on a person's page: its menu sits beside its Answer button, not across the page. (RequestCard is shared with
