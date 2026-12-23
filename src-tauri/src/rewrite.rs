@@ -137,18 +137,13 @@ pub fn moved(was: &str, now: &str, left_out: &[String]) -> Vec<String> {
     exact_details(was).into_iter().filter(|d| !left.contains(&plain(d)) && !holds(&now, &plain(d))).collect()
 }
 
-/// `EXAMPLES` as it reads with `rules` under `WORDS_HEADING`, each a bullet: `there`, or a new file. Pure.
+/// `EXAMPLES` as it reads with `rules` first under `WORDS_HEADING`, each a bullet: `there`, or a new file. Pure.
 fn with_words(there: Option<&str>, rules: &[String]) -> String {
     let bullets = rules.iter().map(|r| bullet(r));
     let mut out: Vec<String> = there.map_or_else(|| vec!["# Rules and cases behind this skill".into()], |t| t.trim_end().lines().map(String::from).collect());
     match out.iter().position(|l| l.trim() == WORDS_HEADING) {
-        Some(h) => {
-            let mut end = out[h + 1..].iter().position(|l| l.starts_with('#')).map_or(out.len(), |i| h + 1 + i);
-            while end > h + 1 && out[end - 1].trim().is_empty() {
-                end -= 1;
-            }
-            out.splice(end..end, bullets);
-        }
+        // Right under the heading, since a `#` in a code block looks like the end of the section.
+        Some(h) => drop(out.splice(h + 1..h + 1, std::iter::once(String::new()).chain(bullets))),
         None => {
             out.extend([String::new(), WORDS_HEADING.into(), String::new()]);
             out.extend(bullets);
@@ -160,9 +155,10 @@ fn with_words(there: Option<&str>, rules: &[String]) -> String {
 /// `rule` as a bullet, with what belongs to it laid out as it was, further in than its first line. Pure.
 fn bullet(rule: &str) -> String {
     let (first, rest) = rule.split_once('\n').unwrap_or((rule, ""));
-    let margin = rest.lines().filter(|l| !l.trim().is_empty()).map(indent).min().unwrap_or(0);
+    let words = tidy::without_marker(first);
+    let margin = rest.lines().filter(|l| !l.trim().is_empty()).map(indent).fold(first.len() - words.len(), usize::min);
     let rest = rest.lines().map(|l| if l.trim().is_empty() { "\n".into() } else { format!("\n  {}", l.get(margin..).unwrap_or(l.trim_start())) });
-    format!("- {}{}", tidy::without_marker(first), rest.collect::<String>())
+    format!("- {}{}", words.trim_start_matches('#').trim_start(), rest.collect::<String>())
 }
 
 /// How far in `line` starts. Pure.
@@ -174,11 +170,13 @@ fn indent(line: &str) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Blank,
-    Heading,
+    /// With its level.
+    Heading(usize),
     /// A line across the page, or an edge of the frontmatter.
     Break,
     Text,
-    Item,
+    /// With what its marker ends in, which tells one list from the next: `-`, `*`, `+`, `.` or `)`.
+    Item(char),
     Table,
     Quote,
     /// A line of a code block, or the fence around one.
@@ -194,84 +192,115 @@ struct Line {
     text: String,
 }
 
-/// The lines of `text`, a paragraph or list item that runs over several joined into one, so a rule is read whole. Pure.
+/// Whether `words` open or close a code block. Pure.
+fn is_fence(words: &str) -> bool {
+    words.starts_with("~~~") || (words.starts_with("```") && !words.trim_start_matches('`').contains('`'))
+}
+
+/// The lines of `text`, a paragraph or list item that runs over several joined into one, so a rule is read whole, and a
+/// tab at the start of one read as four spaces. Pure.
 fn whole_lines(text: &str) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
-    // How far in the open fence starts, and the words of the last list item.
-    let (mut fence, mut item) = (None, 0);
+    // How far in the open fence starts, and the words of each list item still open, the outermost first.
+    let (mut fence, mut items) = (None, vec![]);
     for line in text.lines() {
-        let (t, depth) = (line.trim(), indent(line));
-        let edge = t.starts_with("```") || t.starts_with("~~~");
+        let (space, t) = line.split_at(indent(line));
+        let line = space.replace('\t', "    ") + t.trim_end();
+        let (t, depth, words) = (line.trim(), indent(&line), tidy::without_marker(&line));
         let before = out.last().map(|l| l.kind);
-        let words = tidy::without_marker(line);
-        if fence.is_none() && !t.is_empty() && depth < item {
-            item = 0;
+        if fence.is_none() && !t.is_empty() {
+            items.retain(|words| *words <= depth);
         }
         let kind = match t.chars().next() {
-            _ if edge || fence.is_some() => Kind::Code,
+            _ if fence.is_some() || is_fence(t) => Kind::Code,
             None => Kind::Blank,
             // Four spaces further in than the text around it, after a gap, is code without a fence.
-            _ if depth >= item + 4 && matches!(before, None | Some(Kind::Blank | Kind::Code)) => Kind::Code,
-            Some('#') => Kind::Heading,
+            _ if depth >= items.last().unwrap_or(&0) + 4 && matches!(before, None | Some(Kind::Blank | Kind::Code)) => Kind::Code,
+            Some('#') => Kind::Heading(t.len() - t.trim_start_matches('#').len()),
             Some('|') => Kind::Table,
             Some('>') => Kind::Quote,
             _ if t.starts_with("---") => Kind::Break,
-            _ if words.len() < line.trim_start().len() => Kind::Item,
-            _ => Kind::Text,
+            _ => t[..t.len() - words.len()].trim_end().chars().last().map_or(Kind::Text, Kind::Item),
         };
-        if kind == Kind::Item {
-            item = line.len() - words.len();
+        if matches!(kind, Kind::Item(_)) {
+            items.push(line.len() - words.len());
         }
-        match out.last_mut().filter(|l| kind == Kind::Text && matches!(l.kind, Kind::Text | Kind::Item)) {
+        // An item can open a code block of its own: "- ```".
+        let edge = is_fence(if fence.is_some() { t } else { words });
+        match out.last_mut().filter(|l| kind == Kind::Text && matches!(l.kind, Kind::Text | Kind::Item(_))) {
             Some(open) => open.text += &format!(" {t}"),
-            None => out.push(Line { kind, depth: fence.unwrap_or(depth), text: line.into() }),
+            None => out.push(Line { kind, depth: fence.unwrap_or(depth), text: line.clone() }),
         }
         if edge {
-            fence = if fence.is_some() { None } else { Some(depth) };
+            fence = if fence.is_some() { None } else { Some(line.len() - words.len()) };
         }
     }
     out
 }
 
-/// The rules of `text` the person taught (`tidy::is_rule`), each with all that belongs to it: what starts further in
-/// than it does, and the list, table, quote or code right under it or after its colon. Pure.
-fn taught_rules(text: &str) -> Vec<String> {
-    let mut rules: Vec<String> = vec![];
-    let (mut heading, mut gap) = (String::new(), false);
-    // The rule being read, and the kind of the block under it.
-    let mut open: Option<(Line, Option<Kind>)> = None;
-    for line in whole_lines(text) {
-        let t = line.text.trim();
-        match line.kind {
-            Kind::Blank => {
-                gap = true;
-                continue;
-            }
-            Kind::Heading => (heading, open) = (t.into(), None),
-            Kind::Break => open = None,
-            _ => {}
+/// A part of a page that is kept whole or not at all.
+#[derive(Debug)]
+struct Block {
+    /// What it starts with, and how far in.
+    first: Kind,
+    depth: usize,
+    /// What its last line that is no further in than its first is.
+    last: Kind,
+    /// Whether its last line ends in a colon.
+    leads: bool,
+    /// Whether the person taught any of it.
+    taught: bool,
+    text: String,
+}
+
+impl Block {
+    /// Whether `line` belongs to it, `gap` when a blank line stands between them: what starts further in than it does,
+    /// what is right under it, the whole block its colon leads to, and a mark on a line of its own. A list item starts a
+    /// block of its own beside the one before it, and a heading holds its section only when it is taught itself. Pure.
+    fn takes(&self, line: &Line, gap: bool) -> bool {
+        match (self.first, line.kind) {
+            (Kind::Break, _) => false,
+            (Kind::Heading(above), kind) => self.taught && !matches!(kind, Kind::Heading(level) if level <= above),
+            _ if line.depth > self.depth || (tidy::marked(&line.text) && in_order(&line.text).is_empty()) => true,
+            (_, Kind::Heading(_) | Kind::Break) => false,
+            (Kind::Item(_), kind @ Kind::Item(_)) if self.last == kind => self.first != kind,
+            (Kind::Item(_), Kind::Item(_)) => self.leads,
+            (_, kind) => self.leads || !gap || (kind != Kind::Text && self.last == kind),
         }
-        let further = open.as_ref().is_some_and(|(rule, _)| line.depth > rule.depth);
-        let under = open.as_ref().is_some_and(|(rule, block)| {
-            let leads = !gap || rule.text.trim_end().ends_with(':') || tidy::body(&rule.text).ends_with(':');
-            line.kind != rule.kind && line.kind != Kind::Text && block.map_or(leads, |b| b == line.kind)
-        });
-        if let Some((_, block)) = open.as_mut().filter(|_| further || under) {
-            if !further {
-                *block = Some(line.kind);
+    }
+}
+
+/// What the person taught in `text`: each block of it that holds a rule (`tidy::is_rule`), whole. A rule means little
+/// without the item it sits in or the list it leads to. Pure.
+fn taught_rules(text: &str) -> Vec<String> {
+    let mut blocks: Vec<Block> = vec![];
+    let (mut heading, mut gap) = (String::new(), false);
+    for line in whole_lines(text) {
+        let (kind, t) = (line.kind, line.text.trim());
+        if kind == Kind::Blank {
+            gap = true;
+            continue;
+        }
+        if matches!(kind, Kind::Heading(_)) {
+            heading = t.into();
+        }
+        let taught = kind != Kind::Code && tidy::is_rule(&heading, t);
+        let leads = kind != Kind::Code && [t, tidy::body(t)].iter().any(|t| t.trim_end_matches([' ', '*', '_']).ends_with([':', '：']));
+        match blocks.last_mut().filter(|b| b.takes(&line, gap)) {
+            Some(b) => {
+                b.text += &format!("{}\n{}", if gap { "\n" } else { "" }, line.text);
+                (b.taught, b.leads) = (b.taught || taught, leads);
+                if line.depth <= b.depth {
+                    b.last = kind;
+                    // A paragraph ends the list the block started in, so an item after it is no neighbour of its first.
+                    b.first = if kind == Kind::Text && matches!(b.first, Kind::Item(_)) { kind } else { b.first };
+                }
             }
-            if let Some(rule) = rules.last_mut() {
-                *rule += &format!("{}\n{}", if gap { "\n" } else { "" }, line.text.trim_end());
-            }
-        } else if line.kind != Kind::Code && tidy::is_rule(&heading, t) && !in_order(t).is_empty() {
-            rules.push(t.into());
-            open = Some((line, None));
-        } else {
-            open = None;
+            None => blocks.push(Block { first: kind, depth: line.depth, last: kind, leads, taught, text: line.text }),
         }
         gap = false;
     }
-    rules
+    blocks.into_iter().filter(|b| b.taught && !in_order(&b.text).is_empty()).map(|b| b.text).collect()
 }
 
 /// `text` as details are compared: every stretch of white space one space. Case stays, since `-d` is not `-D`. Pure.
@@ -332,13 +361,14 @@ fn exact_details(text: &str) -> Vec<String> {
             front = i == 0 || t != "---";
             continue;
         }
-        if line.kind == Kind::Code {
-            if !t.starts_with("```") && !t.starts_with("~~~") {
+        let words = tidy::without_marker(t);
+        if line.kind == Kind::Code || is_fence(words) {
+            if !is_fence(words) {
                 add(t);
             }
             continue;
         }
-        let prose: String = tidy::without_marker(t).split('`').enumerate().map(|(n, part)| if n % 2 == 1 { add(part); " " } else { part }).collect();
+        let prose: String = words.split('`').enumerate().map(|(n, part)| if n % 2 == 1 { add(part); " " } else { part }).collect();
         let (prose, addresses) = links(&prose);
         addresses.into_iter().for_each(&mut add);
         let raw: Vec<&str> = prose.split_whitespace().collect();
@@ -637,12 +667,12 @@ mod tests {
         let marked = SHORT.replace("- Above $1,200, Zoë decides.", "- Ask Zoë before you bill more than $1,200 (taught 2026-04-01)");
         assert_eq!(draft(&skill(&[("SKILL.md", PAGE)]), 6_000, &rewrite(&marked)).unwrap().kept, 2, "one that stays taught on the page has a home");
 
-        // A second rewrite adds under the same heading, before what follows it.
+        // A second rewrite adds under the same heading, above what it holds.
         let there = format!("# Cases\n\n{WORDS_HEADING}\n\n- Bill in euros (taught 2026-01-01)\n\n## Cases\n\n- The café paid twice.\n");
         let d = draft(&skill(&[("SKILL.md", PAGE), (EXAMPLES, &there)]), 6_000, &rewrite(SHORT)).unwrap();
         let words = &d.files[EXAMPLES];
         assert_eq!(words.matches(WORDS_HEADING).count(), 1, "{words}");
-        assert!(words.contains("(taught 2026-01-01)\n- Bill the café") && words.ends_with("(taught 2026-04-01)\n\n## Cases\n\n- The café paid twice.\n"), "{words}");
+        assert!(words.contains(&format!("{WORDS_HEADING}\n\n- Bill the café")) && words.ends_with("(taught 2026-04-01)\n\n- Bill in euros (taught 2026-01-01)\n\n## Cases\n\n- The café paid twice.\n"), "{words}");
         assert_eq!(draft(&skill(&[("SKILL.md", PAGE), (EXAMPLES, words)]), 6_000, &rewrite(SHORT)).unwrap().kept, 0, "a rule already there is not copied twice");
     }
 
@@ -675,11 +705,25 @@ mod tests {
             ("Never remind these: (taught 2026-03-01)\n\n- Olive Bakery\n\n  Asked by letter.\n- Café Zoë", Some("- Never remind these: (taught 2026-03-01)\n\n  - Olive Bakery\n\n    Asked by letter.\n  - Café Zoë")),
             ("Never remind these (taught 2026-03-01):\n\n| Who | Why |\n|---|---|\n| Olive | letter |", Some("- Never remind these (taught 2026-03-01):\n\n  | Who | Why |\n  |---|---|\n  | Olive | letter |")),
             ("Write just this (taught 2026-03-01):\n\n> Dear Olive, pay when ready.", Some("- Write just this (taught 2026-03-01):\n\n  > Dear Olive, pay when ready.")),
+            ("**Write just this (taught 2026-03-01):**\n\nDear Olive, pay when ready.", Some("- **Write just this (taught 2026-03-01):**\n\n  Dear Olive, pay when ready.")),
+            ("Run this (taught 2026-03-01):\n\n    ./ledger.sh --café", Some("- Run this (taught 2026-03-01):\n\n      ./ledger.sh --café")),
+            ("1. Never remind these (taught 2026-03-01):\n- Olive Bakery\n- Café Zoë", Some("- Never remind these (taught 2026-03-01):\n  - Olive Bakery\n  - Café Zoë")),
+            ("- Never remind these\n  - Olive Bakery\n  - Café Zoë (taught 2026-03-01)", None),
+            ("- Never remind these:\n  - Olive Bakery\n\n  (taught 2026-03-01)", None),
+            ("Never remind these:\n\n- Olive Bakery\n- Café Zoë\n\n(taught 2026-03-01)", Some("- Never remind these:\n\n  - Olive Bakery\n  - Café Zoë\n\n  (taught 2026-03-01)")),
+            ("| Never remind | Why |\n|---|---|\n| Olive | letter (taught 2026-03-01) |", Some("- | Never remind | Why |\n  |---|---|\n  | Olive | letter (taught 2026-03-01) |")),
+            ("### Never remind (taught 2026-03-01)\n\nOlive Bakery.\n\n- Café Zoë", Some("- Never remind (taught 2026-03-01)\n\n  Olive Bakery.\n\n  - Café Zoë")),
+            ("- Never remind\n  - these\n    - Olive Bakery\n\n    - Café Zoë (taught 2026-03-01)", None),
+            ("1. Bill these:\n\nNever remind these:\n1. Olive Bakery\n2. Café Zoë (taught 2026-03-01)", Some("- Bill these:\n\n  Never remind these:\n  1. Olive Bakery\n  2. Café Zoë (taught 2026-03-01)")),
+            ("- ```\n  # remind\n  ```\n\n  Never run it (taught 2026-03-01)", None),
+            ("- Never remind these (taught 2026-03-01)\n  - Olive Bakery\n\t- Café Zoë", Some("- Never remind these (taught 2026-03-01)\n  - Olive Bakery\n    - Café Zoë")),
         ] {
             assert_eq!(kept(block, &[]), format!("{}\n", words.unwrap_or(block)));
         }
         assert_eq!(kept(&format!("{list}\n- Bill them all the same"), &[]), format!("{list}\n"), "the item after it is another");
         assert_eq!(kept("Never remind the bakery (taught 2026-03-01)\n\n- Bill them all the same", &[]), "- Never remind the bakery (taught 2026-03-01)\n", "nor is a list it does not lead to");
+        let cases = "# Cases\n\n## Rules word for word\n\n```\n# the café's own script\n```\n";
+        assert!(draft(&skill(&[("SKILL.md", PAGE), (EXAMPLES, cases)]), 6_000, &rewrite(SHORT)).unwrap().files[EXAMPLES].ends_with("(taught 2026-04-01)\n\n```\n# the café's own script\n```\n"), "a `#` in a code block there ends nothing");
         assert_eq!(kept(list, &[("quiet.md", list)]), "", "a file that holds the rule and its list keeps it");
         assert_eq!(kept(list, &[("quiet.md", &list.replace("\n  - Café Zoë", ""))]), format!("{list}\n"), "one that lacks a customer does not");
     }
