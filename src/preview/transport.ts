@@ -632,7 +632,7 @@ export function previewTransport(): Transport {
       const current = w.employees.find((e) => e.id === employeeId);
       if (!current) throw notFound("Employee not found.");
       if ((Object.keys(before) as (keyof typeof before)[]).some((k) => JSON.stringify(before[k]) !== JSON.stringify(current[k]))) {
-        throw { code: "conflict", message: "Reopen Details to see the latest version." };
+        throw { code: "conflict", message: "Open their profile again to see the latest version." };
       }
       if (owns) await h.save_skill_file({ employeeId, skill: "@own", file: "what-you-own.md", ...owns });
       const employee = { ...current, ...draft };
@@ -925,8 +925,12 @@ export function previewTransport(): Transport {
     },
     skill_history: ({ employeeId }) => w.revisions[employeeId] ?? [],
     revert_revision: ({ revisionId }) => {
-      const rev = Object.values(w.revisions).flat().find((r) => r.id === revisionId);
-      if (!rev) throw notFound("That change could not be found.");
+      const [employeeId, rev] = Object.entries(w.revisions).flatMap(([id, all]) => all.map((r) => [id, r] as const)).find(([, r]) => r.id === revisionId) ?? [];
+      if (!employeeId || !rev) throw notFound("That change could not be found.");
+      const key = `${employeeId}/${rev.skill}/${rev.file}`;
+      if (rev.before === null) delete w.files[key];
+      else w.files[key] = rev.before;
+      changed();
       return { ...rev, id: nextId("rev"), at: iso(Date.now()), before: rev.after, after: rev.before };
     },
     promote_skill: ({ skill }) => {

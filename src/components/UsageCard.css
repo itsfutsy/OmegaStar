@@ -50,7 +50,7 @@
 .usage-note-warn:not(:has(.btn)) { display: block; }
 .usage-note-warn:has(.btn)::before { display: none; }
 
-.popover:has(> .ud) { overflow: auto; max-width: calc(100vw - var(--side-w) - 32px); padding: 16px 18px; }
+.popover:has(> .ud) { max-width: calc(100vw - var(--side-w) - 32px); padding: 16px 18px; }
 .ud { font: 400 var(--t-sm)/1.35 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--ink); }
 .ud-head { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .ud-title { flex: 1; font-size: var(--t-md); font-weight: 700; }

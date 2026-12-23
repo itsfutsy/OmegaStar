@@ -1,19 +1,7 @@
 .linkish { color: var(--accent-text); font-weight: 500; display: inline-flex; align-items: center; gap: 3px; border-radius: 4px; }
 .linkish:hover { text-decoration: underline; text-underline-offset: 2px; }
 
-/* Skills as one plain list on hairlines: the name, the line saying when it is used, and when it last changed. */
-.skill-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.skill-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "top meta" "desc meta"; column-gap: 16px; row-gap: 2px; align-items: center;
-  padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); border-radius: var(--r-inner); transition: background var(--d-ui) var(--ease);
-}
-.skill-row:hover { background: var(--sunken); }
-.skill-row:focus-visible { outline: none; box-shadow: var(--focus); }
-.skill-actions { flex-wrap: wrap; gap: 16px; }
-.skill-row-name { grid-area: top; font-weight: 600; font-size: var(--t-base); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skill-row-desc { grid-area: desc; min-width: 0; font-size: var(--t-sm); color: var(--muted); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skill-row-meta { grid-area: meta; font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
-.skill-other { margin: 0; font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }
+.skill-other { margin: 16px 0 0; font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }
 
 .timeline { list-style: none; padding: 0; margin: 0; position: relative; }
 .timeline::before { content: ""; position: absolute; left: 5px; top: 10px; bottom: 10px; width: 1px; background: var(--line); }
@@ -48,7 +36,7 @@
 .rev-prompt { font-size: var(--t-sm); color: var(--ink-2); padding: 8px 12px; border-radius: var(--r-card); background: var(--sunken); margin-bottom: 12px; }
 
 /* One notice above the skills, only while an import is in flight or waiting on you. */
-.skills-notice { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-card); background: var(--sunken); font-size: var(--t-sm); color: var(--muted); line-height: 1.45; }
+.skills-notice { margin-bottom: 16px; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-card); background: var(--sunken); font-size: var(--t-sm); color: var(--muted); line-height: 1.45; }
 .skills-notice .grow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .skills-notice b { color: var(--ink); font-weight: 600; }
 .skills-notice .mono { font-size: var(--t-xs); overflow-wrap: anywhere; word-spacing: 4px; }

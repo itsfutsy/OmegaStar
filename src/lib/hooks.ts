@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, errorMessage, listening, subscribe } from "../api/client";
-import type { Conversations, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
+import type { Conversations, Employee, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
 import { applyEvents, liveRunOf, loadTurns, updateTurn, type LiveRun } from "./runs";
 import { heldLabel } from "./format";
@@ -93,6 +93,16 @@ function wireOrg() {
 export function useOrg(): OrgState {
   useEffect(wireOrg, []);
   return useStore(org);
+}
+
+/** The employee as the office last had them, for a save that waits its turn outside any component. */
+export const employeeNow = (id: string) => org.get().snap?.employees.find((e) => e.id === id);
+
+/** Shows a saved employee everywhere at once, ahead of the reread that confirms it. */
+export function employeeSaved(saved: Employee) {
+  const { snap, error } = org.get();
+  if (snap) org.set({ snap: { ...snap, employees: snap.employees.map((e) => (e.id === saved.id ? { ...e, ...saved } : e)) }, error });
+  refreshOrg();
 }
 
 // ---------------------------------------------------------------- conversations (shared)

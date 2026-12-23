@@ -143,7 +143,7 @@ const SHOTS = [
   S("org", "page-new-hire", "large-org", "#/org/wren"),
   S("org", "page", "full", "#/org/otto"),
   S("org", "page-attention", "full", "#/org/ines"),
-  S("org", "page-past-runs", "full", "#/org/otto/work/sched~o-backups", { act: (p) => p.locator(".sched.is-focus + button.sched-last").click() }),
+  S("org", "page-past-runs", "full", "#/org/otto/work/sched~o-backups", { act: (p) => p.locator(".sched.is-open button.sched-last").click() }),
   S("org", "page-routines", "full", "#/org/mae/work"),
   S("org", "page-check-working", "live-more", "#/org/otto/work", { act: (p) => p.locator(".checks-row").last().scrollIntoViewIfNeeded() }),
   S("org", "page-skills", "full", "#/org/juniper/skills"),

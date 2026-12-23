@@ -8,16 +8,14 @@ import { toast } from "../../lib/toasts";
 import { openChat, openRun } from "../../lib/router";
 import { newConversationDraft, TEACH_PREFIX } from "../conversation/NewConversation";
 import { Icon } from "../Icon";
-import { ErrorNote, Section, Skeleton } from "../ui";
+import { ErrorNote, Skeleton } from "../ui";
 import { ImportSheet, isOrganize, OriginalsSheet, type OrganizeRun } from "./SkillImport";
 
 type OpenFile = (skill: string, file: string) => void;
 
-/** The profile shows the last few procedures that changed. The complete list keeps the role, imports
- *  and other files within reach without loading their histories for every visit to the chart. */
-export function SkillsList({ e, expanded, onToggle, onOpenFile }: {
-  e: EmployeeView; expanded: boolean; onToggle: () => void; onOpenFile: OpenFile;
-}) {
+/** The procedures an employee has learned, the newest change first, each opening its file. Under them, a way to teach
+ *  another, then the parts few people need: their role guide, importing skills, and other files they keep. */
+export function SkillsList({ e, onOpenFile }: { e: EmployeeView; onOpenFile: OpenFile }) {
   const skills = useQuery(() => call("employee_skills", { employeeId: e.id }), [e.id], ["org:changed", "run:updated"]);
   const name = firstName(e.name);
   const learned = skills.data?.filter((s) => !s.managed && !s.role)
@@ -29,30 +27,22 @@ export function SkillsList({ e, expanded, onToggle, onOpenFile }: {
     openChat(e.id);
   };
   return (
-    <Section title="Skills" count={learned?.length} action={
-      <button className="btn btn-sm" onClick={teach}><Icon name="teach" size={12} /> Teach a task</button>
-    }>
+    <>
+      <ImportStatus e={e} />
       {skills.error ? <ErrorNote text={skills.error} onRetry={skills.reload} /> : null}
       {!learned && !skills.error ? <Skeleton h={64} /> : null}
       {learned?.length ? (
-        <>
-          <span className="field-help">Open a skill to review or undo a change.</span>
-          <div className="skill-list">
-            {(expanded ? learned : learned.slice(0, 3)).map((s) => (
-              <SkillRow key={s.name} s={s} slug={e.slug} onOpen={() => onOpenFile(s.name, "SKILL.md")} />
-            ))}
-          </div>
-        </>
+        <ul className="pf-rows">
+          {learned.map((s) => <li key={s.name}><SkillRow s={s} slug={e.slug} onOpen={() => onOpenFile(s.name, "SKILL.md")} /></li>)}
+        </ul>
       ) : learned ? <p className="field-help">Give {name} a task in a conversation. As they learn how you work, they save repeatable steps here.</p> : null}
-      <div className="row skill-actions">
-        <button className="section-note linkish" aria-expanded={expanded} onClick={onToggle}>
-          {expanded ? "Show less" : learned && learned.length <= 3 ? "More options" : "All skills"} <Icon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
-        </button>
-        {expanded && role ? <button className="section-note linkish" onClick={() => onOpenFile(role.name, "SKILL.md")}>Role guide</button> : null}
-        {expanded ? <ImportAction e={e} /> : null}
+      <button className="btn pf-more" onClick={teach}><Icon name="teach" size={14} /> Teach {name} something</button>
+      <div className="pf-quiet-row">
+        {role ? <button className="linkish pf-quiet" onClick={() => onOpenFile(role.name, "SKILL.md")}>Role guide</button> : null}
+        <ImportAction e={e} />
       </div>
-      {expanded ? <><ImportStatus e={e} /><OtherFiles e={e} onOpenFile={onOpenFile} /></> : null}
-    </Section>
+      <OtherFiles e={e} onOpenFile={onOpenFile} />
+    </>
   );
 }
 
@@ -61,7 +51,7 @@ function ImportAction({ e }: { e: EmployeeView }) {
   const [importKey, setImportKey] = useState(0);
   return (
     <>
-      <button className="section-note linkish" onClick={() => { setImporting(true); setImportKey((k) => k + 1); }}>Import skills</button>
+      <button className="linkish pf-quiet" onClick={() => { setImporting(true); setImportKey((k) => k + 1); }}>Import skills</button>
       <ImportSheet key={importKey} e={e} open={importing} onClose={() => setImporting(false)} />
     </>
   );
@@ -115,10 +105,9 @@ function ImportStatus({ e }: { e: EmployeeView }) {
 function SkillRow({ s, slug, onOpen }: { s: OwnSkill; slug: string; onOpen: () => void }) {
   const short = s.name.startsWith(`${slug}-`) ? s.name.slice(slug.length + 1) : s.name;
   return (
-    <button className="skill-row" onClick={onOpen} title={s.name}>
-      <span className="skill-row-name">{capitalize(short.replace(/[-_]+/g, " "))}</span>
-      <span className="skill-row-desc">{s.description}</span>
-      <span className="skill-row-meta num">{s.updatedAt ? relTime(s.updatedAt) : ""}</span>
+    <button className="pf-row" onClick={onOpen} title={s.description}>
+      <span className="pf-row-name">{capitalize(short.replace(/[-_]+/g, " "))}</span>
+      <span className="pf-row-when num">{s.updatedAt ? relTime(s.updatedAt) : ""}</span>
     </button>
   );
 }

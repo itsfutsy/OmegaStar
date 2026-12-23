@@ -56,7 +56,7 @@
 
 /* ------------------------------------------------ popover: opens from its anchor, sized before its first frame */
 .popover {
-  position: fixed; z-index: 60; background: var(--float); border-radius: var(--r-card);
+  position: fixed; z-index: 60; overflow: auto; background: var(--float); border-radius: var(--r-card);
   box-shadow: var(--shadow-float); padding: 12px; animation: m-pop-in var(--d-panel) var(--ease) both;
 }
 @media (prefers-reduced-motion: reduce) { .popover { animation: m-fade-in var(--d-fade) linear both; } }

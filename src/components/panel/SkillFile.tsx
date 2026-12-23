@@ -4,13 +4,13 @@ import type { EmployeeView, OwnSkill, Run, SkillRevision } from "../../api/types
 import { capitalize, dateLong, firstName, recordedName, relTime, runKindLabel } from "../../lib/format";
 import { refreshOrg, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
-import { openMember, openRun } from "../../lib/router";
+import { openRun } from "../../lib/router";
 import { Diff, lineStats } from "../Diff";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { ConfirmButton, ErrorNote, Section, Skeleton } from "../ui";
 import { splitFrontmatter } from "../../lib/frontmatter";
-import { ownsBody } from "./Owns";
+import { ownsBody } from "../../lib/ownPage";
 
 const folder = (name: string): OwnSkill => ({ name, description: "", role: false, managed: false, files: [], updatedAt: "" });
 /** Files recorded like skills that are not skills: a tidy's notes in workspace/, the company page, and what the employee owns. */
@@ -37,7 +37,7 @@ function TimelineItem({ r, run, onOpen }: { r: SkillRevision; run: Run | undefin
             {stats.removed ? <span className="tl-del">−{stats.removed}</span> : null}
           </span>
         </span>
-        <span className="tl-sub">{who} · {relTime(r.at)}</span>
+        <span className="tl-sub">{who}, {relTime(r.at)}</span>
       </button>
     </li>
   );
@@ -117,9 +117,7 @@ export function FileView({ e, skill, file, history, runById, onBack, onOpenFile,
           {!skill?.managed && !editing ? (
             <div className="row" style={{ gap: 4 }}>
               {skill && !skill.role && !pseudoFolder(name) ? <ConfirmButton label="Make a company skill" icon="promote" className="btn btn-ghost" size="btn-sm" question="Copy it into your Claude Code skills?" confirmLabel="Copy it" onConfirm={promote} /> : null}
-              {name === "@own" ? (
-                <button className="btn btn-sm" onClick={() => openMember(e.id, "profile")}><Icon name="edit" size={12} /> Edit details</button>
-              ) : <button className="btn btn-sm" onClick={startEdit} disabled={q.data === undefined}><Icon name="edit" size={12} /> Edit</button>}
+              <button className="btn btn-sm" onClick={startEdit} disabled={q.data === undefined}><Icon name="edit" size={12} /> Edit</button>
             </div>
           ) : null}
         </div>
@@ -192,7 +190,7 @@ export function RevisionView({ e, rev, run, onBack, onOpenFile, onChanged }: {
                 {changeSource(run)} <Icon name="arrowUpRight" size={11} />
               </button>
             ) : "Edited by you"}
-            <span className="muted"> · {dateLong(rev.at)}</span>
+            <span className="muted">{dateLong(rev.at)}</span>
             <span className="mono num rev-lines">{stats.added ? <span className="tl-add">+{stats.added}</span> : null} {stats.removed ? <span className="tl-del">−{stats.removed}</span> : null}</span>
           </span>
         </div>

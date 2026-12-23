@@ -1,7 +1,7 @@
 /* What they will check again: one line under the schedules that opens its list in place. */
-.checks { display: flex; flex-direction: column; }
+.checks { display: flex; flex-direction: column; margin-top: 16px; }
 .checks-summary {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; padding: 4px 6px 4px 4px;
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-left: -4px; padding: 4px 6px 4px 4px;
   border-radius: var(--r-inner); font-size: var(--t-sm); color: var(--ink-2); text-align: left; transition: color var(--d-ui) var(--ease);
 }
 .checks-summary:hover { color: var(--ink); }

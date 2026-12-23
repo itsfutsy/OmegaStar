@@ -3,18 +3,11 @@ import { useQuery } from "../../lib/hooks";
 
 export const OWN = { skill: "@own", file: "what-you-own.md" } as const;
 
-/** Hide only the generated title. Keep custom headings and all section markup editable. */
-export function ownsBody(text: string): string {
-  return text.replace(/^\s*#[ \t]+What [^\n]+ owns[ \t]*(?:\r?\n|$)(?:\r?\n)*/i, "");
-}
+/** An employee's page of what they own, null while they have none. */
+export const readOwnPage = (employeeId: string): Promise<string | null> =>
+  call("read_skill_file", { employeeId, ...OWN }).catch((x: unknown) => {
+    if (typeof x === "object" && x !== null && "code" in x && x.code === "notFound") return null;
+    throw x;
+  });
 
-export function useOwnPage(employeeId: string) {
-  return useQuery(
-    () => call("read_skill_file", { employeeId, ...OWN }).catch((x: unknown) => {
-      if (typeof x === "object" && x !== null && "code" in x && x.code === "notFound") return null;
-      throw x;
-    }),
-    [employeeId],
-    ["run:updated", "org:changed"],
-  );
-}
+export const useOwnPage = (employeeId: string) => useQuery(() => readOwnPage(employeeId), [employeeId], ["run:updated", "org:changed"]);

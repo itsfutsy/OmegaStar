@@ -15,7 +15,7 @@ impl Office {
         fs::read_to_string(self.employee_dir(employee_id).join(own_skills::OWN_FILE)).ok()
     }
 
-    /// One save for Details. A live run may have changed the profile or written to the page while the editor
+    /// One save for their details. A live run may have changed the profile or written to the page while the editor
     /// was open. Keep unrelated page edits, and validate the whole org before writing the file and its history.
     pub fn save_profile(&self, id: &str, before: EmployeeDraft, draft: EmployeeDraft, owns: Option<OwnEdit>) -> Result<Employee> {
         let saved = {
@@ -26,7 +26,7 @@ impl Office {
                 old
             } else {
                 if old.draft() != before {
-                    return Err(AppError::conflict("These details changed while you were editing. Copy your changes and reopen Details to see the latest version."));
+                    return Err(AppError::conflict("These details changed while you were editing. Copy your changes, then open their profile again to see the latest version."));
                 }
                 if draft.objective != before.objective {
                     return Err(AppError::invalid("Edit responsibilities on the employee's page."));
@@ -47,7 +47,7 @@ impl Office {
                         Err(err) => return Err(err.into()),
                     };
                     let merged = skills::merge(edit.base.as_deref(), current.as_deref(), Some(&edit.text))
-                        .ok_or_else(|| AppError::conflict("Responsibilities changed in the same place. Copy your changes and reopen Details to see the latest version."))?;
+                        .ok_or_else(|| AppError::conflict("Responsibilities changed in the same place. Copy your changes, then open their profile again to see the latest version."))?;
                     if merged != current {
                         restore = Some(current);
                         self.write_own(&db, id, merged.as_deref().unwrap_or_default())?;
