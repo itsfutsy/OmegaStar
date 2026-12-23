@@ -870,6 +870,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(())
     }
 
+    /// Whether run `run_id` may raise a card about `topic` (`raise_card`): one takes the place of its own about the same
+    /// thing, and otherwise it needs room.
+    pub(super) fn may_raise(&self, run_id: &str, topic: &str) -> Result<()> {
+        let live = lock(&self.0.active).get(run_id).map(|a| a.cards.clone());
+        let cards = live.map_or_else(|| self.run(run_id).map(|r| r.cards), Ok)?;
+        if cards.iter().any(|c| c.waiting() && c.topic().as_deref() == Some(topic)) { Ok(()) } else { room_for_one(&cards) }
+    }
+
     /// Puts `card` on a run: a live run carries it until it ends, a finished one shows it in the Inbox again. A
     /// card about the same thing as one the run already has replaces it. Returns whether nobody else is waiting
     /// on the same thing, so this is the first time you are asked. No desktop notification.
@@ -886,9 +894,8 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             if let Some(old) = cards.iter_mut().find(|c| same(c)) {
                 needs_you.retain(|m| *m != old.message);
                 *old = card.clone();
-            } else if cards.iter().filter(|c| c.pending()).count() >= CARDS_PER_RUN {
-                return Err(AppError::conflict(format!("This run already has {CARDS_PER_RUN} cards waiting. Put the rest in your report.")));
             } else {
+                room_for_one(cards)?;
                 cards.push(card.clone());
             }
             needs_you.push(card.message.clone());
@@ -1283,6 +1290,14 @@ pub(super) fn card_file_path(employee_dir: &Path, workspaces: &[String], raw: &s
         return Err(AppError::invalid(format!("'{raw}' is not plain text, so the card cannot show it.")));
     }
     Ok(path)
+}
+
+/// Refuses one more card on a run whose `cards` already hold as many waiting as a run may raise. Pure.
+fn room_for_one(cards: &[Card]) -> Result<()> {
+    if cards.iter().filter(|c| c.pending()).count() >= CARDS_PER_RUN {
+        return Err(AppError::conflict(format!("This run already has {CARDS_PER_RUN} cards waiting. Put the rest in your report.")));
+    }
+    Ok(())
 }
 
 /// What `open` opens: an https link as it is, or a path (full, or from the employee's folder as their runs see it),

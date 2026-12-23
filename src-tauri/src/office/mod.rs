@@ -351,6 +351,7 @@ impl Office {
         own_skills::seed_company_page(&data_dir.join("employees"))?;
         fs::create_dir_all(data_dir.join("runs"))?;
         let data_dir = long_path(&data_dir);
+        let _ = fs::remove_dir_all(data_dir.join(rewriting::SCRATCH));
         let marker = data_dir.join(RUNNING_MARKER);
         let crashed = match fs::read_to_string(&marker) {
             Ok(contents) => {

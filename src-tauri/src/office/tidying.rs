@@ -356,8 +356,9 @@ impl Office {
                     _ if on_card => Some((SizeOutcome::Rewritten, "A shorter version waits on a card.".into())),
                     Some(rule) => Some((SizeOutcome::Reworded, claude::clip(&rule, 300))),
                     None => tidy::size_decision(&skill, &file, &others, was, size, report, proposed)
-                        // Every page it tried is settled, so tidies a day apart come to an end (`tidy_tick`).
-                        .or_else(|| tested.contains(&(skill.clone(), file.clone())).then(|| (SizeOutcome::Kept, "Every shorter version came out worse when OmegaStar tried it.".into()))),
+                        // A page it could not better is settled, so tidies a day apart come to an end (`tidy_tick`). One whose
+                        // rewrite passed and did not go in, because the page changed meanwhile, is still due.
+                        .or_else(|| (tested.get(&(skill.clone(), file.clone())) == Some(&false)).then(|| (SizeOutcome::Kept, "Every shorter version came out worse when OmegaStar tried it.".into()))),
                 };
                 match decision {
                     Some((SizeOutcome::Kept, _)) if kept().is_some_and(|d| d.outcome == SizeOutcome::Kept && self.still_holds(&run.employee_id, &d)) => kept(),

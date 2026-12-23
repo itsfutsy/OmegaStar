@@ -13,8 +13,8 @@ const TRIES: u32 = 4;
 const TEST_LIMIT: Duration = Duration::from_secs(13 * 60);
 /// In a run's folder: what the tests it asked for tried, by `<skill>/<page>`.
 const TESTS: &str = "rewrite-tests.json";
-/// In the office folder while a test runs: the copies of a skill it works from.
-const SCRATCH: &str = "rewrites";
+/// In the office folder while a test runs: the copies of a skill it works from. `Office::open` clears what a quit left.
+pub(super) const SCRATCH: &str = "rewrites";
 /// The file beside a card's Before and After that keeps the files the rewrite was made against (`Base`).
 const BASE: &str = "base.json";
 
@@ -41,6 +41,8 @@ struct Tries {
     version: String,
     count: u32,
     past: Option<Past>,
+    /// Whether the last try came out no worse than the page.
+    passed: bool,
 }
 
 /// A folder of copies, gone when dropped.
@@ -112,13 +114,7 @@ impl Office {
         }
         let name = page_name(&rw.skill, &rw.page);
         let ceo = ceo_of(&self.db())?;
-        let approved = self.db().rewrites_approved(&caller.id)?;
-        if let Some(waiting) = self.waiting_rewrite(caller)?.filter(|w| !approved && *w != (rw.skill.clone(), rw.page.clone())) {
-            return Err(AppError::conflict(format!(
-                "Your first rewrite, of {}, still waits for {ceo}'s yes on a card. Rewrite no other page until they answer it.",
-                page_name(&waiting.0, &waiting.1)
-            )));
-        }
+        self.may_rewrite(caller_run, caller, &rw, &ceo)?;
         let was = files_of(&own_skills::snapshot(&self.skills_dir(&caller.id)), &rw.skill);
         let limit = was.get(&rw.page).and_then(|t| crate::health::page_limit(&caller.slug, &rw.skill, &rw.page, t)).unwrap_or(crate::health::STEPS_CHARS);
         let draft = rewrite::draft(&was, limit, &rw).map_err(AppError::invalid)?;
@@ -126,16 +122,17 @@ impl Office {
         if !tested.lost.is_empty() {
             return Err(AppError::invalid(rewrite::lost_text(&tested)));
         }
-        // The run may have been stopped while the test ran.
+        // While the test ran the run may have been stopped, another run of theirs may have put a page to you, and you may have said yes to one.
         if self.run(caller_run)?.state.is_finished() {
             return Err(AppError::conflict("this run has ended, so nothing was changed"));
         }
+        let approved = self.may_rewrite(caller_run, caller, &rw, &ceo)?;
         let mut out = json!({
             "page": name, "was": was[&rw.page].chars().count(), "now": draft.files[&rw.page].chars().count(),
             "situations": tested.cases, "rightBefore": tested.was, "rightNow": tested.now, "rulesKeptWordForWord": draft.kept,
         });
         if approved {
-            self.put_rewrite_in(caller_run, caller, &rw.skill, &was, &draft)?;
+            self.put_rewrite_in(caller_run, caller, &rw, &was, &draft)?;
             out["changed"] = true.into();
             out["note"] = format!("It is in. {ceo} can undo it, so name the page in your report and say nothing waits on them.").into();
         } else {
@@ -146,6 +143,22 @@ impl Office {
             out["note"] = format!("{ceo} sees the page before and after on a card. OmegaStar puts it in when they say yes, and from then on your rewrites go in once they pass. Do not write it yourself, and rewrite no other page until then.").into();
         }
         Ok(out)
+    }
+
+    /// Whether `e`'s rewrites go in without a card. Refused while their first, of another page than `rw`'s, waits for
+    /// `ceo`, and when run `run_id` has no room for the card it needs.
+    fn may_rewrite(&self, run_id: &str, e: &Employee, rw: &Rewrite, ceo: &str) -> Result<bool> {
+        let approved = self.db().rewrites_approved(&e.id)?;
+        if !approved {
+            self.may_raise(run_id, &topic(&e.slug))?;
+        }
+        match self.waiting_rewrite(e)? {
+            Some((skill, page)) if !approved && (&skill, &page) != (&rw.skill, &rw.page) => Err(AppError::conflict(format!(
+                "Your first rewrite, of {}, still waits for {ceo}'s yes on a card. Rewrite no other page until they answer it.",
+                page_name(&skill, &page)
+            ))),
+            _ => Ok(approved),
+        }
     }
 
     /// The (skill, page) of `e`'s rewrite that waits on a card, if one does.
@@ -170,13 +183,14 @@ impl Office {
     async fn test_rewrite(&self, asks: &impl Asks, run_id: &str, e: &Employee, rw: &Rewrite, was: &BTreeMap<String, String>, draft: &Draft) -> Result<Tested> {
         let key = format!("{}/{}", rw.skill, rw.page);
         let version = skills::version(&serde_json::to_string(was)?);
-        let (count, past) = match self.tries(run_id).remove(&key) {
-            Some(t) if t.version == version => (t.count, t.past),
-            Some(t) => (t.count, None),
-            None => (0, None),
+        let (count, past, passed) = match self.tries(run_id).remove(&key) {
+            Some(t) if t.version == version => (t.count, t.past, t.passed),
+            Some(t) => (t.count, None, t.passed),
+            None => (0, None, false),
         };
         if count >= TRIES {
-            return Err(AppError::invalid(format!("{} was tested {TRIES} times in this run and still came out worse. Leave it as it is, and say in your report which situations it lost.", page_name(&rw.skill, &rw.page))));
+            let then = if passed { "and the last version passed. Rewrite it no further in this run." } else { "and still came out worse. Leave it as it is, and say in your report which situations it lost." };
+            return Err(AppError::invalid(format!("{} was tested {TRIES} times in this run {then}", page_name(&rw.skill, &rw.page))));
         }
         let scratch = Scratch(self.0.data_dir.join(SCRATCH).join(uuid::Uuid::new_v4().to_string()));
         // Neutral names: whoever answers never learns which version they work from.
@@ -189,7 +203,7 @@ impl Office {
         let failed = |why: &str| AppError::internal(format!("The rewrite could not be tested, so nothing was changed: {why}. Try once more, and otherwise leave the page for your next tidy."));
         let (past, tested) = done.map_err(|_| failed("it took too long"))?.map_err(|e| failed(&e.message))?;
         let mut tries = self.tries(run_id);
-        tries.insert(key, Tries { version, count: count + 1, past: Some(past) });
+        tries.insert(key, Tries { version, count: count + 1, past: Some(past), passed: tested.lost.is_empty() });
         fs::create_dir_all(self.run_dir(run_id))?;
         fs::write(self.run_dir(run_id).join(TESTS), serde_json::to_string(&tries)?)?;
         Ok(tested)
@@ -200,16 +214,26 @@ impl Office {
         fs::read_to_string(self.run_dir(run_id).join(TESTS)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
-    /// The (skill, page) of every rewrite run `run_id` had tested, whether or not it went in.
-    pub(super) fn rewrites_tested(&self, run_id: &str) -> Vec<(String, String)> {
-        self.tries(run_id).into_keys().filter_map(|k| k.split_once('/').map(|(s, p)| (s.to_string(), p.to_string()))).collect()
+    /// The (skill, page) of every rewrite run `run_id` had tested, and whether its last try passed.
+    pub(super) fn rewrites_tested(&self, run_id: &str) -> BTreeMap<(String, String), bool> {
+        self.tries(run_id).into_iter().filter_map(|(k, t)| k.split_once('/').map(|(s, p)| ((s.to_string(), p.to_string()), t.passed))).collect()
     }
 
     /// Holds each of `files` in the employee's skill (`Inner::skill_files`), always in the same order so two that hold
-    /// several never wait on each other. Take them before the store.
+    /// several never wait on each other, and once for names that differ only in case, which are one file to it. Take them
+    /// before the store.
     fn hold_all(&self, employee_id: &str, skill: &str, files: BTreeSet<String>) -> Result<Vec<skills::FileLock<'_>>> {
         let dir = self.employee_dir(employee_id);
+        let files: BTreeSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
         files.iter().map(|f| Ok(self.0.skill_files.hold(&own_skills::recorded_path(&dir, skill, f)?, || ()))).collect()
+    }
+
+    /// Whether writing `texts` would leave a rule of the page, as it is now, in none of the skill's files (`now`), as when
+    /// the file that also held it changed since the rewrite was made. Pure.
+    fn loses_rule(page: &str, mut now: BTreeMap<String, String>, texts: &[(String, String)]) -> bool {
+        let was = now.get(page).cloned().unwrap_or_default();
+        now.extend(texts.iter().cloned());
+        !rewrite::rules_lost(&was, &now.into_values().collect::<Vec<_>>()).is_empty()
     }
 
     /// Holds the files the card at `index` of run `run_id` would put in, when it proposes a rewritten page, so no edit
@@ -222,10 +246,10 @@ impl Office {
         }
     }
 
-    /// Puts `draft` in place of `was` in the caller's skill, all its files together, as the run's own change. Refused
-    /// when one of them changed meanwhile.
-    fn put_rewrite_in(&self, run_id: &str, e: &Employee, skill: &str, was: &BTreeMap<String, String>, draft: &Draft) -> Result<()> {
-        let dir = self.employee_dir(&e.id);
+    /// Puts `draft` of `rw` in place of `was` in the caller's skill, all its files together, as the run's own change.
+    /// Refused when one of them changed meanwhile, or another file no longer holds a rule it counted on.
+    fn put_rewrite_in(&self, run_id: &str, e: &Employee, rw: &Rewrite, was: &BTreeMap<String, String>, draft: &Draft) -> Result<()> {
+        let (dir, skill) = (self.employee_dir(&e.id), &rw.skill);
         let _files = self.hold_all(&e.id, skill, draft.files.keys().cloned().collect())?;
         let db = self.db();
         for file in draft.files.keys() {
@@ -234,6 +258,9 @@ impl Office {
             }
         }
         let texts: Vec<(String, String)> = draft.files.clone().into_iter().collect();
+        if Self::loses_rule(&rw.page, files_of(&own_skills::snapshot(&self.skills_dir(&e.id)), skill), &texts) {
+            return Err(AppError::conflict(format!("A file of {skill} that also held one of the page's rules changed while the rewrite was tested, so nothing was changed. Call this again and OmegaStar keeps that rule too.")));
+        }
         self.record_together(&db, &e.id, skill, Some(run_id), &texts)
     }
 
@@ -283,14 +310,20 @@ impl Office {
     }
 
     /// Puts the rewrite on `card` in, now that you said yes, and lets `run`'s employee's later ones in without a card.
-    /// Anything that changed in the same files since is kept beside it; when both changed the same lines nothing is
-    /// written, and the employee is told to carry the change over. Returns what it changed too, for the run to show.
+    /// Anything that changed in the same files since is kept beside it; when both changed the same lines, or a rule would
+    /// now be lost, nothing is written, and the employee is told to carry the change over. Refused when the page is gone.
+    /// Returns what it changed too, for the run to show.
     /// With `hold_rewrite`'s locks taken.
     pub(super) fn carry_rewrite(&self, db: &Store, run: &Run, card: &Card) -> Result<(Carried, Vec<SkillChange>)> {
         let Some(Proposal::Skill { skill, page, files, id }) = &card.proposal else { return Ok((Carried::AsShown, vec![])) };
         let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-        let gone = || AppError::not_found("The proposed page is gone, so nothing was changed. Answer No, and their next tidy proposes it again.");
+        let gone = || AppError::not_found("The proposed page is gone, so nothing was changed. Answer No, then ask them to rewrite it again.");
         let dir = card.files.last().map(|f| Path::new(&f.path)).and_then(Path::parent).ok_or_else(gone)?;
+        let (name, ceo) = (page_name(skill, page), ceo_of(db)?);
+        let current = files_of(&own_skills::snapshot(&self.skills_dir(&e.id)), skill);
+        if !current.contains_key(page) {
+            return Err(AppError::not_found(format!("{name} is gone, so there is no page to make shorter and nothing was changed. Answer No to close this.")));
+        }
         let base: Base = fs::read_to_string(dir.join(BASE)).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(|b: &Base| b.id == *id).ok_or_else(gone)?;
         let mut texts = vec![];
         let mut merged = false;
@@ -307,16 +340,14 @@ impl Office {
                 None => clash = true,
             }
         }
-        let (name, ceo) = (page_name(skill, page), ceo_of(db)?);
-        if clash {
+        if clash || Self::loses_rule(page, current.clone(), &texts) {
             db.approve_rewrites(&e.id, now())?;
             let first = e.name.split_whitespace().next().unwrap_or(&e.name).to_string();
             let told = format!("{ceo} said yes, but {name} changed since you wrote this, so nothing was changed. Read its files again, carry what changed into your rewrite, and call rewrite_skill: it goes in without a card now.");
             let why = format!("Nothing was changed yet, because {name} changed since {first} rewrote it. {first} is carrying that over now, and it goes in without asking you again.");
             return Ok((Carried::Stale { told, why }, vec![]));
         }
-        let snapshot = files_of(&own_skills::snapshot(&self.skills_dir(&e.id)), skill);
-        let changes = texts.iter().filter_map(|(f, t)| own_skills::file_change(skill, f, snapshot.get(f).cloned(), Some(t.clone()))).map(|c| c.change).collect();
+        let changes = texts.iter().filter_map(|(f, t)| own_skills::file_change(skill, f, current.get(f).cloned(), Some(t.clone()))).map(|c| c.change).collect();
         self.record_together(db, &e.id, skill, Some(&run.id), &texts)?;
         db.approve_rewrites(&e.id, now())?;
         let carried = if merged { Carried::Combined(String::new()) } else { Carried::AsShown };
@@ -391,6 +422,16 @@ mod tests {
 
     fn model() -> Fake {
         Fake { words: WORDS.to_vec(), ..Default::default() }
+    }
+
+    /// The fake model, with something else that happens each time it is asked.
+    struct Meanwhile<F>(Fake, F);
+
+    impl<F: Fn() + Send + Sync> Asks for Meanwhile<F> {
+        async fn ask(&self, dir: &Path, prompt: &str, schema: &str) -> Result<Value> {
+            (self.1)();
+            self.0.ask(dir, prompt, schema).await
+        }
     }
 
     /// A tidy of `e`'s at work.
@@ -558,14 +599,158 @@ mod tests {
         let (dir, office, e) = billing_office("rewrite-no").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
-        end(&office, &run);
+        let mut done = end(&office, &run);
+        fs::write(office.run_dir(&run.id).join("shown-long.txt"), "ada-billing/SKILL.md\n").unwrap();
+        office.review_tidy(&mut done, Handed::default());
+        office.db().save_run(&done).unwrap();
+        fs::remove_dir_all(office.employee_dir(&e.id).join("workspace")).unwrap();
+        let why = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().message;
+        assert!(why.contains("Answer No, then ask them to rewrite it again."), "a yes to a page that is gone says what to do: {why}");
         assert!(office.answer_card(&run.id, 0, CardReply::Reject).unwrap().is_empty());
+        assert_eq!(office.pages_to_rewrite(&e).unwrap(), 0, "no tidy proposes by itself what you said no to");
         assert_eq!((read(&office, &e, "SKILL.md").unwrap(), runs(&office, &e)), (long_page(), 0));
         assert!(!office.db().rewrites_approved(&e.id).unwrap() && office.waiting_rewrite(&e).unwrap().is_none());
         let next = tidying(&office, &e, TidyReason::Auto);
         let said = office.rewrite_skill_tool(&model(), &next.id, &e, &args(&short(&WORDS))).await.unwrap();
         assert_eq!(said["proposed"].as_bool(), Some(true), "{said}");
         drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_page_tried_too_often_hears_how_its_last_version_did() {
+        let (dir, office, e) = billing_office("rewrite-often").await;
+        let run = tidying(&office, &e, TidyReason::Auto);
+        for _ in 0..TRIES {
+            office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
+        }
+        let why = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap_err().message;
+        assert!(why.contains("was tested 4 times in this run and the last version passed") && !why.contains("worse"), "{why}");
+        assert!(office.waiting_rewrite(&e).unwrap().is_some(), "and it still waits on its card");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn two_runs_at_once_put_one_first_rewrite_to_you() {
+        let (dir, office, e) = billing_office("rewrite-two").await;
+        write(&office, &e, "ada-shipping", "SKILL.md", &long_page().replace("ada-billing", "ada-shipping"));
+        let (tidy, other) = (tidying(&office, &e, TidyReason::Auto), tidying(&office, &e, TidyReason::Manual));
+        let shipping = json!({ "skill": "ada-shipping", "text": short(&WORDS).replace("ada-billing", "ada-shipping") });
+        let (billing, asks) = (args(&short(&WORDS)), model());
+        let (one, two) = tokio::join!(office.rewrite_skill_tool(&asks, &tidy.id, &e, &billing), office.rewrite_skill_tool(&asks, &other.id, &e, &shipping));
+        let refused = [&one, &two].into_iter().filter_map(|r| r.as_ref().err()).map(|e| e.message.as_str()).collect::<Vec<_>>();
+        assert!(refused.len() == 1 && refused[0].contains("still waits for"), "the later one hears it must wait: {refused:?}");
+        let cards = [end(&office, &tidy), end(&office, &other)].into_iter().flat_map(|r| r.cards).collect::<Vec<_>>();
+        assert!(cards.len() == 1 && cards[0].waiting(), "and no card is taken back unseen: {cards:?}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_page_whose_rewrite_passed_and_did_not_go_in_is_still_due() {
+        let (dir, office, e) = billing_office("rewrite-passed").await;
+        office.db().approve_rewrites(&e.id, now()).unwrap();
+        let run = tidying(&office, &e, TidyReason::Auto);
+        let page = office.skills_dir(&e.id).join("ada-billing").join("SKILL.md");
+        let asks = Meanwhile(model(), move || fs::write(&page, long_page() + "- Post on Mondays.\n").unwrap());
+        let why = office.rewrite_skill_tool(&asks, &run.id, &e, &args(&short(&WORDS))).await.unwrap_err().message;
+        assert!(why.contains("changed while the rewrite was tested"), "{why}");
+        let mut done = end(&office, &run);
+        fs::write(office.run_dir(&run.id).join("shown-long.txt"), "ada-billing/SKILL.md\n").unwrap();
+        office.review_tidy(&mut done, Handed::default());
+        assert!(office.db().size_decisions(&e.id).unwrap().is_empty(), "it did not come out worse, so nothing says it did");
+        assert_eq!(office.pages_to_rewrite(&e).unwrap(), 1);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_yes_keeps_a_rule_whose_other_copy_went_while_the_card_waited() {
+        let (dir, office, e) = billing_office("rewrite-copy").await;
+        write(&office, &e, "ada-billing", "till.md", "# Till\n\n- Bill the café before noon because Zoë closes the till then (taught 2026-02-01)\n");
+        let run = tidying(&office, &e, TidyReason::Auto);
+        let said = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
+        assert_eq!(said["rulesKeptWordForWord"].as_u64(), Some(1), "till.md holds the other: {said}");
+        end(&office, &run);
+        fs::remove_file(office.skills_dir(&e.id).join("ada-billing").join("till.md")).unwrap();
+        let why = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().message;
+        assert!(why.contains("Nothing was changed yet"), "{why}");
+        assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page(), "the only copy left stays");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+
+        let (dir, office, e) = billing_office("rewrite-copy-test").await;
+        office.db().approve_rewrites(&e.id, now()).unwrap();
+        write(&office, &e, "ada-billing", "till.md", "# Till\n\n- Bill the café before noon because Zoë closes the till then (taught 2026-02-01)\n");
+        let run = tidying(&office, &e, TidyReason::Auto);
+        let till = office.skills_dir(&e.id).join("ada-billing").join("till.md");
+        let asks = Meanwhile(model(), move || drop(fs::remove_file(&till)));
+        let why = office.rewrite_skill_tool(&asks, &run.id, &e, &args(&short(&WORDS))).await.unwrap_err().message;
+        assert!(why.contains("while the rewrite was tested"), "{why}");
+        assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page());
+        let said = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
+        assert_eq!((said["changed"].as_bool(), said["rulesKeptWordForWord"].as_u64()), (Some(true), Some(2)), "and the next try copies it: {said}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_run_with_no_room_for_a_card_leaves_the_one_that_waits() {
+        let (dir, office, e) = billing_office("rewrite-full").await;
+        let first = tidying(&office, &e, TidyReason::Auto);
+        office.rewrite_skill_tool(&model(), &first.id, &e, &args(&short(&WORDS))).await.unwrap();
+        end(&office, &first);
+        let next = tidying(&office, &e, TidyReason::Manual);
+        for n in 0..5 {
+            office.ask_card(&next.id, &e, Card::new(&format!("Ship {n}?"), None, Some(format!("ship:{n}")), CardAsk::Question), false).unwrap();
+        }
+        let asks = model();
+        let why = office.rewrite_skill_tool(&asks, &next.id, &e, &args(&short(&WORDS))).await.unwrap_err().message;
+        assert!(why.contains("already has 5 cards waiting") && asks.asked.lock().unwrap().is_empty(), "before a test is paid for: {why}");
+        assert!(office.waiting_rewrite(&e).unwrap().is_some());
+        assert!(office.answer_card(&first.id, 0, CardReply::Choice { index: 0 }).unwrap().is_empty(), "and its yes still works");
+        assert_eq!(read(&office, &e, "SKILL.md").unwrap(), short(&WORDS));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_yes_to_a_page_that_is_gone_says_so_and_starts_nothing() {
+        let (dir, office, e) = billing_office("rewrite-gone").await;
+        let run = tidying(&office, &e, TidyReason::Auto);
+        office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
+        end(&office, &run);
+        fs::remove_dir_all(office.skills_dir(&e.id).join("ada-billing")).unwrap();
+        let why = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().message;
+        assert!(why.contains("ada-billing is gone") && why.contains("Answer No"), "{why}");
+        assert_eq!((runs(&office, &e), read(&office, &e, "examples.md")), (0, None));
+        assert!(!office.db().rewrites_approved(&e.id).unwrap(), "no page went in, so the next still asks");
+        assert!(office.answer_card(&run.id, 0, CardReply::Reject).unwrap().is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_named_like_another_but_for_its_capitals_never_reaches_a_card() {
+        let (dir, office, e) = billing_office("rewrite-capitals").await;
+        let run = tidying(&office, &e, TidyReason::Auto);
+        let text = short(&WORDS).replace("`examples.md`", "`examples.md` or `Examples.md`");
+        let why = office.rewrite_skill_tool(&model(), &run.id, &e, &json!({ "skill": "ada-billing", "text": text, "beside": { "Examples.md": "- The café paid twice." } })).await.unwrap_err().message;
+        assert!(why.contains("differ only in capitals"), "{why}");
+        assert!(end(&office, &run).cards.is_empty());
+        // Were one to come through all the same, holding both is holding one, not waiting on itself for good.
+        assert_eq!(office.hold_all(&e.id, "ada-billing", ["Examples.md", "examples.md"].map(String::from).into()).unwrap().len(), 1);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn copies_a_quit_left_behind_go_when_the_office_opens() {
+        let dir = temp_path("rewrite-quit");
+        write_all(&dir.join(SCRATCH).join("a-test"), &BTreeMap::from([("SKILL.md".to_string(), long_page())])).unwrap();
+        drop(open_office(&dir).await);
+        assert!(!dir.join(SCRATCH).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
