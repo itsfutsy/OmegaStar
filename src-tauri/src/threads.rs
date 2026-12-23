@@ -196,7 +196,7 @@ fn continues_from<'a>(r: &'a Run, conversation: &HashMap<String, Run>) -> Option
 }
 
 /// The first run of the row `r` belongs to: a report, or an ask a report made. Follows
-/// `continues_from` through `conversation` (every conversation run by id); a link to a run that is not
+/// `continues_from` through `conversation` (the conversation runs linked to it, by id); a link to a run that is not
 /// in it is the report the conversation started from.
 fn anchor<'a>(r: &'a Run, conversation: &'a HashMap<String, Run>) -> &'a str {
     let mut cur = r;
@@ -222,8 +222,8 @@ pub struct Row {
 /// Files runs into rows. A row is a report with everything it set off in conversation (your replies,
 /// colleagues' asks made inside that conversation, and their answers), or an ask a report made with
 /// everything that came back from it. `starts` are the runs rows are wanted for; `conversation` is every
-/// conversation run; `lookup` loads any other run; `top` holds the employees who report to you. Rows
-/// come in the order their first run appears in `starts`.
+/// conversation run linked to them (`Store::conversation_runs`); `lookup` loads any other run; `top` holds
+/// the employees who report to you. Rows come in the order their first run appears in `starts`.
 pub fn file(starts: &[Run], conversation: Vec<Run>, lookup: impl Fn(&str) -> Option<Run>, top: &HashSet<String>) -> Vec<Row> {
     let conversation: HashMap<String, Run> = conversation.into_iter().map(|r| (r.id.clone(), r)).collect();
     let mut by_anchor: HashMap<String, Vec<&Run>> = HashMap::new();

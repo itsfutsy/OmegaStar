@@ -149,7 +149,7 @@ fn an_unreadable_row_is_left_out() {
     assert!(db.reply_runs().unwrap().is_empty());
     assert!(db.open_tasks().unwrap().is_empty());
     assert!(db.archived_tasks(10).unwrap().is_empty());
-    assert!(db.conversation_runs().unwrap().is_empty());
+    assert!(db.conversation_runs(std::slice::from_ref(&done)).unwrap().is_empty());
     // So do the reply watch and Tidy.
     assert!(!db.has_run_for("req-1", RequestRun::Nudge).unwrap());
     assert!(db.active_run_for("req-1", RequestRun::Nudge).unwrap().is_none());
@@ -258,6 +258,7 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
         .unwrap();
     db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
     db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
+    db.conn.execute_batch("DROP INDEX runs_that_could_need_you; DROP INDEX runs_open_tasks; DROP INDEX runs_by_answer_to;").unwrap();
     drop(db);
 
     let db = Store::open(&path).unwrap();
@@ -269,11 +270,65 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(plan(&db, &turns_sql, 1).contains("SEARCH runs USING INDEX runs_by_turn_of"), "{}", plan(&db, &turns_sql, 1));
     let started_sql = work::open_work_started_sql(2);
     assert!(plan(&db, &started_sql, 2).contains("SEARCH work USING INDEX work_by_run"), "{}", plan(&db, &started_sql, 2));
+    let inbox_plan = |clause: &str, n: usize| plan(&db, &format!("SELECT data FROM runs {clause}"), n);
+    let needs_you = inbox_plan(&inbox::reports_clause(could_need_you!(), "created_at DESC, rowid DESC"), 3);
+    assert!(needs_you.contains("USING INDEX runs_that_could_need_you"), "{needs_you}");
+    let tasks = inbox_plan(inbox::OPEN_TASKS_CLAUSE, 0);
+    assert!(tasks.contains("USING INDEX runs_open_tasks"), "{tasks}");
+    let replies = inbox_plan(inbox::OPEN_REPLIES_CLAUSE, 0);
+    assert!(replies.contains("SEARCH runs USING INDEX runs_by_turn_of"), "{replies}");
+    let linked = inbox_plan(inbox::CONVERSATION_RUNS_CLAUSE, 1);
+    assert!(linked.contains("USING INDEX runs_by_turn_of") && linked.contains("USING INDEX runs_by_answer_to"), "{linked}");
+    for whole in [&needs_you, &tasks, &replies, &linked] {
+        assert!(!whole.lines().any(|step| step.trim() == "SCAN runs" || step.trim() == "SCAN r"), "{whole}");
+    }
     let quiet = plan(&db, work::QUIET_WORK, 3);
     assert_eq!(quiet.matches("USING INDEX runs_by_work").count(), 2, "{quiet}");
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
     assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_conversation_comes_whole_from_any_of_its_runs_and_brings_no_other() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let ada = employee("Ada", None);
+    let bo = employee("Bo", Some(&ada.id));
+    for e in [&ada, &bo] {
+        db.save_employee(e).unwrap();
+    }
+    let insert = |e: &Employee, kind: RunKind| {
+        let r = run(e, kind, RunState::Succeeded);
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        r
+    };
+    let reply_to = |to: &Run, task: bool| RunKind::Reply { to_run_id: to.id.clone(), label: "Manual run".into(), task, card: false };
+    let asked_in = |parent: &Run| RunKind::Asked { parent_run_id: parent.id.clone(), asked_by: ada.id.clone(), task: false };
+
+    let report = insert(&ada, RunKind::Manual);
+    let reply = insert(&ada, reply_to(&report, false));
+    let ask = insert(&bo, asked_in(&reply));
+    let deeper = insert(&bo, RunKind::Delegated { parent_run_id: ask.id.clone() });
+    let answer = insert(&ada, RunKind::Answered { asked_run_id: ask.id.clone(), from: bo.id.clone(), task: false, chat: false, thread: None });
+    let whole = ids(&[reply.clone(), ask.clone(), deeper.clone(), answer.clone()]);
+    for start in [&report, &reply, &ask, &deeper, &answer] {
+        assert_eq!(ids(&db.conversation_runs(std::slice::from_ref(start)).unwrap()), whole, "from {:?}", start.kind);
+    }
+
+    // An ask made in a report, or in a conversation you started, is a row of its own.
+    let own = insert(&bo, asked_in(&report));
+    let task = insert(&ada, RunKind::Manual);
+    let turn = insert(&ada, reply_to(&task, true));
+    let from_turn = insert(&bo, asked_in(&turn));
+    assert_eq!(ids(&db.conversation_runs(std::slice::from_ref(&report)).unwrap()), whole);
+    assert_eq!(ids(&db.conversation_runs(std::slice::from_ref(&own)).unwrap()), ids(std::slice::from_ref(&own)));
+    assert_eq!(ids(&db.conversation_runs(std::slice::from_ref(&from_turn)).unwrap()), ids(std::slice::from_ref(&from_turn)));
+    assert_eq!(ids(&db.conversation_runs(&[report, from_turn.clone()]).unwrap()), ids(&[reply, ask, deeper, answer, from_turn]));
+    assert!(db.conversation_runs(&[]).unwrap().is_empty());
+
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
