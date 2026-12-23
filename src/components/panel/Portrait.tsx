@@ -38,7 +38,8 @@ export function Portrait({ e, onChange }: { e: EmployeeView; onChange: (image: s
   );
 }
 
-const DARK = "#0a0c12";
+// Pure black and white: one of the two reads at 4.5:1 or better on any colour at all.
+const DARK = "#000000";
 const LIGHT = "#ffffff";
 /** The banner's own colour, the words on it, and what goes on a button filled with the words' colour. */
 type Backdrop = CSSProperties & Record<"--back" | "--on" | "--on-ink", string>;
@@ -62,7 +63,7 @@ function edgeOf(img: HTMLImageElement): Backdrop | null {
   const rgb = [0, 1, 2].map((k) => { let sum = 0; for (let i = k; i < d.length; i += 4) sum += d[i]; return Math.round((sum * 4) / d.length); });
   const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
   const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return colours(`rgb(${rgb.join(" ")})`, 1.05 / (light + 0.05) >= (light + 0.05) / 0.0537);
+  return colours(`rgb(${rgb.join(" ")})`, 1.05 / (light + 0.05) >= (light + 0.05) / 0.05);
 }
 
 /** The banner's colours, taken from their picture so the two meet without a seam. Without a picture it is the colour of

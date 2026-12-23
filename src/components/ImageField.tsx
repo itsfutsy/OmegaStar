@@ -9,8 +9,8 @@ const IMAGE_SIDE = 512;
 const MAX_IMAGE_CHARS = 256 * 1024;
 
 /** A picture as a display image: its middle square, scaled down, as a data URL. WebP where the webview writes it, else
- *  PNG (what a webview answers instead), else JPEG on white for a photo too big for that, at the best quality that fits. Rejects a file that is not a
- *  picture. */
+ *  PNG (what a webview answers instead), else JPEG on white for a photo too big for that, at the best quality that
+ *  fits. Rejects a file that is not a picture. */
 export async function displayImage(file: File): Promise<string> {
   const bmp = await createImageBitmap(file);
   const canvas = document.createElement("canvas");

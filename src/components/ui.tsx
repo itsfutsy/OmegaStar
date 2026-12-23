@@ -150,8 +150,9 @@ export function ConfirmButton({ label, confirmLabel, question, onConfirm, icon, 
 
 // ---------------------------------------------------------------- Popover
 
-/** Opens below its anchor (above it when the anchor is low on the window), or with `side="right"` beside it, its bottom level with the anchor's (for the sidebar's foot).
- *  `alignTo` lines it up with another element instead, such as the group of controls the anchor sits in. */
+/** Opens below its anchor (above it when the anchor is low on the window), or with `side="right"` beside it, its bottom
+ *  level with the anchor's (for the sidebar's foot). `alignTo` lines it up with another element instead, such as the
+ *  group of controls the anchor sits in. */
 export function Popover({ anchor, alignTo, open, onClose, children, align = "end", width = 320, side = "below", label }: {
   anchor: React.RefObject<HTMLElement | null>; alignTo?: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode;
   align?: "start" | "end"; width?: number; side?: "below" | "right"; label?: string;
