@@ -2,12 +2,15 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, X25519};
 use ring::digest::{digest, SHA256};
 use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 
 /// The remote API version this computer speaks.
 pub const API: u32 = 1;
@@ -15,6 +18,9 @@ pub const API: u32 = 1;
 pub const HELLO: u8 = 0x01;
 /// The type byte of a sealed frame.
 pub const SEALED: u8 = 0x02;
+
+/// The shortest plaintext worth gzipping: a smaller one already fits in one network packet.
+const GZIP_FROM: usize = 1024;
 
 const INFO_PHONE: &[u8] = b"omegastar-remote v1 phone";
 const INFO_LAPTOP: &[u8] = b"omegastar-remote v1 laptop";
@@ -57,6 +63,9 @@ struct PhoneHello {
     #[serde(rename = "pub")]
     public: String,
     api: ApiRange,
+    /// The phone can open a gzipped plaintext. A phone app from before this says nothing.
+    #[serde(default)]
+    gzip: bool,
 }
 
 /// The computer's half of the handshake.
@@ -140,7 +149,8 @@ pub fn answer_hello(body: &[u8], key: &[u8; 32], room: &str, version: &str, nonc
     let (nonce, public) = (encode(nonce), encode(exchange.public()));
     let json = serde_json::to_vec(&LaptopHello { v: 1, nonce: &nonce, public: &public, api: API, desktop: Desktop { version } }).ok()?;
     let (k_phone, k_laptop) = derive(key, &exchange.shared(&theirs)?, body, &json);
-    Some(Answer::Start { frame: framed(HELLO, &json), keys: Box::new(Keys::new(&k_laptop, &k_phone, room)) })
+    let keys = Keys { gzip: hello.gzip, ..Keys::new(&k_laptop, &k_phone, room) };
+    Some(Answer::Start { frame: framed(HELLO, &json), keys: Box::new(keys) })
 }
 
 /// A frame: its type byte, then `body`.
@@ -173,6 +183,13 @@ pub fn derive(key: &[u8; 32], shared: &[u8; 32], phone_hello: &[u8], laptop_hell
     (expand(INFO_PHONE), expand(INFO_LAPTOP))
 }
 
+/// `bytes`, gzipped.
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = GzEncoder::new(Vec::new(), Compression::default());
+    out.write_all(bytes).expect("memory takes every byte");
+    out.finish().expect("memory takes every byte")
+}
+
 /// One side of a session: the key it seals with, the key it opens with, and a counter for each direction.
 pub struct Keys {
     seal: LessSafeKey,
@@ -180,6 +197,8 @@ pub struct Keys {
     room: String,
     sent: u64,
     received: u64,
+    /// The other side can open a gzipped plaintext.
+    gzip: bool,
 }
 
 /// The 12-byte nonce for frame `counter`: four zero bytes, then the counter big-endian.
@@ -197,12 +216,14 @@ fn aes(key: &[u8; 32]) -> LessSafeKey {
 impl Keys {
     /// Keys that seal with `seal` and open with `open` in `room`, both counters at 0.
     pub fn new(seal: &[u8; 32], open: &[u8; 32], room: &str) -> Keys {
-        Keys { seal: aes(seal), open: aes(open), room: room.into(), sent: 0, received: 0 }
+        Keys { seal: aes(seal), open: aes(open), room: room.into(), sent: 0, received: 0, gzip: false }
     }
 
-    /// The sealed frame for `plaintext`, using the next send counter.
+    /// The sealed frame for `plaintext`, using the next send counter. A long one is gzipped first when the other side
+    /// can open that: it tells the two apart by gzip's first bytes, which JSON never starts with.
     pub fn seal(&mut self, plaintext: &[u8]) -> Vec<u8> {
-        let mut out = framed(SEALED, plaintext);
+        let zipped = (self.gzip && plaintext.len() >= GZIP_FROM).then(|| gzip(plaintext)).filter(|z| z.len() < plaintext.len());
+        let mut out = framed(SEALED, zipped.as_deref().unwrap_or(plaintext));
         let tag = self
             .seal
             .seal_in_place_separate_tag(nonce(self.sent), Aad::from(self.room.as_bytes()), &mut out[1..])
@@ -228,7 +249,8 @@ impl Keys {
     }
 }
 
-/// How many bytes the sealed frame for a plaintext of `len` bytes takes: the type byte and the tag.
+/// The most bytes the sealed frame for a plaintext of `len` bytes takes: the type byte and the tag. Gzip only makes it
+/// shorter.
 pub fn sealed_len(len: usize) -> usize {
     len + 1 + AES_256_GCM.tag_len()
 }
@@ -236,7 +258,9 @@ pub fn sealed_len(len: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::read::GzDecoder;
     use serde_json::{json, Value};
+    use std::io::Read;
 
     /// Bytes `from` up to `from + 31`.
     fn run(from: u8) -> [u8; 32] {
@@ -380,6 +404,32 @@ mod tests {
         let mut phone = Keys::new(&k_phone, &k_laptop, "room");
         assert_eq!(keys.open(&phone.seal(b"ping")).unwrap(), b"ping");
         assert_eq!(phone.open(&keys.seal(b"pong")).unwrap(), b"pong");
+    }
+
+    #[test]
+    fn long_answers_are_gzipped_only_for_a_phone_that_can_open_them() {
+        let received = |can_gunzip: bool, plaintext: &[u8]| {
+            let exchange = Exchange::generate();
+            let mut hello: Value = serde_json::from_slice(&phone_hello(exchange.public(), 1, 1)).unwrap();
+            if can_gunzip {
+                hello["gzip"] = json!(true);
+            }
+            let hello = hello.to_string().into_bytes();
+            let Some(Answer::Start { frame, mut keys }) = answer_hello(&hello, &run(0), "room", "0.7.0", &run(0x60), Exchange::generate()) else {
+                panic!("expected a session");
+            };
+            let (k_phone, k_laptop) = derive(&run(0), &exchange.shared(&public_in(&frame)).unwrap(), &hello, &frame[1..]);
+            Keys::new(&k_phone, &k_laptop, "room").open(&keys.seal(plaintext)).unwrap()
+        };
+        let long = json!({ "ret": "The café opens at seven. ".repeat(200) }).to_string().into_bytes();
+        assert_eq!(received(false, &long), long);
+        assert_eq!(received(true, b"{}"), b"{}");
+
+        let zipped = received(true, &long);
+        assert!(zipped.starts_with(&[0x1f, 0x8b]) && zipped.len() < long.len() / 4, "{} of {} bytes", zipped.len(), long.len());
+        let mut opened = Vec::new();
+        GzDecoder::new(&zipped[..]).read_to_end(&mut opened).unwrap();
+        assert_eq!(opened, long);
     }
 
     #[test]

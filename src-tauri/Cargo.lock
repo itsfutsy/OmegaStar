@@ -2856,6 +2856,7 @@ dependencies = [
  "croner",
  "diffy",
  "dirs 7.0.0",
+ "flate2",
  "futures-util",
  "iana-time-zone",
  "junction",
