@@ -455,8 +455,8 @@ impl Office {
     /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. A company page proposal
     /// that could not be used, because the page changed since in a way it cannot be combined with or a later proposal
     /// took its place, is still answered, its proposer told what it can do, and then returns the error that says so,
-    /// with nothing changed. Two company page proposals with the same key are different versions of the page, so such
-    /// a card is answered alone. An answer
+    /// with nothing changed. So does a rewritten skill page whose files changed since (`carry_rewrite`). Two company page
+    /// proposals with the same key are different versions of the page, so such a card is answered alone. An answer
     /// in your own words goes the same way as a tap. A question about the card answers nothing: it goes now
     /// (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
@@ -465,8 +465,9 @@ impl Office {
         }
         let at = now();
         let (card, ceo, targets, page_before, stale, told, topic) = {
+            let _files = if matches!(reply, CardReply::Choice { .. }) { self.hold_rewrite(run_id, index)? } else { vec![] };
             let db = self.db();
-            let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
             if !run.state.is_finished() {
                 return Err(AppError::conflict("It is still working, so answer the card when it finishes."));
@@ -477,9 +478,20 @@ impl Office {
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
             let (mut page_before, mut carried) = (None, Carried::AsShown);
-            if card.proposal.is_some() && matches!(reply, CardReply::Choice { .. }) {
-                page_before = Some(self.company_page()?.text);
-                carried = self.carry_out(&db, &run, &card)?;
+            if matches!(reply, CardReply::Choice { .. }) {
+                match &card.proposal {
+                    Some(Proposal::Skill { .. }) => {
+                        let (done, changes) = self.carry_rewrite(&db, &run, &card)?;
+                        carried = done;
+                        // The tidy shows them as its own, with Undo.
+                        run.skill_changes.extend(changes);
+                    }
+                    Some(_) => {
+                        page_before = Some(self.company_page()?.text);
+                        carried = self.carry_out(&db, &run, &card)?;
+                    }
+                    None => {}
+                }
             }
             let (stale, told) = match carried {
                 Carried::AsShown => (None, None),

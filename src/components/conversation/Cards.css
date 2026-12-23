@@ -86,6 +86,7 @@
 :is(.cv-card, .cv-slot, .cv-work) .card-file-clip { max-height: 260px; overflow: hidden; }
 :is(.cv-card, .cv-slot, .cv-work) .card-file-fade { -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
 :is(.cv-card, .cv-slot, .cv-work, .reader-body) .card-file-text { margin: 0; font: inherit; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+:is(.cv-card, .cv-slot, .cv-work, .reader-body) .card-file-about { margin: 0 0 14px; font-size: var(--t-sm); line-height: 1.5; color: var(--muted); }
 :is(.cv-card, .cv-slot, .cv-work) .card-file-note { margin: 0; padding: 12px 16px; font-size: var(--t-sm); color: var(--muted); }
 :is(.cv-card, .cv-slot, .cv-work) .card-file-more { margin: 0 8px 8px; }
 :is(.cv-card, .cv-slot, .cv-work) .card-file > .diff { border-radius: 0; box-shadow: none; }

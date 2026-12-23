@@ -424,7 +424,7 @@ fn talk(s: &Snapshot, place: &str, card: bool) -> String {
         "Answer directly, as you would face to face: do what they ask or answer what they ask, say plainly what you could not do, and \
 keep your final message short. It is your next message in the {place}, not a report, and {ceo} reads it where they \
 wrote. What they teach you goes into its home now, before your reply ends. When ordinary work reveals a repeatable \
-procedure, refine the existing skill or create and link one with `edit_skill`. Apply corrections to the original step. \
+procedure, refine the existing skill or create and link one with `edit_skill`. A correction improves the principle or step it is about. \
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
 check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule. \
 Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without reading on."
@@ -512,7 +512,7 @@ still uses an old name.",
 }
 
 /// The once-only checks of version 2 of the office upgrade (`crate::upgrade`), for a tidy whose employee is due it:
-/// shared knowledge, long skills, `routines` that could run on a condition, and hand-offs. The company page item is
+/// shared knowledge, `routines` that could run on a condition, and hand-offs. The company page item is
 /// only for the steward, who `tidies_page`.
 fn upgrade_section(ceo: &str, routines: &[Schedule], tidies_page: bool) -> String {
     let mut b = String::from(
@@ -524,7 +524,6 @@ skill says something different from a line there, or copies one, make it a point
     if tidies_page {
         b += "- **Lines for one area.** Company page lines that are detail only one area needs move to a shared reference, with step 5.\n";
     }
-    b += "- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why.\n";
     if !routines.is_empty() {
         b += &format!(
             "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
@@ -579,6 +578,37 @@ fn finding_lines(findings: &[HealthFinding]) -> String {
         b += &format!("- {} ({at}): {}\n", f.kind.label(), one_line(&f.detail));
     }
     b
+}
+
+/// What a tidy does about the files measured as getting long: rewrite pages as the principles behind them, as far as
+/// `rewrites` lets it, and split or move the rest. Pure.
+fn long_pages(ceo: &str, rewrites: Rewrites) -> String {
+    let how = format!(
+        "Read the page and every file it points to, and ask of its rules and cases what {ceo} was really after. Write the few \
+principles that would have led you to each of them, then the steps, each with a done you can check. Keep exact what has to be \
+exact: amounts, names, paths, commands. Detail only some runs need goes whole into a file beside the page, with a line that \
+says when to open it. Send the page with `rewrite_skill`, which keeps {ceo}'s own words in `examples.md` for you. When it \
+answers that some situations came out worse, find what decided them, put that back as a principle, an exact detail or a \
+pointer, and send it again"
+    );
+    let pages = match rewrites {
+        Rewrites::First => format!(
+            "Rewrite one page measured as holding more than it may, the one furthest over, as the principles behind it. {how}. It is your first, \
+so {ceo} sees it before and after on a card. Rewrite no other page in this tidy: the rest wait for their yes."
+        ),
+        Rewrites::Waiting => format!(
+            "Your first rewritten page still waits for {ceo}'s yes on a card. Until then rewrite no page, and leave the pages measured as holding more than they may for a later tidy."
+        ),
+        Rewrites::Trusted => format!(
+            "Rewrite the pages measured as holding more than they may as the principles behind them, one at a time, the furthest over first, at \
+most five in this tidy. {how}. {ceo} said yes to your first, so each goes in once it passes, and they can undo any of them."
+        ),
+    };
+    format!(
+        "{pages}\n\
+   When a file measured as getting long holds a procedure that someone could follow without the rest, propose that as its own skill with a \
+description that says when to use it.\n"
+    )
 }
 
 /// The procedure for a Tidy run: bring the employee's skills and notes back to the shape
@@ -726,6 +756,7 @@ role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
 `(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run, word for word or with \
 most of its words: keep or remove each as that list says. OmegaStar puts any other back if removed."
         };
+        let pages = long_pages(ceo, brief.rewrites);
         format!(
             "Work in this order.\n\n\
 1. **Close loops.** For every line above that reads like an unfinished note, settle it now if a few tool calls can: look, \
@@ -733,20 +764,23 @@ decide, then delete the note and write what you found into the skill it belongs 
 alone: each starts its own run on its due date. Do not go hunting. What only {ceo} can settle goes to them on a card \
 (`notify`). What you cannot check yet becomes a `check_later` with a real date, and the prose note goes. Done when no skill or notes file \
 says \"verify later\" without a tracked check behind it.\n\
-2. **Confirm what you were taught.** For each thing {ceo} told you above, find the line in your skills that holds it. If it is \
-missing, write it now, in the right skill, under `## Rules` or your role skill's `## Standing preferences`, one bullet, ending \
-`(taught YYYY-MM-DD)`. When it replaces an older taught line on the same subject, rewrite that line into the new one \
+2. **Confirm what you were taught.** Each thing {ceo} told you above has two homes in the skill it belongs to: their words in \
+its `examples.md`, one bullet under `## Rules word for word` ending `(taught YYYY-MM-DD)`, and the principle or step on its \
+page that makes you act on them. Write what is missing now. On the page, change the principle or step it belongs to until \
+that covers this too, keeping any amount, name or path that has to be exact: never add it as one more rule beside the \
+others. When it replaces an older taught line on the same subject, rewrite that line into the new one \
 instead of adding a second, and call `supersede_rule(rule, by)` with the older line and their newer words, so OmegaStar does \
 not put the old one back. When you cannot tell whether it replaces the older line or is an exception to it, keep both and \
-ask in step 3. Done when you can name, for each item, the skill and heading where it lives, or say why it is not worth \
-keeping (a one-off instruction, or already replaced by a later one). When one is true for your colleagues too (the tools and \
+ask in step 3. Done when you can name, for each item, the line that holds their words and the line that makes you act on \
+them, or say why it is not worth keeping (a one-off instruction, or already replaced by a later one). When one is true for your colleagues too (the tools and \
 accounts we use, a fact, our voice, how {ceo} likes to work), also propose it for the company page with `propose_company_line`.\n\
 3. **Check your rules agree.** Go through the rules in your skills, what you own and the company page, subject by subject, \
 starting with the subjects {ceo} spoke about above. Where two lines answer the same question differently, the newest word \
 from {ceo} is the current one. A stale line that is yours (a step, a fact, your own reading of a rule, your copy of a \
 colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. A line under \
 `## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you rewrite or remove only when a newer \
-word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is.{unwatched} Where the company \
+word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is. It may also leave a \
+page through `rewrite_skill` (step 4), which keeps it word for word.{unwatched} Where the company \
 page says it differently from your own copy, your copy becomes a pointer to the page. For each line no longer on the page \
 (or each subject on it, when you check the whole page), search every file in your skills folder, sibling files included, for \
 the old fact, and make each copy a pointer to the page or correct it. What you own and the company page you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
@@ -755,11 +789,7 @@ it, and a clash in what you own. Quote both lines with their dates and where eac
 current and what you would rewrite, and give several as one list. Done when, for every subject, one line says how it is \
 now and you can name where it lives, or it is on that card.\n\
 4. **Tidy.** Bring your family back to the shape `omega-skill-craft` describes, starting with what OmegaStar measured.\n\
-   For each file measured as getting long: name the procedures in it that someone could follow without the rest, and \
-propose each as its own skill with a description that says when to use it. Move instructions that apply only in some cases \
-into a sibling file now, leaving one line that says when to open it. \
-Then write shorter wording for the taught rules that make it long, and propose it as below: same meaning, same \
-`(taught ...)` date, with any case it tells moved to `examples.md`.\n\
+{pages}\
    Do these yourself, now:\n\
    - Compact a diary or state file in `workspace/`: keep the open conditions and the last few days, and turn older entries into \
 one line each. Keep every id, ticket key and outcome that a later run could need.\n\
@@ -777,16 +807,16 @@ only if it still teaches something, and otherwise it goes.\n\
 what moves or goes, and why. {ceo} approves them in the Inbox and a \
 follow-up run makes them:\n\
    - splitting a skill in two, merging skills, renaming or retiring one;\n\
-   - removing or rewording a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`) \
-when no newer word of {ceo}'s replaces it. Give each as two bullets, so {ceo} sees it before and after: \
+   - removing a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`), or changing \
+what it means, when no newer word of {ceo}'s replaces it. Give each as two bullets, so {ceo} sees it before and after: \
 `- Now: <the whole rule as it stands>`, then `- Would read: <the shorter one>`, or `- Would read: nothing, it goes`. \
 OmegaStar puts back any taught rule that goes without being quoted there, one in a skill you merge or retire included;\n\
    - changing what a schedule does.\n\
    Work worst first; what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
 Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
-leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
-that line as your reason, and the next tidy asks for a cut or a proposal, not a second reason. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+worked on and leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
+that line as your reason, and the next tidy asks for a rewrite or a proposal, not a second reason. A page you did not get to, or sent with `rewrite_skill`, gets no line. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
@@ -817,7 +847,7 @@ mod tests {
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
         for text in [&task, &reply, &talk(&s, "conversation", false)] {
             assert!(!text.contains("which skill changed"), "{text}");
-            assert!(text.contains("refine the existing skill") && text.contains("Apply corrections to the original step"), "{text}");
+            assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
         assert!(reply.contains("This is Pat's answer to your card. Carry on"), "{reply}");
@@ -1002,16 +1032,27 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     }
 
     #[test]
-    fn a_tidy_splits_a_long_skill_or_says_why_it_stays() {
+    fn a_tidy_rewrites_a_long_page_as_its_principles_as_far_as_it_may_or_says_why_it_stays() {
         let mut s = snap();
-        let long = HealthFinding { kind: HealthKind::TooLong, skill: Some("ada-billing".into()), file: Some("SKILL.md".into()), detail: "SKILL.md is 14.0k characters (about 10.0k is comfortable).".into() };
-        s.tidy = Some(TidyBrief { findings: vec![long], ..Default::default() });
-        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let long = HealthFinding { kind: HealthKind::TooLong, skill: Some("ada-billing".into()), file: Some("SKILL.md".into()), detail: "SKILL.md is 14.0k characters and a page like it holds 6.0k.".into() };
+        let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
+        let mut told = |rewrites| {
+            s.tidy = Some(TidyBrief { findings: vec![long.clone()], rewrites, ..Default::default() });
+            frame(&s, &tidy)
+        };
+        let f = told(Rewrites::First);
+        assert!(f.contains("Rewrite one page measured as holding more than it may") && f.contains("Pat sees it before and after on a card. Rewrite no other page in this tidy"), "the first goes to you: {f}");
+        let waits = told(Rewrites::Waiting);
+        assert!(waits.contains("Until then rewrite no page") && !waits.contains("Rewrite one page") && !waits.contains("at most five"), "nor another while it waits: {waits}");
+        let trusted = told(Rewrites::Trusted);
+        assert!(trusted.contains("one at a time, the furthest over first, at most five in this tidy") && !trusted.contains("on a card. Rewrite no other"), "then they go in as they pass: {trusted}");
+        for f in [&f, &trusted] {
+            assert!(f.contains("ask of its rules and cases what Pat was really after") && f.contains("Keep exact what has to be exact") && f.contains("Send the page with `rewrite_skill`"), "{f}");
+        }
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
-        assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
-        assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason, and the next tidy asks for a cut or a proposal, not a second reason."), "leaving it long is a decision with a reason: {f}");
-        assert!(f.contains("write shorter wording for the taught rules that make it long, and propose it as below: same meaning, same `(taught ...)` date"), "what you taught is reworded only once you say yes: {f}");
+        assert!(f.contains("holds a procedure that someone could follow without the rest, propose that as its own skill with a description that says when to use it"), "{f}");
+        assert!(f.contains("then one line for each file measured as getting long that you worked on and leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason, and the next tidy asks for a rewrite or a proposal, not a second reason. A page you did not get to, or sent with `rewrite_skill`, gets no line."), "leaving it long is a decision with a reason: {f}");
+        assert!(f.contains("their words in its `examples.md`, one bullet under `## Rules word for word` ending `(taught YYYY-MM-DD)`") && f.contains("never add it as one more rule beside the others"), "a lesson changes a principle, and its words are kept: {f}");
         assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
@@ -1135,7 +1176,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
-        assert!(f.contains("- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why."), "{f}");
         assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
         assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
         assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");

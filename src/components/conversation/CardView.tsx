@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
+import { splitFrontmatter } from "../../lib/frontmatter";
 import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
 import { dateLong, firstName, MOD, relTime } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
@@ -42,7 +43,8 @@ function answered(c: Card, a: CardAnswer): string {
   if (c.backAt && Date.parse(c.backAt) > Date.parse(a.at)) return `Later: back on ${backDay(c.backAt)}${tail}`;
   if (c.ask.type === "news" && a.how !== "typed" && a.how !== "replaced") return "Got it";
   switch (a.how) {
-    case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : `Sent: ${a.text}`;
+    // OmegaStar puts a rewritten page in itself, so nothing was sent.
+    case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : a.text ? `Sent: ${a.text}` : "Used";
     // A dismissed chore sends nothing and does not come back.
     case "dismissed": return `Not now${a.text ? " (back in a day)" : ""}${tail}`;
     case "rejected": return `${c.ask.type === "task" ? "Can't do this" : c.proposal?.type === "resume" ? "Dismissed" : "No"}${tail}`;
@@ -620,9 +622,13 @@ function CardPageDiff({ runId, index, path }: { runId: string; index: number; pa
   );
 }
 
-/** A file's text as a card or the reader shows it: plain text as written, anything else as markdown. */
+/** A file's text as a card or the reader shows it: plain text as written, anything else as markdown. A skill's page
+ *  opens with what it is for, as the skill's own page shows it, not with its frontmatter. */
 export function FileText({ path, text }: { path: string; text: string }) {
-  return textFile(path) === "txt" ? <pre className="card-file-text">{text}</pre> : <Markdown text={text} breaks />;
+  if (textFile(path) === "txt") return <pre className="card-file-text">{text}</pre>;
+  const { meta, body } = splitFrontmatter(text);
+  if (!meta.description) return <Markdown text={text} breaks />;
+  return <><p className="card-file-about">{meta.description}</p><Markdown text={body} breaks /></>;
 }
 
 /** A list to approve one by one, what the employee recommends ticked already: one row an item, opened in place,

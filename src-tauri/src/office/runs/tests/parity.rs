@@ -142,6 +142,84 @@ async fn isolated_live_procedures() {
     }
 }
 
+/// Optional acceptance test: a real conversation that corrects Ada, who has the skill whose files OMEGASTAR_REWRITE names.
+/// Your words have to be kept, and the page has to change without growing by a rule of its own. Prints both files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "asks Claude Code: OMEGASTAR_TEST_BRIDGE=<the built desktop binary> OMEGASTAR_REWRITE=<a folder with ada-billing's files>"]
+async fn a_live_correction_is_distilled() {
+    let (dir, office, e) = live_office("live-lesson").await;
+    let page = office.skills_dir(&e.id).join("ada-billing/SKILL.md");
+    let before = fs::read_to_string(&page).unwrap();
+    let said = "Zoë here. You just asked the Harbour Café to fill in a form before you'd credit the watering can that leaked. Don't do that. They told us it leaks, so credit it. We don't make people do paperwork for our mistake.";
+    let run = Run::new(&e.id, task("The leaking watering can"), said.into(), now());
+    office.enqueue(run.clone(), run.id.clone()).unwrap();
+    let finished = ended(&office, &run.id, 300).await;
+    let after = fs::read_to_string(&page).unwrap();
+    let words = fs::read_to_string(page.with_file_name("examples.md")).unwrap_or_default();
+    let new = |was: &str, now: &str| now.lines().filter(|l| !was.lines().any(|w| w == *l)).map(|l| format!("+ {l}")).collect::<Vec<_>>().join("\n");
+    println!("KEPT IN {}\nREPLY: {}\nPAGE {} -> {}\n{}\nWORDS\n{}", dir.display(), finished.summary.unwrap_or_default(), before.chars().count(), after.chars().count(), new(&before, &after), new("", &words).lines().filter(|l| l.contains("form")).collect::<Vec<_>>().join("\n"));
+    assert!(words.lines().any(|l| l.contains("form") && l.contains("(taught ")), "your words are kept");
+    assert!(after.chars().count() < before.chars().count() + 250, "and the page did not take them as one more rule");
+    office.shutdown();
+}
+
+/// A new office where Ada has the files OMEGASTAR_REWRITE names as her `ada-billing` skill, able to start real runs.
+async fn live_office(tag: &str) -> (PathBuf, Office, Employee) {
+    let bridge = PathBuf::from(std::env::var_os("OMEGASTAR_TEST_BRIDGE").expect("Set OMEGASTAR_TEST_BRIDGE to the built desktop binary"));
+    assert!(bridge.is_absolute() && bridge.is_file());
+    let from = PathBuf::from(std::env::var_os("OMEGASTAR_REWRITE").expect("Set OMEGASTAR_REWRITE to the folder"));
+    let dir = temp_dir(tag);
+    let office = open_office(&dir).await;
+    *lock(&office.0.account) = Some((now(), None));
+    let e = Employee { harness: Some(Harness::Claude), ..employee_named("Ada") };
+    office.db().set_company(&acme()).unwrap();
+    office.db().save_employee(&e).unwrap();
+    let skills = office.skills_dir(&e.id);
+    fs::create_dir_all(skills.join("ada")).unwrap();
+    fs::create_dir_all(skills.join("ada-billing")).unwrap();
+    fs::write(skills.join("ada/SKILL.md"), "---\nname: ada\ndescription: Role skill for Ada, bookkeeper. Use at the start of every task.\n---\n\n# Ada\n\n- Use `ada-billing` for invoices, credit notes, refunds and reminders.\n").unwrap();
+    for f in fs::read_dir(&from).unwrap().flatten() {
+        fs::copy(f.path(), skills.join("ada-billing").join(f.file_name())).unwrap();
+    }
+    (dir, office, e)
+}
+
+/// The run `id` once it has ended, at most `secs` from now.
+async fn ended(office: &Office, id: &str, secs: u64) -> Run {
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            let current = office.run(id).unwrap();
+            if current.state.is_finished() {
+                break current;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("timed out")
+}
+
+/// Optional acceptance test: a real tidy, in a new office, of the skill whose files OMEGASTAR_REWRITE names, an invented
+/// `ada-billing` over its limit. The first rewrite has to end on a card that a yes puts in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "asks Claude Code: OMEGASTAR_TEST_BRIDGE=<the built desktop binary> OMEGASTAR_REWRITE=<a folder with ada-billing's files>"]
+async fn a_live_tidy_rewrites_a_long_page() {
+    let (dir, office, e) = live_office("live-rewrite").await;
+    let skills = office.skills_dir(&e.id);
+    let run = office.tidy(&e.id).unwrap();
+    let finished = ended(&office, &run.id, 1_500).await;
+    println!("KEPT IN {}\nREPORT: {}", dir.display(), finished.summary.clone().unwrap_or_default());
+    for c in &finished.cards {
+        println!("CARD: {}\n{}\n{:?}", c.message, c.why.clone().unwrap_or_default(), c.brief);
+    }
+    let i = finished.cards.iter().position(|c| matches!(c.proposal, Some(Proposal::Skill { .. }))).expect("a card with the rewrite");
+    office.answer_card(&run.id, i, CardReply::Choice { index: 0 }).unwrap();
+    let after = fs::read_to_string(&finished.cards[i].files[1].path).unwrap();
+    assert_eq!(fs::read_to_string(skills.join("ada-billing/SKILL.md")).unwrap(), after);
+    assert!(after.chars().count() <= 6_000);
+    office.shutdown();
+}
+
 #[tokio::test]
 async fn retry_keeps_its_provider_hold_and_its_place_in_the_session() {
     for old in [Harness::Claude, Harness::Codex] {

@@ -744,6 +744,19 @@ export function fullOffice(): World {
       why: "Two lines about drafts for every studio become one.", key: "company-page:juniper", file: pagePath, proposal: { type: "companyPage" },
     })],
   }));
+  // ---- Mae: her first skill page rewritten as the principles behind it, before and after
+  const rewritten = `${HOME}/OmegaStar/employees/mae/workspace/proposals/skill`;
+  w.textFiles[`${rewritten}/before.md`] = LONG_REFUNDS;
+  w.textFiles[`${rewritten}/after.md`] = SHORT_REFUNDS;
+  add(mk("tidy-skill-1", "mae", { type: "tidy", reason: "auto", signature: ["tooLong"], plan: null }, "Tidy your skills and notes.", {
+    end: ago(120), mins: 11, summary: "My refunds page had grown a rule for every case. I've rewritten it as the three things those rules are about, and it waits for your yes.",
+    cards: [card("Use Mae's shorter refunds page?", { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
+      why: "1,225 characters become 1,049. Tried on 20 situations, it got 20 right and the page now got 19. After a yes, Mae's later rewrites go in without asking, once they pass the same test. You can undo any of them.",
+      key: "skill-rewrite:mae-okonkwo", files: [{ label: "Before", path: `${rewritten}/before.md` }, { label: "After", path: `${rewritten}/after.md` }],
+      proposal: { type: "skill", skill: "refunds", page: "SKILL.md", files: ["examples.md", "wording.md"], id: "rewrite-refunds" },
+      brief: [{ label: "Kept beside it", text: "- `examples.md`: 9 rules word for word, 1,904 characters more\n- `wording.md`: 2,310 characters more", shows: null }],
+    })],
+  }));
   // ---- Theo: a tidy whose proposal a reply revised, back for your OK
   add(mk("tidy-2", "theo", { type: "tidy", reason: "auto", signature: ["looseNotes"], plan: null }, "Tidy your skills and notes.", {
     end: ago(150), mins: 4, repliedAt: ago(70), summary: "Moved 4 loose notes into skills and dropped a rule the company page already says. Bigger changes need your OK.",
@@ -808,8 +821,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 
@@ -991,6 +1004,59 @@ export function fullOffice(): World {
 
 /** The busy office's company page. It says the draft rule twice, the way a page that only grows ends up. */
 const COMPANY_PAGE = "# Fernbrook\n\nFernbrook makes booking software for small fitness studios: classes, waitlists, payments and reminders.\n\n## What we sell\n\n- Fernbrook Studio, $29 a month per studio (moving to $34 on 1 March)\n- Annual plans, by request\n\n## What we use\n\n- The web app is in ~/Fernbrook/web, the infrastructure in ~/Fernbrook/infra\n- Support tickets come in to help@fernbrook.app\n- Kofi owns design; ask him on Slack\n\n## How things work here\n\n- Show Maren a draft before anything goes to every studio\n- Studios get 30 days' notice of any price change\n- Anything that goes to every studio waits until Maren has seen a draft (Maren, 2 Oct)\n\n## Voice and style\n\n- Plain and warm. Short sentences. No exclamation marks.\n- Sign messages to people as Maren's AI assistant\n";
+
+/** A skill page that took one rule for every case, and the same page as the principles behind them. */
+const LONG_REFUNDS = `---
+name: refunds
+description: Refunds. Use when a studio asks for money back, disputes a charge, asks about a double payment, or wants to cancel mid-month.
+---
+
+# Refunds
+
+## Rules
+
+- Refund a double charge the same day, without asking (taught 2026-03-02)
+- When a studio was charged after cancelling, refund the whole month and not a part of it (taught 2026-03-19)
+- Do not ask a studio to prove that the app was down. Look it up on the status page first (taught 2026-04-08)
+- If a class was charged twice because the desk pressed Pay twice, refund it even though it was their mistake (taught 2026-04-21)
+- Never write "as a gesture of goodwill" (taught 2026-05-06)
+- Do not say "unfortunately" in the first line (taught 2026-05-06)
+- Refunds over $50 go to Maren on a card first (taught 2026-05-11)
+- When a studio is angry, still give the amount and the day it arrives before anything else (taught 2026-06-03)
+- For the annual plan, refund the unused months, even when the terms do not promise it (taught 2026-07-14)
+
+## Steps
+
+1. Find the charge in the billing page and check it is the studio's.
+2. Decide the amount by the rules above.
+3. Refund it on the same card. It arrives in 5 to 10 days.
+4. Write to the studio.
+`;
+const SHORT_REFUNDS = `---
+name: refunds
+description: Refunds. Use when a studio asks for money back, disputes a charge or cancels mid-month.
+---
+
+# Refunds
+
+## Principles
+
+- **When it's unclear who is at fault, the studio gets the money.** They should never have to prove it or ask twice.
+  Look up what happened yourself.
+- **Say the useful part first**: the amount, and the day it arrives. Write as one person to another, with no
+  apology that hides the answer.
+- **Over $50 is Maren's to decide.** Put it on a card before you promise anything.
+
+When a principle leaves you unsure what Maren meant, open \`examples.md\`: her own words are there.
+
+## Steps
+
+1. Find the charge in the billing page. Done when you can name the charge, its day and its studio.
+2. Decide the amount: the whole of a charge that should not have happened, and the unused months of an annual plan.
+3. Refund it to the same card. It arrives in 5 to 10 days.
+4. Write to the studio. Before a dispute or an angry message, open \`wording.md\`. Done when the first line gives the
+   amount and the day.
+`;
 
 /** Juniper's tidied company page: the two draft lines merged into one. */
 const PROPOSED_PAGE = COMPANY_PAGE

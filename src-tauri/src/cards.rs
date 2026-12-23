@@ -1017,7 +1017,8 @@ pub fn share_edits(from: &Card, to: &mut Card) {
     }
 }
 
-/// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
+/// What going ahead with a proposal, or No, tells the employee. Either answer to a rewritten page, and No on loose ends,
+/// tells nothing, so no run starts.
 fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {
         (Proposal::Resume { helpers }, true) => {
@@ -1035,6 +1036,8 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
         (Proposal::Reference { name }, true) => format!("Used: the shared reference {name} is there now, and you keep it."),
         (Proposal::CompanyPage { .. }, true) => "Used: your change to the company page is on it now.".into(),
+        // Nothing is left for them to do: it is in, or it is not. Your own words still reach them.
+        (Proposal::Skill { .. }, _) => String::new(),
         (Proposal::Profile(_), true) => "Used: your profile reads your update now, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: Some(_), .. }, true) => "Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: None, .. }, true) => "Used: that responsibility is dropped.".into(),

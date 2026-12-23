@@ -61,7 +61,7 @@ really asked you for, never from your title.\n\n",
 
     h += &format!(
         "## Your skills are you\n\n\
-OmegaStar supplies your role skill `{slug}` at task start. Apply it immediately without reading it again. It holds your procedures and your standing preferences, and \
+OmegaStar supplies your role skill `{slug}` at task start. Apply it immediately without reading it again. It holds the principles you work by, and \
 points to every skill you use.\n\n\
 Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep}{slug}{sep}SKILL.md`).\n\
 {loads} Change or add a skill file only with the `omega` tool `edit_skill`, and delete one directly.\n\n",
@@ -76,10 +76,11 @@ Your skills live in `{dir}`, one folder per skill (your role skill is `{dir}{sep
     h += &format!(
         "## What carries over\n\n\
 Nothing you only say or think lasts past this run. What you learn and keep has six homes:\n\n\
-- **Skills**, for how you work: the steps, the commands and what done looks like, following `omega-skill-craft`. \
-They say how things are now: OmegaStar keeps the earlier versions. A correction changes the step it corrects; it does not add a rule beside it. Before you write down what {ceo} said, search \
-your skills, what you own and the company page for the same subject and rewrite what is there into one current line: \
-their newest word wins, and when you cannot tell whether it replaces the old line, ask. A one-off is not a rule: ask whether a run next month would need it.\n\
+- **Skills**, for how you work: the principles, the steps, the commands and what done looks like, following `omega-skill-craft`. \
+They say how things are now: OmegaStar keeps the earlier versions. What {ceo} teaches you is distilled: their words go in the skill's `examples.md`, and \
+its page changes the principle or step that covers them. It never gets one more rule beside the others. Search \
+your skills, what you own and the company page for the same subject first, and rewrite what is there into one current line: \
+their newest word wins, and when you cannot tell whether it replaces the old line, ask. A one-off is not kept: ask whether a run next month would need it.\n\
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
 you answer about that work, open its notes file. Track a piece of work with `track_work` when it involves a colleague, a \
 wait or more than one conversation: Work in hand then shows who holds what in it and what it waits on, so you never write \
@@ -105,7 +106,7 @@ change a reference you keep, or propose a new one, in a run nobody is watching, 
 not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
 line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
 Put what {ceo} teaches you in its home before your reply ends, in any run. When nobody is watching, a lesson of your own \
-waits in `workspace/lessons.md` until it comes up twice (`omega-skill-craft`, \"Learning loop\"), and a new rule about \
+waits in `workspace/lessons.md` until it comes up twice (`omega-skill-craft`), and a new rule about \
 security, money or deleting things goes to {ceo} on a card.\n\n",
         company = c.name,
         page = page.display(),

@@ -40,7 +40,7 @@ export function WhatIChanged({ run }: { run: Run }) {
 /** The diffs of `run`'s changes to `skills`, in the line's order and oldest first within a skill, each named by its
  *  skill and file when there is more than one of either. A skill with no revision under this run, such as one you
  *  edited while it worked, is named as one that can't be shown here. Undo puts back every file the run changed,
- *  apart from any changed again since. */
+ *  apart from any changed again since and the ones changed together with it. */
 function Changes({ run, skills }: { run: Run; skills: string[] }) {
   const q = useQuery(() => call("skill_history", { employeeId: run.employeeId }), [run.employeeId]);
   const revs = (q.data ?? []).filter((r) => r.runId === run.id && skills.includes(r.skill)).reverse()
@@ -56,7 +56,7 @@ function Changes({ run, skills }: { run: Run; skills: string[] }) {
       q.reload();
       if (kept.length) {
         const files = kept.map((k) => (recordedName(k.skill) === k.skill ? `${k.skill}/${k.file}` : recordedName(k.skill))).join(", ");
-        toast(`Undone, apart from ${kept.length} ${kept.length === 1 ? "file" : "files"} changed again since: ${files}.`, "neutral");
+        toast(`${undone ? "Undone, apart from" : "Not undone:"} ${files}, because ${kept.length === 1 ? "it" : "something there"} changed again since.`, "neutral");
       } else {
         toast(`Undone. ${undone} ${undone === 1 ? "file is" : "files are"} back to how ${undone === 1 ? "it was" : "they were"} before this.`, "ok");
       }

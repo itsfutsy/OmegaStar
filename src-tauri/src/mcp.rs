@@ -137,6 +137,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "read_skill" => office.read_skill_page(&me, args),
         "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
+        "rewrite_skill" => office.rewrite_skill_tool(&office.tester()?, &run_id, &me, args).await,
         "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
@@ -207,6 +208,17 @@ pub(crate) fn tools() -> Value {
             "text": { "type": "string", "description": "The whole file, instead of old and new." },
             "base": { "type": "string", "description": "With `text` for a file that is already there: the `version` of the file your text starts from, from an earlier edit_skill answer or the error that asked for it." }
         }), &["skill"]),
+    });
+    let rewrite_skill = json!({
+        "name": "rewrite_skill",
+        "description": "Only in a tidy run, or when the person you work for asks for it in a conversation: replace a page of one of your skills that has grown long with a shorter one that holds the principles behind it. This is the one way a rule you were taught may leave a page: OmegaStar copies each one that your page no longer holds word for word into the skill's examples.md, so never retype them. It refuses a page that loses an exact detail, then tries about 20 situations with the page as it is and with yours, and changes nothing when yours gets one wrong that the page now gets right. The answer says which, so you can fix it and call again. Your first rewrite goes to the person you work for on a card, before and after; once they say yes to one, later ones go in when they pass. It can take several minutes. Do one page at a time.",
+        "inputSchema": obj(json!({
+            "skill": { "type": "string", "description": "The skill's folder name." },
+            "file": { "type": "string", "description": "The page, as a path inside the skill folder. Default SKILL.md." },
+            "text": { "type": "string", "description": "The whole page as it should read, frontmatter included. It says when to open each file beside it, examples.md included." },
+            "beside": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Detail that leaves the page for a file beside it, by file name (such as 'reference.md'): the whole text of a new file, or what to add at the end of one that is there. Leave out the rules you were taught: OmegaStar copies those." },
+            "leftOut": { "type": "array", "items": { "type": "string" }, "description": "Exact details of the page (a path, a command, an amount) that no run needs any more, copied as the page has them. The person you work for sees this list on a card." }
+        }), &["skill", "text"]),
     });
     // The work tools are built apart too, for the same limit.
     let work_tools = [
@@ -436,7 +448,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "propose_changes",
-            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, changing a schedule, or removing or rewording a rule you were taught when no newer word of theirs replaces it) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. Quote a rule you would reword or remove after `Now:`, the whole line, and the new line after `Would read:`. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
+            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, changing a schedule, or removing or changing what a rule you were taught means when no newer word of theirs replaces it) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. Quote a rule you would change or remove after `Now:`, the whole line, and the new line after `Would read:`. A long page rewritten as its principles is not one of these: use rewrite_skill. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
             "inputSchema": obj(json!({ "plan": { "type": "string", "description": "The proposed changes, one per paragraph." } }), &["plan"]),
         },
         {
@@ -595,7 +607,7 @@ pub(crate) fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, edit_reference]));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
     list
 }
 

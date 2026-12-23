@@ -14,10 +14,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
-/// A leaf's SKILL.md past this is worth a second look: several procedures, or detail every run does
-/// not need. Half of a real family sits above 5k and works, so the line is set where it stops being one runbook.
-const LEAF_CHARS: usize = 10_000;
-/// The role skill is read at the start of every task, so it should route and not hold procedures.
+/// The most a page with steps holds: the principles, the steps, and pointers to the detail. At this size a page rewritten
+/// as its principles, with the detail in files it points to, did as well as one three times as long. The writing guide
+/// (`omega-skill-craft`) names it too.
+pub(crate) const STEPS_CHARS: usize = 6_000;
+/// The role skill is read at the start of every task, so it should route and not hold procedures. The writing guide names
+/// it too.
 pub(crate) const ROLE_CHARS: usize = 4_000;
 /// A skill no run has used for this many days, once it is this old, may be one nobody needs.
 const UNUSED_DAYS: i64 = 30;
@@ -48,6 +50,19 @@ pub const WORKSPACE: &str = "workspace/";
 /// A skill as the check reads it: its name, its SKILL.md text, and its other markdown files as
 /// (relative path, text).
 type SkillText = (String, String, Vec<(String, String)>);
+
+/// The most characters the file `file` of the skill `skill` may hold when it is a page someone works from: the role skill
+/// `slug`'s SKILL.md, any other SKILL.md, and a playbook or workflow beside one, by its folder or a heading of steps.
+/// `None` for a reference, which is read on demand. Pure.
+pub(crate) fn page_limit(slug: &str, skill: &str, file: &str, text: &str) -> Option<usize> {
+    if file == "SKILL.md" {
+        return Some(if skill == slug { ROLE_CHARS } else { STEPS_CHARS });
+    }
+    let (folders, _) = file.rsplit_once('/').unwrap_or_default();
+    let playbook = folders.split('/').any(|f| ["playbooks", "workflows"].contains(&f));
+    let steps = || prose(text).iter().any(|(_, l)| l.starts_with('#') && ["steps", "the steps"].contains(&l.trim_start_matches('#').trim().to_lowercase().as_str()));
+    (is_markdown(file) && (playbook || steps())).then_some(STEPS_CHARS)
+}
 
 fn is_markdown(rel: &str) -> bool {
     rel.rsplit('.').next().map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false)
@@ -228,7 +243,7 @@ fn named_in_code(text: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether `text` mentions the skill `name` as a whole name (`a-b` is not a mention of `a-b-c`).
+/// Whether `text` mentions the skill or file `name` as a whole name (`a-b` is not a mention of `a-b-c`).
 pub(crate) fn mentions(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(i, _)| {
         !text[..i].chars().next_back().map(is_name_char).unwrap_or(false) && !text[i + name.len()..].chars().next().map(is_name_char).unwrap_or(false)
@@ -386,16 +401,6 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
     for (name, main, files) in &skills {
         let role = name == slug;
         let fm = catalog::frontmatter(main);
-        let size = main.chars().count();
-        let limit = if role { ROLE_CHARS } else { LEAF_CHARS };
-        if size > limit {
-            let why = if role {
-                "It is read at the start of every task, so it should route to procedures and hold none."
-            } else {
-                "Check whether it is several procedures, or holds detail that only some runs need."
-            };
-            add(HealthKind::TooLong, Some(name), Some("SKILL.md"), format!("SKILL.md is {} characters (about {} is comfortable). {why}", k(size), k(limit)));
-        }
         let desc = fm.get("description").map(|d| d.chars().count()).unwrap_or(0);
         description_chars += desc;
         if desc == 0 {
@@ -436,8 +441,14 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
             if !dated.is_empty() {
                 add(HealthKind::History, Some(name), Some(rel), history_detail(&dated));
             }
+            let size = text.chars().count();
+            let limit = page_limit(slug, name, rel, text);
+            if let Some(limit) = limit.filter(|l| size > *l) {
+                let why = if role && rel == "SKILL.md" { " It is read at the start of every task, so it routes to procedures and holds none." } else { "" };
+                add(HealthKind::TooLong, Some(name), Some(rel), format!("{rel} is {} characters and a page like it holds {}.{why} Rewrite it as the principles behind it, with `rewrite_skill`.", k(size), k(limit)));
+            }
             if rel != "SKILL.md" {
-                if text.chars().count() > REFERENCE_CHARS {
+                if limit.is_none() && size > REFERENCE_CHARS {
                     add(HealthKind::TooLong, Some(name), Some(rel), format!("{rel} is {} characters. If it keeps growing it is a log, not a reference.", k(text.chars().count())));
                 }
                 let n = repeats(text);
@@ -451,6 +462,8 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
     let taught: Vec<(&str, &str, String)> = skills
         .iter()
         .flat_map(|(name, main, files)| std::iter::once(("SKILL.md", main)).chain(files.iter().map(|(r, t)| (r.as_str(), t))).map(move |(rel, text)| (name.as_str(), rel, text)))
+        // The words behind a rule are kept beside the page that acts on it, so the two are never said twice.
+        .filter(|(_, rel, _)| *rel != crate::rewrite::EXAMPLES)
         .flat_map(|(name, rel, text)| tidy::taught_lines(text).into_iter().map(move |(_, line)| (name, rel, line)))
         .collect();
     let mut twice: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
@@ -726,5 +739,16 @@ downloads/report.zip (640 MB), renders/promo (300 MB). Delete what finished work
         fs::write(dir.join("skills/ada-shipping/SKILL.md"), leaf.replace("## Rules", "## Steps").replace(" (taught 2026-11-02)", "")).unwrap();
         assert!(findings(&dir, HealthKind::SaidTwice).is_empty(), "only taught lines are compared");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_someone_works_from_has_a_limit_and_a_reference_has_none() {
+        let limit = |skill: &str, file: &str, text: &str| page_limit("ada", skill, file, text);
+        assert_eq!((limit("ada", "SKILL.md", ""), limit("ada-billing", "SKILL.md", "")), (Some(ROLE_CHARS), Some(STEPS_CHARS)));
+        assert_eq!(limit("ada-billing", "playbooks/refund.md", "# Refunds"), Some(STEPS_CHARS), "a playbook, by its folder");
+        assert_eq!(limit("ada-billing", "refund.md", "# Refunds\n\n## Steps\n\n1. Ask Zoë."), Some(STEPS_CHARS), "or by its steps");
+        for (file, text) in [("rates.md", "# Rates\n\n- The café pays €5."), ("examples.md", "## Rules word for word\n\n- Bill on time."), ("run.md", "```\n## Steps\n```"), ("playbooks/run.sh", "ls")] {
+            assert_eq!(limit("ada-billing", file, text), None, "{file}");
+        }
     }
 }

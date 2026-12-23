@@ -1782,16 +1782,16 @@ fn everyone_already_hired_is_due_each_upgrade_once() {
     let db = Store::open(&path).unwrap();
     let u = db.upgrades().unwrap();
     for e in [&ada, &kofi] {
-        assert_eq!(u.of(&e.id).iter().map(|(v, _)| *v).collect::<Vec<_>>(), vec![1, 2], "{}", e.name);
+        assert_eq!(u.of(&e.id).iter().map(|(v, _)| *v).collect::<Vec<_>>(), vec![1, 2, 3], "{}", e.name);
     }
     let maren = employee("Maren", None);
     db.save_employee(&maren).unwrap();
-    db.upgraded(&ada.id, chrono::Utc::now()).unwrap();
+    db.upgraded(&ada.id, chrono::Utc::now(), None).unwrap();
     drop(db);
     let db = Store::open(&path).unwrap();
     let u = db.upgrades().unwrap();
     assert!(u.of(&ada.id).is_empty() && u.of(&maren.id).is_empty(), "a new hire is never added, and it is set only once");
-    assert_eq!(u.of(&kofi.id).len(), 2);
+    assert_eq!(u.of(&kofi.id).len(), 3);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1813,8 +1813,8 @@ fn an_office_saved_with_the_restructure_still_due_reads_as_version_one() {
     let db = Store::open(&path).unwrap();
     let u = db.upgrades().unwrap();
     let versions = |id: &str| u.of(id).iter().map(|(v, _)| *v).collect::<Vec<_>>();
-    assert_eq!(versions(&ada.id), vec![1, 2], "Ada still has the restructure to do, and the new version");
-    assert_eq!(versions(&kofi.id), vec![2], "Kofi did the restructure");
+    assert_eq!(versions(&ada.id), vec![1, 2, 3], "Ada still has the restructure to do, and the new versions");
+    assert_eq!(versions(&kofi.id), vec![2, 3], "Kofi did the restructure");
     assert_eq!(u.of(&ada.id)[0].1, since, "the restructure keeps when it came due");
     let maren = employee("Maren", None);
     db.save_employee(&maren).unwrap();
