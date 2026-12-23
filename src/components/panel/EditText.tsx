@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../Icon";
 
 /** Words shown on the page that become a box to type in when clicked, in the same place and size. Return or a click
- *  elsewhere saves, Escape puts them back. When a save fails the box stays open with what was typed. */
-export function EditText({ value, label, onSave, show, className = "", placeholder = "", required = false, breaks = "none", onRemove, start = false, onEnd }: {
+ *  elsewhere saves, Escape puts them back. When a save fails the box stays open with what was typed. A box that goes
+ *  away with its page (a link or a notification opened another) saves first. */
+export function EditText({ value, label, onSave, show, className = "", placeholder = "", required = false, breaks = "none", onRemove, start = false, onEnd, onTyping }: {
   value: string;
   /** What this is, for a screen reader: "Title". */
   label: string;
@@ -20,6 +21,8 @@ export function EditText({ value, label, onSave, show, className = "", placehold
   onRemove?: (from: string) => Promise<boolean>;
   /** Opens ready to type, for something being added. `onEnd` runs when it closes. */
   start?: boolean; onEnd?: () => void;
+  /** Told true when the box opens and false when it closes or goes away. */
+  onTyping?: (on: boolean) => void;
 }) {
   // The words it opened on go with the draft: a run may change them on the page meanwhile.
   const [edit, setEdit] = useState<{ draft: string; from: string } | null>(start ? { draft: value, from: value } : null);
@@ -40,8 +43,23 @@ export function EditText({ value, label, onSave, show, className = "", placehold
     }
   }, [editing]);
 
+  // Before the paint, so what was held back while typing is on the page the moment the box closes.
+  useLayoutEffect(() => {
+    if (!editing) return;
+    onTyping?.(true);
+    return () => onTyping?.(false);
+  }, [editing, onTyping]);
+
+  /** Saves the words still being typed, or null when there are none to save. */
+  const leave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const text = edit?.draft.trim();
+    leave.current = edit && !busy && text && text !== edit.from.trim() ? () => void onSave(text, edit.from) : null;
+  });
+  useEffect(() => () => leave.current?.(), []);
+
   /** `byKey`: the keyboard closed it, so focus goes back to the words. A click elsewhere has already moved it. */
-  const close = (byKey: boolean) => { toFace.current = byKey; setEdit(null); onEnd?.(); };
+  const close = (byKey: boolean) => { leave.current = null; toFace.current = byKey; setEdit(null); onEnd?.(); };
   const during = async (work: Promise<boolean>, byKey: boolean) => {
     setBusy(true);
     const ok = await work;

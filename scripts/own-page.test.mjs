@@ -33,11 +33,12 @@ and which ticket comes first.
 `;
 const parts = ownParts(page);
 const [top, inbox, numbers] = parts;
+const line = (part, text) => part.lines.find((l) => l.text === text);
 
 test("the page reads as headings and lines, without its own title", () => {
   assert.deepEqual(parts.map((p) => [p.title, p.lines.length]), [[null, 2], ["Support inbox", 5], ["Numbers", 2]]);
-  assert.deepEqual(top.lines[1], { kind: "text", depth: 0, text: "**Decides alone:** Refunds up to $50, and which ticket comes first." });
-  assert.deepEqual(inbox.lines[1], { kind: "item", depth: 1, text: "Weekends count from Monday morning" });
+  assert.deepEqual(top.lines[1], { kind: "text", depth: 0, text: "**Decides alone:** Refunds up to $50, and which ticket comes first.", nth: 0, of: 1 });
+  assert.deepEqual(inbox.lines[1], { kind: "item", depth: 1, text: "Weekends count from Monday morning", nth: 0, of: 1 });
   assert.equal(numbers.lines[0].kind, "block");
   assert.match(numbers.lines[1].text, /^```sh\n# not a heading\n\n- not a line\n```$/);
 });
@@ -59,17 +60,20 @@ test("a change keeps the line's marker, its depth and a break typed into it", ()
 });
 
 test("taking a line out leaves no gap behind it", () => {
-  assert.equal(changeLine("One\n\nTwo\n\nThree\n", { at: 0, title: null }, { kind: "text", depth: 0, text: "Two" }, ""), "One\n\nThree\n");
-  assert.equal(changeLine("- One\n- Two\n", { at: 0, title: null }, { kind: "item", depth: 0, text: "Two" }, " "), "- One\n");
-  assert.equal(changeLine("One\n\nTwo\n", { at: 0, title: null }, { kind: "text", depth: 0, text: "Two" }, ""), "One\n");
+  const without = (page, text) => changeLine(page, ownParts(page)[0], line(ownParts(page)[0], "Two"), text);
+  assert.equal(without("One\n\nTwo\n\nThree\n", ""), "One\n\nThree\n");
+  assert.equal(without("- One\n- Two\n", " "), "- One\n");
+  assert.equal(without("One\n\nTwo\n", ""), "One\n");
 });
 
 test("a new line joins the list above it, or starts one", () => {
   assert.match(addLine(page, inbox, "Close it", "Mae"), /2\. Answer it\n3\. Close it\n\n## Numbers/);
   assert.match(addLine(page, top, "Escalate early", "Mae"), /comes first\.\n\n- Escalate early\n\n## Support/);
-  assert.equal(addLine("## A\n- one\n  - deeper", { at: 1, title: "A" }, "two", "Mae"), "## A\n- one\n  - deeper\n- two\n");
-  assert.equal(addLine("## A\n## B\n", { at: 1, title: "A" }, "one", "Mae"), "## A\n\n- one\n\n## B\n");
-  assert.equal(addLine("", { at: 0, title: null }, "The inbox", "Mae Lin"), "# What Mae Lin owns\n\n- The inbox\n");
+  const first = (page, text) => addLine(page, ownParts(page)[0], text, "Mae Lin");
+  assert.equal(first("## A\n- one\n  - deeper", "two"), "## A\n- one\n  - deeper\n- two\n");
+  assert.equal(first("## A\n## B\n", "one"), "## A\n\n- one\n\n## B\n");
+  assert.equal(first("", "The inbox"), "# What Mae Lin owns\n\n- The inbox\n");
+  assert.equal(first("## A\n\n- one\n\n```\nnever closed\n", "two"), "## A\n\n- one\n- two\n\n```\nnever closed\n");
 });
 
 test("a heading is found again after the page moved, and a line that has gone is refused", () => {
@@ -79,9 +83,26 @@ test("a heading is found again after the page moved, and a line that has gone is
   assert.equal(addLine("# Notes\n", inbox, "More", "Mae"), null);
 });
 
+test("of lines or headings that read the same, the one meant is changed, or none when one has come or gone", () => {
+  const twins = "## Rules\n\n- Refunds\n  - ask first\n- Discounts\n  - ask first\n\n## Money\n\n- spend\n\n## Rules\n\n- Refunds\n";
+  const [rules, , more] = ownParts(twins);
+  assert.equal(changeLine(twins, rules, rules.lines[3], "decide alone"), twins.replace("Discounts\n  - ask first", "Discounts\n  - decide alone"));
+  assert.equal(changeLine(twins.replace("- Refunds\n  - ask first\n", ""), rules, rules.lines[3], "decide alone"), null);
+  const moved = `## Hours\n\n- nine to five\n\n${twins}`;
+  assert.equal(changeLine(moved, more, more.lines[0], "Credits"), moved.replace(/Refunds\n$/, "Credits\n"));
+  assert.equal(addLine(moved, more, "Credits", "Mae"), `${moved}- Credits\n`);
+  assert.equal(addLine(`## Rules\n\n${twins}`, more, "Credits", "Mae"), null);
+});
+
+test("a page keeps the line endings it has", () => {
+  const windows = page.replace(/\n/g, "\r\n");
+  assert.equal(changeLine(windows, inbox, inbox.lines[0], "Answer today"), windows.replace("Answer within a day", "Answer today"));
+  assert.equal(addLine(windows, inbox, "Close it", "Mae"), windows.replace("2. Answer it\r\n", "2. Answer it\r\n3. Close it\r\n"));
+});
+
 test("an empty page is one part to add to, and only a generated title is hidden or renamed", () => {
-  assert.deepEqual(ownParts(""), [{ at: 0, title: null, lines: [] }]);
-  assert.deepEqual(ownParts("# What Mae owns\n"), [{ at: 0, title: null, lines: [] }]);
+  assert.deepEqual(ownParts(""), [{ title: null, nth: 0, of: 1, lines: [] }]);
+  assert.deepEqual(ownParts("# What Mae owns\n"), [{ title: null, nth: 0, of: 1, lines: [] }]);
   assert.deepEqual(ownParts("# Mae's remit\n\nTickets.\n").map((p) => p.title), ["Mae's remit"]);
   assert.equal(retitled("# What Mae owns\n\nTickets.\n", " May  Lin "), "# What May Lin owns\n\nTickets.\n");
   assert.equal(retitled("# Mae's remit\n\nTickets.\n", "May"), "# Mae's remit\n\nTickets.\n");

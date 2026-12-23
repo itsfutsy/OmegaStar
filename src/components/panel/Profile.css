@@ -1,6 +1,7 @@
 /* An employee's profile: a banner in their picture's colour, then one tab at a time. The page scrolls as one, and the
-   tabs stay at its top. */
-.pf-page { flex: 1; min-height: 0; overflow: auto; }
+   tabs stay at its top. It has no scrollbar: one would take a strip of the page's edge, and the banner fills it. */
+.pf-page { flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
+.pf-page::-webkit-scrollbar { display: none; }
 .pf ul { list-style: none; margin: 0; padding: 0; }
 
 /* The banner. Everything on it is one ink, black or white, whichever reads on the picture's own colour. */
