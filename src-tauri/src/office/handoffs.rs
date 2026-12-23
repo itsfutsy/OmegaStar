@@ -1187,7 +1187,7 @@ mod tests {
 
         assert!(o.db.insert_run(&a, &session).unwrap());
         assert_eq!(Office::thread_in(&o.db, &parent.id).unwrap().replies.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![a.id.clone()]);
-        assert!(!o.db.conversation_runs().unwrap().iter().any(|r| r.id == a.id));
+        assert!(!o.db.conversation_runs(std::slice::from_ref(&child)).unwrap().iter().any(|r| r.id == a.id));
         let rows = Office::rows(&o.db, crate::threads::View::Inbox).unwrap();
         let filed: Vec<&str> = rows.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).map(|t| t.root.id.as_str()).collect();
         assert!(filed.contains(&child.id.as_str()), "the flagged answer has its row: {filed:?}");

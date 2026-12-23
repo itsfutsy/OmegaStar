@@ -5,6 +5,102 @@ use super::*;
 /// The meta key, before `:<employee id>`, of the runs whose words the one-time recovery still has to hand a tidy.
 const RECOVERY: &str = "taught_recovery:v1";
 
+/// The clause after `SELECT data FROM runs` for `Store::open_replies`. It starts from the threads that have later turns,
+/// which `runs_by_turn_of` lists, so it never opens the turns of an archived one.
+pub(super) const OPEN_REPLIES_CLAUSE: &str = "WHERE json_valid(data)
+   AND coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) IN (
+     SELECT turn.root FROM (SELECT DISTINCT coalesce(json_extract(data, '$.kind.toRunId'), json_extract(data, '$.kind.thread')) AS root FROM runs WHERE json_valid(data)) turn
+       JOIN runs root ON root.id = turn.root
+       JOIN employees e ON e.id = root.employee_id
+      WHERE e.departed_at IS NULL AND json_valid(root.data) AND json_extract(root.data, '$.archivedAt') IS NULL)
+ ORDER BY created_at, rowid";
+
+/// The clause after `SELECT data FROM runs` for `Store::open_tasks`. The `+` keeps SQLite on `runs_open_tasks` instead of
+/// every run of each employee.
+pub(super) const OPEN_TASKS_CLAUSE: &str = concat!(
+    "WHERE ",
+    open_task!(),
+    " AND +employee_id IN (SELECT id FROM employees WHERE departed_at IS NULL)
+ ORDER BY created_at, rowid"
+);
+
+/// Run `$t` continues a conversation in an Inbox row (`Store::conversation_runs`), as SQL terms.
+macro_rules! in_conversation {
+    ($t:literal) => {
+        concat!(
+            "json_valid(", $t, ".data) AND json_extract(", $t, ".data, '$.kind.type') IN ('reply', 'answered', 'asked', 'delegated')
+       AND NOT (json_extract(", $t, ".data, '$.kind.type') = 'answered'
+                AND (COALESCE(json_extract(", $t, ".data, '$.kind.chat'), 0) = 1 OR json_extract(", $t, ".data, '$.kind.thread') IS NOT NULL))"
+        )
+    };
+}
+
+/// An ask or delegation made in run `p` shares its row, as `continues_from` in `threads` decides, as SQL terms.
+macro_rules! keeps_its_asks {
+    () => {
+        concat!(in_conversation!("p"), " AND NOT (json_extract(p.data, '$.kind.type') = 'reply' AND COALESCE(json_extract(p.data, '$.kind.task'), 0) = 1)")
+    };
+}
+
+/// The clause after `SELECT data FROM runs` for `Store::conversation_runs`, given its starts' ids as JSON. `near` walks
+/// from them along the links `continues_from` in `threads` follows, both ways: what a run answers and the run it was asked
+/// in, then the replies to it, the answers to it and the asks made in it.
+pub(super) const CONVERSATION_RUNS_CLAUSE: &str = concat!(
+    "WHERE id IN (
+   WITH RECURSIVE near(id) AS (
+     SELECT value FROM json_each(?)
+     UNION
+     SELECT coalesce(json_extract(r.data, '$.kind.toRunId'), json_extract(r.data, '$.kind.askedRunId')) FROM near JOIN runs r ON r.id = near.id WHERE json_valid(r.data)
+     UNION
+     SELECT p.id FROM near JOIN runs r ON r.id = near.id JOIN runs p ON p.id = r.parent_run_id WHERE ",
+    keeps_its_asks!(),
+    "
+     UNION
+     SELECT r.id FROM near JOIN runs r ON coalesce(json_extract(r.data, '$.kind.toRunId'), json_extract(r.data, '$.kind.thread')) = near.id WHERE json_valid(r.data)
+     UNION
+     SELECT r.id FROM near JOIN runs r ON json_extract(r.data, '$.kind.askedRunId') = near.id WHERE json_valid(r.data)
+     UNION
+     SELECT r.id FROM near JOIN runs p ON p.id = near.id JOIN runs r ON r.parent_run_id = p.id WHERE ",
+    keeps_its_asks!(),
+    ")
+   SELECT id FROM near)
+   AND ",
+    in_conversation!("runs"),
+    "
+ ORDER BY created_at, rowid"
+);
+
+/// The clause after `SELECT data FROM runs` for `Store::reports`, given `roots`, `flagged` and the limit. The `+` keeps
+/// SQLite from reading each half of the OR through an index of its own, which opens every run twice;
+/// `runs_that_could_need_you` then serves `Store::finished_root_runs`.
+pub(super) fn reports_clause(archived: &str, order: &str) -> String {
+    format!(
+        "WHERE {kind}
+         AND NOT (json_extract(data, '$.kind.type') = 'answered' AND json_extract(data, '$.kind.thread') IS NOT NULL)
+         AND ((+employee_id IN (SELECT value FROM json_each(?)) AND parent_run_id IS NULL)
+              OR (+employee_id IN (SELECT value FROM json_each(?))
+                  AND (COALESCE(json_array_length(data, '$.needsYou'), 0) > 0
+                       OR (COALESCE(json_array_length(data, '$.denials'), 0) > 0 AND json_extract(data, '$.kind.type') IS NOT 'tidy')
+                       OR (parent_run_id IS NOT NULL AND state IN ('failed', 'lost'))
+                       OR json_extract(data, '$.kind.review') = 1
+                       OR json_extract(data, '$.steered') = 1)))
+         AND state NOT IN {active}
+         AND NOT (json_extract(data, '$.kind.type') = 'nudge' AND state = 'cancelled')
+         AND NOT ((COALESCE(json_extract(data, '$.kind.quiet'), 0) = 1 OR json_extract(data, '$.kind.type') IN ('tidy', 'nudge'))
+                  AND NOT (schedule_id LIKE {check} AND COALESCE(json_extract(data, '$.durationMs'), 0) > {long})
+                  AND state = 'succeeded'
+                  AND COALESCE(json_array_length(data, '$.needsYou'), 0) = 0
+                  AND (COALESCE(json_array_length(data, '$.denials'), 0) = 0 OR json_extract(data, '$.kind.type') = 'tidy')
+                  AND COALESCE(json_extract(data, '$.steered'), 0) = 0)
+         AND {archived}
+         ORDER BY {order} LIMIT ?",
+        kind = report_kind!(),
+        active = active!(),
+        check = check_run!(),
+        long = crate::threads::CHECK_QUIET_MS
+    )
+}
+
 impl Store {
     /// The runs that may need you in the Inbox, not archived, newest first: those that reach you and might
     /// need you (`threads::could_need_you`). `roots` are the employees who report to you, `flagged` everyone.
@@ -14,14 +110,7 @@ impl Store {
             roots,
             flagged,
             None,
-            "json_extract(data, '$.archivedAt') IS NULL
-             AND CASE WHEN json_valid(data) THEN
-                   COALESCE(json_array_length(data, '$.needsYou'), 0) > 0
-                   OR (COALESCE(json_array_length(data, '$.denials'), 0) > 0 AND json_extract(data, '$.kind.type') IS NOT 'tidy')
-                   OR state IN ('failed', 'lost')
-                   OR json_extract(data, '$.repliedAt') IS NOT NULL
-                   OR json_extract(data, '$.steered') = 1
-                 ELSE 0 END",
+            could_need_you!(),
             "created_at DESC, rowid DESC",
         )
     }
@@ -89,43 +178,9 @@ impl Store {
     /// A fast pre-filter for `threads::reaches_you` with `quiet_chain` false and `top` meaning one of
     /// `roots`, so the Inbox does not load every quiet run ever made. The Office still applies
     /// `reaches_you` to what comes back, and `the_inbox_query_matches_reaches_you` keeps the two equal.
-    /// `json_valid` goes first, and again in the OR branch SQLite may run on its own: a JSON function on a
-    /// row that is not JSON fails the whole query.
     fn reports(&self, roots: &[String], flagged: &[String], limit: Option<u32>, archived: &str, order: &str) -> Result<Vec<Run>> {
         let (roots, flagged) = (serde_json::to_string(roots)?, serde_json::to_string(flagged)?);
-        self.runs_where(
-            &format!(
-                "WHERE json_valid(data)
-                 AND lane = 'work'
-                 AND json_extract(data, '$.kind.type') IS NOT 'reply'
-                 AND json_extract(data, '$.kind.type') IS NOT 'replyCheck'
-                 AND json_extract(data, '$.kind.type') IS NOT 'waitLook'
-                 AND json_extract(data, '$.kind.type') IS NOT 'task'
-                 AND NOT (json_extract(data, '$.kind.type') = 'answered' AND json_extract(data, '$.kind.thread') IS NOT NULL)
-                 AND ((employee_id IN (SELECT value FROM json_each(?)) AND parent_run_id IS NULL)
-                      OR (employee_id IN (SELECT value FROM json_each(?))
-                          AND json_valid(data)
-                          AND (COALESCE(json_array_length(data, '$.needsYou'), 0) > 0
-                               OR (COALESCE(json_array_length(data, '$.denials'), 0) > 0 AND json_extract(data, '$.kind.type') IS NOT 'tidy')
-                               OR (parent_run_id IS NOT NULL AND state IN ('failed', 'lost'))
-                               OR json_extract(data, '$.kind.review') = 1
-                               OR json_extract(data, '$.steered') = 1)))
-                 AND state NOT IN {active}
-                 AND NOT (json_extract(data, '$.kind.type') = 'nudge' AND state = 'cancelled')
-                 AND NOT ((COALESCE(json_extract(data, '$.kind.quiet'), 0) = 1 OR json_extract(data, '$.kind.type') IN ('tidy', 'nudge'))
-                          AND NOT (schedule_id LIKE {check} AND COALESCE(json_extract(data, '$.durationMs'), 0) > {long})
-                          AND state = 'succeeded'
-                          AND COALESCE(json_array_length(data, '$.needsYou'), 0) = 0
-                          AND (COALESCE(json_array_length(data, '$.denials'), 0) = 0 OR json_extract(data, '$.kind.type') = 'tidy')
-                          AND COALESCE(json_extract(data, '$.steered'), 0) = 0)
-                 AND {archived}
-                 ORDER BY {order} LIMIT ?",
-                active = active!(),
-                check = check_run!(),
-                long = crate::threads::CHECK_QUIET_MS
-            ),
-            &[&roots, &flagged, &limit.map_or(-1, i64::from)],
-        )
+        self.runs_where(&reports_clause(archived, order), &[&roots, &flagged, &limit.map_or(-1, i64::from)])
     }
 
     /// Every run bringing back the answer or report of the hand-off `asked_run_id`, oldest first.
@@ -361,29 +416,14 @@ impl Store {
         )
     }
 
-    /// Only open roots can join the live conversation list. Filter in SQLite
-    /// before deserializing the reply history of archived tasks and former staff.
+    /// The later turns of every thread not archived whose employee still works here, oldest first.
     pub fn open_replies(&self) -> Result<Vec<Run>> {
-        self.runs_where(
-            "WHERE json_valid(data) AND json_extract(data, '$.kind.type') IN ('reply', 'answered')
-             AND EXISTS (
-                SELECT 1 FROM runs root JOIN employees e ON root.employee_id = e.id
-                WHERE root.id = coalesce(json_extract(runs.data, '$.kind.toRunId'), json_extract(runs.data, '$.kind.thread'))
-                  AND e.departed_at IS NULL AND json_valid(root.data)
-                  AND json_extract(root.data, '$.archivedAt') IS NULL)
-             ORDER BY created_at, rowid",
-            &[],
-        )
+        self.runs_where(OPEN_REPLIES_CLAUSE, &[])
     }
 
     /// Conversations you started with current employees and have not archived, oldest first.
     pub fn open_tasks(&self) -> Result<Vec<Run>> {
-        self.runs_where(
-            "WHERE employee_id IN (SELECT id FROM employees WHERE departed_at IS NULL)
-               AND json_valid(data) AND json_extract(data, '$.kind.type') = 'task' AND json_extract(data, '$.archivedAt') IS NULL
-             ORDER BY created_at, rowid",
-            &[],
-        )
+        self.runs_where(OPEN_TASKS_CLAUSE, &[])
     }
 
     /// Conversations you started and marked done, the most recently done `limit`, newest first.
@@ -395,18 +435,13 @@ impl Store {
         )
     }
 
-    /// Every run that continues a conversation (replies, colleagues' asks and answers, delegated
-    /// work), oldest first: what `threads::file` follows to put a hand-off in one Inbox row. An answer
-    /// that came back into a conversation belongs to that conversation's thread, never to a row, and so does
-    /// one that came back as a turn of an older build's chat.
-    pub fn conversation_runs(&self) -> Result<Vec<Run>> {
-        self.runs_where(
-            "WHERE json_valid(data) AND json_extract(data, '$.kind.type') IN ('reply', 'answered', 'asked', 'delegated')
-               AND NOT (json_extract(data, '$.kind.type') = 'answered'
-                        AND (COALESCE(json_extract(data, '$.kind.chat'), 0) = 1 OR json_extract(data, '$.kind.thread') IS NOT NULL))
-             ORDER BY created_at, rowid",
-            &[],
-        )
+    /// The runs that continue the conversations `starts` belong to (replies, colleagues' asks and answers, delegated
+    /// work), oldest first: what `threads::file` follows to put a hand-off in one Inbox row. An answer that came back
+    /// into a conversation belongs to that conversation's thread, never to a row, and so does one that came back as a
+    /// turn of an older build's chat.
+    pub fn conversation_runs(&self, starts: &[Run]) -> Result<Vec<Run>> {
+        let starts = to_json(&starts.iter().map(|r| &r.id).collect::<Vec<_>>())?;
+        self.runs_where(CONVERSATION_RUNS_CLAUSE, &[&starts])
     }
 
     // ---- news ----

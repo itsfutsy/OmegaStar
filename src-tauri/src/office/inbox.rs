@@ -87,7 +87,7 @@ impl Office {
             archived.retain(|r| threads::reaches_you(r, false, true));
             starts.extend(archived);
         }
-        let rows = threads::file(&starts, db.conversation_runs()?, |id| run_of(db, id), &top);
+        let rows = threads::file(&starts, db.conversation_runs(&starts)?, |id| run_of(db, id), &top);
         let cache = std::cell::RefCell::new(HashMap::new());
         let rows = threads::merge_rows(rows, |row| Self::row_key(db, &cache, row));
         let mut out: Vec<Thread> = rows.into_iter().filter_map(|r| threads::present(r, view)).collect();
@@ -122,11 +122,10 @@ impl Office {
         let employees = db.employees()?;
         let top = Self::top_ids(&employees);
         let current: HashSet<&str> = employees.iter().map(|e| e.id.as_str()).collect();
-        let conversation = db.conversation_runs()?;
         let lookup = |id: &str| run_of(db, id);
         let cache = std::cell::RefCell::new(HashMap::new());
         let mut starts = vec![root.clone()];
-        let first = threads::file(&starts, conversation.clone(), lookup, &top).into_iter().next().and_then(|r| r.members.into_iter().next());
+        let first = threads::file(&starts, db.conversation_runs(&starts)?, lookup, &top).into_iter().next().and_then(|r| r.members.into_iter().next());
         if let Some((t, _)) = first {
             if let Some(week) = threads::review_week(&t.root) {
                 let same = |r: &Run| r.id != t.root.id && current.contains(r.employee_id.as_str()) && threads::review_week(r).as_ref() == Some(&week);
@@ -137,7 +136,7 @@ impl Office {
             }
         }
         // Keyed as the Inbox keys them, so a review held in a chore's row neither joins the week nor brings it along.
-        let rows = threads::merge_rows(threads::file(&starts, conversation, lookup, &top), |row| Self::row_key(db, &cache, row));
+        let rows = threads::merge_rows(threads::file(&starts, db.conversation_runs(&starts)?, lookup, &top), |row| Self::row_key(db, &cache, row));
         let at = rows.iter().position(|r| r.members.iter().any(|(t, _)| t.root.id == root.id)).unwrap_or(0);
         Ok(rows.into_iter().nth(at).map(|r| r.members.into_iter().map(|(t, _)| t).collect()).unwrap_or_default())
     }

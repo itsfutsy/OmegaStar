@@ -119,6 +119,53 @@ enum AskState {
     Answered,
 }
 
+/// The kinds of finished run the Inbox and Archive list as reports (`Store::reports`), as SQL terms. `json_valid`
+/// goes first: a JSON function on a row that is not JSON fails the whole query.
+macro_rules! report_kind {
+    () => {
+        "json_valid(data) AND lane = 'work'
+                 AND json_extract(data, '$.kind.type') IS NOT 'reply'
+                 AND json_extract(data, '$.kind.type') IS NOT 'replyCheck'
+                 AND json_extract(data, '$.kind.type') IS NOT 'waitLook'
+                 AND json_extract(data, '$.kind.type') IS NOT 'task'"
+    };
+}
+
+/// A run you have not archived that might need you (`threads::could_need_you`), as SQL terms.
+macro_rules! could_need_you {
+    () => {
+        "json_extract(data, '$.archivedAt') IS NULL
+                 AND CASE WHEN json_valid(data) THEN
+                       COALESCE(json_array_length(data, '$.needsYou'), 0) > 0
+                       OR (COALESCE(json_array_length(data, '$.denials'), 0) > 0 AND json_extract(data, '$.kind.type') IS NOT 'tidy')
+                       OR state IN ('failed', 'lost')
+                       OR json_extract(data, '$.repliedAt') IS NOT NULL
+                       OR json_extract(data, '$.steered') = 1
+                     ELSE 0 END"
+    };
+}
+
+/// A conversation you started and have not archived, as SQL terms.
+macro_rules! open_task {
+    () => {
+        "json_valid(data) AND json_extract(data, '$.kind.type') = 'task' AND json_extract(data, '$.archivedAt') IS NULL"
+    };
+}
+
+/// The indexes the Inbox reads through, so it opens only the runs it shows however long the office's history is. An
+/// office keeps an index it already has, so one whose terms change needs a new name, and a `DROP` of the old one.
+const INBOX_INDEXES: &str = concat!(
+    "CREATE INDEX IF NOT EXISTS runs_that_could_need_you ON runs(created_at) WHERE ",
+    report_kind!(),
+    " AND ",
+    could_need_you!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_open_tasks ON runs(created_at) WHERE ",
+    open_task!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_by_answer_to ON runs(json_extract(data, '$.kind.askedRunId')) WHERE json_valid(data);"
+);
+
 /// The states of a run not finished yet (`RunState::is_finished`), as an SQL list.
 macro_rules! active {
     () => {
@@ -230,7 +277,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} {INBOX_INDEXES} COMMIT;"))?;
         let store = Store { conn };
         store.migrate_cards()?;
         store.drop_unrecorded_revisions()?;
