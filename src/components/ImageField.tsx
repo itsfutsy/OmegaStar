@@ -3,25 +3,58 @@ import { toast } from "../lib/toasts";
 import { Avatar } from "./ui";
 import "./ImageField.css";
 
-/** Side of a display image, in pixels: sharp at the largest avatar (56px) on a 2x screen. */
-const IMAGE_SIDE = 128;
+/** Side of a display image, in pixels: sharp across an employee's banner on a 2x screen. */
+const IMAGE_SIDE = 512;
+/** The office refuses a longer picture (`MAX_IMAGE_CHARS`). */
+const MAX_IMAGE_CHARS = 256 * 1024;
 
-/** A picture as a display image: its middle square, scaled down, as a data URL (WebP, or PNG where the webview cannot
- *  write WebP). Rejects a file that is not a picture. */
-async function displayImage(file: File): Promise<string> {
+/** A picture as a display image: its middle square, scaled down, as a data URL. WebP where the webview writes it, else
+ *  PNG (what a webview answers instead), else JPEG on white for a photo too big for that, at the best quality that fits. Rejects a file that is not a
+ *  picture. */
+export async function displayImage(file: File): Promise<string> {
   const bmp = await createImageBitmap(file);
   const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No canvas");
   try {
     const side = Math.min(bmp.width, bmp.height);
-    canvas.width = canvas.height = IMAGE_SIDE;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("No canvas");
+    canvas.width = canvas.height = Math.min(side, IMAGE_SIDE);
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, IMAGE_SIDE, IMAGE_SIDE);
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
   } finally {
     bmp.close();
   }
-  return canvas.toDataURL("image/webp", 0.9);
+  const url = canvas.toDataURL("image/webp", 0.9);
+  if (url.length <= MAX_IMAGE_CHARS) return url;
+  ctx.globalCompositeOperation = "destination-over";
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const jpegs = [0.85, 0.7].map((quality) => canvas.toDataURL("image/jpeg", quality));
+  return jpegs.find((jpeg) => jpeg.length <= MAX_IMAGE_CHARS) ?? canvas.toDataURL("image/jpeg", 0.5);
+}
+
+type Avatars = typeof import("../lib/defaultAvatars").DEFAULT_AVATARS;
+
+/** The pictures that come with the app, loaded the first time `open` is true: each is a whole picture, so nothing
+ *  loads them before someone looks. `onFail` runs when they can't be read. */
+export function useDefaultAvatars(open: boolean, onFail: () => void): Avatars | undefined {
+  const [avatars, setAvatars] = useState<Avatars>();
+  const fail = useRef(onFail);
+  useEffect(() => { fail.current = onFail; });
+  useEffect(() => {
+    if (!open || avatars) return;
+    let active = true;
+    import("../lib/defaultAvatars").then(
+      (m) => { if (active) setAvatars(m.DEFAULT_AVATARS); },
+      () => {
+        if (!active) return;
+        fail.current();
+        toast("Could not load the avatars. Try again.", "err");
+      },
+    );
+    return () => { active = false; };
+  }, [open, avatars]);
+  return avatars;
 }
 
 /** A display image for anyone on the chart, shown in place of their initials: their avatar as it will look, and a way
@@ -34,23 +67,7 @@ export function ImageField({ name, hue, image, person = false, you = false, onCh
   const request = useRef(0);
   const choicesId = useId();
   const [expanded, setExpanded] = useState(false);
-  const [avatars, setAvatars] = useState<typeof import("../lib/defaultAvatars").DEFAULT_AVATARS>();
-
-  // Each avatar is a data URL that becomes part of the saved profile. Only load
-  // the collection when someone opens the picker.
-  useEffect(() => {
-    if (!expanded || avatars) return;
-    let active = true;
-    import("../lib/defaultAvatars").then(
-      (m) => { if (active) setAvatars(m.DEFAULT_AVATARS); },
-      () => {
-        if (!active) return;
-        setExpanded(false);
-        toast("Could not load the avatars. Try again.", "err");
-      },
-    );
-    return () => { active = false; };
-  }, [expanded, avatars]);
+  const avatars = useDefaultAvatars(expanded, () => setExpanded(false));
 
   useEffect(() => () => { request.current++; }, [image]);
 
