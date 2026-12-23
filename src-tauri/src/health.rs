@@ -243,7 +243,7 @@ fn named_in_code(text: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether `text` mentions the skill `name` as a whole name (`a-b` is not a mention of `a-b-c`).
+/// Whether `text` mentions the skill or file `name` as a whole name (`a-b` is not a mention of `a-b-c`).
 pub(crate) fn mentions(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(i, _)| {
         !text[..i].chars().next_back().map(is_name_char).unwrap_or(false) && !text[i + name.len()..].chars().next().map(is_name_char).unwrap_or(false)

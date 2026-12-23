@@ -3,7 +3,8 @@
 //! a model through `Asks`.
 
 use crate::catalog;
-use crate::claude::clip;
+use crate::claude::{clip, one_line};
+use crate::health::mentions;
 use crate::model::{AppError, Result};
 use crate::tidy;
 use serde::{Deserialize, Serialize};
@@ -86,13 +87,14 @@ pub fn draft(now: &BTreeMap<String, String>, limit: usize, r: &Rewrite) -> std::
         files.insert(file.clone(), whole);
     }
     let after = |files: &BTreeMap<String, String>| -> Vec<String> { files.values().chain(now.iter().filter(|(f, _)| !files.contains_key(*f)).map(|(_, t)| t)).cloned().collect() };
-    let texts = after(&files);
-    // A page that says a rule without its mark no longer protects it, so only a file that still holds it as taught counts.
-    let taught: Vec<String> = texts.iter().flat_map(|t| tidy::taught_lines(t)).map(|(_, l)| l).collect();
-    let words: Vec<String> = tidy::taught_lines(was).into_iter().map(|(_, l)| l).filter(|l| !tidy::say(taught.iter(), l)).collect();
+    let words = rules_lost(was, &after(&files));
     if !words.is_empty() {
         let there = files.get(EXAMPLES).or(now.get(EXAMPLES)).map(String::as_str);
         files.insert(EXAMPLES.into(), with_words(there, &words));
+    }
+    let names = || now.keys().chain(files.keys());
+    if let Some((a, b)) = files.keys().find_map(|a| names().find(|b| *b != a && b.to_lowercase() == a.to_lowercase()).map(|b| (a, b))) {
+        return Err(format!("`{a}` and `{b}` differ only in capitals, and most computers keep those as one file. Put both under one name."));
     }
     let hay: Vec<String> = after(&files).iter().map(|t| plain(t)).collect();
     let left: BTreeSet<String> = r.left_out.iter().map(|d| plain(d.trim().trim_matches('`'))).collect();
@@ -103,13 +105,27 @@ pub fn draft(now: &BTreeMap<String, String>, limit: usize, r: &Rewrite) -> std::
         return Err(format!("These exact details of the page are in none of the skill's files after this:\n{}{more}\nPut each back where it is needed, or list it in `leftOut` when no run needs it.", list.join("\n")));
     }
     let page = &files[&r.page];
-    let unopened: Vec<&str> = files.keys().filter(|f| **f != r.page).map(|f| f.rsplit('/').next().unwrap_or(f)).filter(|f| !page.contains(f)).collect();
+    let unopened: Vec<&str> = files.keys().filter(|f| **f != r.page).map(|f| f.rsplit('/').next().unwrap_or(f)).filter(|f| !mentions(page, f)).collect();
     if let Some(file) = unopened.first() {
         let why = if *file == EXAMPLES { " OmegaStar keeps the rules' own words there, for when a principle leaves a run unsure what was meant." } else { "" };
         return Err(format!("The page never says when to open `{file}`.{why} Add that to the step or principle that needs it."));
     }
     let moved = moved(was, page, &r.left_out);
     Ok(Draft { files, kept: words.len(), moved })
+}
+
+/// The rules of the page `was` that none of `texts` holds as taught, each whole on one line. A page that says a rule
+/// without its mark no longer protects it, so it does not count. Pure.
+pub fn rules_lost(was: &str, texts: &[String]) -> Vec<String> {
+    let taught: BTreeSet<Vec<String>> = texts.iter().flat_map(|t| taught_rules(t)).map(|r| in_order(&r)).collect();
+    taught_rules(was).into_iter().filter(|r| !taught.contains(&in_order(r))).collect()
+}
+
+/// The words of a taught rule in order, what follows its mark too, but not the mark. Pure.
+fn in_order(rule: &str) -> Vec<String> {
+    let said = tidy::body(rule);
+    let after = rule[said.len()..].split_once(')').map_or("", |(_, after)| after);
+    [said, after].into_iter().flat_map(|s| s.split(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
 /// The exact details of the page `was` that the page `now` does not hold, but for those in `left_out`: a run finds them
@@ -146,14 +162,61 @@ fn without_marker(line: &str) -> &str {
     numbered.or(t.strip_prefix("- ")).or(t.strip_prefix("* ")).unwrap_or(t)
 }
 
-/// `text` as details are compared: lowercase, every stretch of white space one space. Pure.
-fn plain(text: &str) -> String {
-    text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+/// The lines of `text`, a paragraph or list item that runs over several joined into one, so a rule is read whole.
+/// Headings, tables, quotes and code blocks keep their lines. Pure.
+fn whole_lines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let (mut fence, mut open) = (false, false);
+    for line in text.lines() {
+        let t = line.trim();
+        let edge = t.starts_with("```") || t.starts_with("~~~");
+        let apart = fence || edge || t.is_empty() || t.starts_with(['#', '|', '>']) || t.starts_with("---");
+        match out.last_mut().filter(|_| open && !apart && without_marker(t) == t) {
+            Some(item) => *item = format!("{item} {t}"),
+            None => out.push(line.into()),
+        }
+        fence ^= edge;
+        open = !apart;
+    }
+    out
 }
 
-/// Whether `text` holds `detail` whole: `10` is not in `100` or `10.5`. Both are `plain`. Pure.
+/// The rules of `text` the person taught (`tidy::taught_lines`), each whole on one line, with the list under it when it
+/// ends in a colon. Pure.
+fn taught_rules(text: &str) -> Vec<String> {
+    let lines: Vec<String> = whole_lines(text).into_iter().filter(|l| !l.trim().is_empty()).collect();
+    let taught: BTreeSet<String> = tidy::taught_lines(&lines.join("\n")).into_iter().map(|(_, l)| l).collect();
+    let mut rules: Vec<String> = vec![];
+    // How far in the items of the list the last rule ends in start.
+    let mut list = None;
+    for line in &lines {
+        let (t, depth) = (line.trim(), line.len() - line.trim_start().len());
+        let item = without_marker(t) != t;
+        match rules.last_mut().filter(|_| item && list.is_some_and(|from| depth >= from)) {
+            Some(rule) => *rule += &format!("{} {}", if rule.ends_with(':') { "" } else { ";" }, without_marker(t)),
+            None => {
+                list = (taught.contains(t) && t.ends_with(':')).then(|| depth + usize::from(item));
+                rules.extend(taught.get(t).cloned());
+            }
+        }
+    }
+    rules
+}
+
+/// `text` as details are compared: every stretch of white space one space. Case stays, since `-d` is not `-D`. Pure.
+fn plain(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` holds `detail` whole: `10` is not in `100`, `10.5` or `10-14`, and `--live` is not in `--live-test`.
+/// Both are `plain`. Pure.
 fn holds(text: &str, detail: &str) -> bool {
-    let joins = |c: Option<char>, next: Option<char>| c.is_some_and(char::is_alphanumeric) || (matches!(c, Some('.' | ',')) && next.is_some_and(|n| n.is_ascii_digit()));
+    let figure = !detail.contains(char::is_alphabetic);
+    let joins = |c: Option<char>, next: Option<char>| match c {
+        Some('.' | ',') => next.is_some_and(|n| n.is_ascii_digit()),
+        Some('-' | '–' | '_') => next.is_some_and(|n| if figure { n.is_ascii_digit() } else { n.is_alphanumeric() }),
+        _ => c.is_some_and(char::is_alphanumeric),
+    };
     let (starts, ends) = (detail.starts_with(char::is_alphanumeric), detail.ends_with(char::is_alphanumeric));
     !detail.is_empty()
         && text.match_indices(detail).any(|(i, _)| {
@@ -162,9 +225,22 @@ fn holds(text: &str, detail: &str) -> bool {
         })
 }
 
-/// The details of `text` where nearly right is wrong, each once in the order it stands: what is in backticks or a code
-/// block, a day of a month, and a figure of two digits or more or with a currency or percent sign. Provenance marks,
-/// full dates, bare years, list numbers and `#12` are left out: they say when, or which case. Pure.
+/// `prose` without the addresses its markdown links open, and those addresses, but for a heading of the same page. Pure.
+fn links(prose: &str) -> (String, Vec<&str>) {
+    let mut parts = prose.split("](");
+    let (mut text, mut found) = (parts.next().unwrap_or_default().to_string(), vec![]);
+    for part in parts {
+        let (address, rest) = part.split_once(')').unwrap_or(("", part));
+        found.extend(address.split_whitespace().next().filter(|a| !a.starts_with('#')));
+        text = format!("{text} {rest}");
+    }
+    (text, found)
+}
+
+/// The details of `text` where nearly right is wrong, each once in the order its line stands: what is in backticks or a
+/// code block, where a link goes, a day of a month, and a figure of two digits or more or with a currency or percent
+/// sign. Provenance marks, full dates, bare years (2010 to 2039), list numbers and `#12` are left out: they say when, or
+/// which case. Pure.
 fn exact_details(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut add = |d: &str| {
@@ -173,8 +249,13 @@ fn exact_details(text: &str) -> Vec<String> {
             out.push(d.to_string());
         }
     };
+    let day = |w: &str| {
+        let n = w.trim_end_matches(char::is_alphabetic);
+        n.len() <= 2 && matches!(&w[n.len()..], "" | "st" | "nd" | "rd" | "th") && n.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d))
+    };
+    let year = |w: &str| w.len() == 4 && w.parse::<u32>().is_ok_and(|y| (2010..2040).contains(&y));
     let (mut fence, mut front) = (false, false);
-    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+    for (i, line) in whole_lines(text.trim_start_matches('\u{feff}')).iter().enumerate() {
         let t = line.trim();
         if front || (i == 0 && t == "---") {
             front = i == 0 || t != "---";
@@ -188,19 +269,28 @@ fn exact_details(text: &str) -> Vec<String> {
             add(t);
             continue;
         }
-        let prose: String = tidy::body(without_marker(line)).split('`').enumerate().map(|(n, part)| if n % 2 == 1 { add(part); " " } else { part }).collect();
-        let words: Vec<&str> = prose.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && !"#$€£¥%".contains(c))).collect();
+        let prose: String = without_marker(line).split('`').enumerate().map(|(n, part)| if n % 2 == 1 { add(part); " " } else { part }).collect();
+        let (prose, addresses) = links(&prose);
+        addresses.into_iter().for_each(&mut add);
+        let raw: Vec<&str> = prose.split_whitespace().collect();
+        let words: Vec<&str> = raw.iter().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && !"#$€£¥%".contains(c))).collect();
+        // Whether word `i` and the next have only a space between them: "Oct: 13 posts" names no day.
+        let joined = |i: usize| raw[i].ends_with(words[i]) && raw[i + 1].starts_with(words[i + 1]);
         for (n, w) in words.iter().enumerate() {
-            let digits = w.chars().filter(char::is_ascii_digit).count();
-            let next = words.get(n + 1).copied().unwrap_or("");
-            let year = digits == 4 && w.len() == 4 && w.starts_with("20");
-            if digits == 0 || w.starts_with('#') || year || chrono::NaiveDate::parse_from_str(w, "%Y-%m-%d").is_ok() {
+            if w.contains("://") {
+                add(w);
                 continue;
             }
-            if w.len() <= 2 && tidy::month(next).is_some() {
+            let digits = w.chars().filter(char::is_ascii_digit).count();
+            if digits == 0 || w.starts_with('#') || year(w) || chrono::NaiveDate::parse_from_str(w, "%Y-%m-%d").is_ok() {
+                continue;
+            }
+            // Where the month beside a day is: "28 February" or "February 28".
+            let month = [Some(n + 1), n.checked_sub(1)].into_iter().flatten().find(|m| day(w) && words.get(*m).is_some_and(|m| tidy::month(m).is_some()) && joined(n.min(*m)));
+            if let Some(m) = month {
                 // "5 Nov 2026" says when something happened; "28 February" is a day something is due.
-                if !words.get(n + 2).is_some_and(|y| y.len() == 4 && y.starts_with("20")) {
-                    add(&format!("{w} {next}"));
+                if !words.get(n.max(m) + 1).is_some_and(|y| year(y)) {
+                    add(&words[n.min(m)..=n.max(m)].join(" "));
                 }
             } else if digits >= 2 || w.contains(['$', '€', '£', '¥', '%']) {
                 add(w);
@@ -307,10 +397,6 @@ goes against it. Extra care or detail does not make it wrong. The folder is empt
     )
 }
 
-fn one_line(s: &str) -> String {
-    crate::claude::one_line(s)
-}
-
 /// The situations in a model's answer, without any left blank. Err when they are too few to judge a page by. Pure.
 fn cases_of(v: &Value) -> Result<Vec<Case>> {
     let mut cases: Vec<Case> = serde_json::from_value(v["cases"].clone()).unwrap_or_default();
@@ -409,6 +495,8 @@ pub(crate) mod fake {
 
     impl Asks for Fake {
         async fn ask(&self, dir: &Path, prompt: &str, schema: &str) -> Result<Value> {
+            // A real model takes minutes, so whatever else is at work gets its turn.
+            tokio::task::yield_now().await;
             let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             self.asked.lock().unwrap().push((folder.clone(), prompt.lines().next().unwrap_or_default().to_string()));
             let text: String = std::fs::read_dir(dir)?.flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok()).collect();
@@ -490,16 +578,53 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_that_runs_over_several_lines_is_kept_whole() {
+        let wrapped = PAGE.replace("the 28 February run, never", "the 28\n  February run,\n  never").replace("`./ledger.sh --café` and check", "`./ledger.sh\n   --café` and check");
+        let d = draft(&skill(&[("SKILL.md", &wrapped)]), 6_000, &rewrite(SHORT)).unwrap();
+        assert!(d.files[EXAMPLES].contains("\n- Bill the café on the 28 February run, never later (taught 2026-02-01)\n- Round every"), "{}", d.files[EXAMPLES]);
+        assert_eq!((d.kept, d.moved), (3, vec!["28 February".to_string(), "0.05".to_string()]), "and its details are the ones it has on one line");
+    }
+
+    #[test]
+    fn a_rule_that_ends_in_a_list_is_kept_with_its_list() {
+        let list = "- These customers never get a reminder (taught 2026-03-01):\n  - Olive Bakery\n  - Café Zoë\n- Bill them all the same\n";
+        let page = skill(&[("SKILL.md", &PAGE.replace("## Steps\n\n", &format!("## Steps\n\n{list}")))]);
+        let d = draft(&page, 6_000, &rewrite(SHORT)).unwrap();
+        let words = &d.files[EXAMPLES];
+        assert!(words.ends_with("\n- These customers never get a reminder (taught 2026-03-01): Olive Bakery; Café Zoë\n"), "{words}");
+        assert_eq!(d.kept, 4, "the item after the list is no part of the rule");
+        let with = skill(&[("SKILL.md", &page["SKILL.md"]), ("quiet.md", list)]);
+        assert_eq!(draft(&with, 6_000, &rewrite(SHORT)).unwrap().kept, 3, "a file that holds the rule and its list keeps it");
+        let without = skill(&[("SKILL.md", &page["SKILL.md"]), ("quiet.md", &list.replace("  - Café Zoë\n", ""))]);
+        assert_eq!(draft(&without, 6_000, &rewrite(SHORT)).unwrap().kept, 4, "one that lacks a customer does not");
+    }
+
+    #[test]
+    fn names_that_differ_only_in_capitals_are_refused_because_they_can_be_one_file() {
+        let page = skill(&[("SKILL.md", PAGE)]);
+        for file in ["Examples.md", "skill.md"] {
+            let r = Rewrite { beside: skill(&[(file, "- The café paid twice.")]), ..rewrite(&SHORT.replace("`examples.md`", &format!("`examples.md` or `{file}`"))) };
+            let why = draft(&page, 6_000, &r).unwrap_err();
+            assert!(why.contains(&format!("`{file}`")) && why.contains("differ only in capitals"), "{why}");
+        }
+    }
+
+    #[test]
     fn a_rewrite_that_loses_an_exact_detail_names_it() {
         let page = skill(&[("SKILL.md", PAGE)]);
         let less = SHORT.replace("`./ledger.sh --café`", "the ledger check").replace("Chase after 14 days", "Chase later");
         let why = draft(&page, 6_000, &rewrite(&less)).unwrap_err();
         assert!(why.contains("- ./ledger.sh --café\n- 14\n") && !why.contains("1,200") && !why.contains("28 February"), "only what is nowhere: {why}");
+        let flag = PAGE.replace("--café", "-D");
+        let why = draft(&skill(&[("SKILL.md", &flag)]), 6_000, &rewrite(&SHORT.replace("--café", "-d"))).unwrap_err();
+        assert!(why.contains("- ./ledger.sh -D\n"), "another case is another command: {why}");
         let said = Rewrite { left_out: vec!["`./ledger.sh --café`".into(), "14".into()], ..rewrite(&less) };
         assert!(draft(&page, 6_000, &said).is_ok(), "what no run needs is left out on purpose");
         let beside = Rewrite { beside: skill(&[("ledger.md", "Run `./ledger.sh --café`, then wait 14 days.")]), ..rewrite(&less) };
         let why = draft(&page, 6_000, &beside).unwrap_err();
         assert!(why.contains("never says when to open `ledger.md`"), "{why}");
+        let other = SHORT.replace("`examples.md`", "`worked-examples.md`");
+        assert!(draft(&page, 6_000, &rewrite(&other)).unwrap_err().contains("never says when to open `examples.md`"), "another file is not this one");
         let pointed = Rewrite { text: less.replace("the ledger check", "the check in `ledger.md`"), ..beside };
         assert_eq!(draft(&page, 6_000, &pointed).unwrap().files["ledger.md"], "Run `./ledger.sh --café`, then wait 14 days.\n");
     }
@@ -526,9 +651,11 @@ mod tests {
     #[test]
     fn exact_details_are_the_ones_where_nearly_right_is_wrong() {
         let text = "---\nname: ada\ndescription: Use for 99 things.\n---\n# Ada\n\n12. Pay `zoë@café.example` $5 or 7.5% by 5 Nov, not 6 Nov 2026 (taught 2026-11-05)\n\
-- Three tries, 2 at most, see #41, since 2024: 1,200 kg.\n\n```sh\n./go.sh 8\n```\n";
-        assert_eq!(exact_details(text), vec!["zoë@café.example", "$5", "7.5%", "5 Nov", "1,200", "./go.sh 8"]);
-        for (hay, detail, is) in [("pay 10 today", "10", true), ("pay 100", "10", false), ("pay 10.5", "10", false), ("pay 10.", "10", true), ("pay 2,10", "10", false), ("say café10", "10", false), ("$5 each", "$5", true), ("$50", "$5", false), ("", "10", false)] {
+- Three tries, 2 at most, see #41, since 2024: 1,200 kg.\n- Ask Zoë first (taught 2026-11-05). Then run `./late.sh`.\n\n```sh\n./go.sh 8\n```\n";
+        assert_eq!(exact_details(text), vec!["zoë@café.example", "$5", "7.5%", "5 Nov", "1,200", "./late.sh", "./go.sh 8"]);
+        let text = "- Close by March 5 or 5th April, not May 6, 2026.\n- At most 2000 euros at [the café's rates](rates.md#night) since 2024, as [above](#rules).\n- Sent in Oct: 13 letters, and by Sep, 5.\n- Forms are on https://café.example/forms.\n";
+        assert_eq!(exact_details(text), vec!["March 5", "5th April", "rates.md#night", "2000", "13", "https://café.example/forms"]);
+        for (hay, detail, is) in [("pay 10 today", "10", true), ("pay 100", "10", false), ("pay 10.5", "10", false), ("pay 10.", "10", true), ("pay 2,10", "10", false), ("say café10", "10", false), ("$5 each", "$5", true), ("$50", "$5", false), ("since 2026-03-14", "14", false), ("10-14 days", "14", false), ("a 14-day wait", "14", true), ("./café --live-test", "./café --live", false), ("./café --live.", "./café --live", true), ("MAX_LEN_2", "MAX_LEN", false), ("_14_ days", "14", true), ("", "10", false)] {
             assert_eq!(holds(hay, detail), is, "{detail} in {hay}");
         }
     }
