@@ -168,10 +168,10 @@ export function Popover({ anchor, alignTo, open, onClose, children, align = "end
       setPos({ left: r.right + 14, bottom, maxHeight: `calc(100vh - ${bottom + 12}px)` });
       return;
     }
-    const left = align === "end" ? Math.max(8, r.right - width) : Math.min(window.innerWidth - width - 8, r.left);
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, align === "end" ? r.right - width : r.left));
     // Low on the window there is more room above it.
-    if (r.bottom > window.innerHeight * 0.6) setPos({ bottom: window.innerHeight - r.top + 6, left });
-    else setPos({ top: r.bottom + 6, left });
+    if (r.bottom > window.innerHeight * 0.6) setPos({ bottom: window.innerHeight - r.top + 6, left, maxHeight: r.top - 14 });
+    else setPos({ top: r.bottom + 6, left, maxHeight: window.innerHeight - r.bottom - 14 });
   }, [open, anchor, alignTo, align, width, side]);
 
   useEffect(() => {
