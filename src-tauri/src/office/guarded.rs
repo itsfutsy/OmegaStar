@@ -738,7 +738,7 @@ impl Office {
                     }
                 };
                 if !matches!(carried, Carried::Stale { .. }) {
-                    self.record_together(db, &run.employee_id, &texts)?;
+                    self.record_together(db, &run.employee_id, own_skills::COMPANY, None, &texts)?;
                 }
                 return Ok(carried);
             }
@@ -754,7 +754,7 @@ impl Office {
                 }
                 // The keeper is whoever proposed it, by the run's own record, whatever the saved text names now.
                 let slug = e.slug.to_lowercase();
-                self.record_together(db, &e.id, &[(format!("{}/{file}", own_skills::REFERENCES), with_keeper(&text, Some(&slug)))])?;
+                self.record_together(db, &e.id, own_skills::COMPANY, None, &[(format!("{}/{file}", own_skills::REFERENCES), with_keeper(&text, Some(&slug)))])?;
                 db.set_reference_keeper(file, Some(&slug))?;
             }
             Some(Proposal::Owns) => {
@@ -791,31 +791,33 @@ impl Office {
                     _ => err,
                 })?;
             }
-            // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
-            Some(Proposal::Resume { .. }) | None => {}
+            // Its reply run, which `answer_card` starts with the rest of the answers, is all it does. A rewritten skill
+            // page is put in by `carry_rewrite`.
+            Some(Proposal::Resume { .. } | Proposal::Skill { .. }) | None => {}
         }
         Ok(Carried::AsShown)
     }
 }
 
 impl Office {
-    /// Writes each (file, text) of the company page and its shared references, then keeps a revision of each that
-    /// changed, all in one transaction, so they change together: when a write fails, or the revisions cannot be kept,
-    /// every file it began to write, even one written only part way, gets its earlier text back and no revision is kept.
-    fn record_together(&self, db: &Store, employee_id: &str, texts: &[(String, String)]) -> Result<()> {
-        self.record_together_with(db, employee_id, texts, &|path, text| own_skills::write_recorded(path, own_skills::COMPANY, text))
+    /// Writes each (file, text) of the recorded skill `skill`, such as the company page and its shared references, then
+    /// keeps a revision of each that changed, as `run_id`'s when a run made it, all in one transaction, so they change
+    /// together: when a write fails, or the revisions cannot be kept, every file it began to write, even one written only
+    /// part way, gets its earlier text back and no revision is kept.
+    pub(super) fn record_together(&self, db: &Store, employee_id: &str, skill: &str, run_id: Option<&str>, texts: &[(String, String)]) -> Result<()> {
+        self.record_together_with(db, employee_id, skill, run_id, texts, &|path, text| own_skills::write_recorded(path, skill, text))
     }
 
     /// `record_together`, writing each file with `write`.
-    fn record_together_with(&self, db: &Store, employee_id: &str, texts: &[(String, String)], write: &dyn Fn(&Path, Option<&str>) -> Result<()>) -> Result<()> {
+    fn record_together_with(&self, db: &Store, employee_id: &str, skill: &str, run_id: Option<&str>, texts: &[(String, String)], write: &dyn Fn(&Path, Option<&str>) -> Result<()>) -> Result<()> {
         let dir = self.employee_dir(employee_id);
         let at = now();
         let mut done: Vec<(PathBuf, SkillRevision)> = vec![];
         let written = texts.iter().try_for_each(|(file, text)| -> Result<()> {
-            let path = own_skills::recorded_path(&dir, own_skills::COMPANY, file)?;
-            let Some(fc) = own_skills::file_change(own_skills::COMPANY, file, fs::read_to_string(&path).ok(), Some(text.clone())) else { return Ok(()) };
+            let path = own_skills::recorded_path(&dir, skill, file)?;
+            let Some(fc) = own_skills::file_change(skill, file, fs::read_to_string(&path).ok(), Some(text.clone())) else { return Ok(()) };
             // Remembered before the write, so a write that fails part way is put back too.
-            done.push((path.clone(), own_skills::revision(fc, None, at)));
+            done.push((path.clone(), own_skills::revision(fc, run_id.map(String::from), at)));
             write(&path, Some(text))
         });
         let kept = written.and_then(|()| db.tx(|| done.iter().try_for_each(|(_, rev)| db.insert_revision(employee_id, rev))));
@@ -850,9 +852,9 @@ const TOLD_COMBINED: &str = "Used: your change to the company page is on it now,
 /// The files of the company page a proposal was made against, each (`CLAUDE.md`, `references/<name>`) with its text
 /// then (None: it did not exist), under the id its card carries (`Proposal::CompanyPage`).
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct Base {
-    id: String,
-    files: BTreeMap<String, Option<String>>,
+pub(super) struct Base {
+    pub id: String,
+    pub files: BTreeMap<String, Option<String>>,
 }
 
 /// What carrying out a proposal did, for the answer its proposer hears.
@@ -887,7 +889,7 @@ fn page_not_used(name: &str, tidy: bool, replaced: bool) -> Carried {
 /// nothing did, a three-way merge of the lines when something did, and None when both changed the same lines. A
 /// missing file reads as empty. A missing final newline is no change: each is compared and merged with one, and a
 /// merge keeps the ending `now` has. Pure.
-fn combined(base: Option<&str>, now: Option<&str>, proposed: &str) -> Option<String> {
+pub(super) fn combined(base: Option<&str>, now: Option<&str>, proposed: &str) -> Option<String> {
     let ended = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
     let (base, now_text) = (ended(base.unwrap_or_default()), now.unwrap_or_default());
     let (now_ended, proposed_ended) = (ended(now_text), ended(proposed));
@@ -1716,7 +1718,7 @@ mod tests {
         fs::write(folder.join("a.md"), "- Old ünïcode line.\n").unwrap();
         let texts = [("references/a.md".to_string(), "- New line.\n".to_string()), ("references/b.md".to_string(), "- Cannot be written.\n".to_string())];
         let db = office.db();
-        assert!(office.record_together(&db, &e.id, &texts).is_err());
+        assert!(office.record_together(&db, &e.id, own_skills::COMPANY, None, &texts).is_err());
         assert_eq!(fs::read_to_string(folder.join("a.md")).unwrap(), "- Old ünïcode line.\n", "put back when a later write fails");
         drop(db);
         assert!(office.skill_history(&e.id).unwrap().is_empty(), "and no revision says otherwise");
@@ -2131,7 +2133,7 @@ mod tests {
             }
         };
         let db = office.db();
-        assert!(office.record_together_with(&db, &e.id, &texts, &disk_full).is_err());
+        assert!(office.record_together_with(&db, &e.id, own_skills::COMPANY, None, &texts, &disk_full).is_err());
         drop(db);
         assert_eq!(office.company_page().unwrap().text, "# Café\n\n- Zoë opens.\n", "the half-written page gets its text back");
         assert_eq!(fs::read_to_string(folder.join("a.md")).unwrap(), "- Old ünïcode line.\n");

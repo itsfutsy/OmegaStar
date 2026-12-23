@@ -210,6 +210,8 @@ pub enum SizeOutcome {
     Reduced,
     /// It proposed shorter wording for rules you taught in the file, or that they go.
     Reworded,
+    /// It proposed the page rewritten as its principles, and the card waits for you (`rewrite_skill`).
+    Rewritten,
     /// It kept the file as it is.
     Kept,
 }
@@ -221,6 +223,7 @@ impl SizeOutcome {
             SizeOutcome::Split => "split",
             SizeOutcome::Reduced => "reduced",
             SizeOutcome::Reworded => "reworded",
+            SizeOutcome::Rewritten => "rewritten",
             SizeOutcome::Kept => "kept",
         }
     }
@@ -231,6 +234,7 @@ impl SizeOutcome {
             "split" => SizeOutcome::Split,
             "reduced" => SizeOutcome::Reduced,
             "reworded" => SizeOutcome::Reworded,
+            "rewritten" => SizeOutcome::Rewritten,
             _ => SizeOutcome::Kept,
         }
     }

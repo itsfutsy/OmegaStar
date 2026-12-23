@@ -6,8 +6,12 @@ use serde::{Deserialize, Serialize};
 
 /// The upgrade this build brings an office to. Each version is one tidy section (`claude::TidyBrief`):
 /// 1. skills rewritten as how things are now (the restructure);
-/// 2. skills checked against shared knowledge, oversized skills, routines that could use a condition, and hand-offs.
-pub const UPGRADE_VERSION: u32 = 2;
+/// 2. skills checked against shared knowledge, oversized skills, routines that could use a condition, and hand-offs;
+/// 3. every page over its limit rewritten as the principles behind it (`REWRITE`). It has no section of its own: every
+///    tidy does that work, and someone stays due it until none of their pages is left to rewrite.
+pub const UPGRADE_VERSION: u32 = 3;
+/// The version that rewrites pages, which takes an employee as many tidies as it needs.
+pub const REWRITE: u32 = 3;
 
 /// Where an office stands with its upgrade: the version it was brought to, and who is still due each version.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -63,17 +67,33 @@ impl Upgrades {
         self.due.iter().filter(|d| d.version <= UPGRADE_VERSION && d.ids.iter().any(|id| id == employee_id)).map(|d| (d.version, d.since)).collect()
     }
 
-    /// `employee_id` did every version that was due by `through`, when the tidy that did them started. A version
-    /// marked after that was not in front of it, so it stays due. False when nothing changed.
-    pub fn done(&mut self, employee_id: &str, through: Ts) -> bool {
+    /// `employee_id` did every version that was due by `through`, when the tidy that did them started, but `unfinished`,
+    /// which stays due. A version marked after that was not in front of it, so it stays due too. False when nothing
+    /// changed.
+    pub fn done(&mut self, employee_id: &str, through: Ts, unfinished: Option<u32>) -> bool {
         let mut changed = false;
-        for d in self.due.iter_mut().filter(|d| d.version <= UPGRADE_VERSION && d.since <= through) {
+        for d in self.due.iter_mut().filter(|d| d.version <= UPGRADE_VERSION && d.since <= through && Some(d.version) != unfinished) {
             let before = d.ids.len();
             d.ids.retain(|id| id != employee_id);
             changed |= d.ids.len() != before;
         }
         self.due.retain(|d| !d.ids.is_empty());
         changed
+    }
+
+    /// `employee_id`, if still due `version`, is due it from `now`: what the rest of it waited for has come, so their
+    /// next tidy need not wait out the week (`Office::tidy_tick`). False when they are not due it.
+    pub fn again(&mut self, employee_id: &str, version: u32, now: Ts) -> bool {
+        let mut was_due = false;
+        for d in self.due.iter_mut().filter(|d| d.version == version) {
+            was_due |= d.ids.iter().any(|id| id == employee_id);
+            d.ids.retain(|id| id != employee_id);
+        }
+        self.due.retain(|d| !d.ids.is_empty());
+        if was_due {
+            self.due.push(Due { version, since: now, ids: vec![employee_id.to_string()] });
+        }
+        was_due
     }
 }
 
@@ -158,18 +178,34 @@ mod tests {
         let (ada, bo) = ("ada".to_string(), "bo".to_string());
         let mut u = Upgrades::from_restructure(Some((t(-60), vec![ada.clone()])));
         assert!(u.bring_up(&[ada.clone(), bo.clone()], t(0)));
-        assert_eq!(u.of(&ada), vec![(1, t(-60)), (2, t(0))], "still due the restructure, and due version 2");
-        assert_eq!(u.of(&bo), vec![(2, t(0))]);
+        assert_eq!(u.of(&ada), vec![(1, t(-60)), (2, t(0)), (3, t(0))], "still due the restructure, and due the versions since");
+        assert_eq!(u.of(&bo), vec![(2, t(0)), (3, t(0))]);
         assert!(!u.bring_up(&[ada.clone(), bo.clone(), "cy".into()], t(5)), "brought up once");
         assert!(u.of("cy").is_empty(), "a later hire is never due");
-        assert!(u.done(&ada, t(-30)));
-        assert_eq!(u.of(&ada), vec![(2, t(0))], "a tidy that started before version 2 came due did only the restructure");
-        assert!(u.done(&ada, t(1)) && u.of(&ada).is_empty());
-        assert_eq!(u.of(&bo), vec![(2, t(0))], "nobody else's");
-        assert!(!u.done(&ada, t(2)), "done once");
+        assert!(u.done(&ada, t(-30), None));
+        assert_eq!(u.of(&ada), vec![(2, t(0)), (3, t(0))], "a tidy that started before version 2 came due did only the restructure");
+        assert!(u.done(&ada, t(1), None) && u.of(&ada).is_empty());
+        assert_eq!(u.of(&bo), vec![(2, t(0)), (3, t(0))], "nobody else's");
+        assert!(!u.done(&ada, t(2), None), "done once");
         assert!(Upgrades::from_restructure(None).bring_up(&[], t(0)), "a new office starts at the current version");
         let mut new = Upgrades::default();
         new.bring_up(&[], t(0));
         assert_eq!(new, Upgrades { version: UPGRADE_VERSION, due: vec![] }, "with nobody due");
+    }
+
+    #[test]
+    fn someone_stays_due_the_rewrites_until_none_of_their_pages_is_left() {
+        let base = chrono::Utc::now();
+        let t = |m: i64| base + chrono::Duration::minutes(m);
+        let (ada, bo) = ("ada".to_string(), "bo".to_string());
+        let mut u = Upgrades::from_restructure(None);
+        u.bring_up(&[ada.clone(), bo.clone()], t(0));
+        assert!(u.done(&ada, t(1), Some(REWRITE)));
+        assert_eq!(u.of(&ada), vec![(REWRITE, t(0))], "the tidy did the rest, and left pages to rewrite");
+        assert!(!u.done(&ada, t(2), Some(REWRITE)), "and the next one that leaves some changes nothing");
+        assert!(u.again(&ada, REWRITE, t(9)), "your yes makes it due from then");
+        assert_eq!((u.of(&ada), u.of(&bo)), (vec![(REWRITE, t(9))], vec![(1, t(0)), (2, t(0)), (REWRITE, t(0))]), "for them alone");
+        assert!(u.done(&ada, t(10), None) && u.of(&ada).is_empty());
+        assert!(!u.again(&ada, REWRITE, t(11)) && u.of(&ada).is_empty(), "nobody who is done is due it again");
     }
 }

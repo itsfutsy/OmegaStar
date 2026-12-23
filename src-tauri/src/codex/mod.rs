@@ -519,14 +519,38 @@ pub fn keep_thread(threads: &Path, session: &str, thread: &str) -> std::io::Resu
 /// Asks Codex whether the messages in `prompt` answer the ask, as `claude::judge` asks Claude: one bare turn at low
 /// effort, read-only, nothing saved, its answer bound to the judge's schema. `cwd` is an empty folder.
 pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict, String)> {
+    claude::verdict_of(&bare(Turn { who: "the judge", effort: "low", limit: claude::JUDGE_LIMIT, files: cwd }, program, cwd, prompt, claude::JUDGE_SCHEMA).await?)
+}
+
+/// Asks Codex `prompt` in the folder `cwd`, whose files it can read, as `claude::ask` asks Claude. The turn's own files go
+/// beside that folder, so a turn that reads it never finds them.
+pub async fn ask_model(program: &Path, cwd: &Path, prompt: &str, schema: &str) -> Result<Value> {
+    bare(Turn { who: "the test", effort: "medium", limit: claude::ASK_LIMIT, files: cwd.parent().unwrap_or(cwd) }, program, cwd, prompt, schema).await
+}
+
+/// How a `bare` turn runs.
+struct Turn<'a> {
+    /// What an error calls it.
+    who: &'a str,
+    effort: &'a str,
+    limit: Duration,
+    /// Where its schema and answer are written while it runs.
+    files: &'a Path,
+}
+
+/// One bare, read-only turn of Codex, given `prompt` on stdin: the object it answers, bound to `schema`. Stopped after
+/// its limit, or when the caller stops waiting.
+async fn bare(turn: Turn<'_>, program: &Path, cwd: &Path, prompt: &str, schema: &str) -> Result<Value> {
+    let Turn { who, effort, limit, files } = turn;
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    let schema = cwd.join(format!("judge-schema-{tag}.json"));
-    let answer = cwd.join(format!("judge-answer-{tag}.json"));
-    std::fs::write(&schema, claude::JUDGE_SCHEMA)?;
+    let (schema_file, answer) = (files.join(format!("schema-{tag}.json")), files.join(format!("answer-{tag}.json")));
+    std::fs::write(&schema_file, schema)?;
     let mut c = command(program);
     c.arg("exec")
-        .args(["--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c", "model_reasoning_effort=\"low\"", "--output-schema"])
-        .arg(&schema)
+        .args(["--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c"])
+        .arg(format!("model_reasoning_effort=\"{effort}\""))
+        .arg("--output-schema")
+        .arg(&schema_file)
         .arg("-o")
         .arg(&answer)
         .arg("-C")
@@ -535,7 +559,8 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(unix)]
     c.process_group(0);
     let spawned = c.spawn();
@@ -554,7 +579,7 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
             }
             errors
         };
-        let answered = tokio::time::timeout(claude::JUDGE_LIMIT, talk).await;
+        let answered = tokio::time::timeout(limit, talk).await;
         if answered.is_err() {
             if let Some(pid) = pid {
                 claude::kill_tree(pid);
@@ -562,15 +587,13 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         let Ok(errors) = answered else {
-            return Err(AppError::internal("the judge did not answer within two minutes"));
+            return Err(AppError::internal(format!("{who} did not answer within {} minutes", limit.as_secs() / 60)));
         };
         let out = std::fs::read_to_string(&answer).unwrap_or_default();
-        let v = serde_json::from_str::<Value>(out.trim())
-            .map_err(|_| AppError::internal(format!("the judge gave no result: {}", claude::clip(&claude::one_line(&errors), 300))))?;
-        claude::verdict_of(&v)
+        serde_json::from_str::<Value>(out.trim()).map_err(|_| AppError::internal(format!("{who} gave no result: {}", claude::clip(&claude::one_line(&errors), 300))))
     }
     .await;
-    let _ = std::fs::remove_file(&schema);
+    let _ = std::fs::remove_file(&schema_file);
     let _ = std::fs::remove_file(&answer);
     result
 }

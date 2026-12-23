@@ -1,4 +1,5 @@
-//! Judging whether a person's reply answers an open request: one bare, schema-bound haiku turn.
+//! Bare, schema-bound model turns, with no employee behind them: judging whether a person's reply answers an open request
+//! (`judge`), and the answers a rewrite of a skill is tested with (`ask`).
 
 use super::*;
 
@@ -42,24 +43,32 @@ Give the verdict and a one-line note of what {person} said about the ask.",
     )
 }
 
-/// One bare model turn: no employee, no tools, no MCP servers, no saved session.
+/// The judge's arguments: no employee, no tools, no MCP servers, no saved session.
 const JUDGE_ARGS: &[&str] =
     &["-p", "--model", "haiku", "--effort", "low", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "json", "--json-schema", JUDGE_SCHEMA];
 
-/// The verdict in a judge's stdout: one JSON result whose `structured_output` holds it.
-fn parse_judge(stdout: &str) -> Result<(Verdict, String)> {
+/// The arguments of a turn that answers about the files in its folder (`ask`), before its schema: it can read them, and
+/// has no other tool.
+const ASK_ARGS: &[&str] =
+    &["-p", "--model", "sonnet", "--effort", "medium", "--tools", "Read", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json", "--json-schema"];
+
+/// How long one `ask` may take: it may read several files and answer twenty questions.
+pub(crate) const ASK_LIMIT: Duration = Duration::from_secs(300);
+
+/// The object in a schema-bound turn's stdout: one JSON result whose `structured_output` holds it. `who` names the turn
+/// in an error.
+fn structured(who: &str, stdout: &str) -> Result<Value> {
     let v = serde_json::from_str::<Value>(stdout.trim())
         .ok()
         .or_else(|| stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| v.is_object())))
-        .ok_or_else(|| AppError::internal(format!("the judge gave no result: {}", clip(stdout, 200))))?;
+        .ok_or_else(|| AppError::internal(format!("{who} gave no result: {}", clip(stdout, 200))))?;
     if v["is_error"].as_bool().unwrap_or(false) {
-        return Err(AppError::internal(format!("the judge failed: {}", clip(v["result"].as_str().unwrap_or(""), 300))));
+        return Err(AppError::internal(format!("{who} failed: {}", clip(v["result"].as_str().unwrap_or(""), 300))));
     }
-    let out = match &v["structured_output"] {
+    Ok(match &v["structured_output"] {
         o @ Value::Object(_) => o.clone(),
         _ => serde_json::from_str(v["result"].as_str().unwrap_or("")).unwrap_or(Value::Null),
-    };
-    verdict_of(&out).map_err(|_| AppError::internal(format!("the judge gave no verdict: {}", clip(&v.to_string(), 200))))
+    })
 }
 
 /// The verdict and note in the judge's answer, an object `JUDGE_SCHEMA` describes. Pure.
@@ -71,8 +80,20 @@ pub(crate) fn verdict_of(out: &Value) -> Result<(Verdict, String)> {
 /// Asks the judge whether the messages in `prompt` answer the ask. `cwd` is an empty folder, so no
 /// handbook or skills load. Never gated by usage room: one small call, and replies are time-sensitive.
 pub async fn judge(program: &Path, env: &[(String, String)], cwd: &Path, prompt: &str) -> Result<(Verdict, String)> {
+    verdict_of(&bare("the judge", program, env, cwd, JUDGE_ARGS, prompt, JUDGE_LIMIT).await?)
+}
+
+/// Asks a model `prompt` in the folder `cwd`, whose files it can read, and returns its answer, an object `schema`
+/// describes.
+pub async fn ask(program: &Path, env: &[(String, String)], cwd: &Path, prompt: &str, schema: &str) -> Result<Value> {
+    bare("the test", program, env, cwd, &[ASK_ARGS, &[schema]].concat(), prompt, ASK_LIMIT).await
+}
+
+/// One bare turn of Claude Code with `args`, given `prompt` on stdin: the object it answers. Stopped after `limit`, or
+/// when the caller stops waiting. `who` names it in an error.
+async fn bare(who: &str, program: &Path, env: &[(String, String)], cwd: &Path, args: &[&str], prompt: &str, limit: Duration) -> Result<Value> {
     let mut c = command(program);
-    c.args(JUDGE_ARGS).envs(env.iter().cloned()).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args).envs(env.iter().cloned()).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     c.process_group(0);
     let mut child = c.spawn().map_err(|e| AppError::internal(format!("could not start Claude Code: {e}")))?;
@@ -96,7 +117,7 @@ pub async fn judge(program: &Path, env: &[(String, String)], cwd: &Path, prompt:
         }
         out
     };
-    let answered = tokio::time::timeout(JUDGE_LIMIT, talk).await;
+    let answered = tokio::time::timeout(limit, talk).await;
     if answered.is_err() {
         if let Some(pid) = pid {
             kill_tree(pid);
@@ -105,9 +126,9 @@ pub async fn judge(program: &Path, env: &[(String, String)], cwd: &Path, prompt:
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     let errors = tokio::time::timeout(Duration::from_secs(5), errors).await.ok().and_then(|e| e.ok()).unwrap_or_default();
     let Ok(out) = answered else {
-        return Err(AppError::internal("the judge did not answer within two minutes"));
+        return Err(AppError::internal(format!("{who} did not answer within {} minutes", limit.as_secs() / 60)));
     };
-    parse_judge(&out).map_err(|e| if errors.trim().is_empty() { e } else { AppError::internal(format!("{} ({})", e.message, clip(&one_line(&errors), 300))) })
+    structured(who, &out).map_err(|e| if errors.trim().is_empty() { e } else { AppError::internal(format!("{} ({})", e.message, clip(&one_line(&errors), 300))) })
 }
 
 #[cfg(test)]

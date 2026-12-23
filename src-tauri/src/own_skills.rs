@@ -89,11 +89,12 @@ pub fn role_skill_text(e: &Employee, granted: &[SkillInfo]) -> String {
 ask first. Your handbook shows it at the start of every run. Work from it.\n\n\
 ## Procedures\n\nYour own procedures are sibling skills named `{slug}-<task>`. List each here with one line on when to\n\
 use it. None yet: when you learn a repeatable task, write it as a leaf per `omega-skill-craft` and link it here.\n\n\
-{granted_list}## Standing preferences\n\nPreferences and corrections you were taught that apply everywhere, one bullet each, ending `(taught YYYY-MM-DD)`. \
-Never remove or reword one without the say-so of the person who taught it.\n",
+{granted_list}## Principles\n\nWhat the person you work for is after in everything you do, in your words. Their own words go in\n\
+`examples.md` beside this page, under `## Rules word for word`: open it when a principle here leaves you unsure what they meant.\n\
+None yet.\n",
         slug = e.slug,
         desc = yaml_quote(&format!(
-            "Role skill for {}, {}. Use at the start of every task to recall what you own, standing preferences, and which procedure to use.",
+            "Role skill for {}, {}. Use at the start of every task to recall what you own, the principles you work by, and which procedure to use.",
             e.name, e.title
         )),
         name = one_line(&e.name),

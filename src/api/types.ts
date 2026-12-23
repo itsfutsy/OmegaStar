@@ -245,11 +245,14 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
  *  title or description, each given one replacing theirs; the card's file shows each now and proposed (objective: only on
  *  a card an older build raised, and it goes onto what they own). responsibility: a card an older build raised, which
  *  now writes that section of what they own from before (none: new) to exactly after (none: dropped). resume: one run that
- *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
+ *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. skill: a page of one of their
+ *  own skills, rewritten as the principles behind it; the card's files are the page before and after, and files names
+ *  the others it writes beside it. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "reference"; name: string }
   | { type: "resume"; helpers: string[] }
+  | { type: "skill"; skill: string; page: string; files?: string[]; id: string }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
 /** message: the question. why: its one text: what a yes does and the catch. key: what it is about (`ask:<name>` or

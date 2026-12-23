@@ -99,6 +99,8 @@ const RESTRUCTURE_DUE: &str = "restructure_due";
 
 /// The meta key of the office upgrade (`upgrade::Upgrades`).
 const UPGRADE: &str = "office_upgrade";
+/// The meta key of the ids of the employees whose first rewritten page you said yes to (`approve_rewrites`).
+const REWRITES: &str = "skill_rewrites_approved";
 
 /// The meta key of the last backup's outcome, which the backup's own hash leaves out.
 pub const BACKUP_STATUS: &str = "backup_status";
@@ -359,6 +361,10 @@ impl Store {
                 None => (Upgrades::from_restructure(self.meta(RESTRUCTURE_DUE)?), false),
             };
             let hired: Vec<String> = self.employees()?.into_iter().map(|e| e.id).collect();
+            if u.version < crate::upgrade::REWRITE {
+                // What tidies decided about long files under the old limit: a reason to keep one then is none now.
+                self.conn.execute("DELETE FROM size_decisions", [])?;
+            }
             if u.bring_up(&hired, chrono::Utc::now()) || !stored {
                 self.set_meta(UPGRADE, &u)?;
             }
@@ -371,12 +377,35 @@ impl Store {
         Ok(self.meta(UPGRADE)?.unwrap_or_default())
     }
 
-    /// `employee_id` did the upgrade versions that were due when their tidy started at `through`, so later tidies are
-    /// ordinary ones.
-    pub fn upgraded(&self, employee_id: &str, through: Ts) -> Result<()> {
+    /// `employee_id` did the upgrade versions that were due when their tidy started at `through`, but `unfinished`. Once
+    /// none is left, their later tidies are ordinary ones.
+    pub fn upgraded(&self, employee_id: &str, through: Ts, unfinished: Option<u32>) -> Result<()> {
         self.tx(|| {
             let mut u = self.upgrades()?;
-            if u.done(employee_id, through) {
+            if u.done(employee_id, through, unfinished) {
+                self.set_meta(UPGRADE, &u)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether you said yes to a rewritten page of `employee_id`'s, so their later ones go in without a card.
+    pub fn rewrites_approved(&self, employee_id: &str) -> Result<bool> {
+        Ok(self.meta::<Vec<String>>(REWRITES)?.is_some_and(|ids| ids.iter().any(|id| id == employee_id)))
+    }
+
+    /// Records your first yes to a rewritten page of `employee_id`'s, at `at`. The rest of their pages then need not wait
+    /// for their next weekly tidy (`Upgrades::again`). Call it outside a transaction.
+    pub fn approve_rewrites(&self, employee_id: &str, at: Ts) -> Result<()> {
+        self.tx(|| {
+            let mut ids: Vec<String> = self.meta(REWRITES)?.unwrap_or_default();
+            if ids.iter().any(|id| id == employee_id) {
+                return Ok(());
+            }
+            ids.push(employee_id.to_string());
+            self.set_meta(REWRITES, &ids)?;
+            let mut u = self.upgrades()?;
+            if u.again(employee_id, crate::upgrade::REWRITE, at) {
                 self.set_meta(UPGRADE, &u)?;
             }
             Ok(())

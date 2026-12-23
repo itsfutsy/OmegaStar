@@ -25,7 +25,7 @@ pub struct Card {
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
     /// `ask:<what the employee named it>`, `chore:<subject>`, or for a proposal OmegaStar raised `company:`,
-    /// `owns:` or `company-page:` and what it is about, `loose-ends:<run id>`, or `work:<work id>`. None on cards asked before keys.
+    /// `owns:`, `company-page:` or `skill-rewrite:` and what it is about, `loose-ends:<run id>`, or `work:<work id>`. None on cards asked before keys.
     #[serde(default)]
     pub key: Option<String>,
     /// The file it is about, e.g. a draft to approve, which the card shows as it is now: a full path in the
@@ -189,6 +189,16 @@ pub enum Proposal {
         references: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+    },
+    /// Puts the employee's shorter version of `page` in their skill `skill` in place, saved as the card's After file,
+    /// together with the skill's other `files` it adds or changes, saved by path in a `beside` folder next to it
+    /// (`rewrite_skill`). `id` is also written in the base file saved with them, as for a company page.
+    Skill {
+        skill: String,
+        page: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        id: String,
     },
     /// Makes the shared reference `name`, which nobody has yet, from the card's file, and its proposer the keeper.
     Reference { name: String },
@@ -446,6 +456,9 @@ mod tests {
         let with = Proposal::CompanyPage { references: vec!["forums.md".into()], id: Some("p1".into()) };
         assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" })).unwrap(), with);
+        let skill = Proposal::Skill { skill: "ada-invoices".into(), page: "SKILL.md".into(), files: vec!["examples.md".into()], id: "s1".into() };
+        assert_eq!(serde_json::to_value(&skill).unwrap(), json!({ "type": "skill", "skill": "ada-invoices", "page": "SKILL.md", "files": ["examples.md"], "id": "s1" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "skill", "skill": "ada-invoices", "page": "SKILL.md", "files": ["examples.md"], "id": "s1" })).unwrap(), skill);
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);

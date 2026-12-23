@@ -799,7 +799,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     }
 
     /// The caller's own cards about `topic` still waiting on you (`Card::waiting`), oldest first.
-    fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
+    pub(super) fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
         Ok(self.own_cards(caller, topic)?.into_iter().filter(Card::waiting).collect())
     }
 
@@ -950,7 +950,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the caller's cards about `topic` still waiting on you (`close_ask_tool`) as `how`, with `reason`, but those
     /// on run `keep`. Returns how many.
-    fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
+    pub(super) fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
         let answer = CardAnswer { at: now(), how, text: reason.to_string(), held: false };
         let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
         let close = |c: &mut Card| {

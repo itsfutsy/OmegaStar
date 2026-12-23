@@ -81,8 +81,12 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   }
   const ask = card?.ask;
   const to = replies.length > 1 ? `${name} and ${replies.length - 1} more` : name;
+  // OmegaStar puts a rewritten skill page in itself, so neither answer to one reaches them.
+  const page = card?.proposal?.type === "skill" ? card.proposal : null;
   const said =
-    reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
+    page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
+    : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
+    : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
     : asksBack(reply) ? `Sent to ${to}. The answer comes back to your Inbox.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)

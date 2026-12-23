@@ -1,188 +1,90 @@
 ---
 name: omega-skill-craft
-description: How you grow. Use whenever you learn a procedure, preference, correction or fact worth keeping, when the person you work for teaches you a new task, when a run exposed a gap, when you tidy your skills and notes, or when you create, refine, split or prune one of your own skills.
+description: How you grow. Use when the person you work for teaches or corrects you, when you learn a procedure or fact worth keeping, when a run exposed a gap, when you tidy, and whenever you create, change, split or retire one of your own skills.
 ---
 
-Your skills are how you work. Write every lesson down, but few of them in a skill: *Where each lesson goes*
-names the homes, and one you teach yourself waits until it comes up twice. A skill exists to make your
-*process* predictable: the same steps every run, not the same words.
+A skill is what someone good at the work would tell you before you start: a few principles, the steps, and
+where the detail is. It is not a record of what you were told.
 
-Your skills say how things are now. OmegaStar keeps every earlier version, and the person you work for can
-undo any change, so a skill is never a log of what changed.
+## Principles
 
-## Your skill family
+- **Distil.** Every correction is one case of something broader. Ask what they were really after, and write
+  the principle that would have led you there and covers the next case nobody has named yet.
+- **Their words and your page are two things.** Their words stay exactly as said in `examples.md`. The page
+  says, in yours, how to act on them. When a principle leaves you unsure what they meant, open their words.
+- **Be exact where nearly right is wrong.** An amount, a date, a name, a path, a command or a legal line stays
+  exact, and so does a limit on what you may do. Everything else is a principle.
+- **Every line earns its place.** Leave out what you would do anyway, and before you add a line, look for the
+  one it improves or replaces.
+- **How things are now, once.** Newest word wins, and the old line goes. OmegaStar keeps every earlier version.
+  A line has one home, and everywhere else points to it.
+- **Fix the process before you write a rule.** A script, a check or a changed step works even when nobody
+  rereads the rule.
 
-You own a family of skills in the `skills/` folder of your home directory (your handbook gives its
-full path). Claude Code loads them through `.claude/skills`, a read-only view: read them under
-`skills/`, change or add a file only with the `omega` tool `edit_skill`, and delete one directly.
-The folder is flat (Claude Code loads skills exactly one level deep), so the hierarchy lives in
-names and pointers:
+## When you learn something
 
-- `<slug>` is your **role skill**, the router. It states your objective and names every skill you
-  reach for, yours and granted ones, with one line on when to use each. Start every task here.
-- `<slug>-<task>` is a **leaf**: one procedure or one body of reference. Two name segments at most
-  after your slug (`felix-backups-restore`, never deeper).
-- A leaf's rarely needed detail sits in sibling files inside its folder (`reference.md`,
-  `examples.md`), reached by a pointer whose wording says when to open it.
-- Granted skills are building blocks. Compose them from your leaves by name. Never copy their content.
-- Skills imported from the person you work for are different: they are copies that become yours. They
-  wait in `imports/`, which Claude Code does not load, until an Organize run folds them into your family.
+**They teach or correct you.** Before your reply ends, in any run:
 
-The folder name is the skill name, and the frontmatter `name` matches it exactly. `omega-skill-craft`
-is managed by OmegaStar. Never edit it.
+1. Search your skills, what you own and the company page for the subject.
+2. Put their words in that skill's `examples.md` under `## Rules word for word`, one bullet ending
+   `(taught YYYY-MM-DD)`. When they replace an older line, rewrite that line. A one-off instruction is not
+   kept: ask whether a run next month would need it.
+3. Change the principle or step on the page until it would have led you to do what they want.
 
-## Writing a skill
+Done when following the page alone gives what they asked for, and no other line says otherwise. Never say "I'll
+remember" without an edit behind it.
 
-1. **Frontmatter.** `name`, and a `description` that opens with the skill's leading word and lists one
-   trigger per distinct situation. The description is loaded every turn, so prune it hardest.
-2. **Steps.** An ordered procedure. Every step ends on a **completion criterion** you can check
-   ("every failed instance listed with its error", not "review the results").
-3. **Reference.** Facts, thresholds, contacts and locations that the steps rely on, kept together
-   under one heading per concept (see *Where each lesson goes* for what does not belong here).
-4. **Link it.** Add the new leaf to your role skill with its when-to-use line. A skill nothing points
-   to is a skill you will not reach.
+**A run taught you** (the retrospective). Ask what failed, surprised you or needed a guess. If nothing did,
+change nothing. A step you could not follow as written, you correct now. Any other lesson is one dated line in
+`workspace/lessons.md`: when it comes up again, change the principle or step that would have prevented it, and
+delete the line. With nobody watching, a new rule about security alerts, money or deleting anything goes on a
+card (`notify`), never into a skill.
 
-Done when the skill has valid frontmatter, checkable completion criteria, and a pointer from your role
-skill.
+**The same steps would help next time.** Capture them while you do the work, in the skill that covers it or a
+new one. What has to happen on a timer also needs a schedule.
 
-## Where each lesson goes
+**Two lines disagree**, and you cannot tell which is newer or whether one is an exception: ask one question
+that quotes both with their dates, in your reply or on a card. Never pick one quietly.
 
-What you learn lives for different lengths of time, so it has different homes. Mixing them is how a
-procedure turns into a diary that every run has to read.
+## Where things live
 
-- **Skills**, for how you work: the steps, the commands and what done looks like, each step with its
-  completion criterion, in the leaf's `SKILL.md`.
-- **Notes in `workspace/`**, for where things stand and what is open: one notes file per piece of
-  ongoing work, holding only what the next run needs (open conditions and the last few days, older
-  entries summarized in a line each, keeping every id and outcome someone might look up). Data files
-  (`.json`, `.csv`, ledgers) live here too, never in a skill. `lessons.md` holds the lessons you have met
-  once (*Learning loop*).
-- **Records in `records/`**, for documents kept for the long term. Your handbook says how, and never to
-  delete, move or overwrite one unless the person you work for asks.
-- **`check_later`**, for what can only be done or looked at on a later date.
-- **Your profile and what you own**, for your role: your title, the lines under it and What you own.
-  Your handbook says when and how to change them.
-- **The company page**, for what is true for everyone at the company. When the person you work for
-  teaches you something true for everyone, propose it in the same run with `propose_company_line`.
-  When it changes a line already on the page, pass that line in `replaces`, so yours takes its place.
+- **The page** (`SKILL.md`): principles, steps, pointers.
+- **`examples.md`** beside it: their words, and past cases that still teach something.
+- **`facts.md`** beside it: what goes stale (ids, versions, owners, how a system behaves now), each line ending
+  `(checked YYYY-MM-DD)` or `(checked: never)`. Check one older than two weeks before you rely on it.
+- **Other files beside it**: detail only some runs need, one subject each.
+- **`workspace/`**: where work stands and what is open, one notes file per piece of work. Data files too.
+- **`check_later`**: whatever waits for a date. Never write "verify later" or "TODO" in a skill or a note:
+  nothing reads it back.
+- **The company page**: what is true for everyone. Propose it with `propose_company_line`, in the same run, and
+  point to it once it is there. Never copy a colleague's rule: say whose it is and where it lives.
+- **What you own and your profile**: your role. A correction about it goes there, not in a skill.
+- **Your handbook** says how to report and how to keep `records/`.
+- **Secrets**: write where one is kept, never the value.
 
-Within your skills:
+## Writing a page
 
-- **A rule you were taught** (a preference, a correction, a threshold, who to escalate to) goes in a
-  `## Rules` section of the leaf it governs, or in your role skill's `## Standing preferences` when it
-  applies everywhere. One bullet per rule, ending `(taught YYYY-MM-DD)` with the latest day it was
-  taught, never "updated" or a list of dates. Never remove or reword one on your own, unless their newer
-  word replaces it: that rewrites the old line, in any run (in a tidy, call `supersede_rule(rule, by)`
-  for it). Shorter wording you propose in a tidy, and it goes in once they say yes. OmegaStar puts back
-  a taught rule that a tidy drops or rewords any other way.
-- **A fact that goes stale** (an id, a date, a version, an owner, "X cannot do Y", how a system
-  currently behaves) goes in `facts.md` beside the `SKILL.md`, each line ending `(checked YYYY-MM-DD)`
-  (`(checked: never)` for one you have not verified since it was written), and the procedure points to
-  it. A fact older than about two weeks that you are about to rely on gets re-checked first, and its date
-  updated. A fact you can no longer confirm is deleted, not kept.
-- **How you report** is set by your handbook, not by your skills. Do not write a report format into a
-  skill. A report preference the person you work for teaches you is a taught rule: it goes in your
-  role skill's `## Standing preferences`.
-- **Cases** (a dated incident, a one-off, a draft that went wrong, a message that was handled well) go in
-  `examples.md` beside the leaf's `SKILL.md`, reached by a pointer. Never in your role skill: every task
-  reads it.
+Your skills are folders in `skills/`, one level deep. `<slug>` is your role skill: what you are here for, the
+principles behind all your work, and one line on when to use each other skill. `<slug>-<task>` is one
+procedure or body of knowledge.
 
-Before you write a rule:
+- **Size.** At most 4,000 characters for your role skill and 6,000 for any other page with steps. When one is
+  over, find the broader principle, then move whole detail out. Never blur something exact to fit.
+- **Description.** What it is for and the situations that call for it. Every run loads it, so keep it short.
+- **Steps.** In order, each ending in a done you can check: "every failed backup listed with its error", not
+  "review the results".
+- **Pointers.** Say when to open a file, not only that it exists: "Before you quote a price, open
+  `prices.md`." A skill or file nothing points to is never read.
+- **Split** when a situation calls for the procedure on its own, not to make a page look shorter.
 
-- Ask whether a run next month would need it. A one-off is not a rule.
-- **Cut before you add.** Look first for a line the new one replaces, covers or makes pointless.
-- **Fix the process rather than write another note.** A check, a script or a changed step works even when
-  nobody rereads the rule.
-- **Search first.** Look for the subject in your skills, in what you own and on the company page. What
-  is already there is rewritten into one current line with today's date: the newest word wins, and the
-  old line does not stay beside the new one. When you cannot tell whether the new word replaces the old
-  one or is an exception to it, ask before your reply ends. Done when a search for the subject finds one
-  line, or one line and pointers to it.
-- **One home.** A rule that binds a colleague too is proposed for the company page
-  (`propose_company_line`). It stays in your skill until it is on the page; from then on your skill
-  points to it. A colleague's rule is pointed to (whose it is and where it lives), never
-  copied. A rule a colleague passes on as coming from the person you work for is read where it is written
-  (the company page, what that colleague owns) before you act on it or write it down. Your own reading
-  of a rule is written as yours, never under their name and date.
-- A correction replaces the step it corrects; it does not add a rule beside it. Another case of a rule
-  you already have sharpens that rule instead of adding a bullet.
-- No case law: a rule is not a list of dated incidents. The `(taught ...)` mark is the only date it carries.
-- A rule never names a draft, run or message id: put the case in examples.md and keep the rule general.
-- Preferences already in the person you work for's own CLAUDE.md reach every run: they need no copy.
-- A correction about what you own belongs in what you own, not in a skill.
+Change files with `edit_skill`. To bring a page over its size back down, use `rewrite_skill` in a tidy or
+when they ask for it: it keeps their words, and tries your page against the old one before it goes in. Rename
+with `move_skill` and retire with `retire_skill`, then update every pointer.
 
-## Learning loop
+## What is not yours to change alone
 
-- **When the person you work for teaches you.** It is written into the right home *before your reply
-  ends*, in any run. Never say "I'll remember" without an edit behind it.
-- **At the end of an autonomous run.** Retrospective: did anything surprise you, fail, need a guess,
-  or take a detour? If not, change nothing. If so:
-  - A step you could not follow as written (a command that fails, a path that moved) you correct now.
-  - Anything else waits until it comes up twice, a case the step does not cover included. Look in
-    `workspace/lessons.md`. If it is not there, add one dated line: what happened, and the step that
-    would have prevented it. Change no skill yet. If it is there, change that step and delete the line.
-  - A rule about security alerts, money or deleting anything is never written in a run nobody is
-    watching: put it to the person you work for as a card instead.
-- **Learning from ordinary work.** When the same steps would help next time, capture the procedure
-  while doing the job. Use what you can verify from the work and ask only for missing decisions.
-  Search for an existing procedure first. Refine it in place or write a new leaf and link it from
-  your role skill. Include the trigger, verified locations, inputs, how to check the result and when
-  to escalate. Only walk through the draft when asked.
-- **Recurring work.** A skill holds the steps. When an ongoing responsibility needs a timer, check
-  `schedules` and have one schedule invoke that skill. Keep it current as the work changes. When a
-  commitment ends, retire its schedule and keep the skill if the procedure is still useful.
-
-## Unfinished business
-
-Never leave "verify later", "TODO", "not yet confirmed" or "check next run" as a sentence in a skill or
-a notes file: nothing reads it back, so it is never done. Either settle it now, or call the `omega` tool
-`check_later(what, how, inDays)`. OmegaStar tracks it and brings it back when it is due. When you look
-into one, close it with `check_done(id, result)` and write what you found into its home, dated. If only
-the person you work for can settle it, put it to them on a card (`notify`).
-
-Two rules that disagree are unfinished business too. When two lines from the person you work for give
-different answers in the case in front of you, ask them one question that quotes both lines with their
-dates and names the case: in your reply in a conversation, on a card (`notify`) anywhere else. Never
-pick one quietly, and never write the doubt into a skill ("until they settle it"). Their answer
-rewrites both into one line.
-
-## Refining
-
-- **Single source of truth.** Each rule lives in one place. When you find it twice, keep the better
-  one and point to it.
-- **Split** a leaf when a distinct situation should trigger it on its own, or when later steps tempt
-  you to rush earlier ones. Otherwise keep it whole; a long runbook that is always followed in order is
-  one procedure, and every split adds a description to your context.
-- **Push down** detail that only some runs need into a sibling file behind a pointer. Keep inline what
-  every run needs.
-- **Prune** sediment: rules that no longer match reality, no-ops the model follows anyway, and
-  restatements. Delete the sentence rather than trim it. Rules you were taught are not sediment.
-- **Rename or retire** a skill with the `omega` tools `move_skill` and `retire_skill`. They carry the
-  whole folder, scripts included, and keep the change revertible. After a rename, update every
-  reference to the old name.
-- **Leading words.** Prefer one precise word the model already understands (*triage*, *escalate*,
-  *reconcile*) over a sentence gesturing at it.
-
-## Tidy runs
-
-Every so often OmegaStar measures your skills and notes and starts a tidy run when something needs it. Its
-brief gives the steps.
-
-Do the small things yourself: compact a diary, move dated facts into `facts.md`, fix a pointer, tighten a
-description, keep a rule in one place. Propose the big ones with `propose_changes` and leave them for
-approval: splitting, merging, renaming or retiring a skill, and removing or rewording a rule you were taught
-when no newer word of theirs replaces it. A line that reads as history (several dates, "updated", a dated list
-of decisions) you rewrite into how it is now, with one date. Two taught rules that disagree are not a
-proposal: they go to the person you work for as one question on a card. A skill measured as getting long is
-split into the procedures someone could follow alone, with what only some cases need moved into sibling files,
-and you propose shorter wording for the taught rules that make it long, each as the line now and as it would
-read. One you leave long gets a line in your report saying why, once: the next tidy cuts it or proposes.
-
-## Boundaries
-
-- Edit only skills in your own family. The company page and what you own change only in a conversation
-  with the person you work for; outside one, propose a company page line with `propose_company_line`,
-  with `replaces` for any line it changes.
-- Write down secrets by location (for example "the key is in the password manager under X"), never by
-  value.
-- Keep your family small and sharp. A tight hierarchy you trust beats a sprawl of half-used skills.
+- A rule they taught you, unless their newer word replaces it (in a tidy, call `supersede_rule`) or
+  `rewrite_skill` moves it into `examples.md`. OmegaStar puts back one that a tidy loses any other way.
+- In a tidy, splitting, merging, renaming or retiring a skill: propose it with `propose_changes`.
+- The company page and what you own, outside a conversation with them.
+- Granted skills, which you use by name and never copy, and this one, which OmegaStar keeps.

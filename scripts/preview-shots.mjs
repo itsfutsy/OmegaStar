@@ -194,6 +194,7 @@ const SHOTS = [
   S("inbox", "inbox-entry-open", "full", "#/inbox", { act: (p) => p.locator(".inbox-list .item-title").first().click() }),
   S("inbox", "card-asked", "full", "#/inbox", { act: askOnCard(false) }),
   S("inbox", "card-answered", "full", "#/inbox", { act: askOnCard(true) }),
+  S("inbox", "card-skill-rewrite", "full", "#/inbox", { act: (p) => p.locator('[data-row="tidy-skill-1:cards"]').click() }),
   S("inbox", "inbox-keys", "full", "#/inbox", { act: (p) => p.keyboard.press("?") }),
   S("inbox", "proposal-sheet", "full", "#/inbox", { act: (p) => p.getByRole("button", { name: "Review & hire" }).click() }),
   S("inbox", "snoozed", "full", "#/inbox/snoozed"),

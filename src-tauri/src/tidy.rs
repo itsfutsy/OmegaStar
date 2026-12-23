@@ -635,7 +635,7 @@ pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
 }
 
 /// Whether a line of `texts` says `line`, word for word in order. Never for a line with no words. Pure.
-fn say<'a>(texts: impl Iterator<Item = &'a String>, line: &str) -> bool {
+pub(crate) fn say<'a>(texts: impl Iterator<Item = &'a String>, line: &str) -> bool {
     let want = in_order(line);
     !want.is_empty() && texts.flat_map(|t| t.lines()).any(|l| in_order(l) == want)
 }

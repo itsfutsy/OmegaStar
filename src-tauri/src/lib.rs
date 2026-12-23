@@ -22,6 +22,7 @@ mod power;
 mod proxy;
 mod reader;
 mod remote;
+mod rewrite;
 mod sandbox;
 mod schedule;
 mod store;

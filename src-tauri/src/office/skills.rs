@@ -35,7 +35,7 @@ impl Office {
         let decided = self.db().size_decisions(employee_id)?;
         findings.retain_mut(|f| match decision_on(f, &decided) {
             Some(d) if d.outcome == SizeOutcome::Kept => {
-                f.detail += &format!(" You already kept it long once, saying: \"{}\" Do not give a reason again: cut it now, or propose a split or shorter wording.", d.reason);
+                f.detail += &format!(" You already kept it long once, saying: \"{}\" Do not give a reason again: rewrite or cut it now, or propose a split.", d.reason);
                 true
             }
             Some(d) => !self.still_holds(employee_id, d),
@@ -395,8 +395,24 @@ impl Office {
         let skill = text("skill").unwrap_or("");
         let file = text("file").filter(|f| !f.is_empty()).unwrap_or("SKILL.md");
         let edit = SkillEdit::from_args(args)?;
+        self.own_file(caller, skill, file)?;
+        let what = format!("{skill}/{file}");
+        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(&what, now).map(Some))?;
+        let mut out = json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) });
+        if let Some(note) = rev.zip(now).and_then(|(r, now)| over_limit(&caller.slug, skill, file, r.before.as_deref().unwrap_or_default(), &now)) {
+            out["note"] = note.into();
+        }
+        Ok(out)
+    }
+
+    /// The path of `file` in the caller's own skill `skill`, for a tool that changes it: never `omega-skill-craft`, the
+    /// company page, what they own or their notes, nor a link out of their skills.
+    pub(super) fn own_file(&self, caller: &Employee, skill: &str, file: &str) -> Result<PathBuf> {
         if own_skills::guarded(skill) || skill == own_skills::NOTES {
             return Err(AppError::invalid(format!("'{skill}' is not one of your skills")));
+        }
+        if skill == own_skills::CRAFT_NAME {
+            return Err(AppError::invalid("omega-skill-craft is managed by OmegaStar"));
         }
         let dir = self.employee_dir(&caller.id);
         let path = own_skills::recorded_path(&dir, skill, file)?;
@@ -404,9 +420,7 @@ impl Office {
         if path.ancestors().take_while(|p| *p != skills).any(own_skills::is_link) {
             return Err(AppError::invalid(format!("{skill}/{file} is a link out of your skills")));
         }
-        let what = format!("{skill}/{file}");
-        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(&what, now).map(Some))?;
-        Ok(json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) }))
+        Ok(path)
     }
 
     /// Files the run changed with `edit_skill` that `changes` does not show, as when OmegaStar put back what a tidy
@@ -426,6 +440,16 @@ impl Office {
             })
             .collect()
     }
+}
+
+/// What an edit that made a page longer than it may be (`health::page_limit`) hears, so the lesson is folded in while
+/// it is fresh. `None` for a page within its limit, one the edit did not lengthen, and a file that is no page. Pure.
+fn over_limit(slug: &str, skill: &str, file: &str, was: &str, now: &str) -> Option<String> {
+    let (old, size) = (was.chars().count(), now.chars().count());
+    let limit = crate::health::page_limit(slug, skill, file, now).filter(|l| size > *l && size > old)?;
+    Some(format!(
+        "The edit is saved. The page now holds {size} characters and its limit is {limit}. Before this run ends, take out at least what you added: fold it into the principle or step it belongs to, or move detail only some runs need to a file the step points to."
+    ))
 }
 
 /// A point in an edit of a skill file where a test can stop it (`Inner::edit_hook`).
@@ -863,6 +887,16 @@ mod tests {
         o.db.tx(|| record_changes(&o.db, &office.employee_dir(&ada.id), &ada.id, &run.id, run.created_at, seen)).unwrap();
         let id = Some(run.id.as_str());
         assert_eq!(notes_history(&o, &ada.id), vec![row(id, was, "# Notes\n\n"), row(id, "# Notes\n\n", was)]);
+    }
+
+    #[test]
+    fn an_edit_that_makes_a_page_too_long_hears_so_at_once() {
+        let (short, long) = ("é".repeat(5_990), "é".repeat(6_010));
+        let note = over_limit("ada", "ada-billing", "SKILL.md", &short, &long).unwrap();
+        assert!(note.contains("now holds 6010 characters and its limit is 6000") && note.contains("take out at least what you added"), "{note}");
+        assert!(over_limit("ada", "ada-billing", "SKILL.md", &long, &short).is_none() && over_limit("ada", "ada-billing", "SKILL.md", &format!("{long}é"), &long).is_none(), "one that makes it shorter does not");
+        assert!(over_limit("ada", "ada-billing", "examples.md", &short, &long).is_none(), "nor one of a file only some runs open");
+        assert!(over_limit("ada", "ada", "SKILL.md", &short[..8_000], &short).is_some_and(|n| n.contains("limit is 4000")), "the role skill holds less");
     }
 
     #[tokio::test]

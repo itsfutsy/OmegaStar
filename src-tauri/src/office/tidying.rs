@@ -29,7 +29,10 @@ const SHOWN_LONG: &str = "shown-long.txt";
 
 /// Why a tidy that carries out the office upgrade an employee is due (`crate::upgrade`) was queued. It also marks the
 /// tidy as an upgrade tidy, so the auto-tidy tick queues one at a time across the office.
-const UPGRADE: &str = "OmegaStar was updated, so this tidy brings your skills up to date with it once.";
+const UPGRADE: &str = "OmegaStar was updated, so this tidy brings your skills up to date with it.";
+
+/// How long after a tidy that went well the next one rewrites more of someone's pages, once you said yes to their first.
+const NEXT_PAGES_HOURS: i64 = 24;
 
 /// How far back a tidy reads the rules runs wrote with nobody watching, at most: two of its weekly paces.
 const UNATTENDED_DAYS: i64 = 14;
@@ -177,7 +180,7 @@ impl Office {
             _ => vec![],
         };
         let page = match self.page_to_tidy(e)? {
-            Some(found) if !approved && (!due.is_empty() || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
+            Some(found) if !approved && (due.iter().any(|(v, _)| *v != crate::upgrade::REWRITE) || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
             _ => None,
         };
         let page_changes = if approved { None } else { self.page_changes(run, &e.id)? };
@@ -188,7 +191,13 @@ impl Office {
             self.keep_reference_copies(&run.id, &e.id)?;
             changed
         };
-        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, upgrade, page, page_changes, unattended, references }))
+        let trusted = self.db().rewrites_approved(&e.id)?;
+        let rewrites = match self.waiting_rewrite(e)? {
+            _ if trusted => claude::Rewrites::Trusted,
+            Some(_) => claude::Rewrites::Waiting,
+            None => claude::Rewrites::First,
+        };
+        Ok(Some(claude::TidyBrief { findings, taught, told, restructure, upgrade, page, page_changes, unattended, references, rewrites }))
     }
 
     /// How each shared reference `employee_id`'s skills point to changed since the newest succeeded tidy of theirs,
@@ -329,6 +338,7 @@ impl Office {
         let before = own_skills::load_snapshot(&self.run_dir(&run.id).join(BEFORE_SNAPSHOT)).unwrap_or_default();
         let earlier = self.db().size_decisions(&run.employee_id)?;
         let (report, proposed) = (run.summary.as_deref().unwrap_or_default(), run.proposed.as_deref());
+        let tested = self.rewrites_tested(&run.id);
         let decided = long
             .into_iter()
             .filter_map(|(skill, file)| {
@@ -341,9 +351,13 @@ impl Office {
                 let was = before.get(&(skill.clone(), file.clone())).map(|t| t.chars().count());
                 let one = skills.get_key_value(&(skill.clone(), file.clone())).map(|(k, t)| (k.clone(), t.clone())).into_iter().collect();
                 let quoted = proposed.and_then(|p| tidy::quoted_rules(p, &one).into_iter().next());
+                let on_card = run.cards.iter().any(|c| c.waiting() && matches!(&c.proposal, Some(Proposal::Skill { skill: s, page, .. }) if *s == skill && *page == file));
                 let decision = match quoted {
+                    _ if on_card => Some((SizeOutcome::Rewritten, "A shorter version waits on a card.".into())),
                     Some(rule) => Some((SizeOutcome::Reworded, claude::clip(&rule, 300))),
-                    None => tidy::size_decision(&skill, &file, &others, was, size, report, proposed),
+                    None => tidy::size_decision(&skill, &file, &others, was, size, report, proposed)
+                        // Every page it tried is settled, so tidies a day apart come to an end (`tidy_tick`).
+                        .or_else(|| tested.contains(&(skill.clone(), file.clone())).then(|| (SizeOutcome::Kept, "Every shorter version came out worse when OmegaStar tried it.".into()))),
                 };
                 match decision {
                     Some((SizeOutcome::Kept, _)) if kept().is_some_and(|d| d.outcome == SizeOutcome::Kept && self.still_holds(&run.employee_id, &d)) => kept(),
@@ -476,11 +490,11 @@ impl Office {
     /// after that.
     pub(super) fn review_tidy(&self, run: &mut Run, handed: Handed) {
         if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
-            if let Err(e) = self.db().upgraded(&run.employee_id, run.started_at.unwrap_or(run.created_at)) {
-                log!("recording that {}'s tidy did their upgrade failed: {e}", run.employee_id);
-            }
             if let Err(e) = self.record_size_decisions(run) {
                 log!("recording what {}'s tidy decided about long skills failed: {e}", run.employee_id);
+            }
+            if let Err(e) = self.finish_upgrade(run) {
+                log!("recording that {}'s tidy did their upgrade failed: {e}", run.employee_id);
             }
         }
         if handed != Handed::default() {
@@ -493,6 +507,14 @@ impl Office {
             run.needs_you.push(PROPOSES.into());
             self.sink().notify(&format!("{name} proposes tidy changes"), "Approve them from your Inbox.");
         }
+    }
+
+    /// Records the office upgrade `run`, a tidy that succeeded, did for its employee. The version that rewrites pages
+    /// stays due while they have a page over its limit that no tidy decided about. After `record_size_decisions`.
+    fn finish_upgrade(&self, run: &Run) -> Result<()> {
+        let e = self.db().employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+        let unfinished = (self.pages_to_rewrite(&e)? > 0).then_some(crate::upgrade::REWRITE);
+        self.db().upgraded(&e.id, run.started_at.unwrap_or(run.created_at), unfinished)
     }
 
     /// Queues a tidy for the employee, unless one is already waiting or running.
@@ -591,15 +613,22 @@ impl Office {
                 };
                 (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
             };
-            let due = upgrades.of(&e.id);
+            let mut due = upgrades.of(&e.id);
+            let trusted = self.db().rewrites_approved(&e.id)?;
+            if !trusted && self.waiting_rewrite(&e)?.is_some() {
+                // Their first rewritten page waits on you, so no tidy could rewrite another.
+                due.retain(|(v, _)| *v != crate::upgrade::REWRITE);
+            }
             // Someone due the upgrade waits their turn rather than tidy without it.
             if busy || (!due.is_empty() && upgrading) {
                 continue;
             }
             // Their first tidy since the newest version came due skips the wait. One that failed leaves the next to
             // the usual pace, and to a week after it at the latest, so the upgrade is never left undone.
+            // Once you trust their rewrites, a tidy that rewrote some pages and left others is followed by one a day later.
             let newest = due.iter().map(|(_, since)| *since).max();
-            let skip = newest.is_some_and(|since| last.as_ref().is_none_or(|r| r.created_at < since || tidy::rested(r.created_at, at)));
+            let more = |r: &Run| trusted && r.state == RunState::Succeeded && at - r.created_at >= chrono::Duration::hours(NEXT_PAGES_HOURS) && !self.rewrites_tested(&r.id).is_empty();
+            let skip = newest.is_some_and(|since| last.as_ref().is_none_or(|r| r.created_at < since || more(r) || tidy::rested(r.created_at, at)));
             let why = if skip {
                 Some(UPGRADE.to_string())
             } else {
@@ -906,7 +935,7 @@ mod tests {
         let office = open_office(&dir).await;
         let u = office.db().upgrades().unwrap();
         assert!(u.of(&ada.id).is_empty() && u.of(&cy.id).is_empty(), "reopening marks nobody twice, and a new hire is never due");
-        assert_eq!(u.of(&kofi.id).len(), 1);
+        assert_eq!(u.of(&kofi.id).len(), 2);
         office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n", None).unwrap();
         assert_eq!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.map(|f| f.len()), Some(1), "until it reads as history");
 
@@ -1848,7 +1877,7 @@ mod tests {
         assert!(!long(), "it grew, by less than half");
         let mut second = tidy_from(&office, &e, 0);
         second.summary = Some("`ada-billing` stays whole: it is still one procedure for the café.".into());
-        assert!(shown(&brief_and_end(&office, &e, second, true)).contains("cut it now, or propose a split or shorter wording"));
+        assert!(shown(&brief_and_end(&office, &e, second, true)).contains("rewrite or cut it now, or propose a split"));
         assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "a second reason counts for nothing, so the size it was kept at does not creep up");
         billing(&office, &e, 18_200);
         assert!(long(), "it grew by more than half since that tidy kept it, so it is flagged again");
@@ -1888,16 +1917,16 @@ mod tests {
         let ada = Employee { auto_tidy: true, ..fixtures::employee() };
         let office = old_office(&dir, &[&ada], &[]).await;
         let due = || office.db().upgrades().unwrap().of(&ada.id).len();
-        assert_eq!(due(), 1, "the restructure was done, the new version is due");
+        assert_eq!(due(), 2, "the restructure was done, the versions since are due");
         let first = ticked(&office, &ada, now()).expect("it skips the wait");
         assert!(brief_and_end(&office, &ada, first, false).upgrade.is_some());
-        assert_eq!(due(), 1, "a failed tidy leaves her due");
+        assert_eq!(due(), 2, "a failed tidy leaves her due");
         assert_eq!(office.tidy_tick(now()).unwrap(), 0, "one that failed leaves the next to the usual pace");
 
         let approved = Run::new(&ada.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }, "Make the changes.".into(), now());
         assert!(office.db().insert_run(&approved, &approved.id).unwrap());
         assert!(brief_and_end(&office, &ada, approved, true).upgrade.is_none(), "an approved tidy makes only the approved changes");
-        assert_eq!(due(), 1, "and never does the upgrade");
+        assert_eq!(due(), 2, "and never does the upgrade");
 
         let again = ticked(&office, &ada, now() + chrono::Duration::days(8)).expect("a week on, it is tried again whatever it finds");
         assert_eq!(again.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
@@ -2025,7 +2054,7 @@ mod tests {
         brief_and_end(&office, &e, log.clone(), true);
         assert_eq!(decided(), vec![("SKILL.md".into(), SizeOutcome::Split, split.id.clone()), ("log.md".into(), SizeOutcome::Kept, log.id.clone())]);
 
-        billing(&office, &e, 9_000);
+        billing(&office, &e, 5_000);
         fs::remove_file(office.skills_dir(&e.id).join("ada-billing/log.md")).unwrap();
         brief_and_end(&office, &e, tidy_from(&office, &e, 0), true);
         assert_eq!(decided(), vec![], "no longer long, so nothing is kept about it");
@@ -2422,7 +2451,7 @@ mod tests {
         assert_eq!(manual.prompt, format!("Tidy your skills and notes: {}", UPGRADE));
         assert!(brief_and_end(&office, &dee, manual, true).upgrade.is_some(), "her next tidy by hand carries it");
         let u = office.db().upgrades().unwrap();
-        assert_eq!([&ada, &bo, &cy, &dee].map(|e| u.of(&e.id).len()), [0, 1, 0, 0]);
+        assert_eq!([&ada, &bo, &cy, &dee].map(|e| u.of(&e.id).len()), [0, 2, 0, 0]);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

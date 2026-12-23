@@ -206,6 +206,20 @@ pub struct TidyBrief {
     /// The rules the employee's runs wrote with nobody watching since their last tidy, one line each as the weekly
     /// review lists them. Empty for an approved tidy.
     pub unattended: Vec<String>,
+    /// How a page they rewrite goes in.
+    pub rewrites: Rewrites,
+}
+
+/// Where an employee stands with rewriting their pages as the principles behind them (`rewrite_skill`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Rewrites {
+    /// You have not said yes to one of theirs: the next goes to you on a card.
+    #[default]
+    First,
+    /// Their first waits on a card, so this tidy rewrites none.
+    Waiting,
+    /// You said yes to one, so each goes in once it passes its test.
+    Trusted,
 }
 
 /// How one shared reference an employee's skills point to changed since their last tidy.
