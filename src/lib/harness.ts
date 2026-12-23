@@ -1,4 +1,4 @@
-import type { Employee, Harness } from "../api/types";
+import type { Employee, Harness, ModelOption } from "../api/types";
 
 export const HARNESSES: Harness[] = ["claude", "codex"];
 
@@ -24,3 +24,22 @@ export const modelApplies = (harness: Harness, model: string): boolean => {
     return !(m.startsWith("claude") || m.startsWith("anthropic") || CLAUDE_NAMES.some((a) => m === a || m.startsWith(`${a}[`)));
   return !(m.startsWith("gpt") || m.startsWith("codex") || /^o\d/.test(m));
 };
+
+type RunsOn = Pick<Employee, "harness" | "model">;
+export type ModelChoice = { id: string; label: string; note?: string; group?: string; runsOn: RunsOn };
+
+/** Everything an employee can run on, as one list: the office's default, then each harness with its own default and its
+ *  models. `now` is the id of what they run on, and a saved model the lists lack is added so it still shows. A model of
+ *  the office's harness leaves an employee who follows the office following it. */
+export function modelChoices(e: RunsOn, office: Harness, models: Record<Harness, ModelOption[] | undefined>): { choices: ModelChoice[]; now: string } {
+  const current = harnessFor(e, office);
+  const choices: ModelChoice[] = [{ id: "", label: "Office default", note: HARNESS_NAME[office], runsOn: { harness: null, model: null } }];
+  for (const h of HARNESSES) {
+    const group = HARNESS_NAME[h];
+    const add = (model: string, label: string) => choices.push({ id: `${h}:${model}`, label, group, runsOn: { harness: e.harness === null && h === office ? null : h, model } });
+    choices.push({ id: `${h}:`, label: `${group} default`, note: `Whatever ${group} is set to`, group, runsOn: { harness: h, model: null } });
+    for (const m of models[h] ?? []) add(m.id, m.name);
+    if (h === current && e.model !== null && !models[h]?.some((m) => m.id === e.model)) add(e.model, (h === "claude" && CLAUDE_ALIASES.find((a) => a.value === e.model)?.label) || e.model);
+  }
+  return { choices, now: e.harness === null && e.model === null ? "" : `${current}:${e.model ?? ""}` };
+}
