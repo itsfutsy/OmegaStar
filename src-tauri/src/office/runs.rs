@@ -4551,6 +4551,50 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// `run`, in progress with this transcript when OmegaStar last closed.
+    fn left_running(dir: &Path, ada: &Employee, mut run: Run, transcript: &[String]) -> Run {
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.save_employee(ada).unwrap();
+        db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        (run.state, run.started_at) = (RunState::Running, Some(now()));
+        let folder = dir.join("runs").join(&run.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(TRANSCRIPT), transcript.join("\n")).unwrap();
+        db.insert_run(&run, &run.id).unwrap();
+        db.save_run(&run).unwrap();
+        run
+    }
+
+    #[tokio::test]
+    async fn a_run_that_reported_while_a_timer_of_its_own_ran_carries_on_after_a_restart() {
+        let dir = temp_dir("restart-timer");
+        let ada = fixtures::employee();
+        let timer = helpers_line(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "Wait until 10:30 am" }]));
+        let transcript = [timer, result_line("Two of the three letters are out. A timer wakes me at 10:30 for the last one.")];
+        let run = left_running(&dir, &ada, Run::new(&ada.id, task("Send the letters"), "Send the letters, an hour apart.".into(), now()), &transcript);
+        let office = open_office(&dir).await;
+        let saved = office.run(&run.id).unwrap();
+        assert_eq!((saved.state, saved.restarted, saved.summary), (RunState::Queued, true, None), "the restart stopped the timer, so the last letter is still to send");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn quitting_omegastar_often_never_loses_a_run() {
+        let dir = temp_dir("restart-often");
+        let ada = fixtures::employee();
+        let mut run = left_running(&dir, &ada, Run::new(&ada.id, task("Count the stock"), "Count the stock.".into(), now()), &[]);
+        for restarts in 1..=5 {
+            let office = open_office(&dir).await;
+            let saved = office.run(&run.id).unwrap();
+            assert_eq!((saved.state, saved.restarts), (RunState::Queued, restarts));
+            office.shutdown();
+            drop(office);
+            run = left_running(&dir, &ada, saved, &[]);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_newer_routine_card_replaces_the_older_ones() {
         let dir = temp_dir("cards");
@@ -5034,12 +5078,10 @@ mod tests {
         (office, run, dir, ending)
     }
 
-    #[cfg(unix)]
     fn helpers_line(tasks: Value) -> String {
         json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }).to_string()
     }
 
-    #[cfg(unix)]
     fn result_line(text: &str) -> String {
         json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text }).to_string()
     }
