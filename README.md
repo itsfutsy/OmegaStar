@@ -63,7 +63,7 @@ Give an employee a task and correct the result in conversation. For example, ask
 
 | Step | You | Your employee |
 |---|---|---|
-| **1. Hire** | Pick a role and describe what a good result looks like. | Reads their responsibilities before each task. You can change them in **Edit details** or in conversation. |
+| **1. Hire** | Pick a role and describe what a good result looks like. | Reads their responsibilities before each task. You can change them on their page, under **Job**, or in conversation. |
 | **2. Work together** | Ask for the first result and give feedback. | Saves reusable steps and updates the original procedure when you correct it. Recent skills appear on their profile. |
 | **3. Delegate** | Say what should happen regularly and when to ask you first. | Checks for an existing schedule, arranges the work and reviews what to keep, change or stop. |
 
@@ -149,9 +149,9 @@ Claude Code's own sub-agents, agent teams and scheduled tasks are building block
 <details>
 <summary><b>Is it safe to give employees my computer?</b></summary>
 
-Employees run under your login without a sandbox. Supervised employees can edit files in their own folder and use permitted tools. Existing folder grants and allow rules still apply. Review or remove them in **Edit details → Permissions**. Autonomous employees can run commands across your computer without asking, including commands that delete data.
+Employees run under your login without a sandbox. Supervised employees can edit files in their own folder and use permitted tools. Existing folder grants and allow rules still apply. Review or remove them on the employee’s page, under **Settings**. Autonomous employees can run commands across your computer without asking, including commands that delete data.
 
-Browser control and automatic tidying start on. Browser control uses your signed-in Chrome and requires the Claude in Chrome extension. Change either setting under **Edit details → Advanced**. Claude Code’s [native desktop computer use](https://code.claude.com/docs/en/computer-use) requires an interactive session and approval. OmegaStar’s background runs cannot enable that feature.
+Browser control and automatic tidying start on. Browser control uses your signed-in Chrome and requires the Claude in Chrome extension. Change either one on the employee’s page, under **Settings**. Claude Code’s [native desktop computer use](https://code.claude.com/docs/en/computer-use) requires an interactive session and approval. OmegaStar’s background runs cannot enable that feature.
 
 </details>
 
