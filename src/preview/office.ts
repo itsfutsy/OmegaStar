@@ -648,7 +648,7 @@ export function fullOffice(): World {
       why: "Resume has Mae finish only that work, checking first what is already done.", key: "loose-ends:loose-1",
       proposal: { type: "resume", helpers: cutOff },
       brief: [
-        { label: "Cut off", text: `Claude Code stopped these before they finished: ${cutOff.map((n) => `"${n}"`).join(", ")}.`, shows: null },
+        { label: "Cut off", text: `These were stopped before they finished: ${cutOff.map((n) => `"${n}"`).join(", ")}.`, shows: null },
         { label: "Resume", text: "Mae finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice.", shows: null },
       ],
     })],

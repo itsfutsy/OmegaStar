@@ -274,9 +274,12 @@ something now, hand it to them with `ask_colleague`."
 /// conversation it resumes already holds the message it was answering.
 pub(super) const LIMIT_RETRY_NOTE: &str = "OmegaStar: the usage limit or a rate limit stopped you before you could answer. It has passed now, so carry on with the message above.";
 
-/// The first message of a run that goes again after OmegaStar stopped while it was in progress. Its live cards
-/// went with it, so it is told to raise again any it still needs.
-pub(super) const RESTART_NOTE: &str = "OmegaStar: the app restarted before you could answer, so carry on with the message above. Any card you raised since that message was lost in the restart: raise it again if you still need it.";
+/// The first message of a run that goes again after OmegaStar stopped while it was in progress. Its helpers and live
+/// cards went with it, and so did any report it gave while those helpers worked (`settle`), so it is told of each.
+pub(super) const RESTART_NOTE: &str = "OmegaStar: the app restarted before you had finished, so carry on with the message above. \
+Every sub-agent, background command and timer you had running was stopped: check what each had already done, then start again only what is still needed. \
+Any card you raised since that message was lost in the restart: raise it again if you still need it. \
+If you had already reported, that report was not delivered: put what still matters from it in your final message.";
 
 /// The prompt, followed by the absolute path of each attached file.
 fn with_attachments(prompt: &str, dir: &Path, names: &[String]) -> String {
@@ -339,7 +342,7 @@ fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
 /// Never quote prior assistant progress as new user input. Keep the latest tool
 /// identifiers and safe file paths but leave command arguments and output out.
 fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
-    let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Raise any still-needed decision card again.");
+    let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Every sub-agent, background command and timer you had running was stopped. Raise any still-needed decision card again, and repeat what still matters from any report of yours in the recent activity below: it was not delivered.");
     let mut progress = vec![];
     for line in log.lines().rev() {
         for event in crate::harness::read_record(line, &s.employee_dir).events.into_iter().rev() {

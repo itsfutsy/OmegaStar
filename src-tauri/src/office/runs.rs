@@ -1829,7 +1829,7 @@ fn helpers_stopped(stderr: &str, here: Vec<String>) -> Option<Vec<String>> {
 /// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), and puts on
 /// it the one card that offers to resume them, unless it has that card already. Returns the card's message when it
 /// is new, for the desktop notification. A run that failed reaches you anyway, so it is left as it is. Pure.
-fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
+pub(super) fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
     if run.state != RunState::Succeeded {
         return None;
     }
@@ -2509,7 +2509,9 @@ mod tests {
         let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
         (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
         let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
-        (later.state, later.started_at, later.restarts) = (RunState::Running, Some(now()), RESTART_RETRIES);
+        (later.state, later.started_at, later.crashes) = (RunState::Running, Some(now()), CRASH_RETRIES);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(RUNNING_MARKER), "").unwrap();
         let folder = dir.join("runs").join(&later.id);
         fs::create_dir_all(&folder).unwrap();
         let typed = |id: &str, text: &str| RunEvent::User { text: text.into(), id: Some(id.into()) };

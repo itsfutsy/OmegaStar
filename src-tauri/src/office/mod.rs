@@ -103,9 +103,9 @@ pub(crate) const RUNNING_MARKER: &str = "omega.running";
 const BEFORE_SNAPSHOT: &str = "before.json";
 /// In a run's folder: its transcript, one JSON event per line.
 const TRANSCRIPT: &str = "transcript.jsonl";
-/// Times a run OmegaStar stopped mid-turn goes back to the queue before it is lost, so one that keeps
-/// crashing the app cannot loop.
-const RESTART_RETRIES: u32 = 3;
+/// Times a run goes back to the queue after OmegaStar crashed under it before it is lost, so one that keeps
+/// crashing the app cannot loop. Quitting or updating OmegaStar never counts.
+const CRASH_RETRIES: u32 = 3;
 const DEFAULT_PROMPT: &str = "Work toward your objective. Start from your role skill, pick the most valuable next step, do it, and report.";
 
 /// OMEGASTAR_DATA_DIR, or the channel's own folder: only a release build opens the real office, since an
@@ -663,10 +663,8 @@ impl Office {
         Ok(())
     }
 
-    /// Settles the runs a previous session left running: a run whose transcript ends in a result is
-    /// finished from it, the rest go back to the queue to carry on in their session, or are lost once they
-    /// have too often. Either way the skill edits since its start are recorded when its snapshot survived.
-    /// Returns the runs.
+    /// Settles the runs a previous session left running (`settle`), and records the skill edits since each one's
+    /// start when its snapshot survived. Returns the runs.
     fn recover(&self) -> Result<Vec<Run>> {
         let lost = if self.0.crashed { "OmegaStar closed unexpectedly while this run was in progress." } else { "OmegaStar stopped while this run was in progress." };
         let db = self.db();
@@ -692,7 +690,9 @@ impl Office {
             let left = Leftover {
                 transcript: &transcript,
                 home: &home,
+                name: employee.as_ref().map_or("", |e| &e.name),
                 supervised,
+                crashed: self.0.crashed,
                 modified: fs::metadata(&path).and_then(|m| m.modified()).ok().map(Ts::from),
                 now: now(),
                 stderr_tail: fs::read_to_string(run_dir.join("stderr.log")).ok().and_then(|s| runs::stderr_tail(&s)),
@@ -743,7 +743,11 @@ struct Leftover<'a> {
     transcript: &'a str,
     /// The employee's folder, which the transcript's paths are relative to.
     home: &'a Path,
+    /// The employee's name.
+    name: &'a str,
     supervised: bool,
+    /// The last session did not quit cleanly.
+    crashed: bool,
     /// When the transcript was last written.
     modified: Option<Ts>,
     now: Ts,
@@ -752,9 +756,11 @@ struct Leftover<'a> {
     skills: Option<(own_skills::Snapshot, own_skills::Snapshot)>,
 }
 
-/// Finishes a run from its transcript when its turn had ended. Otherwise puts it back in the queue, as if it
-/// never started, to carry on in its session, or marks it lost with `lost` once it has been back
-/// `RESTART_RETRIES` times. A run back in the queue before is judged by its last attempt's lines alone
+/// Finishes a run from its transcript when its turn had ended, well or not, and no helper of it was still working:
+/// OmegaStar stopped those too, so what it said was not its last word. Otherwise puts it back in the queue, as if it never
+/// started, to carry on in its session. Once OmegaStar has crashed under it more than `CRASH_RETRIES` times, a run
+/// that had reported finishes from its report with its helpers as loose ends, and any other is marked lost with
+/// `lost`. A run back in the queue before is judged by its last attempt's lines alone
 /// (`Run::attempt_from`): an earlier attempt's result, such as the limit that sent it back, is not how this one
 /// ended. Returns the skill edits it saw, its own being those its calls wrote. Pure.
 fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
@@ -769,7 +775,9 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
     if let Some(cost) = harness::run_cost(&recovered.spent, prior) {
         run.cost_usd = Some(run.cost_usd.unwrap_or_default() + cost);
     }
-    match recovered.recovered_outcome().filter(|o| !(o.ok && pending)) {
+    let again = !left.crashed || run.crashes < CRASH_RETRIES;
+    let helpers = recovered.helpers().to_vec();
+    match recovered.recovered_outcome().filter(|o| !(o.ok && pending || again && !helpers.is_empty())) {
         Some(o) => {
             let (state, error) = runs::state_of(&o, left.stderr_tail);
             let ended = left.modified.unwrap_or(left.now);
@@ -792,11 +800,16 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             if matches!(run.kind, RunKind::Tidy { .. }) {
                 run.proposed = harness::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
             }
+            let cut_off: Vec<String> = helpers.iter().filter(|h| !h.nested()).map(|h| h.name.clone()).collect();
+            if !cut_off.is_empty() {
+                runs::flag_loose_ends(run, Some(cut_off), left.name);
+            }
         }
-        None if run.restarts < RESTART_RETRIES => {
+        None if again => {
             run.state = RunState::Queued;
             run.started_at = None;
             run.restarts += 1;
+            run.crashes += u32::from(left.crashed);
             run.restarted = true;
             run.attempt_from = left.transcript.len() as u64;
         }
@@ -931,7 +944,7 @@ mod tests {
     }
 
     fn left<'a>(transcript: &'a str, skills: Option<(own_skills::Snapshot, own_skills::Snapshot)>) -> Leftover<'a> {
-        Leftover { transcript, home: home(), supervised: true, modified: Some(started() + chrono::Duration::minutes(8)), now: now(), stderr_tail: None, skills }
+        Leftover { transcript, home: home(), name: "Ada", supervised: true, crashed: true, modified: Some(started() + chrono::Duration::minutes(8)), now: now(), stderr_tail: None, skills }
     }
 
     #[test]
@@ -1046,9 +1059,52 @@ mod tests {
     #[test]
     fn a_run_cut_off_too_often_is_lost() {
         let mut r = running();
-        r.restarts = RESTART_RETRIES;
+        r.crashes = CRASH_RETRIES;
         settle(&mut r, left(&assistant("Reading."), None), LOST);
-        assert_eq!((r.state, r.error.as_deref(), r.restarts), (RunState::Lost, Some(LOST), RESTART_RETRIES));
+        assert_eq!((r.state, r.error.as_deref(), r.crashes), (RunState::Lost, Some(LOST), CRASH_RETRIES));
+
+        // Quitting OmegaStar is no sign that the run crashes it.
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, Leftover { crashed: false, ..left(&assistant("Reading."), None) }, LOST);
+        assert_eq!((r.state, r.crashes), (RunState::Queued, CRASH_RETRIES));
+    }
+
+    #[test]
+    fn a_report_given_while_helpers_still_worked_is_not_the_last_word() {
+        let helpers = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }).to_string();
+        let build = helpers(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "npm test" }]));
+        let working = [build.clone(), result("The tests are running.", 1)].join("\n");
+        let mut r = running();
+        settle(&mut r, left(&working, None), LOST);
+        assert_eq!((r.state, r.summary, r.restarts, r.crashes), (RunState::Queued, None, 1, 1));
+
+        // A turn an error ended waits for its helper too.
+        let failed = json!({ "type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "duration_ms": 500, "result": "API Error: 529 Overloaded" });
+        let mut r = running();
+        settle(&mut r, left(&[build.clone(), failed.to_string()].join("\n"), None), LOST);
+        assert_eq!((r.state, r.error, r.restarts), (RunState::Queued, None, 1));
+
+        // Its helper finished before it reported, so the report stands.
+        let done = [build.clone(), helpers(json!([])), result("The tests pass.", 1)].join("\n");
+        let mut r = running();
+        settle(&mut r, left(&done, None), LOST);
+        assert_eq!((r.state, r.summary.as_deref(), r.loose_ends), (RunState::Succeeded, Some("The tests pass."), None));
+
+        // Out of retries, it keeps its report and says what was cut off.
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, left(&working, None), LOST);
+        assert_eq!((r.state, r.summary.as_deref()), (RunState::Succeeded, Some("The tests are running.")));
+        assert_eq!(r.loose_ends, Some(vec!["npm test".to_string()]));
+        assert_eq!(r.needs_you, ["Ada's helpers were cut off. Resume what's left?"]);
+
+        // What a helper started is not the employee's to resume, as in a live run.
+        let nested = helpers(json!([{ "task_id": "b2", "task_type": "local_bash", "description": "tail -f server.log", "parent_task_id": "a1" }]));
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, left(&[nested, result("The tests are running.", 1)].join("\n"), None), LOST);
+        assert_eq!((r.state, r.loose_ends, r.needs_you), (RunState::Succeeded, None, vec![]));
     }
 
     #[test]

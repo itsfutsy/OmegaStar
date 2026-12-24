@@ -1101,11 +1101,12 @@ mod tests {
         let cy = employee(&o.db, "Cy", Some(&bo.id));
         let asker = saved_run(&o.db, &bo, RunKind::Manual, "Price the stock.", RunState::Succeeded, 25, None);
         let lost = saved_run(&o.db, &cy, delegated(&asker), "Check the prices.", RunState::Running, 20, None);
-        // Both already went back to the queue as often as a run may, so this restart loses them.
+        // Both already went back to the queue after as many crashes as a run may, so this one loses them.
         for mut r in [parent.clone(), lost.clone()] {
-            r.restarts = RESTART_RETRIES;
+            r.crashes = CRASH_RETRIES;
             o.db.save_run(&r).unwrap();
         }
+        fs::write(o.dir.join(RUNNING_MARKER), "").unwrap();
 
         let office = open_office(&o.dir).await;
         assert!(delivered(&o.db, &child), "the lost manager still gets the report that waited for it");
@@ -1477,10 +1478,11 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
         let o = office();
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
-        // The restart loses one asker's run, out of retries, and puts the other back in the queue.
+        // The crash loses one asker's run, out of retries, and puts the other back in the queue.
         let mut lost = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
-        lost.restarts = RESTART_RETRIES;
+        lost.crashes = CRASH_RETRIES;
         o.db.save_run(&lost).unwrap();
+        fs::write(o.dir.join(RUNNING_MARKER), "").unwrap();
         let again = saved_run(&o.db, &ada, RunKind::Manual, "Price the launch.", RunState::Running, 30, None);
         let mut owed = vec![];
         for (n, parent) in [&lost, &again].into_iter().enumerate() {

@@ -59,6 +59,11 @@ impl Attempt {
         new
     }
 
+    /// The helpers still working at its last line, as the live run waits for them.
+    pub fn helpers(&self) -> &[Helper] {
+        &self.orphans.working
+    }
+
     /// A restart cannot recover an exit code. Only a completed parent
     /// segment with no later work is eligible for settlement.
     pub fn recovered_outcome(self) -> Option<Outcome> {
