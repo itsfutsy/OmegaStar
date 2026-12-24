@@ -94,7 +94,7 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
         summary: `${s.paused ? "All schedules paused. " : ""}Runs on ${HARNESS_NAME[s.harness]}, ${s.maxConcurrentRuns} at a time`,
         rows: (
           <>
-            <Row title="Employees run on" desc="You can choose another for one employee in their Advanced settings.">
+            <Row title="Employees run on" desc="You can choose another for one employee under Settings on their page.">
               <div className="seg" role="group" aria-label="Employees run on">
                 {HARNESSES.map((h) => (
                   <button key={h} aria-pressed={s.harness === h} onClick={() => change("Employees run on", (x) => ({ ...x, harness: h }))}>{HARNESS_NAME[h]}</button>

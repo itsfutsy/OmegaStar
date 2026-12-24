@@ -63,14 +63,14 @@ Give an employee a task and correct the result in conversation. For example, ask
 
 | Step | You | Your employee |
 |---|---|---|
-| **1. Hire** | Pick a role and describe what a good result looks like. | Reads their responsibilities before each task. You can change them in **Edit details** or in conversation. |
+| **1. Hire** | Pick a role and describe what a good result looks like. | Reads their responsibilities before each task. You can change them on their page, under **Job**, or in conversation. |
 | **2. Work together** | Ask for the first result and give feedback. | Saves reusable steps and updates the original procedure when you correct it. Recent skills appear on their profile. |
 | **3. Delegate** | Say what should happen regularly and when to ask you first. | Checks for an existing schedule, arranges the work and reviews what to keep, change or stop. |
 
 - **People.** Record each person's role, strengths and channels (Teams, Slack, email, Jira and more), each with a "When to use" line. Employees reach out with their CLI tools, and OmegaStar tracks each request: a reply resumes the work, and without one the employee nudges once, then carries on.
 - **Managers and colleagues.** Managers delegate to their direct reports and hear back in batches, employees ask each other for help or pass on news without starting work, and any of them can propose a hire for you to approve.
 - **Several things at once.** Every conversation with an employee is its own thread and runs alongside the rest of their work, so you can have several going at once. When a colleague answers something they asked along the way, the answer comes back into that conversation. Mark it done when it's finished and it moves to the Archive. To steer work in progress, write in its conversation: the employee sees it as they work.
-- **Routines and the Inbox.** Employees maintain their own schedules. Ask in conversation to start, change or stop recurring work. Open **Routines & follow-ups** on a profile for timing, results and past runs. Schedules run from the tray and can keep to business hours. Decisions, hire proposals, questions and blocked actions reach your Inbox. Finished conversations go to the Archive. See usage by employee and routine in **Usage**.
+- **Routines and the Inbox.** Employees maintain their own schedules. Ask in conversation to start, change or stop recurring work. Open **Routines** on their page for timing, results and past runs. Schedules run from the tray and can keep to business hours. Decisions, hire proposals, questions and blocked actions reach your Inbox. Finished conversations go to the Archive. See usage by employee and routine in **Usage**.
 - **Skills that grow.** Each employee's role skill routes to small, one-job skills they write as you teach. What you teach is distilled into principles, with your own words kept beside them. When a page grows too long, a tidy rewrites it and tries it against the old one, and the first rewrite from each employee waits for your yes. Skills say how things are now: tidies run on their own, big restructures wait for your approval, a rule you taught is put back if a tidy drops it unless your newer word replaced it, and every skill edit can be undone. A lesson that's true for everyone goes to the company page with one tap from you, so every employee learns it, and a line that updates one already there takes its place.
 - **You stay in charge.** New employees are Supervised. Review a blocked action in the Inbox and choose **Allow once** or **Always allow** to retry it. Use **Pause schedules** in Settings to stop scheduled work across the office.
 - **Runs under your login.** Employees use Claude Code or Codex on your computer. You can change the default in Settings.
@@ -149,9 +149,9 @@ Claude Code's own sub-agents, agent teams and scheduled tasks are building block
 <details>
 <summary><b>Is it safe to give employees my computer?</b></summary>
 
-Employees run under your login without a sandbox. Supervised employees can edit files in their own folder and use permitted tools. Existing folder grants and allow rules still apply. Review or remove them in **Edit details → Permissions**. Autonomous employees can run commands across your computer without asking, including commands that delete data.
+Employees run under your login without a sandbox. Supervised employees can edit files in their own folder and use permitted tools. Existing folder grants and allow rules still apply. Review or remove them on the employee’s page, under **Settings**. Autonomous employees can run commands across your computer without asking, including commands that delete data.
 
-Browser control and automatic tidying start on. Browser control uses your signed-in Chrome and requires the Claude in Chrome extension. Change either setting under **Edit details → Advanced**. Claude Code’s [native desktop computer use](https://code.claude.com/docs/en/computer-use) requires an interactive session and approval. OmegaStar’s background runs cannot enable that feature.
+Browser control and automatic tidying start on. Browser control uses your signed-in Chrome and requires the Claude in Chrome extension. Change either one on the employee’s page, under **Settings**. Claude Code’s [native desktop computer use](https://code.claude.com/docs/en/computer-use) requires an interactive session and approval. OmegaStar’s background runs cannot enable that feature.
 
 </details>
 
@@ -181,7 +181,7 @@ Employees can use your CLI tools, user-level MCP servers and claude.ai connector
 <details>
 <summary><b>Can I bring my own skills? Will it touch my setup?</b></summary>
 
-Yes. Open the full Skills section on the employee’s profile and choose **Import skills** to copy procedures for them to organise. New employees start with Claude Code’s bundled skills and their own role guide. Personal skills and plugins stay separate by default. OmegaStar changes your skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash. Employees live in OmegaStar's own folder, and there's no account, cloud service or telemetry. The one exception is opt-in: pair a phone in Settings and the two talk through OmegaStar's relay, sealed end to end so it can't read your Inbox.
+Yes. Open **Skills** on the employee’s page and choose **Import skills** to copy procedures for them to organise. New employees start with Claude Code’s bundled skills and their own role guide. Personal skills and plugins stay separate by default. OmegaStar changes your skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash. Employees live in OmegaStar's own folder, and there's no account, cloud service or telemetry. The one exception is opt-in: pair a phone in Settings and the two talk through OmegaStar's relay, sealed end to end so it can't read your Inbox.
 
 </details>
 
