@@ -569,7 +569,7 @@ export function InboxScreen() {
     } else if (whoEmployee) {
       card = (
         <EmptyCard title={`Nothing from ${firstName(whoEmployee.name)} in the Archive`}>
-          <p>Their conversations land here once they need nothing more from you. Find quiet runs under Routines &amp; follow-ups on {firstName(whoEmployee.name)}'s page.</p>
+          <p>Their conversations land here once they need nothing more from you. Find quiet runs under Routines on {firstName(whoEmployee.name)}'s page.</p>
           <div className="ibx-empty-acts"><button type="button" className="btn btn-primary" onClick={() => pickWho(null)}>Show everyone's</button></div>
         </EmptyCard>
       );
