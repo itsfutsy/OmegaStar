@@ -4,7 +4,7 @@ import { decoded } from "./format";
 import { YOU_ID } from "./org";
 import { conversationOf, threadFocus } from "./threads";
 
-/** Routines ("work"), the full skills list or the Details editor. Without a part, show the employee overview. */
+/** An employee's Routines ("work"), Skills or Settings ("profile") tab. Without one, their page opens on Job. */
 export type PanelTab = "work" | "skills" | "profile";
 /** The Inbox's tabs. */
 export type InboxView = "inbox" | "snoozed" | "archive";
