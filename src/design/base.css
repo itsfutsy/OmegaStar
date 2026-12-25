@@ -134,8 +134,7 @@ input, textarea { caret-color: var(--live); }
 .status-wait::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 /* Done carries an icon or nothing before the word instead of a dot. */
 .status-ok { color: var(--ok-text); }
-.status-ok::before, .status-plain::before { display: none; }
-.status-plain { color: var(--muted); font-weight: 500; }
+.status-ok::before { display: none; }
 
 /* ------------------------------------------------ switch */
 .switch { position: relative; display: inline-flex; width: 28px; height: 16px; flex: none; }
