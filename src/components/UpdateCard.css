@@ -29,7 +29,7 @@
 }
 .shell-collapsed .update-mini::before { content: ""; position: absolute; top: 7px; right: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--side-ink); box-shadow: 0 0 0 2px var(--side); }
 .shell-collapsed .update-mini:hover:not(:disabled) { background: color-mix(in oklab, var(--side-fill) 70%, var(--side)); }
-/* Armed: the next press restarts; the dot turns pale coral and its tooltip says what a restart stops. */
+/* Armed: the next press restarts; the dot turns pale coral and its tooltip says what becomes of running work. */
 .shell-collapsed .update-mini-armed { background: var(--side-fill); }
 .shell-collapsed .update-mini-armed::before { background: var(--side-attn); }
 .shell-collapsed .update-mini:disabled { opacity: 0.55; }

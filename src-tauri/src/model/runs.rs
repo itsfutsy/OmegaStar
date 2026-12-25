@@ -366,6 +366,9 @@ pub struct Run {
     /// Times the run went back to the queue because OmegaStar stopped while it was in progress.
     #[serde(default)]
     pub restarts: u32,
+    /// How many of `restarts` followed a crash. Only these count towards losing it.
+    #[serde(default)]
+    pub crashes: u32,
     /// It last went back to the queue because OmegaStar stopped, not the usage limit; its next attempt is told which.
     #[serde(default)]
     pub restarted: bool,
@@ -410,9 +413,9 @@ pub struct Run {
     /// For a delegated or asked run: its report waits at the top of the asker's next run and starts none, unless it failed.
     #[serde(default)]
     pub quiet: bool,
-    /// It succeeded, but Claude Code stopped helpers of it (sub-agents, monitors, shells) that were still working, so
-    /// it finished with loose ends: their names as Claude Code gave them, empty when it named none. None when it
-    /// stopped none.
+    /// It succeeded, but helpers of it (sub-agents, monitors, shells) were stopped while still working, by Claude Code
+    /// or a crash, so it finished with loose ends: their names as Claude Code gave them, empty when it named none.
+    /// None when none were stopped.
     #[serde(default)]
     pub loose_ends: Option<Vec<String>>,
     /// For a delegated or asked run: follow-ups that ended while its asker's run still worked, in the order they ended.
@@ -461,6 +464,7 @@ impl Run {
             transient_retries: 0,
             limited: false,
             restarts: 0,
+            crashes: 0,
             restarted: false,
             attempt_from: 0,
             score: None,

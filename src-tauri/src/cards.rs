@@ -874,14 +874,14 @@ pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<St
     Some(format!("The company page now has a line on this: \"{said}\". If your line \"{line}\" says something it does not, propose only that part."))
 }
 
-/// The card OmegaStar raises on run `run_id` of `name`'s when Claude Code stopped `helpers` of it that were still
+/// The card OmegaStar raises on run `run_id` of `name`'s when `helpers` of it were stopped while still
 /// working (`Run::loose_ends`): Resume what's left, or No, which the app shows as Dismiss. One per run, by its key.
 pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
     let names = quoted(&helpers);
     let cut_off = if names.is_empty() {
-        "Claude Code stopped them before they finished, without saying which.".to_string()
+        "They were stopped before they finished, and it is not known which.".to_string()
     } else {
-        format!("Claude Code stopped these before they finished: {names}.")
+        format!("These were stopped before they finished: {names}.")
     };
     let mut card = Card::new(
         &format!("{name}'s helpers were cut off. Resume what's left?"),
@@ -1023,8 +1023,8 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {
         (Proposal::Resume { helpers }, true) => {
             let which = match quoted(helpers) {
-                n if n.is_empty() => "Claude Code stopped helpers of yours (it did not say which) before they finished.".to_string(),
-                n => format!("Claude Code stopped these helpers of yours before they finished: {n}."),
+                n if n.is_empty() => "Helpers of yours were stopped before they finished (it is not known which).".to_string(),
+                n => format!("These helpers of yours were stopped before they finished: {n}."),
             };
             format!("{which} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
         }

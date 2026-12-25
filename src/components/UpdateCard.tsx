@@ -44,7 +44,7 @@ export function UpdateCard() {
   };
   // The button keeps one short word; what is happening is the line under the title.
   const label = failed ? "Retry" : "Restart";
-  const tip = installing ? "Updating…" : armed ? "Restarting stops work in progress. Click again to restart" : `Update ready: version ${version}`;
+  const tip = installing ? "Updating…" : armed ? "Work in progress carries on after the restart. Click again to restart" : `Update ready: version ${version}`;
 
   return (
     <>
@@ -63,7 +63,7 @@ export function UpdateCard() {
         <div className="collapse" data-open={asking}>
           <div>
             <div className="update-confirm" data-esc-stop onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setAsking(false); } }}>
-              <p>Restarting stops work in progress.</p>
+              <p>Work in progress pauses, then carries on after the restart.</p>
               <div className="update-confirm-acts">
                 <button className="btn btn-sm btn-ghost" onClick={() => setAsking(false)} tabIndex={asking ? 0 : -1}>Keep</button>
                 <button className="btn btn-sm update-btn" onClick={install} tabIndex={asking ? 0 : -1}>Restart</button>
@@ -75,7 +75,7 @@ export function UpdateCard() {
       <button
         className={`update-mini ${armed ? "update-mini-armed" : ""}`} disabled={installing} data-tip={tip}
         onClick={working && !installing && !armed ? () => setArmed(true) : install}
-        aria-label={armed ? "Restarting stops work in progress. Press again to restart and update" : `Update OmegaStar to ${version}`}
+        aria-label={armed ? "Work in progress carries on after the restart. Press again to restart and update" : `Update OmegaStar to ${version}`}
       >
         <Icon name="refresh" size={15} />
       </button>
