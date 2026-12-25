@@ -27,7 +27,7 @@ mod work;
 mod work_lines;
 
 pub use handoffs::Handoff;
-pub use visuals::{image_data_url, image_mime, PAGE_CSP};
+pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
 use visuals::read_file;
 
 use crate::backup;

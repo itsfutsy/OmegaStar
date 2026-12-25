@@ -113,7 +113,7 @@ pub async fn open_attachment(app: AppHandle, office: O<'_>, run_id: String, name
 
 /// A local image an agent mentioned by its full path.
 fn image_path(path: &str) -> Result<std::path::PathBuf> {
-    let full = report_path(path)?;
+    let full = office::report_path(path)?;
     office::image_mime(&full).map(|_| full).ok_or_else(|| AppError::invalid(format!("{path} is not a local image")))
 }
 
@@ -152,46 +152,10 @@ pub(crate) fn open_or_reveal(app: &AppHandle, path: &Path) -> std::result::Resul
     }
 }
 
-/// A path from a report as a full path, with a leading `~/` expanded. One that is not there but has a `%` in it
-/// is tried percent-decoded too, since a link or a file URL writes a space as `%20`.
-fn report_path(path: &str) -> Result<std::path::PathBuf> {
-    let full = |path: &str| {
-        let full = match path.strip_prefix("~/") {
-            Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
-            None => Some(std::path::PathBuf::from(path)),
-        };
-        full.filter(|p| p.is_absolute())
-    };
-    let first = full(path).ok_or_else(|| AppError::invalid(format!("{path} is not a full path")))?;
-    if first.exists() || !path.contains('%') {
-        return Ok(first);
-    }
-    Ok(percent_decoded(path).and_then(|p| full(&p)).filter(|p| p.exists()).unwrap_or(first))
-}
-
-/// `s` with each `%XX` turned back into the byte it stands for, or None when that is not text.
-fn percent_decoded(s: &str) -> Option<String> {
-    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
-    let hex = |at: usize| b.get(at).and_then(|c| (*c as char).to_digit(16));
-    while i < b.len() {
-        match (b[i], hex(i + 1), hex(i + 2)) {
-            (b'%', Some(hi), Some(lo)) => {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// A path from a report (`report_path`) with its links followed, so a link named like a document cannot point at a
-/// program.
+/// A path from a report (`office::report_path`) with its links followed, so a link named like a document cannot point
+/// at a program.
 fn resolved_report_path(path: &str) -> Result<std::path::PathBuf> {
-    std::fs::canonicalize(report_path(path)?).map_err(|e| match e.kind() {
+    std::fs::canonicalize(office::report_path(path)?).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => AppError::not_found(format!("Nothing is at {path} any more.")),
         _ => AppError::internal(format!("Could not open {path}: {e}")),
     })
@@ -652,7 +616,6 @@ pub async fn install_update(app: AppHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn documents_and_folders_open_programs_are_only_shown() {
@@ -692,31 +655,5 @@ mod tests {
             assert_eq!(refused("report.md"), "It is not plain text. Open it instead.");
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn report_paths_must_be_full() {
-        assert_eq!(report_path("out/summary.pdf").unwrap_err().message, "out/summary.pdf is not a full path");
-        let full = std::env::temp_dir().join("summary.pdf");
-        assert_eq!(report_path(&full.to_string_lossy()).unwrap(), full);
-        if let Some(home) = dirs::home_dir() {
-            assert_eq!(report_path("~/summary.pdf").unwrap(), home.join("summary.pdf"));
-        }
-    }
-
-    #[test]
-    fn a_missing_path_with_encoded_spaces_is_found_decoded() {
-        let dir = std::env::temp_dir().join(format!("omegastar-paths-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("Application Support")).unwrap();
-        let shot = dir.join("Application Support").join("before after.png");
-        std::fs::write(&shot, b"png").unwrap();
-        let encoded = format!("{}/Application%20Support/before%20after.png", dir.display());
-        assert_eq!(report_path(&encoded).unwrap(), shot);
-        assert_eq!(image_path(&encoded).unwrap(), shot);
-        let missing = format!("{}/100%25 done.png", dir.display());
-        assert_eq!(report_path(&missing).unwrap(), PathBuf::from(&missing), "nothing there either way, so as written");
-        assert_eq!(percent_decoded("a%2"), Some("a%2".into()));
-        assert_eq!(percent_decoded("%ff"), None, "not text");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

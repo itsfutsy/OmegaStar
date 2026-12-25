@@ -1,5 +1,6 @@
 //! The reads only the phone uses (`remote::api`): the Inbox rows, the team without its pictures, one picture at a
-//! time, and a card's image. Plus hiring a proposal exactly as proposed, since the phone has no hire sheet.
+//! time, and the images of a card and of a reply. Plus hiring a proposal exactly as proposed, since the phone has no
+//! hire sheet.
 
 use super::*;
 use base64::Engine;
@@ -7,8 +8,8 @@ use serde::Serialize;
 
 /// You, as a member of the team: the id the interface uses for you (`YOU_ID` in `lib/org.ts`).
 pub const YOU_ID: &str = "you";
-/// The largest card image the phone is sent, so a sealed frame stays under the relay's 4 MiB.
-const CARD_IMAGE_BYTES: u64 = 2_500_000;
+/// The largest image the phone is sent, so a sealed frame stays under the relay's 4 MiB.
+const PHONE_IMAGE_BYTES: u64 = 2_500_000;
 
 /// One member of the team, as the phone lists them: everything but the picture, which it fetches once
 /// (`member_image`).
@@ -45,6 +46,14 @@ fn project_of(e: &Employee, employees: &[EmployeeView]) -> Option<String> {
 
 /// The longest `what` the phone is sent, so `team` stays small whatever anyone typed.
 const WHAT_CHARS: usize = 120;
+
+/// The image at `path` as a data URL, if it is small enough for the phone. A link in its place is refused, not followed.
+fn phone_image(path: &Path) -> Result<String> {
+    let mime = image_mime(path).ok_or_else(|| AppError::invalid(format!("{} is not a local image", path.display())))?;
+    let bytes = read_file(path, PHONE_IMAGE_BYTES)?
+        .ok_or_else(|| AppError::invalid("That image is too large to send to the phone. Open it on the computer."))?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
 
 /// What an employee is doing, as the org chart's status line says it (`employeeState` in `lib/memberState.ts`), with
 /// the run it is about, which the phone opens with `thread`.
@@ -181,10 +190,17 @@ impl Office {
         if fs::canonicalize(&path).ok().as_deref() != Some(Path::new(&path)) {
             return Err(AppError::not_found(format!("Nothing is at {path} any more.")));
         }
-        let mime = image_mime(Path::new(&path)).ok_or_else(|| AppError::invalid(format!("{path} is not a local image")))?;
-        let bytes = read_file(Path::new(&path), CARD_IMAGE_BYTES)?
-            .ok_or_else(|| AppError::invalid("That image is too large to send to the phone. Open it on the computer."))?;
-        Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+        phone_image(Path::new(&path))
+    }
+
+    /// An image a run's reply or its proposal shows, as a data URL. `path` is as written there: the phone can ask only
+    /// for an image its employee already put in front of you.
+    pub fn reply_image(&self, run_id: &str, path: &str) -> Result<String> {
+        let run = self.db().run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+        if ![run.summary, run.proposed].iter().flatten().any(|text| text.contains(path)) {
+            return Err(AppError::invalid("That reply has no such image."));
+        }
+        phone_image(&report_path(path)?)
     }
 
     /// Hires from proposal `proposal_id` exactly as proposed, as the hire sheet does when you change nothing.

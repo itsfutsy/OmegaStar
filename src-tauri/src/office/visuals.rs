@@ -32,6 +32,42 @@ const url = a && String(a.href.baseVal ?? a.href); \
 if (url && /^https?:/.test(url) && !url.startsWith(location.origin + \"/\") && !e.defaultPrevented) { e.preventDefault(); \
 parent.postMessage({ omegaOpen: url }, \"*\"); } });";
 
+/// A path from a report as a full path, with a leading `~/` expanded. One that is not there but has a `%` in it
+/// is tried percent-decoded too, since a link or a file URL writes a space as `%20`.
+pub fn report_path(path: &str) -> Result<PathBuf> {
+    let full = |path: &str| {
+        let full = match path.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
+            None => Some(PathBuf::from(path)),
+        };
+        full.filter(|p| p.is_absolute())
+    };
+    let first = full(path).ok_or_else(|| AppError::invalid(format!("{path} is not a full path")))?;
+    if first.exists() || !path.contains('%') {
+        return Ok(first);
+    }
+    Ok(percent_decoded(path).and_then(|p| full(&p)).filter(|p| p.exists()).unwrap_or(first))
+}
+
+/// `s` with each `%XX` turned back into the byte it stands for, or None when that is not text.
+fn percent_decoded(s: &str) -> Option<String> {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    let hex = |at: usize| b.get(at).and_then(|c| (*c as char).to_digit(16));
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The MIME type of a local image, by its extension.
 pub fn image_mime(path: &Path) -> Option<&'static str> {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -161,6 +197,31 @@ fn embedded(s: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::fixtures::temp_path;
+
+    #[test]
+    fn report_paths_must_be_full() {
+        assert_eq!(report_path("out/summary.pdf").unwrap_err().message, "out/summary.pdf is not a full path");
+        let full = std::env::temp_dir().join("summary.pdf");
+        assert_eq!(report_path(&full.to_string_lossy()).unwrap(), full);
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(report_path("~/summary.pdf").unwrap(), home.join("summary.pdf"));
+        }
+    }
+
+    #[test]
+    fn a_missing_path_with_encoded_spaces_is_found_decoded() {
+        let dir = std::env::temp_dir().join(format!("omegastar-paths-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("Application Support")).unwrap();
+        let shot = dir.join("Application Support").join("before after.png");
+        fs::write(&shot, b"png").unwrap();
+        let encoded = format!("{}/Application%20Support/before%20after.png", dir.display());
+        assert_eq!(report_path(&encoded).unwrap(), shot);
+        let missing = format!("{}/100%25 done.png", dir.display());
+        assert_eq!(report_path(&missing).unwrap(), PathBuf::from(&missing), "nothing there either way, so as written");
+        assert_eq!(percent_decoded("a%2"), Some("a%2".into()));
+        assert_eq!(percent_decoded("%ff"), None, "not text");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn local_images_are_embedded_wherever_the_page_names_them() {

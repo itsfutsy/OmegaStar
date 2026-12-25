@@ -36,8 +36,10 @@ pub struct Fixture {
     pub failed: String,
     /// Ada's finished run with nothing open.
     pub done: String,
-    /// A conversation you started that Ada answered, with nothing open.
+    /// A conversation you started that Ada answered with an image, `shelves`, and nothing open.
     pub answered: String,
+    /// The image in Ada's answer, as she wrote its path.
+    pub shelves: String,
     /// Ada's weekly review: her number with what worked, what didn't and next week's change, and a card asking to
     /// pause her Nightly stock count, a routine with no run in the Inbox.
     pub review: String,
@@ -145,6 +147,9 @@ impl Fixture {
         let image = format!("data:image/png;base64,{PNG}");
         fs::write(dir.join("parts.png"), &png).unwrap();
         fs::write(dir.join("order.md"), "Two belts and a pump.").unwrap();
+        let shelves = dir.join("new shelves.png");
+        fs::write(&shelves, &png).unwrap();
+        let shelves = shelves.display().to_string();
 
         let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], starters: vec![Starter { label: "Order a part".into(), text: "We are out of: ".into() }], ..employee() };
         let db = Store::open(&dir.join("office.db")).unwrap();
@@ -187,7 +192,8 @@ impl Fixture {
         let mut failed = finished(&ada, RunKind::Manual, "Count the stock.", RunState::Failed);
         failed.error = Some("The stock sheet was locked.".into());
         let done = finished(&ada, RunKind::Manual, "Water the plants.", RunState::Succeeded);
-        let answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
+        let mut answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
+        answered.summary = Some(format!("Count the new shelves first.\n\n![The new shelves]({shelves})"));
 
         let reviewed = RunKind::Scheduled { schedule_id: "review-ada".into(), slot: chrono::Utc::now() - chrono::Duration::minutes(30), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut review = finished(&ada, reviewed, "Your weekly review.", RunState::Succeeded);
@@ -249,6 +255,7 @@ impl Fixture {
             failed: failed.id,
             done: done.id,
             answered: answered.id,
+            shelves,
             review: review.id,
             proposals: proposals.map(|p| p.id),
         }
@@ -304,6 +311,7 @@ pub async fn shapes(f: &Fixture) -> Value {
         ("thread", json!({ "runId": f.carded })),
         ("card_file", json!({ "runId": f.carded, "card": 0 })),
         ("card_image", json!({ "runId": f.carded, "card": 0, "index": 0 })),
+        ("reply_image", json!({ "runId": f.answered, "path": f.shelves })),
         ("start_task", json!({ "employeeId": f.ada, "text": "Draft the spring menu." })),
         ("save_card_file", json!({ "runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Two belts, a pump and a seal kit." })),
         ("save_card_item", json!({ "runId": f.listed, "card": 0, "item": "r1", "base": "Tuesday morning suits us, thank you.", "text": "Tuesday after ten suits us, thank you." })),

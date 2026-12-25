@@ -284,6 +284,45 @@ async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_o
 }
 
 #[tokio::test]
+async fn the_phone_is_sent_a_replys_image_only_when_the_reply_shows_it() {
+    let f = Fixture::new("remote-reply-image").await;
+    let image = |path: &str| f.office.reply_image(&f.answered, path).map_err(|e| e.message);
+    assert!(image(&f.shelves).unwrap().starts_with("data:image/png;base64,iVBOR"));
+    let other = f.dir.join("parts.png").display().to_string();
+    assert_eq!(image(&other).unwrap_err(), "That reply has no such image.", "an image elsewhere in the office");
+    assert_eq!(f.office.reply_image(&f.done, &f.shelves).unwrap_err().message, "That reply has no such image.", "another run's image");
+
+    let db = Store::open(&f.dir.join("office.db")).unwrap();
+    let ada = db.employee(&f.ada).unwrap().unwrap();
+    let says = |text: String| {
+        let mut run = Run::new(&ada.id, RunKind::Manual, "Show me.".into(), chrono::Utc::now());
+        run.state = RunState::Succeeded;
+        run.summary = Some(text);
+        assert!(db.insert_run(&run, &run.id).unwrap());
+        run.id
+    };
+    let encoded = f.shelves.replace(' ', "%20");
+    let run = says(format!("![The new shelves]({encoded})"));
+    assert!(f.office.reply_image(&run, &encoded).is_ok(), "a path written with %20 for its space");
+    let order = f.dir.join("order.md").display().to_string();
+    let run = says(format!("The order is in {order}."));
+    assert_eq!(f.office.reply_image(&run, &order).unwrap_err().message, format!("{order} is not a local image"));
+    let large = f.dir.join("large.png");
+    std::fs::write(&large, vec![0; 2_500_001]).unwrap();
+    let large = large.display().to_string();
+    let run = says(format!("![Large]({large})"));
+    assert_eq!(f.office.reply_image(&run, &large).unwrap_err().message, "That image is too large to send to the phone. Open it on the computer.");
+
+    std::fs::remove_file(&f.shelves).unwrap();
+    assert_eq!(image(&f.shelves).unwrap_err(), format!("Nothing is at {} any more.", f.shelves));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(f.dir.join("order.md"), &f.shelves).unwrap();
+        assert_eq!(image(&f.shelves).unwrap_err(), format!("Nothing is at {} any more.", f.shelves), "a link put in its place");
+    }
+}
+
+#[tokio::test]
 async fn a_card_in_a_conversation_stays_in_the_phones_inbox_while_its_employee_works_on_a_later_turn() {
     let f = Fixture::new("remote-card-busy").await;
     let listed = |id: &str| f.office.inbox().unwrap().threads.iter().any(|t| t.root.id == id);
