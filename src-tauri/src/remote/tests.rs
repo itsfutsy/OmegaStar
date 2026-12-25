@@ -266,6 +266,28 @@ async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
 }
 
 #[tokio::test]
+async fn a_phone_hears_of_work_when_a_live_run_writes_a_whole_message_and_nothing_else() {
+    let f = Fixture::new("remote-work").await;
+    let relay = fake_relay().await;
+    let remote = Remote::new(relay.clone());
+    remote.start(f.office.clone());
+    let mut phone = paired_phone(&remote, &relay).await;
+
+    remote.wrote(&[
+        RunEvent::Init { model: "m".into(), skills: vec![] },
+        RunEvent::TextDelta { text: "Cou".into() },
+        RunEvent::ToolCall { id: "t1".into(), tool: "Read".into(), brief: "stock.md".into() },
+        RunEvent::ToolResult { id: "t1".into(), ok: true, brief: String::new() },
+        RunEvent::User { text: "And the lids?".into(), id: None },
+    ]);
+    remote.changed(What::Inbox);
+    assert_eq!(phone.event().await["what"], json!(["inbox"]));
+
+    remote.wrote(&[RunEvent::TextDelta { text: "Counting.".into() }, RunEvent::Text { text: "Counting.".into() }]);
+    assert_eq!(phone.event().await, json!({ "t": "evt", "name": "changed", "what": ["work"] }));
+}
+
+#[tokio::test]
 async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_or_mark_it_done() {
     let f = Fixture::new("remote-answered").await;
     let listed = |id: &str| f.office.inbox().unwrap().threads.iter().any(|t| t.root.id == id);

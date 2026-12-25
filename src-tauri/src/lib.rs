@@ -121,6 +121,7 @@ impl EventSink for TauriSink {
     }
     fn run_events(&self, run_id: &str, events: &[RunEvent]) {
         let _ = self.app.emit("run:event", serde_json::json!({ "runId": run_id, "events": events }));
+        self.remote.wrote(events);
     }
     fn request_updated(&self, request: &HumanRequest) {
         let _ = self.app.emit("request:updated", request);
