@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Nobody attaches a debugger here. Without debug information the tests build faster and the cache is half the size.
+  # Nobody attaches a debugger here. Without debug information the tests build faster and the cache is a third smaller.
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         # An Intel Mac, because GitHub is short of Apple Silicon ones and cancels a check that waits 15 minutes for one:
-        # https://github.com/actions/runner-images/issues/15291
+        # https://github.com/actions/runner-images/issues/15291. Only a release builds on Apple Silicon.
         platform: [macos-26-intel, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
