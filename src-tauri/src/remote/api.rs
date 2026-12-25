@@ -320,7 +320,7 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "proposals" => ok(office.proposals().map(|ps| ps.into_iter().filter(|p| p.state == ProposalState::Open).collect::<Vec<_>>())),
         "team" => ok(office.members()),
         "member_image" => ok(office.member_image(&args::<MemberArgs>(req)?.id)),
-        "thread" => ok(office.thread(&args::<RunArgs>(req)?.run_id)),
+        "thread" => ok(office.thread_view(&args::<RunArgs>(req)?.run_id)),
         "card_file" => {
             let a: CardArgs = args(req)?;
             ok(office.card_file(&a.run_id, a.card))
@@ -768,6 +768,45 @@ mod tests {
         assert_eq!(big["err"]["code"], "too_large");
         let refused: Value = serde_json::from_slice(&response(5, &Err(Failure::remote(RemoteCode::NotAllowed, "no")))).unwrap();
         assert_eq!(refused["err"], json!({"code": "not_allowed", "message": "no"}));
+    }
+
+    fn thread_of(f: &Fixture, run_id: &str) -> Value {
+        call(&f.office, &req(0, "thread", json!({ "runId": run_id }), None)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn thread_brings_what_a_running_turn_has_said_and_nothing_when_none_runs() {
+        let f = Fixture::new("remote-api-live").await;
+        let asked = f.office.start_task(&f.ada, "Draft the spring menu.", vec![]).unwrap();
+        assert_eq!(thread_of(&f, &asked.id)["live"], Value::Null, "still waiting to start");
+
+        let reply = f.at_work();
+        let first = reply.reply_to().unwrap();
+        for id in [first, &reply.id] {
+            let thread = thread_of(&f, id);
+            assert_eq!((&thread["root"]["id"], &thread["replies"][0]["id"]), (&json!(first), &json!(reply.id)), "the thread is as it was");
+            assert_eq!(thread["live"]["runId"], json!(reply.id));
+            let said = thread["live"]["said"].as_array().unwrap();
+            let texts: Vec<_> = said.iter().map(|s| s["text"].as_str().unwrap()).collect();
+            assert_eq!(texts, ["Reading last year's count.", "The **cold store** comes first:\n\n- jars\n- crème fraîche"], "oldest first, as written");
+            assert!(said.iter().all(|s| s["at"].is_string()));
+        }
+        assert_eq!(thread_of(&f, &f.done)["live"], Value::Null, "nothing runs in this one");
+    }
+
+    #[tokio::test]
+    async fn thread_keeps_the_newest_30_messages_of_at_most_2000_characters_each() {
+        let f = Fixture::new("remote-api-live-caps").await;
+        let long = "é".repeat(2_001);
+        let mut said: Vec<String> = (1..=30).map(|n| format!("Shelf {n}")).collect();
+        said.extend(["é".repeat(2_000), long]);
+        let run = Run::new(&f.ada, RunKind::Manual, "Count the shelves.".into(), chrono::Utc::now());
+        let run = f.office.working_on(run, &said.iter().map(String::as_str).collect::<Vec<_>>());
+        let thread = thread_of(&f, &run.id);
+        let texts: Vec<_> = thread["live"]["said"].as_array().unwrap().iter().map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!((texts.len(), texts[0]), (30, "Shelf 3"), "the oldest two went");
+        assert_eq!(texts[28], "é".repeat(2_000));
+        assert_eq!(texts[29], "é".repeat(1_999) + "…");
     }
 
     #[tokio::test]

@@ -689,8 +689,74 @@
     }
   ],
   "thread": {
+    "live": {
+      "runId": "string",
+      "said": [
+        {
+          "at": "string",
+          "text": "string"
+        }
+      ]
+    },
     "related": [],
-    "replies": [],
+    "replies": [
+      {
+        "aboutCard": "boolean",
+        "allowOnce": [],
+        "approvedAt": "null",
+        "archivedAt": "null",
+        "attachments": [],
+        "attemptFrom": "number",
+        "build": "null",
+        "cards": [],
+        "chain": "null",
+        "check": "null",
+        "contextTokens": "null",
+        "costUsd": "null",
+        "crashes": "number",
+        "createdAt": "string",
+        "deliveredAt": "null",
+        "denials": [],
+        "durationMs": "null",
+        "employeeId": "string",
+        "endedAt": "null",
+        "error": "null",
+        "id": "string",
+        "key": "null",
+        "kind": {
+          "card": "boolean",
+          "label": "string",
+          "task": "boolean",
+          "toRunId": "string",
+          "type": "string"
+        },
+        "limitRetries": "number",
+        "limited": "boolean",
+        "looseEnds": "null",
+        "needsYou": [],
+        "notBefore": "null",
+        "notedIn": "null",
+        "omegaWrote": "boolean",
+        "prompt": "string",
+        "proposed": "null",
+        "quiet": "boolean",
+        "redelivered": "number",
+        "repliedAt": "null",
+        "reports": [],
+        "restarted": "boolean",
+        "restarts": "number",
+        "score": "null",
+        "skillChanges": [],
+        "startedAt": "string",
+        "state": "string",
+        "steered": "boolean",
+        "summary": "null",
+        "title": "null",
+        "tokens": [],
+        "transientRetries": "number",
+        "turns": "null"
+      }
+    ],
     "root": {
       "aboutCard": "boolean",
       "allowOnce": [],
@@ -749,6 +815,9 @@
       "id": "string",
       "key": "null",
       "kind": {
+        "context": "string",
+        "from": "null",
+        "label": "string",
         "type": "string"
       },
       "limitRetries": "number",
@@ -774,7 +843,7 @@
       "state": "string",
       "steered": "boolean",
       "summary": "string",
-      "title": "null",
+      "title": "null|string",
       "tokens": [],
       "transientRetries": "number",
       "turns": "null"

@@ -107,11 +107,42 @@ fn what(run: &Run) -> String {
     let what = claude::one_line(&what);
     let mut chars = what.chars();
     let what: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    if what.chars().count() <= WHAT_CHARS {
-        return what;
+    cut(&what, WHAT_CHARS)
+}
+
+const SAID_KEPT: usize = 30;
+const SAID_CHARS: usize = 2_000;
+
+/// A message an employee wrote as they worked, in the markdown they wrote it in.
+#[derive(Debug, Clone, Serialize)]
+pub struct Said {
+    pub at: Ts,
+    pub text: String,
+}
+
+/// A thread, as the phone shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThreadView {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// None when no turn is running.
+    pub live: Option<Live>,
+}
+
+/// The turn a thread's employee is working on, and the latest messages they wrote in it, oldest first.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    pub run_id: String,
+    pub said: Vec<Said>,
+}
+
+fn cut(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.into();
     }
-    let cut: String = what.chars().take(WHAT_CHARS - 1).collect();
-    format!("{}…", cut.trim_end_matches(|c: char| c == '…' || c.is_whitespace()))
+    let kept: String = s.chars().take(n - 1).collect();
+    format!("{}…", kept.trim_end_matches(|c: char| c == '…' || c.is_whitespace()))
 }
 
 /// The Inbox, as the phone shows it.
@@ -139,6 +170,28 @@ impl Office {
         let sent: HashSet<&str> = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies)).map(|r| r.id.as_str()).collect();
         routines.retain(|r| sent.contains(r.run_id.as_str()));
         Ok(InboxView { threads, alerts: self.alerts()?, routines })
+    }
+
+    pub fn thread_view(&self, run_id: &str) -> Result<ThreadView> {
+        let thread = self.thread(run_id)?;
+        let running = std::iter::once(&thread.root).chain(&thread.replies).find(|r| r.state == RunState::Running);
+        let live = running.map(|r| Live { run_id: r.id.clone(), said: lock(&self.0.active).get(&r.id).map(|a| a.said.clone()).unwrap_or_default() });
+        Ok(ThreadView { thread, live })
+    }
+
+    /// Keeps the whole messages among `events` with live run `run_id`, for the phone: the newest `SAID_KEPT`, in
+    /// memory only, so they go when it ends.
+    pub(super) fn keep_said(&self, run_id: &str, events: &[RunEvent]) {
+        let message = |e: &RunEvent| if let RunEvent::Text { text } = e { Some(Said { at: now(), text: cut(text, SAID_CHARS) }) } else { None };
+        let said: Vec<Said> = events.iter().filter_map(message).collect();
+        if said.is_empty() {
+            return;
+        }
+        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
+            a.said.extend(said);
+            let old = a.said.len().saturating_sub(SAID_KEPT);
+            a.said.drain(..old);
+        }
     }
 
     /// The company's name, as pairing tells the phone.
@@ -191,5 +244,18 @@ impl Office {
     pub fn approve_proposal_as_proposed(&self, proposal_id: &str, note: Option<String>) -> Result<Employee> {
         let p = self.db().proposal(proposal_id)?.ok_or_else(|| AppError::not_found("proposal not found"))?;
         self.approve_proposal(proposal_id, p.draft, note)
+    }
+}
+
+#[cfg(test)]
+impl Office {
+    /// Saves `run` as working, having said each of `said`.
+    pub(crate) fn working_on(&self, mut run: Run, said: &[&str]) -> Run {
+        (run.state, run.started_at) = (RunState::Running, Some(now()));
+        assert!(self.db().insert_run(&run, run.thread_root()).unwrap());
+        lock(&self.0.active).insert(run.id.clone(), Active { token: "t".into(), employee_id: run.employee_id.clone(), ..Default::default() });
+        let said: Vec<RunEvent> = said.iter().map(|s| RunEvent::Text { text: s.to_string() }).collect();
+        self.keep_said(&run.id, &said);
+        run
     }
 }

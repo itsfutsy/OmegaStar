@@ -1221,6 +1221,7 @@ impl Office {
                     } else if stop_at.is_none() {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
                     }
+                    self.keep_said(&run.id, &parsed.events);
                     pending.extend(parsed.events);
                 }
                 _ = until(stop_at) => {
@@ -2323,6 +2324,7 @@ mod tests {
             waiting: vec![],
             harness: None,
             references: None,
+            said: vec![],
         };
         lock(&office.0.active).insert(run.id.clone(), a);
         heard
@@ -3881,11 +3883,47 @@ mod tests {
         panic!("the run never started working");
     }
 
+    /// Shell lines that write `text` as a message of the employee's, or of the sub-agent that tool call `within` started.
+    #[cfg(unix)]
+    fn saying(text: &str, within: Option<&str>) -> String {
+        let line = json!({ "type": "assistant", "parent_tool_use_id": within, "message": { "content": [{ "type": "text", "text": text }] } });
+        format!("cat <<'EOF'\n{line}\nEOF\n")
+    }
+
     /// Lets the held run of `e` end, and waits until it has.
     #[cfg(unix)]
     async fn let_go(dir: &Path, e: &Employee, going: tokio::task::JoinHandle<()>) {
         fs::write(dir.join(format!("{}-go", e.id)), "").unwrap();
         going.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_run_keeps_the_messages_its_employee_wrote_until_it_ends() {
+        let dir = temp_path("live-messages");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let delta = json!({ "type": "stream_event", "parent_tool_use_id": null, "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Cou" } } });
+        let lines = [saying("Counting the jars.", None), saying("Sub-agent work.", Some("toolu_1")), format!("cat <<'EOF'\n{delta}\nEOF\n"), saying("The *café* shelf is short.", None)].concat();
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, lines)]));
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(office.thread_view(&run.id).unwrap().live.unwrap().said.len(), 0, "running, with nothing written yet");
+        let going = start_holding(&office, &dir, started[0].clone()).await;
+        let said = || -> Vec<String> { office.thread_view(&run.id).unwrap().live.unwrap().said.into_iter().map(|s| s.text).collect() };
+        for _ in 0..200 {
+            if said().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(said(), ["Counting the jars.", "The *café* shelf is short."], "whole messages, and no sub-agent's");
+        let_go(&dir, &ada, going).await;
+        assert_eq!(office.run(&run.id).unwrap().state, RunState::Succeeded);
+        assert!(office.thread_view(&run.id).unwrap().live.is_none());
+        assert!(lock(&office.0.active).is_empty(), "gone with the run");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

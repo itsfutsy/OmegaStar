@@ -1252,7 +1252,7 @@ you as a new run. Never create the hire any other way."
                     "{ceo} is not in this run, so nothing opens on their screen. Put the link on your card instead: a sign-in page goes in the chore's url."
                 )));
             };
-            let root_id = run.reply_to().unwrap_or(&run.id).to_owned();
+            let root_id = run.thread_root().to_owned();
             (ceo, root_id)
         };
         let target = open_target(&self.employee_dir(&caller.id), &caller.workspaces, target.trim())?;

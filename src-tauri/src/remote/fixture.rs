@@ -137,6 +137,17 @@ fn widen_proposal(from: &Employee, name: &str) -> HireProposal {
 }
 
 impl Fixture {
+    /// Puts Ada to work on a reply in a conversation named Spring stocktake, with two messages written.
+    pub fn at_work(&self) -> Run {
+        let ada = self.office.org().unwrap().employees.remove(0).employee;
+        let mut first = finished(&ada, task("Can you plan the count"), "Can you plan the count?", RunState::Succeeded);
+        first.title = Some("Spring stocktake".into());
+        assert!(Store::open(&self.dir.join("office.db")).unwrap().insert_run(&first, &first.id).unwrap());
+        let kind = RunKind::Reply { to_run_id: first.id, label: "Can you plan the count".into(), task: true, card: false };
+        let reply = Run::new(&ada.id, kind, "Which shelves come first?".into(), chrono::Utc::now());
+        self.office.working_on(reply, &["Reading last year's count.", "The **cold store** comes first:\n\n- jars\n- crème fraîche"])
+    }
+
     /// The invented office in a new folder named after `tag`.
     pub async fn new(tag: &str) -> Fixture {
         let dir = fs::canonicalize(temp_dir(tag)).unwrap();
@@ -293,15 +304,17 @@ fn merge(a: Value, b: Value) -> Value {
     }
 }
 
-/// The shape of every remote command's result in `f`: reads first, each write once, then `team` again, once the writes
-/// have given an employee work, merged into its first shape.
+/// The shape of every remote command's result in `f` with Ada at work, the results of a command called twice merged
+/// into one shape. `team` is read again last, once the writes have given her more.
 pub async fn shapes(f: &Fixture) -> Value {
+    let live = f.at_work().id;
     let calls = [
         ("inbox", json!({})),
         ("proposals", json!({})),
         ("team", json!({})),
         ("member_image", json!({ "id": f.ada })),
         ("thread", json!({ "runId": f.carded })),
+        ("thread", json!({ "runId": live })),
         ("card_file", json!({ "runId": f.carded, "card": 0 })),
         ("card_image", json!({ "runId": f.carded, "card": 0, "index": 0 })),
         ("start_task", json!({ "employeeId": f.ada, "text": "Draft the spring menu." })),
