@@ -170,6 +170,17 @@ impl Store {
         }
     }
 
+    /// The latest finished runs of an employee that were work of theirs, newest first: not the ones you stopped, nor
+    /// OmegaStar's own looks for a reply or for what a wait is for.
+    pub fn finished_work(&self, employee_id: &str, limit: u32) -> Result<Vec<Run>> {
+        self.runs_where(
+            "WHERE employee_id = ? AND state IN ('succeeded', 'failed', 'lost') AND json_valid(data)
+               AND json_extract(data, '$.kind.type') NOT IN ('replyCheck', 'waitLook')
+             ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            &[&employee_id, &limit],
+        )
+    }
+
     pub fn children(&self, parent_run_id: &str) -> Result<Vec<Run>> {
         self.runs_where("WHERE parent_run_id = ? ORDER BY created_at, rowid", &[&parent_run_id])
     }

@@ -138,7 +138,43 @@ fn widen_proposal(from: &Employee, name: &str) -> HireProposal {
     HireProposal { extend: Some(extend), ..proposal(from, name) }
 }
 
+/// A routine of `e`'s that is on.
+pub fn routine(e: &Employee, id: &str, label: &str, cron: &str) -> Schedule {
+    Schedule {
+        id: id.into(),
+        employee_id: e.id.clone(),
+        label: label.into(),
+        cron: cron.into(),
+        instruction: "Count the stock.".into(),
+        enabled: true,
+        created_at: None,
+        misfire: Misfire::CatchUp,
+        quiet: true,
+        model: None,
+        effort: None,
+        review: false,
+        office: false,
+        active_hours: false,
+        condition: None,
+        set_by_manager: false,
+        unattended: false,
+        condition_log: None,
+        next_fire: None,
+    }
+}
+
 impl Fixture {
+    /// Puts Ada to work on a reply in a conversation named Spring stocktake, with two messages written.
+    pub fn at_work(&self) -> Run {
+        let ada = self.office.org().unwrap().employees.remove(0).employee;
+        let mut first = finished(&ada, task("Can you plan the count"), "Can you plan the count?", RunState::Succeeded);
+        first.title = Some("Spring stocktake".into());
+        assert!(Store::open(&self.dir.join("office.db")).unwrap().insert_run(&first, &first.id).unwrap());
+        let kind = RunKind::Reply { to_run_id: first.id, label: "Can you plan the count".into(), task: true, card: false };
+        let reply = Run::new(&ada.id, kind, "Which shelves come first?".into(), chrono::Utc::now());
+        self.office.working_on(reply, &["Reading last year's count.", "The **cold store** comes first:\n\n- jars\n- crème fraîche"])
+    }
+
     /// The invented office in a new folder named after `tag`.
     pub async fn new(tag: &str) -> Fixture {
         let dir = fs::canonicalize(temp_dir(tag)).unwrap();
@@ -211,27 +247,7 @@ impl Fixture {
         review.cards = vec![Card::new("Pause the nightly stock count until the scanner is fixed?", Some("It has failed three nights running.".into()), None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
         review.needs_you = vec!["Pause the nightly stock count until the scanner is fixed?".into()];
 
-        let stock_count = Schedule {
-            id: "stock-count-ada".into(),
-            employee_id: ada.id.clone(),
-            label: "Nightly stock count".into(),
-            cron: "0 23 * * *".into(),
-            instruction: "Count the stock.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            office: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            condition_log: None,
-            next_fire: None,
-        };
+        let stock_count = routine(&ada, "stock-count-ada", "Nightly stock count", "0 23 * * *");
         db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
 
         for r in [&carded, &listed, &blocked, &tidy, &failed, &done, &answered, &review] {
@@ -300,15 +316,17 @@ fn merge(a: Value, b: Value) -> Value {
     }
 }
 
-/// The shape of every remote command's result in `f`: reads first, each write once, then `team` again, once the writes
-/// have given an employee work, merged into its first shape.
+/// The shape of every remote command's result in `f` with Ada at work, the results of a command called twice merged
+/// into one shape. `team` is read again last, once the writes have given her more.
 pub async fn shapes(f: &Fixture) -> Value {
+    let live = f.at_work().id;
     let calls = [
         ("inbox", json!({})),
         ("proposals", json!({})),
         ("team", json!({})),
         ("member_image", json!({ "id": f.ada })),
         ("thread", json!({ "runId": f.carded })),
+        ("thread", json!({ "runId": live })),
         ("card_file", json!({ "runId": f.carded, "card": 0 })),
         ("card_image", json!({ "runId": f.carded, "card": 0, "index": 0 })),
         ("reply_image", json!({ "runId": f.answered, "path": f.shelves })),

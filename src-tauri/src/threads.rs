@@ -24,7 +24,7 @@ const TASK_LABEL_CHARS: usize = 120;
 pub fn group(replies: Vec<Run>) -> HashMap<String, Vec<Run>> {
     let mut out: HashMap<String, Vec<Run>> = HashMap::new();
     for r in replies {
-        let root = r.reply_to().unwrap_or(&r.id).to_string();
+        let root = r.thread_root().to_string();
         out.entry(root).or_default().push(r);
     }
     for v in out.values_mut() {

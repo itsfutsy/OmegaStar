@@ -528,6 +528,11 @@ impl Run {
         }
     }
 
+    /// The id of the first run of the thread this run is a turn of, its own when it is the first.
+    pub fn thread_root(&self) -> &str {
+        self.reply_to().unwrap_or(&self.id)
+    }
+
     /// The conversation you started that this run is a turn of, by its first message's id: a task itself, a
     /// reply in one, or an answer that came back into one. None for anything else.
     pub fn conversation_root(&self) -> Option<&str> {

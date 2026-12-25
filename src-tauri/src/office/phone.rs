@@ -27,7 +27,52 @@ pub struct TeamMember {
     pub project: Option<String>,
     /// The jobs a new conversation with an employee offers. Empty for you and the people you added.
     pub starters: Vec<Starter>,
+    #[serde(flatten)]
+    pub work: Work,
 }
+
+/// An employee's work. Empty for you and the people you added.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Work {
+    /// Every run working or waiting to start: working ones first, then the oldest first.
+    pub jobs: Vec<Job>,
+    /// The next `LISTED` of their routines' slots and checks still to run, soonest first. Empty while schedules are paused.
+    pub next: Vec<ComingUp>,
+    /// The last `LISTED` runs they finished, one per conversation, the last to end first.
+    pub recent: Vec<Finished>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub run_id: String,
+    pub what: String,
+    pub state: RunState,
+    /// None while it waits.
+    pub started_at: Option<Ts>,
+    /// The start of the last message they wrote in it.
+    pub said: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ComingUp {
+    pub what: String,
+    pub at: Ts,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Finished {
+    pub run_id: String,
+    pub what: String,
+    pub at: Ts,
+    pub state: RunState,
+}
+
+const LISTED: usize = 3;
+/// How many of an employee's latest finished runs are read to list `LISTED` conversations: enough for a few long ones.
+const FINISHED_READ: u32 = 50;
+const JOB_SAID_CHARS: usize = 240;
 
 /// The project `e`'s cards come under, as the Inbox works it out (`projectOf` in `lib/projects.ts`): their own, else
 /// the nearest manager's up the chain.
@@ -75,13 +120,14 @@ pub enum Attention {
     Failed,
 }
 
-impl From<&EmployeeView> for Activity {
-    fn from(v: &EmployeeView) -> Activity {
-        let live = |state| v.live.iter().find(|r| r.state == state);
-        if let Some(run) = live(RunState::Running) {
-            Activity::Working { run_id: run.id.clone(), what: what(run) }
-        } else if let Some(run) = live(RunState::Queued) {
-            Activity::Queued { run_id: run.id.clone(), what: what(run) }
+impl Activity {
+    /// What the employee in `v` is doing, `job` being the first of their live runs, working ones first.
+    fn of(v: &EmployeeView, job: Option<&Job>) -> Activity {
+        if let Some(Job { run_id, what, state, .. }) = job.cloned() {
+            match state {
+                RunState::Running => Activity::Working { run_id, what },
+                _ => Activity::Queued { run_id, what },
+            }
         } else if let (Presence::Attention, Some(run)) = (v.presence, &v.last_run) {
             let reason = if !run.denials.is_empty() {
                 Attention::NeedsYourOk
@@ -116,11 +162,48 @@ fn what(run: &Run) -> String {
     let what = claude::one_line(&what);
     let mut chars = what.chars();
     let what: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    if what.chars().count() <= WHAT_CHARS {
-        return what;
+    cut(&what, WHAT_CHARS)
+}
+
+const SAID_KEPT: usize = 30;
+const SAID_CHARS: usize = 2_000;
+
+/// What the phone calls `run`: the name its conversation was given, kept on its first run (`firsts`, by id), else
+/// `what`.
+fn name(run: &Run, firsts: &HashMap<String, Run>) -> String {
+    what(firsts.get(run.thread_root()).filter(|first| first.title.is_some()).unwrap_or(run))
+}
+
+/// A message an employee wrote as they worked, in the markdown they wrote it in.
+#[derive(Debug, Clone, Serialize)]
+pub struct Said {
+    pub at: Ts,
+    pub text: String,
+}
+
+/// A thread, as the phone shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThreadView {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// None when no turn is running.
+    pub live: Option<Live>,
+}
+
+/// The turn a thread's employee is working on, and the latest messages they wrote in it, oldest first.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    pub run_id: String,
+    pub said: Vec<Said>,
+}
+
+fn cut(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.into();
     }
-    let cut: String = what.chars().take(WHAT_CHARS - 1).collect();
-    format!("{}…", cut.trim_end_matches(|c: char| c == '…' || c.is_whitespace()))
+    let kept: String = s.chars().take(n - 1).collect();
+    format!("{}…", kept.trim_end_matches(|c: char| c == '…' || c.is_whitespace()))
 }
 
 /// The Inbox, as the phone shows it.
@@ -150,6 +233,28 @@ impl Office {
         Ok(InboxView { threads, alerts: self.alerts()?, routines })
     }
 
+    pub fn thread_view(&self, run_id: &str) -> Result<ThreadView> {
+        let thread = self.thread(run_id)?;
+        let running = std::iter::once(&thread.root).chain(&thread.replies).find(|r| r.state == RunState::Running);
+        let live = running.map(|r| Live { run_id: r.id.clone(), said: lock(&self.0.active).get(&r.id).map(|a| a.said.clone()).unwrap_or_default() });
+        Ok(ThreadView { thread, live })
+    }
+
+    /// Keeps the whole messages among `events` with live run `run_id`, for the phone: the newest `SAID_KEPT`, in
+    /// memory only, so they go when it ends.
+    pub(super) fn keep_said(&self, run_id: &str, events: &[RunEvent]) {
+        let message = |e: &RunEvent| if let RunEvent::Text { text } = e { Some(Said { at: now(), text: cut(text, SAID_CHARS) }) } else { None };
+        let said: Vec<Said> = events.iter().filter_map(message).collect();
+        if said.is_empty() {
+            return;
+        }
+        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
+            a.said.extend(said);
+            let old = a.said.len().saturating_sub(SAID_KEPT);
+            a.said.drain(..old);
+        }
+    }
+
     /// The company's name, as pairing tells the phone.
     pub fn company_name(&self) -> Result<String> {
         Ok(self.db().company()?.unwrap_or_else(Company::unset).name)
@@ -157,16 +262,52 @@ impl Office {
 
     /// You, your employees with what each is doing, and the people you added, without their pictures.
     pub fn members(&self) -> Result<Vec<TeamMember>> {
-        let OrgSnapshot { company, employees, people, .. } = self.org()?;
-        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![] };
+        let (OrgSnapshot { company, employees, people, .. }, mut work) = self.read_snapshot(|db| {
+            let (org, settings, now) = (Self::org_in(db)?, db.settings()?.unwrap_or_default(), now());
+            let work = org.employees.iter().map(|v| Self::work_in(db, v, now, &settings)).collect::<Result<Vec<_>>>()?;
+            Ok((org, work))
+        })?;
+        {
+            let active = lock(&self.0.active);
+            for job in work.iter_mut().flat_map(|w| &mut w.jobs) {
+                let last = active.get(&job.run_id).and_then(|a| a.said.last());
+                job.said = last.map(|s| cut(s.text.trim(), JOB_SAID_CHARS));
+            }
+        }
+        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![], work: Work::default() };
         let projects: Vec<_> = employees.iter().map(|v| project_of(&v.employee, &employees)).collect();
-        let employees = employees.into_iter().zip(projects).map(|(v, project)| {
-            let activity = Some(Activity::from(&v));
+        let employees = employees.into_iter().zip(projects).zip(work).map(|((v, project), work)| {
+            let activity = Some(Activity::of(&v, work.jobs.first()));
             let e = v.employee;
-            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project, starters: e.starters }
+            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project, starters: e.starters, work }
         });
-        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None, starters: vec![] });
+        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None, starters: vec![], work: Work::default() });
         Ok(std::iter::once(you).chain(employees).chain(people).collect())
+    }
+
+    /// The work of the employee in `v`, but for what they are saying, which only the live office knows (`members`).
+    fn work_in(db: &Store, v: &EmployeeView, now: Ts, settings: &AppSettings) -> Result<Work> {
+        let working: HashSet<&str> = v.live.iter().map(Run::thread_root).collect();
+        let mut done = db.finished_work(&v.employee.id, FINISHED_READ)?;
+        let ended = |r: &Run| r.ended_at.unwrap_or(r.created_at);
+        done.sort_by_key(|r| std::cmp::Reverse(ended(r)));
+        let mut listed = HashSet::new();
+        done.retain(|r| !working.contains(r.thread_root()) && listed.insert(r.thread_root().to_string()));
+        done.truncate(LISTED);
+
+        let firsts: Vec<String> = v.live.iter().chain(&done).filter_map(|r| r.reply_to().map(String::from)).collect();
+        let firsts: HashMap<String, Run> = db.runs_by_id(&firsts)?.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let job = |r: &Run| Job { run_id: r.id.clone(), what: name(r, &firsts), state: r.state, started_at: r.started_at.filter(|_| r.state == RunState::Running), said: None };
+
+        let (slots, checks) = Self::coming_up(db, &v.employee, now, settings)?;
+        let mut next: Vec<ComingUp> = slots.into_iter().chain(checks).map(|d| ComingUp { what: cut(&claude::one_line(&d.text), WHAT_CHARS), at: d.at }).collect();
+        next.sort_by_key(|n| n.at);
+        next.truncate(LISTED);
+        Ok(Work {
+            jobs: v.live.iter().map(job).collect(),
+            next,
+            recent: done.iter().map(|r| Finished { run_id: r.id.clone(), what: name(r, &firsts), at: ended(r), state: r.state }).collect(),
+        })
     }
 
     /// The picture of member `id` (`YOU_ID` for you), as the data URL it is kept as.
@@ -207,5 +348,18 @@ impl Office {
     pub fn approve_proposal_as_proposed(&self, proposal_id: &str, note: Option<String>) -> Result<Employee> {
         let p = self.db().proposal(proposal_id)?.ok_or_else(|| AppError::not_found("proposal not found"))?;
         self.approve_proposal(proposal_id, p.draft, note)
+    }
+}
+
+#[cfg(test)]
+impl Office {
+    /// Saves `run` as working, having said each of `said`.
+    pub(crate) fn working_on(&self, mut run: Run, said: &[&str]) -> Run {
+        (run.state, run.started_at) = (RunState::Running, Some(now()));
+        assert!(self.db().insert_run(&run, run.thread_root()).unwrap());
+        lock(&self.0.active).insert(run.id.clone(), Active { token: "t".into(), employee_id: run.employee_id.clone(), ..Default::default() });
+        let said: Vec<RunEvent> = said.iter().map(|s| RunEvent::Text { text: s.to_string() }).collect();
+        self.keep_said(&run.id, &said);
+        run
     }
 }

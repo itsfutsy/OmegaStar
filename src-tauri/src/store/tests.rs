@@ -864,18 +864,32 @@ fn a_due_check_is_run_once() {
     };
     let hour = chrono::Duration::hours(1);
     let due = check(CheckState::Open, now - hour);
-    check(CheckState::Open, now + hour);
+    let later = check(CheckState::Open, now + hour);
     check(CheckState::Done, now - hour);
     check(CheckState::Dropped, now - hour);
     let to_run = |db: &Store| db.checks_to_run(now).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
-    assert_eq!(to_run(&db), vec![due.id.clone()]);
+    let ahead = |db: &Store| db.checks_ahead(&ada.id).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!((to_run(&db), ahead(&db)), (vec![due.id.clone()], vec![due.id.clone(), later.id.clone()]));
 
     let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false, office: false };
     let first = Run::new(&ada.id, kind.clone(), "go".into(), now);
     assert!(db.insert_run(&first, &first.id).unwrap());
-    assert!(to_run(&db).is_empty());
+    assert_eq!((to_run(&db), ahead(&db)), (vec![], vec![later.id.clone()]));
     let again = Run::new(&ada.id, kind, "go".into(), now);
     assert!(!db.insert_run(&again, &again.id).unwrap());
+
+    // One set in a conversation comes back into it as a turn, which is its run for that date and no later one.
+    let asked = check(CheckState::Open, now - hour);
+    let reply = RunKind::Reply { to_run_id: first.id.clone(), label: "Check".into(), task: false, card: false };
+    let turn = |at: Ts| Run { check: Some(asked.id.clone()), ..Run::new(&ada.id, reply.clone(), "go".into(), at) };
+    let earlier = turn(now - hour * 2);
+    assert!(db.insert_run(&earlier, &earlier.id).unwrap());
+    assert_eq!(to_run(&db), vec![asked.id.clone()], "a turn before its date was for an earlier one");
+    let back = turn(now);
+    assert!(db.insert_run(&back, &back.id).unwrap());
+    assert_eq!((to_run(&db), ahead(&db)), (vec![], vec![later.id.clone()]));
+    db.save_check(&Check { due_at: now + hour * 2, ..asked.clone() }).unwrap();
+    assert_eq!(ahead(&db), vec![later.id, asked.id.clone()], "set again for a later day, it runs again");
 
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);

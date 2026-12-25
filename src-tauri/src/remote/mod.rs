@@ -11,7 +11,7 @@ pub mod wire;
 
 use crate::error::{AppError, Result};
 use crate::log::log;
-use crate::model::Ts;
+use crate::model::{RunEvent, Ts};
 use crate::office::Office;
 use api::{Kind, Ops, Request, Room, Session};
 use base64::Engine;
@@ -131,10 +131,12 @@ pub enum What {
     Inbox,
     Proposals,
     Team,
+    /// What a live run is saying: `said` in `team`, and `live` in its thread.
+    Work,
 }
 
 impl What {
-    const ALL: [What; 3] = [What::Inbox, What::Proposals, What::Team];
+    const ALL: [What; 4] = [What::Inbox, What::Proposals, What::Team, What::Work];
 
     /// Its bit in a set of changes.
     fn bit(self) -> u8 {
@@ -147,6 +149,7 @@ impl What {
             What::Inbox => "inbox",
             What::Proposals => "proposals",
             What::Team => "team",
+            What::Work => "work",
         }
     }
 }
@@ -238,6 +241,14 @@ impl Remote {
     pub fn changed(&self, what: What) {
         if self.0.status.borrow().state == State::Session {
             let _ = self.0.tx.send(Cmd::Changed(what));
+        }
+    }
+
+    /// Tells a connected phone when `events`, a live run's latest, hold a message its employee wrote. Only a whole one
+    /// counts: a piece of one still being written changes nothing the phone reads.
+    pub fn wrote(&self, events: &[RunEvent]) {
+        if events.iter().any(|e| matches!(e, RunEvent::Text { .. })) {
+            self.changed(What::Work);
         }
     }
 
