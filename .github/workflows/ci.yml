@@ -22,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos-latest, ubuntu-22.04, windows-latest]
+        # An Intel Mac, because GitHub is short of Apple Silicon ones and cancels a check that waits 15 minutes for one:
+        # https://github.com/actions/runner-images/issues/15291
+        platform: [macos-26-intel, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
