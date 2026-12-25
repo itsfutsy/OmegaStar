@@ -9,7 +9,6 @@ edition = "2021"
 [lib]
 # Distinct from the bin name so the two do not collide on Windows (rust-lang/cargo#8519).
 name = "omega_star_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
