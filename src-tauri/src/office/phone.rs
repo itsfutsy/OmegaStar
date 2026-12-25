@@ -35,7 +35,7 @@ pub struct TeamMember {
 pub struct Work {
     /// Every run working or waiting to start: working ones first, then the oldest first.
     pub jobs: Vec<Job>,
-    /// The next `LISTED` of their routines' slots and open checks, soonest first. Empty while schedules are paused.
+    /// The next `LISTED` of their routines' slots and checks still to run, soonest first. Empty while schedules are paused.
     pub next: Vec<ComingUp>,
     /// The last `LISTED` runs they finished, one per conversation, the last to end first.
     pub recent: Vec<Finished>,

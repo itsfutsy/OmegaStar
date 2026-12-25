@@ -84,8 +84,8 @@ impl Office {
         })
     }
 
-    /// What `e` has coming up: the next slot of each routine that is on, then their open checks, soonest first. Both
-    /// are empty while schedules are paused, as nothing runs then.
+    /// What `e` has coming up: the next slot of each routine that is on, then their checks still to run, soonest first.
+    /// Both are empty while schedules are paused, as nothing runs then.
     pub(super) fn coming_up(db: &Store, e: &Employee, now: Ts, settings: &AppSettings) -> Result<(Vec<Dated>, Vec<Dated>)> {
         if settings.paused {
             return Ok((vec![], vec![]));
@@ -97,7 +97,7 @@ impl Office {
             let kind = if c.wait.is_some() { "Waiting for" } else { "Check" };
             Dated { text: format!("{kind}: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at }
         };
-        let checks = db.checks(&e.id, Some(CheckState::Open))?.into_iter().map(check).collect();
+        let checks = db.checks_ahead(&e.id)?.into_iter().map(check).collect();
         Ok((slots, checks))
     }
 
@@ -965,6 +965,13 @@ mod tests {
         let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
         assert_eq!(v.status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
         assert_eq!(v.next_fire, Some(hour), "which is no routine's slot");
+        for past in [&c, &w] {
+            let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", past.id), slot: past.due_at, label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false };
+            let run = Run::new(&ada.id, kind, "Look".into(), t);
+            assert!(db.insert_run(&run, &run.id).unwrap());
+        }
+        let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
+        assert_eq!(v.status.next, Some(Dated { text: "Inbox sweep".into(), at: hour }), "a check left open after its run is not coming up");
 
         let paused = Office::presence(&db, &ada, t, &AppSettings { paused: true, ..Default::default() }).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");

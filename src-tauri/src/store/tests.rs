@@ -864,16 +864,17 @@ fn a_due_check_is_run_once() {
     };
     let hour = chrono::Duration::hours(1);
     let due = check(CheckState::Open, now - hour);
-    check(CheckState::Open, now + hour);
+    let later = check(CheckState::Open, now + hour);
     check(CheckState::Done, now - hour);
     check(CheckState::Dropped, now - hour);
     let to_run = |db: &Store| db.checks_to_run(now).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
-    assert_eq!(to_run(&db), vec![due.id.clone()]);
+    let ahead = |db: &Store| db.checks_ahead(&ada.id).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!((to_run(&db), ahead(&db)), (vec![due.id.clone()], vec![due.id.clone(), later.id.clone()]));
 
     let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", due.id), slot: due.due_at, label: "Check: Did the fix hold".into(), quiet: true, model: None, effort: None, review: false, office: false };
     let first = Run::new(&ada.id, kind.clone(), "go".into(), now);
     assert!(db.insert_run(&first, &first.id).unwrap());
-    assert!(to_run(&db).is_empty());
+    assert_eq!((to_run(&db), ahead(&db)), (vec![], vec![later.id]));
     let again = Run::new(&ada.id, kind, "go".into(), now);
     assert!(!db.insert_run(&again, &again.id).unwrap());
 

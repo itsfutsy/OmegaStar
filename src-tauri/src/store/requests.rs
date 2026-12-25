@@ -28,6 +28,10 @@ impl RequestRun {
     }
 }
 
+/// Holds for an open check `c` whose run has not been made yet. That run is the Scheduled run of schedule_id check:<id>
+/// at slot due_at, so each due date runs once.
+const RUN_TO_COME: &str = "state = 'open' AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.schedule_id = 'check:' || c.id AND runs.slot = c.due_at)";
+
 impl Store {
     // ---- human requests ----
 
@@ -135,15 +139,17 @@ impl Store {
         Ok(v)
     }
 
-    /// Open checks due by `now` whose run has not been made yet, oldest first. A check's run is the
-    /// Scheduled run of schedule_id check:<id> at slot due_at, so each due date runs once.
+    /// Open checks due by `now` whose run has not been made yet, oldest first.
     pub fn checks_to_run(&self, now: Ts) -> Result<Vec<Check>> {
-        let mut st = self.conn.prepare(
-            "SELECT data FROM checks c WHERE state = 'open' AND due_at <= ?1
-               AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.schedule_id = 'check:' || c.id AND runs.slot = c.due_at)
-             ORDER BY due_at",
-        )?;
+        let mut st = self.conn.prepare(&format!("SELECT data FROM checks c WHERE due_at <= ?1 AND {RUN_TO_COME} ORDER BY due_at"))?;
         let v = readable("checks", st.query_map([ms(now)], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// `employee_id`'s open checks whose run has not been made yet, soonest due first.
+    pub fn checks_ahead(&self, employee_id: &str) -> Result<Vec<Check>> {
+        let mut st = self.conn.prepare(&format!("SELECT data FROM checks c WHERE employee_id = ?1 AND {RUN_TO_COME} ORDER BY due_at"))?;
+        let v = readable("checks", st.query_map([employee_id], |r| from_row(r, 0))?)?;
         Ok(v)
     }
 
