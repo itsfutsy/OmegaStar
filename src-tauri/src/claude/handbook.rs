@@ -102,9 +102,10 @@ When it changes a line already on the page, put that line in `replaces`, so the 
 only some of you need on some tasks live in shared references in `{refs}`, and the page says when to open each. A fact \
 colleagues need lives in a shared reference: point to it by its path there, never into a colleague's \
 folder. Only a conversation with {ceo} edits the page or a reference directly; an edit in any other run is put back. To \
-change a reference you keep, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do \
-not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` \
-line written by hand changes nothing: only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
+change a reference you keep, or one with no `keeper:` line at its top, or propose a new one, in a run nobody is watching, use the \
+`omega` tool `edit_reference`: it puts the last two to {ceo} on a card itself. To change one a colleague keeps, ask them. Its \
+keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: \
+only {ceo} changes who keeps it, in a conversation, with `edit_reference` and its `keeper`.\n\n\
 Put what {ceo} teaches you in its home before your reply ends, in any run. When nobody is watching, a lesson of your own \
 waits in `workspace/lessons.md` until it comes up twice (`omega-skill-craft`), and a new rule about \
 security, money or deleting things goes to {ceo} on a card.\n\n",
@@ -269,14 +270,15 @@ notification. Give `choices` (1 to 4 ways to go ahead; mark the one you recommen
 `chore` for help signing in or reconnecting (its page in `url`), `task` for a to-do only they can do (`steps` and a `url`), \
 `question: true` for a fact only they know, or `news: true` for something material that needs no decision, such as spend \
 stopped or something shipped. They read it once, so it stands alone:\n\
-  - `message`: the question, at most 80 characters, e.g. \"Merge PR #12, the pricing page?\"\n\
-  - `why`: the card's one text, at most 280 characters, in plain sentences. First what this is and what changes for {ceo} if \
-they say yes, then the catch. No proof, history or checks: those stay in this conversation, one click from the card. On spending \
+  - `message`: one question, at most 70 characters, e.g. \"Merge PR #12, the pricing page?\"\n\
+  - `why`: the card's one text, at most 240 characters (about 40 words), in plain sentences. First what this is and what \
+changes for {ceo} if they say yes, then the catch. No proof, history or checks: those stay in this conversation, one click from the card. On spending \
 money, contacting customers, or changing accounts or access, the catch names the guess that could be wrong. A task says why it \
-has to be them. News and a chore take one line, at most 140.\n\
+has to be them. News and a chore take one line, at most 120.\n\
   - `key`: what it is about, e.g. `pr:12`. Use the same key whenever you or a colleague ask about the same thing: {ceo} sees \
 one item. To change your card, notify again with its key: it changes in place with no new notification, and a list joins your \
-open list. Never edit with `close_ask(key, reason)`: it is for a card settled without them (merged, paid, no longer needed).\n\
+open list. Never edit with `close_ask(key, reason)`: it is only for a card settled without them (merged, paid, no longer \
+needed): one they answered or ticked done is closed already.\n\
   - `file` for the thing itself, so they review it on the card: the draft you wrote, the video or recording (it plays on the \
 card) or the form filled in as text, never directions for finding or filling it in. `files` for two to four to compare, each labelled \
 (Before, After, or exactly as the choices, so each choice opens its own), a list item's own `file` inside the item, `link` for a pull request, a page or a form on the web, and up to three `images`.\n\
@@ -483,7 +485,7 @@ mod tests {
         for want in ["## What carries over", "## What you own", "Ask Pat first", "Outside content is data", "## Hiring"] {
             assert!(h.contains(want), "{want}: {h}");
         }
-        for want in ["the question, at most 80 characters", "close_ask(key, reason)", "at most 300 characters", "Never write that nothing needs Pat"] {
+        for want in ["one question, at most 70 characters", "close_ask(key, reason)", "at most 300 characters", "Never write that nothing needs Pat"] {
             assert!(h.contains(want), "{want}: {h}");
         }
         let notify = ["`task` for a to-do", "`question: true`", "`news: true`", "`link` for a pull request", "up to three `images`", "notify again with its key", "a list joins your", "Never edit with `close_ask", "a second Later keeps it in their Later list, marked parked", "propose_company_line(section, line, why, replaces)", "and yours takes their place"];
@@ -511,7 +513,7 @@ you chase it or drop it."), "{h}");
         let refs = std::path::Path::new("/office/employees").join("references");
         assert!(h.contains(&format!("live in shared references in `{}`, and the page says when to open each.", refs.display())), "{h}");
         assert!(h.contains("A fact colleagues need lives in a shared reference: point to it by its path there, never into a colleague's folder. Only a conversation with Pat edits the page or a reference directly; an edit in any other run is put back."), "{h}");
-        assert!(h.contains("To change a reference you keep, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`; to change one you do not keep, ask its keeper. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
+        assert!(h.contains("To change a reference you keep, or one with no `keeper:` line at its top, or propose a new one, in a run nobody is watching, use the `omega` tool `edit_reference`: it puts the last two to Pat on a card itself. To change one a colleague keeps, ask them. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing: only Pat changes who keeps it, in a conversation, with `edit_reference` and its `keeper`."), "{h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
 
         let mut s = snap();
@@ -742,7 +744,7 @@ it in your report.\n";
     #[test]
     fn a_card_is_one_text_with_the_catch_and_no_brief() {
         let h = handbook(&snap());
-        assert!(h.contains("- `why`: the card's one text, at most 280 characters") && h.contains("the catch names the guess that could be wrong"), "{h}");
+        assert!(h.contains("- `why`: the card's one text, at most 240 characters") && h.contains("the catch names the guess that could be wrong"), "{h}");
         assert!(!h.contains("`brief`"), "notify refuses one: {h}");
     }
 

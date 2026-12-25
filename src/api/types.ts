@@ -251,6 +251,7 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "reference"; name: string }
+  | { type: "referenceChange"; name: string; old: string; new: string }
   | { type: "resume"; helpers: string[] }
   | { type: "skill"; skill: string; page: string; files?: string[]; id: string }
   | { type: "profile"; title?: string; description?: string; objective?: string }

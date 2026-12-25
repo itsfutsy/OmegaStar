@@ -903,7 +903,7 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// Eight hex digits of FNV-1a over `s`: short, and the same in every build.
-fn short_hash(s: &str) -> String {
+pub(crate) fn short_hash(s: &str) -> String {
     format!("{:08x}", s.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)))
 }
 
@@ -1035,6 +1035,7 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
         (Proposal::Reference { name }, true) => format!("Used: the shared reference {name} is there now, and you keep it."),
+        (Proposal::ReferenceChange { name, .. }, true) => format!("Used: your change is in the shared reference {name} now."),
         (Proposal::CompanyPage { .. }, true) => "Used: your change to the company page is on it now.".into(),
         // Nothing is left for them to do: it is in, or it is not. Your own words still reach them.
         (Proposal::Skill { .. }, _) => String::new(),

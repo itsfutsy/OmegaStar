@@ -288,7 +288,8 @@ impl Office {
     /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
     /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
     /// the reference is not on disk now, as when another run deleted or moved it. One that never was there, sent whole, is
-    /// put to you on a card instead (`propose_reference`). `name` is first resolved to the one
+    /// put to you on a card instead (`propose_reference`), and so is a change to one nobody keeps
+    /// (`propose_reference_change`). `name` is first resolved to the one
     /// file on disk it means, whatever its case (`reference_on_disk`), and that exact name is the one every keeper
     /// record, write and answer uses, so `Forums.md` never makes a second record beside `forums.md`.
     pub fn edit_reference_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
@@ -325,11 +326,9 @@ impl Office {
             return Err(AppError::invalid(absent(name)));
         }
         let keeper = self.db().reference_keeper(name)?;
-        if keeper != Some(caller.slug.to_lowercase()) {
-            return Err(AppError::invalid(match self.keeper_name(keeper.as_deref()) {
-                Some(who) => format!("{who} keeps {name}, so ask them to change it."),
-                None => format!("Nobody keeps {name}, so only a conversation with {ceo} changes it."),
-            }));
+        let mine = keeper == Some(caller.slug.to_lowercase());
+        if let Some(who) = self.keeper_name(keeper.as_deref()).filter(|_| !mine) {
+            return Err(AppError::invalid(format!("{who} keeps {name}, so ask them to change it.")));
         }
         let crlf = accepted.contains("\r\n");
         let lf = |t: &str| t.replace("\r\n", "\n");
@@ -340,6 +339,13 @@ impl Office {
         };
         if own_skills::front_matter(&wanted).0.trim_end() != own_skills::front_matter(&base).0.trim_end() {
             return Err(AppError::invalid(format!("Leave the front matter of {name} as it is: only a conversation with {ceo} changes who keeps it.")));
+        }
+        if !mine && wanted != base {
+            let (old, new) = match edit {
+                SkillEdit::Replace { old, new } => (lf(old), lf(new)),
+                SkillEdit::Whole { .. } => (base, wanted),
+            };
+            return self.propose_reference_change(&run, caller, name, old, new);
         }
         let signed = signed(&wanted, &base, &caller.name, &self.signing_date()?, &signers(&self.db())?);
         if signed == base {
@@ -388,9 +394,26 @@ impl Office {
         Ok(json!({ "changed": false, "proposed": true, "reference": name, "note": note }))
     }
 
+    /// Puts `new` in place of `old`, which is once in the shared reference `name` that nobody keeps, to you on a card
+    /// that shows both, for Use it to write it in (`carry_out`). Nothing is written until then. The card's topic names the
+    /// caller and `old`, so a newer change of theirs to the same text takes its place, and any other is another card.
+    fn propose_reference_change(&self, run: &Run, caller: &Employee, name: &str, old: String, new: String) -> Result<Value> {
+        let ceo = ceo_of(&self.db())?;
+        let which = format!("{}:{}", name.to_lowercase(), cards::short_hash(&old));
+        let shown = format!("**Now**\n\n{}\n\n**With the change**\n\n{}\n", old.trim(), if new.trim().is_empty() { "(taken out)" } else { new.trim() });
+        let message = claude::clip(&format!("Use {}'s change to the shared file {name}?", caller.name), 80);
+        let why = changes_said(Some(&old), &new);
+        let proposal = Proposal::ReferenceChange { name: name.to_string(), old, new };
+        let file = format!("reference-changes/{}.md", which.replace(':', "-"));
+        let card = self.proposal_card(caller, (&file, &shown), format!("reference:{}:{which}", caller.slug), &message, why, proposal)?;
+        self.ask_card(&run.id, caller, card, false)?;
+        let note = format!("Nobody keeps {name}, so {ceo} sees your change on a card. OmegaStar writes it in when they press Use it, and their answer comes back to you here. Do not write it yourself or ask them on a card of your own.");
+        Ok(json!({ "changed": false, "proposed": true, "reference": name, "note": note }))
+    }
+
     /// Today in the office's time zone, as a signed line dates it (`signed`).
     fn signing_date(&self) -> Result<String> {
-        Ok(now().with_timezone(&self.settings()?.zone()).format("%-d %b %Y").to_string())
+        signing_date(&self.db())
     }
 
     /// `edit_reference` with `keeper` in `args`: makes the colleague with that slug keeper of the shared reference
@@ -609,13 +632,7 @@ impl Office {
         } else {
             ("what-you-own.md", format!("owns:{}", e.slug), format!("Use {}'s update to what they own?", e.name), Proposal::Owns)
         };
-        let why = match line_changes(before, Some(text)) {
-            (a, r) if a.is_empty() && r.is_empty() => None,
-            (a, r) if r.is_empty() => Some(format!("Adds \"{a}\"")),
-            (a, r) if a.is_empty() => Some(format!("Removes \"{r}\"")),
-            (a, r) => Some(format!("Adds \"{a}\", removes \"{r}\"")),
-        };
-        self.proposal_card(e, (name, text), key, &message, why, proposal)
+        self.proposal_card(e, (name, text), key, &message, changes_said(before, text), proposal)
     }
 
     /// A card that puts `e`'s proposal to you, its `file` (name, text) saved in `workspace/proposals/` in their folder for
@@ -756,6 +773,22 @@ impl Office {
                 let slug = e.slug.to_lowercase();
                 self.record_together(db, &e.id, own_skills::COMPANY, None, &[(format!("{}/{file}", own_skills::REFERENCES), with_keeper(&text, Some(&slug)))])?;
                 db.set_reference_keeper(file, Some(&slug))?;
+            }
+            Some(Proposal::ReferenceChange { name: file, old, new }) => {
+                let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                let _writing = lock(&self.0.company_writing);
+                let path = format!("{}/{file}", own_skills::REFERENCES);
+                let now = self.company_file(&path);
+                let base = now.as_deref().map(|t| t.replace("\r\n", "\n"));
+                let (Some(base), Ok(wanted)) = (&base, SkillEdit::Replace { old, new }.apply(file, base.as_deref())) else {
+                    return Ok(Carried::Stale {
+                        told: format!("Not used, and nothing was changed: {file} no longer has the text your change replaces. Read it again, and send your change again if it still matters."),
+                        why: format!("Nothing was changed, because {file} changed since {} proposed this. {} was told to read it again.", e.name, e.name),
+                    });
+                };
+                let signed = signed(&wanted, base, &e.name, &signing_date(db)?, &signers(db)?);
+                let signed = if now.is_some_and(|t| t.contains("\r\n")) { signed.replace('\n', "\r\n") } else { signed };
+                self.record_together(db, &e.id, own_skills::COMPANY, None, &[(path, signed)])?;
             }
             Some(Proposal::Owns) => {
                 record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?), None)?;
@@ -1376,6 +1409,22 @@ fn rewords(a: &str, b: &str, signers: &HashSet<String>) -> bool {
         })
     };
     !telling(&wa, &fb) && !telling(&wb, &fa)
+}
+
+/// What a proposal's card says it changes: the lines `now` adds to `before` and the ones it removes, or None when it
+/// does neither. Pure.
+fn changes_said(before: Option<&str>, now: &str) -> Option<String> {
+    match line_changes(before, Some(now)) {
+        (a, r) if a.is_empty() && r.is_empty() => None,
+        (a, r) if r.is_empty() => Some(format!("Adds \"{a}\"")),
+        (a, r) if a.is_empty() => Some(format!("Removes \"{r}\"")),
+        (a, r) => Some(format!("Adds \"{a}\", removes \"{r}\"")),
+    }
+}
+
+/// Today in the office's time zone, as a signed line dates it (`signed`).
+fn signing_date(db: &Store) -> Result<String> {
+    Ok(now().with_timezone(&db.settings()?.unwrap_or_default().zone()).format("%-d %b %Y").to_string())
 }
 
 /// (added, removed): the lines only `now` has and the lines only `before` has, trimmed, without blank lines and

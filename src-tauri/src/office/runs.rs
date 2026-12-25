@@ -3810,10 +3810,6 @@ mod tests {
         assert!(refused(&adas, &ada, add("gone.md")).contains("There is no shared reference gone.md."));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "old": "# Café\n", "new": "" })).contains("`old` is not in forums.md"));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "text": was.replace("keeper: ada", "keeper: bo") })).contains("Leave the front matter of forums.md as it is"));
-        office.db().set_reference_keeper("forums.md", Some("ada-2")).unwrap();
-        assert!(refused(&adas, &ada, add("forums.md")).contains("Nobody keeps forums.md"), "a longer slug is someone else");
-        office.db().set_reference_keeper("forums.md", None).unwrap();
-        assert_eq!(refused(&adas, &ada, add("forums.md")), "invalid: Nobody keeps forums.md, so only a conversation with the person you work for changes it.", "the line at its top names nobody");
         fs::remove_file(&path).unwrap();
         office.db().set_reference_keeper("forums.md", Some("Ada")).unwrap();
         assert_eq!(refused(&adas, &ada, add("forums.md")), "notFound: There is no shared reference forums.md.", "a run that never found it");
@@ -4306,7 +4302,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo").replace("# Forums\n", &format!("# Forums\n{line}")));
         assert_eq!(hand(&chat, "").unwrap()["keeper"], Value::Null);
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Forums\n{line}\n- Replies are one line (Ada, 2 Nov 2026)\n"), "nobody keeps it, so its top line goes");
-        assert!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap_err().to_string().starts_with("invalid: Nobody keeps forums.md"));
+        assert_eq!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap()["changed"], false, "a card now, as nobody keeps it");
         fs::remove_file(&path).unwrap();
         assert_eq!(hand(&chat, "ada").unwrap_err(), "invalid: forums.md is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.");
         assert_eq!(office.db().reference_keeper("forums.md").unwrap(), None);
@@ -4345,6 +4341,44 @@ mod tests {
             }
             assert_eq!(records(), [Some("bo".into()), None]);
         }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_change_to_a_reference_nobody_keeps_is_a_card_and_your_yes_writes_it_in() {
+        let dir = temp_path("reference-unkept");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+        let swap = |old: &str, new: &str| office.edit_reference_tool(&run.id, &ada, &json!({ "name": "forums.md", "old": old, "new": new }));
+        let yes = |at: usize| office.answer_card(&run.id, at, CardReply::Choice { index: 0 });
+        let now = || fs::read_to_string(&path).unwrap();
+
+        let line = "- Replies are one line (Ada, 2 Nov 2026)";
+        let v = swap(line, "- Replies are two lines").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool(), now()), (Some(false), Some(true), was.clone()), "{v}");
+        let card = office.run(&run.id).unwrap().cards.remove(0);
+        assert_eq!((card.message.as_str(), card.why), ("Use Ada's change to the shared file forums.md?", Some(format!("Adds \"- Replies are two lines\", removes \"{line}\""))));
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), format!("**Now**\n\n{line}\n\n**With the change**\n\n- Replies are two lines\n"));
+
+        // Another change is another card, and each goes into the text as it is by then, whoever its top line names.
+        swap("# Forums\n", "# Forums\n\n- Zoë answers the café threads\n").unwrap();
+        fs::write(&path, format!("---\nkeeper: ada\n---\n{was}- Yours\n")).unwrap();
+        assert!(yes(1).is_ok() && yes(0).unwrap()[0].prompt.contains("Used: your change is in the shared reference forums.md now."));
+        let day = signing_day(&office);
+        let made = format!("# Forums\n\n- Zoë answers the café threads (Ada, {day})\n\n- Replies are two lines (Ada, {day})\n- Yours\n");
+        assert_eq!(now(), format!("---\nkeeper: ada\n---\n{made}"));
+        assert!(office.db().reference_keeper("forums.md").unwrap().is_none(), "nobody keeps it still");
+        assert!(office.skill_history(&ada.id).unwrap().iter().any(|r| r.change.file == "references/forums.md"), "a revision, so it can be undone");
+
+        // A text that is gone by the time you say yes changes nothing, and a colleague's reference is still theirs.
+        swap("- Yours\n", "- Ours\n").unwrap();
+        fs::write(&path, &was).unwrap();
+        assert!(yes(2).unwrap_err().to_string().contains("Nothing was changed, because forums.md changed since Ada proposed this."));
+        assert_eq!(now(), was);
+        assert!(swap("- Nowhere\n", "").unwrap_err().to_string().contains("`old` is not in forums.md"));
+        office.db().set_reference_keeper("forums.md", Some("bo")).unwrap();
+        assert!(swap(line, "- More").unwrap_err().to_string().contains(&format!("{} keeps forums.md", bo.name)));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

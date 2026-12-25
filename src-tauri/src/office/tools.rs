@@ -943,9 +943,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the caller's cards about `key` still waiting on you (`Card::waiting`), ones put off with Later too: it was
     /// settled without you, so they never come back. That takes in the loose-ends card OmegaStar raised on one of their
-    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside.
+    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside. One already
+    /// answered or closed has nothing left to do, so only a key they never used is refused, with the keys they can close.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let closed = self.withdraw(caller, &cards::close_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        let topic = cards::close_key(key)?;
+        let closed = self.withdraw(caller, &topic, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        if closed == 0 && !self.own_cards(caller, &topic)?.is_empty() {
+            return Ok(json!({ "closed": 0, "note": "That card was closed already, so there is nothing to do." }));
+        }
         if closed == 0 {
             let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
             let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
@@ -1870,6 +1875,9 @@ mod tests {
         assert_eq!(office.close_ask_tool(&ada, &key, "Every episode went out.").unwrap()["closed"], 1);
         let card = saved(&o.db, &run.id).cards.remove(0);
         assert_eq!(card.answer.map(|a| (a.how, a.text)), Some((AnswerHow::Withdrawn, "Every episode went out.".to_string())));
+        let again = office.close_ask_tool(&ada, &key, "Again.").unwrap();
+        assert_eq!((again["closed"].as_u64(), again["note"].as_str()), (Some(0), Some("That card was closed already, so there is nothing to do.")));
+        assert_eq!(saved(&o.db, &run.id).cards[0].answer.as_ref().unwrap().text, "Every episode went out.", "its answer stays");
         drop(office);
     }
 
