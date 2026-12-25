@@ -174,7 +174,7 @@ export const BROWSER_HELP: Record<Harness, string> = {
 };
 
 /** The settings few roles need: the harness, model and effort they run on, browser control, and automatic tidying. */
-export function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
+function AdvancedBody({ value, onChange }: { value: Advanced; onChange: (v: Advanced) => void }) {
   const office = useOfficeHarness();
   const harness = harnessFor(value, office);
   // A model ID belongs to the harness it was picked for, so changing which harness runs them clears it.

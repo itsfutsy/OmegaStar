@@ -11,7 +11,6 @@ const P = {
   search: <><circle cx="7.25" cy="7.25" r="4.5" /><path d="m10.6 10.6 3.15 3.15" /></>,
   close: <path d="m4 4 8 8M12 4l-8 8" />,
   chevronDown: <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />,
-  chevronUp: <path d="m4.5 9.75 3.5-3.5 3.5 3.5" />,
   chevronRight: <path d="m6.25 4.5 3.5 3.5-3.5 3.5" />,
   arrowLeft: <path d="M13 8H3.5M7.5 4 3.5 8l4 4" />,
   arrowRight: <path d="M3 8h9.5M8.5 4l4 4-4 4" />,
