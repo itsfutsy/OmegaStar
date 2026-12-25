@@ -244,11 +244,7 @@ impl Office {
             // A check set in a conversation you are in, and not archived, comes back into it as its next turn.
             let (mut checks, mut into) = (vec![], HashMap::new());
             for c in db.checks_to_run(now)? {
-                let t = Self::set_in(&db, &c)?;
-                if t.as_ref().is_some_and(|t| turned(&c, t)) {
-                    continue;
-                }
-                if let Some(t) = t.filter(|t| t.root.archived_at.is_none() && inbox::yours(t)) {
+                if let Some(t) = Self::set_in(&db, &c)?.filter(|t| t.root.archived_at.is_none() && inbox::yours(t)) {
                     into.insert(c.id.clone(), t);
                 }
                 checks.push(c);
@@ -759,11 +755,6 @@ fn into_turn(run: Run, t: &Thread) -> Run {
     let (label, task) = threads::reply_label(&t.root);
     let check = run.kind.check_id().map(String::from);
     Run { kind: RunKind::Reply { to_run_id: t.root.id.clone(), label, task, card: false }, omega_wrote: true, check, ..run }
-}
-
-/// `c` already came back into `t` for its due date: that turn is its claim, as a check's own run is. Pure.
-fn turned(c: &Check, t: &Thread) -> bool {
-    t.replies.iter().any(|r| r.check.as_deref() == Some(c.id.as_str()) && r.created_at >= c.due_at)
 }
 
 /// Whether `c` still watches `pr` at `at`: it has not ended, and has not come due as a plain check. Pure.
@@ -1425,9 +1416,6 @@ mod tests {
         let turn = into_turn(run.clone(), &Thread::new(report.clone(), vec![]));
         assert_eq!(turn.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Inbox sweep".into(), task: false, card: false });
         assert_eq!((&turn.id, &turn.prompt, turn.omega_wrote, turn.check_id()), (&run.id, &run.prompt, true, Some(c.id.as_str())));
-        let back = Thread::new(report, vec![turn]);
-        assert!(turned(&c, &back));
-        assert!(!turned(&Check { due_at: now() + chrono::Duration::days(1), ..c.clone() }, &back), "set again for a later day, it comes back again");
     }
 
     #[test]

@@ -28,9 +28,10 @@ impl RequestRun {
     }
 }
 
-/// Holds for an open check `c` whose run has not been made yet. That run is the Scheduled run of schedule_id check:<id>
-/// at slot due_at, so each due date runs once.
-const RUN_TO_COME: &str = "state = 'open' AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.schedule_id = 'check:' || c.id AND runs.slot = c.due_at)";
+/// Holds for an open check `c` whose due date has not had its run yet, so each due date runs once. That run is the
+/// Scheduled run of schedule_id check:<id> at slot due_at, or the turn it came back as in the conversation it was set in.
+const RUN_TO_COME: &str = "state = 'open' AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.schedule_id = 'check:' || c.id AND runs.slot = c.due_at)
+    AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.employee_id = c.employee_id AND runs.created_at >= c.due_at AND json_valid(runs.data) AND json_extract(runs.data, '$.check') = c.id)";
 
 impl Store {
     // ---- human requests ----
