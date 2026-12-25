@@ -17,7 +17,7 @@ const OPS_KEPT: usize = 200;
 /// How long a write result is kept for a resent `op`.
 const OPS_FOR: Duration = Duration::from_secs(600);
 
-const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
+const READS: [&str; 8] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image", "reply_image"];
 const WRITES: [&str; 15] = [
     "start_task", "answer_card", "save_card_file", "save_card_item", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
     "backup_now", "archive_alert",
@@ -218,6 +218,14 @@ struct CardImageArgs {
     index: usize,
 }
 
+/// `runId` and `path`, an image's as the reply writes it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyImageArgs {
+    run_id: String,
+    path: String,
+}
+
 /// A member's `id`.
 #[derive(Deserialize)]
 struct MemberArgs {
@@ -328,6 +336,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "card_image" => {
             let a: CardImageArgs = args(req)?;
             ok(office.card_image(&a.run_id, a.card, a.index))
+        }
+        "reply_image" => {
+            let a: ReplyImageArgs = args(req)?;
+            ok(office.reply_image(&a.run_id, &a.path))
         }
         "start_task" => {
             let a: StartArgs = args(req)?;

@@ -494,6 +494,7 @@
       "state": "string"
     }
   ],
+  "reply_image": "string",
   "reply_to_run": {
     "aboutCard": "boolean",
     "allowOnce": [],
