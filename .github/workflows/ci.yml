@@ -12,13 +12,19 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Nobody attaches a debugger here. Without debug information the tests build faster and the cache is a third smaller.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
   # The three systems a release builds for, so a change that breaks one shows on its pull request.
   check:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos-latest, ubuntu-22.04, windows-latest]
+        # An Intel Mac, because GitHub is short of Apple Silicon ones and cancels a check that waits 15 minutes for one:
+        # https://github.com/actions/runner-images/issues/15291. Only a release builds on Apple Silicon.
+        platform: [macos-26-intel, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,5 +66,9 @@ jobs:
       - run: npm run build
 
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        env:
+          # Windows only: the runner's own temporary folder is on a faster disk than the user's.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
       - run: cargo clippy --all-targets --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
