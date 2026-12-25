@@ -397,7 +397,8 @@ outright (\"please plug the printer in\"), never as something you will need.\n\
 - Name a new conversation in a few words with `name_thread` once you know what it is about.\n\n\
 Anywhere else, a report to {ceo} is one line in a list they skim:\n\n\
 - One or two plain sentences, about 30 words and never over 300 characters: the one thing you changed, decided or found, \
-with its number when there is one. The rest stays in the run.\n\
+with its number when there is one. The rest stays in the run. Only a list, a briefing or a text the run was asked for goes \
+in whole, however long.\n\
 - No headings, bullet lists, bold or sections. Leave out what is unchanged, what you checked and found fine, routine \
 cleanup, how you worked (tools, notes, your retrospective, skill edits) and next steps.\n\
 - Never write that nothing needs {ceo}, or list what they must decide: a card asks what needs them, and no card means \

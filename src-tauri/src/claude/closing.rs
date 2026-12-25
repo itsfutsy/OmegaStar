@@ -41,13 +41,16 @@ impl Closing {
         match self {
             Self::Conversation => (read.len() > CONVERSATION_WORDS).then(|| {
                 format!(
-                    "OmegaStar: that message is not sent yet. At {} words it takes {ceo} more than one quick read, and they read on \
-a phone between other things. Write it again, whole, as you would say it to them in passing: the answer to each part of \
+                    "OmegaStar: that message is not sent yet. At {} words it takes {ceo} more than one quick read, and \
+they read on a phone between other things. If they asked in so many words for all of it (a list, a text to use, every step, \
+the rest of your last answer), send that again, whole, and leave out only what they did not ask for. Wanting to understand \
+something better is not that. Otherwise write it again as you would say it to them in passing: the answer to each part of \
 what they asked (what went wrong and what puts it right, say), the one reason for it, and what happens next or what they or \
-their customer can do. Whatever holds only for now says until when, and a card you mention says what is on it in a few words. \
-That is three or four short sentences with one fact each, about 50 words in all, and nothing else you know: no numbers behind \
-the answer, other cards or other topics, only \"Want the rest?\" if there is more. A text, list, picture or link they asked for \
-or will paste stays in, whole. Your next message replaces that one, so send only the message and say nothing of this note.",
+their customer can do. Say each of these outright in a few words, never that a draft or a card has it. Whatever holds only \
+for now says until when. That is three or four short sentences with one fact each, about 50 words in all, and nothing else \
+you know: no numbers behind the answer, other cards or other topics, only \"Want the rest?\" if there is more. A picture or \
+link they asked for, or a text they will paste, stays in. Your next message replaces that one, so send only the message and \
+say nothing of this note.",
                     read.len()
                 )
             }),
@@ -56,8 +59,9 @@ or will paste stays in, whole. Your next message replaces that one, so send only
                 (chars > REPORT_CHARS).then(|| {
                     format!(
                         "OmegaStar: that report is not sent yet. It has {chars} characters, and a report in {ceo}'s Inbox has at \
-most {REPORT_CHARS}. Write it again in one or two plain sentences: what you changed, decided or found, with the number when there \
-is one. Your next message replaces that one, so send only the report and say nothing of this note."
+most {REPORT_CHARS}, unless this run was asked for a list, a briefing or a text: then send that again, whole, and nothing \
+else. If not, write it again in one or two plain sentences: what you changed, decided or found, with the number when there is \
+one. Your next message replaces that one, so send only the report and say nothing of this note."
                     )
                 })
             }

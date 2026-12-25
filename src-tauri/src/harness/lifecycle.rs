@@ -24,11 +24,13 @@ pub struct Attempt {
     pub limited: Option<Ts>,
     tasks: TaskWatch,
     orphans: Orphans,
+    rewrite: Rewrite,
 }
 
 impl Attempt {
     pub fn observe(&mut self, update: &mut Update) {
         self.orphans.observe(update);
+        self.rewrite.settle(update);
         self.context = update.context.or(self.context);
         self.limited = update.limited.or(self.limited);
         self.spent.extend(update.spend);
@@ -72,11 +74,47 @@ impl Attempt {
 
     pub fn finish(&mut self, exit: Option<i32>, pending: bool) -> Option<Outcome> {
         let mut outcome = self.outcome.take()?;
-        if outcome.ok && (!self.between_turns() || pending || exit != Some(0)) {
+        if outcome.ok && (!self.between_turns() || pending || exit != Some(0) && !self.rewrite.stood) {
             outcome.ok = false;
             outcome.text = "The employee stopped before finishing all messages.".into();
         }
         Some(outcome)
+    }
+}
+
+/// A message held back (`HeldBack`), until the employee has written it again. When that fails, on an error or a limit,
+/// the message goes out after all and the run ends well, as it would have had it not been held back.
+#[derive(Default)]
+struct Rewrite {
+    /// The last message written.
+    last: String,
+    held: Option<String>,
+    /// The last turn ended on a message that went out after all.
+    stood: bool,
+}
+
+impl Rewrite {
+    fn settle(&mut self, update: &mut Update) {
+        for at in 0..update.events.len() {
+            match &mut update.events[at] {
+                RunEvent::Attempt { .. } => *self = Self::default(),
+                RunEvent::Text { text } => self.last.clone_from(text),
+                RunEvent::HeldBack => self.held = Some(self.last.clone()),
+                RunEvent::Result { ok, text, .. } => {
+                    let failed = !*ok;
+                    let held = self.held.take().filter(|_| failed);
+                    self.stood = held.is_some();
+                    let Some(held) = held else { continue };
+                    (*ok, *text) = (true, held.clone());
+                    if let Some(o) = &mut update.outcome {
+                        (o.ok, o.limit, o.text) = (true, None, held.clone());
+                    }
+                    update.events.insert(at, RunEvent::Text { text: held });
+                    return;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -172,10 +210,11 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
 
 /// Replay a line at a time. A partial final record is ignored by the parser.
 pub fn replay_reader(reader: impl std::io::BufRead, home: &Path) -> std::io::Result<Vec<RunEvent>> {
-    let mut watch = TaskWatch::default();
+    let (mut watch, mut rewrite) = (TaskWatch::default(), Rewrite::default());
     let mut events = vec![];
     for line in reader.lines() {
-        let record = super::read_record(&line?, home);
+        let mut record = super::read_record(&line?, home);
+        rewrite.settle(&mut record);
         events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
     }
     coalesce_progress(&mut events);
