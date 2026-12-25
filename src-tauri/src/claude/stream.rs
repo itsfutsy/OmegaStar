@@ -828,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_held_back_goes_out_after_all_when_writing_it_again_fails() {
+    fn a_message_held_back_goes_out_after_all_when_nothing_comes_of_writing_it_again() {
         let text = |text: &str| RunEvent::Text { text: text.into() };
         let line = |text: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } }).to_string();
         let feedback = json!({ "type": "user", "message": { "content": [] }, "hook_feedback": { "event": "Stop" } }).to_string();
@@ -841,6 +841,17 @@ mod tests {
         let mut attempt = recover_attempt(&failed, home());
         let o = attempt.finish(Some(1), false).expect("an outcome");
         assert_eq!((o.ok, o.text.as_str(), o.limit), (true, "All of it.", None), "the exit code tells of the error, which no longer counts");
+
+        let wordless = [line("All of it."), feedback.clone(), ended(true, " ")].join("\n");
+        let o = transcript_outcome(&wordless, home()).expect("an outcome");
+        assert_eq!((o.ok, o.text.as_str()), (true, "All of it."), "an empty reply loses nothing");
+
+        let echo = json!({ "type": "user", "message": { "content": "And in May?" }, "uuid": "m2", "isReplay": true }).to_string();
+        for heard in [echo, omega_line(&RunEvent::Heard { id: "m2".into() })] {
+            let newer = [line("All of it."), feedback.clone(), heard, ended(false, "API Error: 529")].join("\n");
+            let o = transcript_outcome(&newer, home()).expect("an outcome");
+            assert!(!o.ok && o.limit == Some(Limit::Transient), "your newer message went unanswered, so the run failed");
+        }
 
         let written = [line("All of it."), feedback, line("The gist."), ended(true, "The gist."), ended(false, "API Error: 529")].join("\n");
         let o = transcript_outcome(&written, home()).expect("an outcome");

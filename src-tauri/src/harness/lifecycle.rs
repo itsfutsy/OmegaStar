@@ -82,8 +82,9 @@ impl Attempt {
     }
 }
 
-/// A message held back (`HeldBack`), until the employee has written it again. When that fails, on an error or a limit,
-/// the message goes out after all and the run ends well, as it would have had it not been held back.
+/// A message held back (`HeldBack`), until the employee has written it again. When nothing comes of that (an error, a
+/// limit, no words at all), the message goes out after all and the run ends well, as it would have had it not been held
+/// back. Once the employee has taken in a newer message of yours, it is that one the turn answers, so nothing is kept.
 #[derive(Default)]
 struct Rewrite {
     /// The last message written.
@@ -95,14 +96,18 @@ struct Rewrite {
 
 impl Rewrite {
     fn settle(&mut self, update: &mut Update) {
+        if update.replayed.is_some() {
+            self.held = None;
+        }
         for at in 0..update.events.len() {
             match &mut update.events[at] {
                 RunEvent::Attempt { .. } => *self = Self::default(),
                 RunEvent::Text { text } => self.last.clone_from(text),
                 RunEvent::HeldBack => self.held = Some(self.last.clone()),
+                RunEvent::Heard { .. } => self.held = None,
                 RunEvent::Result { ok, text, .. } => {
-                    let failed = !*ok;
-                    let held = self.held.take().filter(|_| failed);
+                    let unsaid = !*ok || text.trim().is_empty();
+                    let held = self.held.take().filter(|_| unsaid);
                     self.stood = held.is_some();
                     let Some(held) = held else { continue };
                     (*ok, *text) = (true, held.clone());
