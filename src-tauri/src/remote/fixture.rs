@@ -136,6 +136,31 @@ fn widen_proposal(from: &Employee, name: &str) -> HireProposal {
     HireProposal { extend: Some(extend), ..proposal(from, name) }
 }
 
+/// A routine of `e`'s that is on.
+pub fn routine(e: &Employee, id: &str, label: &str, cron: &str) -> Schedule {
+    Schedule {
+        id: id.into(),
+        employee_id: e.id.clone(),
+        label: label.into(),
+        cron: cron.into(),
+        instruction: "Count the stock.".into(),
+        enabled: true,
+        created_at: None,
+        misfire: Misfire::CatchUp,
+        quiet: true,
+        model: None,
+        effort: None,
+        review: false,
+        office: false,
+        active_hours: false,
+        condition: None,
+        set_by_manager: false,
+        unattended: false,
+        condition_log: None,
+        next_fire: None,
+    }
+}
+
 impl Fixture {
     /// Puts Ada to work on a reply in a conversation named Spring stocktake, with two messages written.
     pub fn at_work(&self) -> Run {
@@ -216,27 +241,7 @@ impl Fixture {
         review.cards = vec![Card::new("Pause the nightly stock count until the scanner is fixed?", Some("It has failed three nights running.".into()), None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
         review.needs_you = vec!["Pause the nightly stock count until the scanner is fixed?".into()];
 
-        let stock_count = Schedule {
-            id: "stock-count-ada".into(),
-            employee_id: ada.id.clone(),
-            label: "Nightly stock count".into(),
-            cron: "0 23 * * *".into(),
-            instruction: "Count the stock.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            office: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            condition_log: None,
-            next_fire: None,
-        };
+        let stock_count = routine(&ada, "stock-count-ada", "Nightly stock count", "0 23 * * *");
         db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
 
         for r in [&carded, &listed, &blocked, &tidy, &failed, &done, &answered, &review] {

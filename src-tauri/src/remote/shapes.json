@@ -677,8 +677,31 @@
       "hasImage": "boolean",
       "hue": "number",
       "id": "string",
+      "jobs": [
+        {
+          "runId": "string",
+          "said": "null|string",
+          "startedAt": "null|string",
+          "state": "string",
+          "what": "string"
+        }
+      ],
       "name": "string",
+      "next": [
+        {
+          "at": "string",
+          "what": "string"
+        }
+      ],
       "project": "null",
+      "recent": [
+        {
+          "at": "string",
+          "runId": "string",
+          "state": "string",
+          "what": "string"
+        }
+      ],
       "starters": [
         {
           "label": "string",

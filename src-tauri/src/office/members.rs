@@ -105,7 +105,7 @@ impl Office {
         self.read_snapshot(Self::org_in)
     }
 
-    fn org_in(db: &Store) -> Result<OrgSnapshot> {
+    pub(super) fn org_in(db: &Store) -> Result<OrgSnapshot> {
         let settings = db.settings()?.unwrap_or_default();
         let company = db.company()?.unwrap_or_else(Company::unset);
         let now = now();
@@ -962,7 +962,9 @@ mod tests {
         let chase = due - chrono::Duration::hours(1);
         let w = Check { id: "w1".into(), what: "Reply from Northwind".into(), due_at: chase, wait: Some(Wait::default()), ..c.clone() };
         db.save_check(&w).unwrap();
-        assert_eq!(Office::presence(&db, &ada, t, &AppSettings::default()).unwrap().status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
+        let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
+        assert_eq!(v.status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
+        assert_eq!(v.next_fire, Some(hour), "which is no routine's slot");
 
         let paused = Office::presence(&db, &ada, t, &AppSettings { paused: true, ..Default::default() }).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");
