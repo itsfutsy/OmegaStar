@@ -245,17 +245,15 @@ impl Office {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::fixtures::{saved_run, task, Told};
+    use crate::fixtures::{program, saved_run, task, Told};
     use crate::office::fixtures::{employee, office, saved, standup, Office0};
-    use std::os::unix::fs::PermissionsExt;
 
     /// The office on `o`'s store with a Claude Code that waits for `go`, then prints `answer`, and what it tells your
     /// desktop.
     async fn opened(o: &Office0) -> (Office, Arc<Told>) {
         let claude = o.dir.join("claude");
         let script = "#!/bin/sh\nd=\"$(dirname \"$0\")\"\ni=0\nwhile [ ! -f \"$d/go\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\ncat \"$d/answer\"\n";
-        fs::write(&claude, script).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        program(&claude, script);
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..o.db.settings().unwrap().unwrap_or_default() };
         o.db.set_settings(&settings).unwrap();
         let told = Arc::new(Told::default());

@@ -241,15 +241,19 @@ impl Office {
     }
 
     /// Keeps the whole messages among `events` with live run `run_id`, for the phone: the newest `SAID_KEPT`, in
-    /// memory only, so they go when it ends.
-    pub(super) fn keep_said(&self, run_id: &str, events: &[RunEvent]) {
-        let message = |e: &RunEvent| if let RunEvent::Text { text } = e { Some(Said { at: now(), text: cut(text, SAID_CHARS) }) } else { None };
-        let said: Vec<Said> = events.iter().filter_map(message).collect();
-        if said.is_empty() {
+    /// memory only, so they go when it ends. One held back leaves at once.
+    pub(crate) fn keep_said(&self, run_id: &str, events: &[RunEvent]) {
+        if !events.iter().any(RunEvent::changes_what_it_said) {
             return;
         }
         if let Some(a) = lock(&self.0.active).get_mut(run_id) {
-            a.said.extend(said);
+            for e in events {
+                match e {
+                    RunEvent::Text { text } => a.said.push(Said { at: now(), text: cut(text, SAID_CHARS) }),
+                    RunEvent::HeldBack => drop(a.said.pop()),
+                    _ => {}
+                }
+            }
             let old = a.said.len().saturating_sub(SAID_KEPT);
             a.said.drain(..old);
         }

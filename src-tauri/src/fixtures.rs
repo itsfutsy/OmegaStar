@@ -30,6 +30,16 @@ impl EventSink for Told {
     }
 }
 
+/// Writes `script`, a stand-in program to start, at `path`. A shell writes it, not this process: Linux refuses to start a
+/// file that is open for writing ("Text file busy"), and a program another test starts at that moment holds a copy of it.
+#[cfg(unix)]
+pub fn program(path: &Path, script: impl AsRef<str>) {
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("/bin/sh").args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut writer.stdin.take().unwrap(), script.as_ref().as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 /// Ada, a tester who reports to you, with a fresh id and nothing granted.
 pub fn employee() -> Employee {
     Employee {

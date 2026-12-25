@@ -13,9 +13,9 @@ fn locator_text(d: &Delivery) -> String {
 /// The frame of a look for something an employee is waiting for (`RunKind::WaitLook`): its wait is the first message.
 const LOOK_FRAME: &str = "OmegaStar started this short look for something you are waiting for; your wait is below. Look for it \
 only where its how says, read-only: send nothing, change nothing, raise no card, and start none of the work its how describes \
-for when it comes. Call `look_result` once: found, with who it is from, its subject or title, when it came, its message id or \
-link, and the gist; or notYet when it is not there. If it is there, the wait comes back to you at once to deal with. Then end \
-with one line. If you cannot reach the place, do not call it; say why in one line.";
+for when it comes. Call `look_result` once, always with `verdict`: `found`, with who it is from, its subject or title, when it \
+came, its message id or link, and the gist in `found`; or `notYet` when it is not there. If it is there, the wait comes back to \
+you at once to deal with. Then end with one line. If you cannot reach the place, do not call it; say why in one line.";
 
 /// The frame of a reply check, nudge or give-up.
 fn watch_frame(s: &Snapshot, run: &Run, autonomous: &str) -> String {
@@ -85,6 +85,13 @@ Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for examp
 /// employee says there whose words follow. An older build's chat never had a frame.
 fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
     s.harness == Harness::Codex || !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
+}
+
+/// The frame, for a run to read again once Claude Code has put a summary in the place of the conversation's start: the
+/// opening note goes with it, and the summary keeps none of the rules it held. None when the system prompt holds the
+/// frame, which no summary touches.
+pub(super) fn note_again(s: &Snapshot, run: &Run) -> Option<String> {
+    frame_in_note(s, run).then(|| format!("OmegaStar: the start of this conversation is now a summary. The note it opened with still holds:\n\n{}\n", frame(s, run)))
 }
 
 /// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
@@ -419,13 +426,19 @@ fn remembered(s: &Snapshot, task: bool) -> &'static str {
     }
 }
 
+/// How long a message in a conversation is, wherever a run is told to write one.
+const SHORT_ANSWER: &str = "Your final message answers each part of what they asked, gives the one reason for it, and says what \
+happens next or until when it holds, each a short sentence in everyday words: about 50 words in all, however much you did, and \
+every other fact stays out of it; a text, list or link they asked for or will paste goes in it whole, never only in a file, \
+unless it is on a card.";
+
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
 /// (`place` names which). `card`: the message is their tap on a card the run raised.
 fn talk(s: &Snapshot, place: &str, card: bool) -> String {
     let ceo = &s.company.ceo_name;
     let mut t = format!(
-        "Answer directly, as you would face to face: do what they ask or answer what they ask, say plainly what you could not do, and \
-keep your final message short. It is your next message in the {place}, not a report, and {ceo} reads it where they \
+        "Answer directly, as you would face to face: do what they ask or answer what they ask, and say plainly what you could not \
+do. {SHORT_ANSWER} It is your next message in the {place}, not a report, and {ceo} reads it where they \
 wrote. What they teach you goes into its home now, before your reply ends. When ordinary work reveals a repeatable \
 procedure, refine the existing skill or create and link one with `edit_skill`. A correction improves the principle or step it is about. \
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
@@ -446,7 +459,7 @@ fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     let session = remembered(s, task);
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
-is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
+is no message of theirs to answer or to ask for again. {session} Do what it says. {SHORT_ANSWER} It is \
 your next message in the {place}, and {ceo} reads it there. If this run exposed a gap, run the retrospective from \
 `omega-skill-craft`; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
 with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \

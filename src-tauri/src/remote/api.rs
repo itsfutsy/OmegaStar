@@ -431,7 +431,7 @@ fn too_large() -> Failure {
 mod tests {
     use super::*;
     use crate::fixtures::{employee_named, saved_run, task};
-    use crate::model::{AppSettings, CardAsk, Check, CheckState, Denial, Employee, Run, RunKind, RunState, Schedule, TidyReason, Wait};
+    use crate::model::{AppSettings, CardAsk, Check, CheckState, Denial, Employee, Run, RunEvent, RunKind, RunState, Schedule, TidyReason, Wait};
     use crate::remote::fixture::{self, routine, Fixture};
     use crate::store::Store;
 
@@ -636,6 +636,9 @@ mod tests {
         );
         assert!(m["jobs"][0]["startedAt"].is_string() && m["jobs"][2]["startedAt"].is_null());
         assert_eq!(m["activity"], json!({ "kind": "working", "runId": talking.id, "what": "Count the jars" }), "the first job");
+
+        f.office.keep_said(&talking.id, &[RunEvent::HeldBack]);
+        assert_eq!(member(&f, &bo.id)["jobs"][0]["said"], "Starting now.", "a message held back leaves at once");
     }
 
     #[tokio::test]

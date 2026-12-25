@@ -947,7 +947,6 @@ mod tests {
     /// A `codex` at `program` that is signed in to nothing and sends its requests to the provider at `base`.
     #[cfg(unix)]
     fn codex_on_provider(program: &Path, base: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let script = r#"#!/bin/sh
 read -r init
 echo '{"id":1,"result":{}}'
@@ -957,8 +956,7 @@ echo '{"id":2,"error":{"message":"account authentication required"}}'
 read -r config
 echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"router":{"base_url":"PROXY/v1/"}}}}}'
 "#;
-        fs::write(program, script.replace("PROXY", base)).unwrap();
-        fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fixtures::program(program, script.replace("PROXY", base));
     }
 
     /// The office runs Codex, the one at `program`, through the proxy at `url`.
@@ -1210,23 +1208,29 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         }
     }
 
-    #[tokio::test]
-    async fn a_backup_past_its_limit_fails_and_says_why() {
-        let (dir, backups) = (temp_dir("stall-from"), temp_dir("stall-zips"));
-        let office = open_office(&dir).await;
-        let backup = BackupSettings { dir: backups.to_string_lossy().into_owned(), ..BackupSettings::default() };
-        office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
-        let backing_up = office.0.backing_up.clone().try_lock_owned().unwrap();
-        // No backup ends in no time, so a zero limit stands in for a folder the system holds up.
-        let e = office.run_backup(backing_up, Utc::now(), Duration::ZERO).await.unwrap_err();
-        assert!(e.message.starts_with("The backup took over 0 minutes"), "{}", e.message);
-        assert_eq!(office.backup_status().unwrap().last_error, Some(e.message), "recorded as any failed backup is");
-        // The write still holds the backup lock, so no second backup starts until it ends.
-        drop(office.0.backing_up.lock().await);
-        drop(office);
-        for d in [dir, backups] {
-            let _ = fs::remove_dir_all(d);
-        }
+    #[test]
+    fn a_backup_past_its_limit_fails_and_says_why() {
+        // The one thread a backup can be written on is busy, as with a folder the system holds up.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        runtime.block_on(async {
+            let (dir, backups) = (temp_dir("stall-from"), temp_dir("stall-zips"));
+            let office = open_office(&dir).await;
+            let backup = BackupSettings { dir: backups.to_string_lossy().into_owned(), ..BackupSettings::default() };
+            office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
+            let backing_up = office.0.backing_up.clone().try_lock_owned().unwrap();
+            let (free, held_up) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || held_up.recv());
+            let e = office.run_backup(backing_up, Utc::now(), Duration::ZERO).await.unwrap_err();
+            assert!(e.message.starts_with("The backup took over 0 minutes"), "{}", e.message);
+            assert_eq!(office.backup_status().unwrap().last_error, Some(e.message), "recorded as any failed backup is");
+            assert!(office.0.backing_up.try_lock().is_err(), "no second backup starts until the write ends");
+            drop(free);
+            drop(office.0.backing_up.lock().await);
+            drop(office);
+            for d in [dir, backups] {
+                let _ = fs::remove_dir_all(d);
+            }
+        });
     }
 
     #[tokio::test]

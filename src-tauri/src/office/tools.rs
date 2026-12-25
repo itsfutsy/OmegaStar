@@ -37,6 +37,18 @@ impl Office {
         Some((run_id, e))
     }
 
+    /// Answers Claude Code's `Stop` hook, asked as the live run `token` belongs to is about to end with
+    /// `last_assistant_message`: an empty answer lets it end, and a block sends it back with the reason. `stop_hook_active`
+    /// says it was sent back already, and once is enough.
+    pub fn closing(&self, token: &str, closing: claude::Closing, stop: &Value) -> Value {
+        let text = stop["last_assistant_message"].as_str().filter(|_| stop["stop_hook_active"] != true && self.caller(token).is_some());
+        let ceo = ceo_of(&self.db()).unwrap_or_default();
+        match text.and_then(|t| closing.too_long(t, &ceo)) {
+            Some(reason) => json!({ "decision": "block", "reason": reason }),
+            None => json!({}),
+        }
+    }
+
     /// The caller's direct reports, with what they own, whether they are free, what they did last and how many tasks
     /// the caller handed them today.
     pub fn team(&self, caller: &Employee) -> Result<Value> {
@@ -943,9 +955,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the caller's cards about `key` still waiting on you (`Card::waiting`), ones put off with Later too: it was
     /// settled without you, so they never come back. That takes in the loose-ends card OmegaStar raised on one of their
-    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside.
+    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside. One already
+    /// answered or closed has nothing left to do, so only a key they never used is refused, with the keys they can close.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let closed = self.withdraw(caller, &cards::close_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        let topic = cards::close_key(key)?;
+        let closed = self.withdraw(caller, &topic, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        if closed == 0 && !self.own_cards(caller, &topic)?.is_empty() {
+            return Ok(json!({ "closed": 0, "note": "That card was closed already, so there is nothing to do." }));
+        }
         if closed == 0 {
             let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
             let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
@@ -1479,6 +1496,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_last_message_goes_back_once_while_its_run_is_live() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        office.working_on(Run::new(&ada.id, RunKind::Manual, "Count the jars.".into(), now()), &[]);
+        let long = "Jars. ".repeat(60);
+        let ask = |token: &str, text: &str, again: bool| office.closing(token, claude::Closing::Report, &json!({ "last_assistant_message": text, "stop_hook_active": again }));
+
+        let back = ask("t", &long, false);
+        assert_eq!(back["decision"], "block");
+        assert!(back["reason"].as_str().unwrap().contains("a report in Pat's Inbox has at most 300"), "{back}");
+        assert_eq!(ask("t", "Forty jars.", false), json!({}));
+        assert_eq!(ask("t", &long, true), json!({}), "once is enough");
+        assert_eq!(ask("gone", &long, false), json!({}), "the run is no longer live");
+        assert_eq!(office.closing("t", claude::Closing::Report, &json!({})), json!({}), "it ended without a message");
+    }
+
+    #[tokio::test]
     async fn every_file_a_card_carries_is_kept_by_the_same_guard() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -1870,6 +1905,9 @@ mod tests {
         assert_eq!(office.close_ask_tool(&ada, &key, "Every episode went out.").unwrap()["closed"], 1);
         let card = saved(&o.db, &run.id).cards.remove(0);
         assert_eq!(card.answer.map(|a| (a.how, a.text)), Some((AnswerHow::Withdrawn, "Every episode went out.".to_string())));
+        let again = office.close_ask_tool(&ada, &key, "Again.").unwrap();
+        assert_eq!((again["closed"].as_u64(), again["note"].as_str()), (Some(0), Some("That card was closed already, so there is nothing to do.")));
+        assert_eq!(saved(&o.db, &run.id).cards[0].answer.as_ref().unwrap().text, "Every episode went out.", "its answer stays");
         drop(office);
     }
 

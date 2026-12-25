@@ -96,6 +96,14 @@ test("answers to helpers' notices are progress once a later one follows, and the
   assert.deepEqual(toItems([...events.slice(0, 6), init, ended("API Error: 529", true, false)]).filter((i) => i.kind === "progress"), []);
 });
 
+test("a message held back goes with the work, and the one that replaces it is the reply", () => {
+  const items = toItems([
+    { type: "text", text: "Looking." }, tool, { type: "text", text: "All of it." }, { type: "heldBack" },
+    { type: "text", text: "The gist." }, { type: "result", ok: true, text: "The gist." },
+  ]);
+  assert.deepEqual(items.map((i) => [i.kind, i.text]), [["text", "Looking."], ["tools", undefined], ["progress", "All of it."], ["text", "The gist."], ["result", "The gist."]]);
+});
+
 test("a report is cut only at whole blocks it shares with what was said", () => {
   assert.equal(holds("Done.\n\nThe totals match.", "The totals match."), true);
   assert.equal(holds("Done. The totals match.", "The totals match."), false, "part of a sentence is not a block");

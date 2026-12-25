@@ -3302,7 +3302,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_rate_limit_that_states_its_wait_holds_the_office_until_then() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("stated-wait");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3311,8 +3310,7 @@ mod tests {
             "result": "API Error: Server is temporarily limiting requests (not your usage limit) · All credentials for model example-model are cooling down via provider claude (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 12m30s)",
         });
         let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
@@ -3329,15 +3327,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_question_on_its_card_as_it_worked_keeps_its_report_in_the_inbox() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("asked-as-it-worked");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
@@ -3354,7 +3350,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_tidy_moves_past_what_it_was_handed_only_once_it_succeeds() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("tidy-moves-on");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3372,8 +3367,7 @@ mod tests {
         own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
-            fs::write(&claude, format!("#!/bin/sh\n{end}")).unwrap();
-            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            fixtures::program(&claude, format!("#!/bin/sh\n{end}"));
             let run = queue(&office, &ada, tidy(), None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             office.clone().execute(started[0].clone()).await;
@@ -3387,7 +3381,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_look_that_ends_without_saying_what_it_found_backs_off() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("missed-look");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3410,8 +3403,7 @@ mod tests {
         office.db().save_check(&wait).unwrap();
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });
         let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), time_zone: Some("UTC".into()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let hold = |on: bool| lock(&office.0.usage).held_until = on.then(|| now() + chrono::Duration::hours(1));
@@ -3506,7 +3498,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_run_that_edits_a_skill_carries_what_it_changed_and_one_that_edits_none_carries_nothing() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("what-it-changed");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3518,8 +3509,7 @@ mod tests {
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let run_with = |script: String| {
-            fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
-            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            fixtures::program(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n"));
             let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
@@ -3582,11 +3572,9 @@ mod tests {
     /// Makes the office's claude a shell script that runs `script`, then ends as a run that succeeded.
     #[cfg(unix)]
     fn fake_claude(office: &Office, dir: &Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
         let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
     }
@@ -3822,10 +3810,6 @@ mod tests {
         assert!(refused(&adas, &ada, add("gone.md")).contains("There is no shared reference gone.md."));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "old": "# Café\n", "new": "" })).contains("`old` is not in forums.md"));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "text": was.replace("keeper: ada", "keeper: bo") })).contains("Leave the front matter of forums.md as it is"));
-        office.db().set_reference_keeper("forums.md", Some("ada-2")).unwrap();
-        assert!(refused(&adas, &ada, add("forums.md")).contains("Nobody keeps forums.md"), "a longer slug is someone else");
-        office.db().set_reference_keeper("forums.md", None).unwrap();
-        assert_eq!(refused(&adas, &ada, add("forums.md")), "invalid: Nobody keeps forums.md, so only a conversation with the person you work for changes it.", "the line at its top names nobody");
         fs::remove_file(&path).unwrap();
         office.db().set_reference_keeper("forums.md", Some("Ada")).unwrap();
         assert_eq!(refused(&adas, &ada, add("forums.md")), "notFound: There is no shared reference forums.md.", "a run that never found it");
@@ -4318,7 +4302,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo").replace("# Forums\n", &format!("# Forums\n{line}")));
         assert_eq!(hand(&chat, "").unwrap()["keeper"], Value::Null);
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Forums\n{line}\n- Replies are one line (Ada, 2 Nov 2026)\n"), "nobody keeps it, so its top line goes");
-        assert!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap_err().to_string().starts_with("invalid: Nobody keeps forums.md"));
+        assert_eq!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap()["changed"], false, "a card now, as nobody keeps it");
         fs::remove_file(&path).unwrap();
         assert_eq!(hand(&chat, "ada").unwrap_err(), "invalid: forums.md is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.");
         assert_eq!(office.db().reference_keeper("forums.md").unwrap(), None);
@@ -4357,6 +4341,44 @@ mod tests {
             }
             assert_eq!(records(), [Some("bo".into()), None]);
         }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_change_to_a_reference_nobody_keeps_is_a_card_and_your_yes_writes_it_in() {
+        let dir = temp_path("reference-unkept");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+        let swap = |old: &str, new: &str| office.edit_reference_tool(&run.id, &ada, &json!({ "name": "forums.md", "old": old, "new": new }));
+        let yes = |at: usize| office.answer_card(&run.id, at, CardReply::Choice { index: 0 });
+        let now = || fs::read_to_string(&path).unwrap();
+
+        let line = "- Replies are one line (Ada, 2 Nov 2026)";
+        let v = swap(line, "- Replies are two lines").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool(), now()), (Some(false), Some(true), was.clone()), "{v}");
+        let card = office.run(&run.id).unwrap().cards.remove(0);
+        assert_eq!((card.message.as_str(), card.why), ("Use Ada's change to the shared file forums.md?", Some(format!("Adds \"- Replies are two lines\", removes \"{line}\""))));
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), format!("**Now**\n\n{line}\n\n**With the change**\n\n- Replies are two lines\n"));
+
+        // Another change is another card, and each goes into the text as it is by then, whoever its top line names.
+        swap("# Forums\n", "# Forums\n\n- Zoë answers the café threads\n").unwrap();
+        fs::write(&path, format!("---\nkeeper: ada\n---\n{was}- Yours\n")).unwrap();
+        assert!(yes(1).is_ok() && yes(0).unwrap()[0].prompt.contains("Used: your change is in the shared reference forums.md now."));
+        let day = signing_day(&office);
+        let made = format!("# Forums\n\n- Zoë answers the café threads (Ada, {day})\n\n- Replies are two lines (Ada, {day})\n- Yours\n");
+        assert_eq!(now(), format!("---\nkeeper: ada\n---\n{made}"));
+        assert!(office.db().reference_keeper("forums.md").unwrap().is_none(), "nobody keeps it still");
+        assert!(office.skill_history(&ada.id).unwrap().iter().any(|r| r.change.file == "references/forums.md"), "a revision, so it can be undone");
+
+        // A text that is gone by the time you say yes changes nothing, and a colleague's reference is still theirs.
+        swap("- Yours\n", "- Ours\n").unwrap();
+        fs::write(&path, &was).unwrap();
+        assert!(yes(2).unwrap_err().to_string().contains("Nothing was changed, because forums.md changed since Ada proposed this."));
+        assert_eq!(now(), was);
+        assert!(swap("- Nowhere\n", "").unwrap_err().to_string().contains("`old` is not in forums.md"));
+        office.db().set_reference_keeper("forums.md", Some("bo")).unwrap();
+        assert!(swap(line, "- More").unwrap_err().to_string().contains(&format!("{} keeps forums.md", bo.name)));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5067,7 +5089,6 @@ mod tests {
     /// saved, and the desktop notifications it sent.
     #[cfg(unix)]
     async fn run_to_its_end(name: &str, kind: RunKind, stderr: &str) -> (Run, Vec<String>) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path(name);
         let ada = fixtures::employee();
         fs::create_dir_all(&dir).unwrap();
@@ -5079,8 +5100,7 @@ mod tests {
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
         let claude = dir.join("claude");
         fs::write(dir.join("stderr.txt"), stderr).unwrap();
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let run = queue(&office, &ada, kind, None, RunState::Queued);
@@ -5098,7 +5118,6 @@ mod tests {
     /// for its end.
     #[cfg(unix)]
     async fn talking_to(name: &str, script: &str) -> (Office, Run, PathBuf, tokio::task::JoinHandle<()>) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path(name);
         let ada = fixtures::employee();
         fs::create_dir_all(&dir).unwrap();
@@ -5107,8 +5126,7 @@ mod tests {
         *lock(&office.0.account) = Some((now(), None));
         own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
         let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        fixtures::program(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}"));
         let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let run = queue(&office, &ada, task("Run the tests"), None, RunState::Queued);

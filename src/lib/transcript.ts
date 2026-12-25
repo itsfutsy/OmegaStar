@@ -37,7 +37,8 @@ function supersededNotices(events: RunEvent[]): Set<number> {
  *  until then it waits at the end. One from an older build, with no id, reads where it was sent. A failed result is
  *  kept only while it is how the reply stands: once the employee starts again, speaks, takes a step or ends again (a
  *  limit turned an attempt away and the next one got through), it is left out. What the employee said in answer to a
- *  helper's notice is progress once the answer to a later notice follows it: it goes with the work, not the reply. */
+ *  helper's notice is progress once the answer to a later notice follows it: it goes with the work, not the reply. So does a
+ *  message held back, which the next one replaces. */
 export function toItems(events: RunEvent[]): TranscriptItem[] {
   const out: TranscriptItem[] = [];
   const toolIndex = new Map<string, ToolItem>();
@@ -62,6 +63,9 @@ export function toItems(events: RunEvent[]): TranscriptItem[] {
       case "skillLoaded": out.push({ kind: "loaded", key, skill: ev.skill, file: ev.file }); break;
       case "taskStarted": out.push({ kind: "task", key, id: ev.taskId }); break;
       case "text": out.push({ kind: superseded.has(endsAt[i]) ? "progress" : "text", key, text: ev.text }); break;
+      case "heldBack":
+        for (let j = out.length - 1, it = out[j]; it?.kind === "text"; it = out[--j]) out[j] = { ...it, kind: "progress" };
+        break;
       case "user": if (!ev.id) out.push({ kind: "user", key, text: ev.text }); break;
       case "heard": { const text = sent.get(ev.id); if (text !== undefined) out.push({ kind: "user", key, text }); break; }
       case "textDelta": case "init": case "stderr": break;

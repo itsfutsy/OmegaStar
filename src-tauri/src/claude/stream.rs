@@ -3,7 +3,7 @@
 use super::*;
 use crate::harness::{tool_brief, Update as Parsed};
 #[cfg(test)]
-use crate::harness::{merge_outcome, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
+use crate::harness::{merge_outcome, recover_attempt, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -293,6 +293,7 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
             }
         }
         "user" if v["isReplay"] == true => p.replayed = Some(str_at(&v, "uuid")),
+        "user" if !nested && v["hook_feedback"]["event"] == "Stop" => p.events.push(RunEvent::HeldBack),
         "user" if !nested => {
             for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                 p.events.push(RunEvent::ToolResult {
@@ -816,6 +817,45 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(office_calls(&transcript, notify), vec![json!({ "message": "First" }), json!({ "message": "Third" })]);
+    }
+
+    #[test]
+    fn a_message_sent_back_is_held_and_the_next_one_is_the_report() {
+        let line = |text: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } }).to_string();
+        let feedback = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\nOmegaStar: that message is not sent yet."}]},"parent_tool_use_id":null,"isSynthetic":true,"hook_feedback":{"event":"Stop","text_at":20}}"#;
+        let events = replay(&[line("All of it."), feedback.into(), line("The gist.")].join("\n"), home());
+        assert_eq!(events, [RunEvent::Text { text: "All of it.".into() }, RunEvent::HeldBack, RunEvent::Text { text: "The gist.".into() }]);
+    }
+
+    #[test]
+    fn a_message_held_back_goes_out_after_all_when_nothing_comes_of_writing_it_again() {
+        let text = |text: &str| RunEvent::Text { text: text.into() };
+        let line = |text: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } }).to_string();
+        let feedback = json!({ "type": "user", "message": { "content": [] }, "hook_feedback": { "event": "Stop" } }).to_string();
+        let ended = |ok: bool, text: &str| json!({ "type": "result", "subtype": "success", "is_error": !ok, "result": text, "num_turns": 2, "api_error_status": if ok { Value::Null } else { json!(529) } }).to_string();
+
+        let failed = [line("All of it."), feedback.clone(), ended(false, "API Error: 529")].join("\n");
+        let events = replay(&failed, home());
+        assert_eq!(events[..3], [text("All of it."), RunEvent::HeldBack, text("All of it.")]);
+        assert!(matches!(&events[3], RunEvent::Result { ok: true, text, .. } if text == "All of it."), "{events:?}");
+        let mut attempt = recover_attempt(&failed, home());
+        let o = attempt.finish(Some(1), false).expect("an outcome");
+        assert_eq!((o.ok, o.text.as_str(), o.limit), (true, "All of it.", None), "the exit code tells of the error, which no longer counts");
+
+        let wordless = [line("All of it."), feedback.clone(), ended(true, " ")].join("\n");
+        let o = transcript_outcome(&wordless, home()).expect("an outcome");
+        assert_eq!((o.ok, o.text.as_str()), (true, "All of it."), "an empty reply loses nothing");
+
+        let echo = json!({ "type": "user", "message": { "content": "And in May?" }, "uuid": "m2", "isReplay": true }).to_string();
+        for heard in [echo, omega_line(&RunEvent::Heard { id: "m2".into() })] {
+            let newer = [line("All of it."), feedback.clone(), heard, ended(false, "API Error: 529")].join("\n");
+            let o = transcript_outcome(&newer, home()).expect("an outcome");
+            assert!(!o.ok && o.limit == Some(Limit::Transient), "your newer message went unanswered, so the run failed");
+        }
+
+        let written = [line("All of it."), feedback, line("The gist."), ended(true, "The gist."), ended(false, "API Error: 529")].join("\n");
+        let o = transcript_outcome(&written, home()).expect("an outcome");
+        assert!(!o.ok && o.limit == Some(Limit::Transient), "a later turn that fails is a failure of its own");
     }
 
     #[test]

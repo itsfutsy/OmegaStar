@@ -251,6 +251,7 @@ export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boole
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
   | { type: "reference"; name: string }
+  | { type: "referenceChange"; name: string; old: string; new: string }
   | { type: "resume"; helpers: string[] }
   | { type: "skill"; skill: string; page: string; files?: string[]; id: string }
   | { type: "profile"; title?: string; description?: string; objective?: string }
@@ -385,6 +386,7 @@ export type RunEvent =
   | { type: "requested"; requestId: string; personId: string; kind: RequestKind; message: string }
   | { type: "proposedHire"; proposalId: string; name: string; title: string }
   | { type: "skillChanged"; skill: string; file: string; change: SkillChangeKind }
+  | { type: "heldBack" }                           // the message just written did not go out: they write it again
   | { type: "visual"; id: string; title: string }   // a page the employee showed (show), served on omega-visual
   // A sub-agent's lifecycle. The start marks its position in the transcript. Later events update its row.
   | { type: "taskStarted"; taskId: string; toolUseId: string; name: string }
