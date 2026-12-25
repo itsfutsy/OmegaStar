@@ -947,7 +947,6 @@ mod tests {
     /// A `codex` at `program` that is signed in to nothing and sends its requests to the provider at `base`.
     #[cfg(unix)]
     fn codex_on_provider(program: &Path, base: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let script = r#"#!/bin/sh
 read -r init
 echo '{"id":1,"result":{}}'
@@ -957,8 +956,7 @@ echo '{"id":2,"error":{"message":"account authentication required"}}'
 read -r config
 echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"router":{"base_url":"PROXY/v1/"}}}}}'
 "#;
-        fs::write(program, script.replace("PROXY", base)).unwrap();
-        fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fixtures::program(program, script.replace("PROXY", base));
     }
 
     /// The office runs Codex, the one at `program`, through the proxy at `url`.

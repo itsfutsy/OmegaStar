@@ -533,11 +533,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn login_path_ignores_greetings_and_times_out() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let shell = dir.path().join("shell");
-        std::fs::write(&shell, "#!/bin/sh\necho hello\nPATH='/first dir:/second'\neval \"$2\"\n").unwrap();
-        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        fixtures::program(&shell, "#!/bin/sh\necho hello\nPATH='/first dir:/second'\neval \"$2\"\n");
         assert_eq!(login_path(shell.as_os_str(), Duration::from_secs(3)), Some(OsString::from("/first dir:/second")));
         std::fs::write(&shell, "#!/bin/sh\nexec sleep 30\n").unwrap();
         assert!(login_path(shell.as_os_str(), Duration::from_millis(50)).is_none());
