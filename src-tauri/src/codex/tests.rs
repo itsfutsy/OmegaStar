@@ -619,6 +619,7 @@ fn a_codex_handbook_checks_for_tab_access_and_lists_its_skills() {
         "nothing wakes a Codex turn once it ends, so it waits for its own work: {h}"
     );
     assert!(!h.contains("unless a helper of yours is still doing it"), "{h}");
+    assert!(!h.contains("Claude Code can read"), "Codex has its own rules for commands: {h}");
     s.computer_use = None;
     let missing = claude::handbook(&s);
     assert!(missing.contains("ChatGPT") && missing.contains("browser tools are missing") && !missing.contains("cua.getTab"));
