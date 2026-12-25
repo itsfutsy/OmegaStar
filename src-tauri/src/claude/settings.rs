@@ -131,6 +131,21 @@ pub fn render_settings(grant: &SkillGrant, catalog: &[SkillInfo], own: &HashSet<
     })
 }
 
+/// What Claude Code does for OmegaStar at set moments of a run: `closing` before it ends, and `note` (`note_again`), read
+/// back in once a summary has taken the place of the conversation's start. A command, since Claude Code sends no
+/// request at that moment.
+pub(super) fn hooks(closing: Option<Value>, note: Option<&PathBuf>) -> Value {
+    let mut hooks = Map::new();
+    if let Some(ask) = closing {
+        hooks.insert("Stop".into(), json!([{ "hooks": [ask] }]));
+    }
+    if let Some(path) = note {
+        let read = json!({ "type": "command", "command": format!("cat \"{}\"", path.display()), "timeout": 10 });
+        hooks.insert("SessionStart".into(), json!([{ "matcher": "compact", "hooks": [read] }]));
+    }
+    Value::Object(hooks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

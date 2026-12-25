@@ -293,6 +293,7 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
             }
         }
         "user" if v["isReplay"] == true => p.replayed = Some(str_at(&v, "uuid")),
+        "user" if !nested && v["hook_feedback"]["event"] == "Stop" => p.events.push(RunEvent::HeldBack),
         "user" if !nested => {
             for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                 p.events.push(RunEvent::ToolResult {
@@ -816,6 +817,14 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(office_calls(&transcript, notify), vec![json!({ "message": "First" }), json!({ "message": "Third" })]);
+    }
+
+    #[test]
+    fn a_message_sent_back_is_held_and_the_next_one_is_the_report() {
+        let line = |text: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } }).to_string();
+        let feedback = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\nOmegaStar: that message is not sent yet."}]},"parent_tool_use_id":null,"isSynthetic":true,"hook_feedback":{"event":"Stop","text_at":20}}"#;
+        let events = replay(&[line("All of it."), feedback.into(), line("The gist.")].join("\n"), home());
+        assert_eq!(events, [RunEvent::Text { text: "All of it.".into() }, RunEvent::HeldBack, RunEvent::Text { text: "The gist.".into() }]);
     }
 
     #[test]

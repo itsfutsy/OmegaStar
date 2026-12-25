@@ -629,6 +629,8 @@ pub enum RunEvent {
     /// shows a queued message once it goes in.
     Heard { id: String },
     Text { text: String },
+    /// The message just written did not go out: the employee writes it again (`claude::Closing`).
+    HeldBack,
     TextDelta { text: String },
     ToolCall { id: String, tool: String, brief: String },
     ToolResult { id: String, ok: bool, brief: String },
@@ -661,6 +663,13 @@ pub enum RunEvent {
         notice: bool,
     },
     Stderr { text: String },
+}
+
+impl RunEvent {
+    /// Whether it adds to or takes from the whole messages an employee has written, as the phone shows them.
+    pub fn changes_what_it_said(&self) -> bool {
+        matches!(self, RunEvent::Text { .. } | RunEvent::HeldBack)
+    }
 }
 
 /// How a sub-agent ended.

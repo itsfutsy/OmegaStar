@@ -37,6 +37,18 @@ impl Office {
         Some((run_id, e))
     }
 
+    /// Answers Claude Code's `Stop` hook, asked as the live run `token` belongs to is about to end with
+    /// `last_assistant_message`: an empty answer lets it end, and a block sends it back with the reason. `stop_hook_active`
+    /// says it was sent back already, and once is enough.
+    pub fn closing(&self, token: &str, closing: claude::Closing, stop: &Value) -> Value {
+        let text = stop["last_assistant_message"].as_str().filter(|_| stop["stop_hook_active"] != true && self.caller(token).is_some());
+        let ceo = ceo_of(&self.db()).unwrap_or_default();
+        match text.and_then(|t| closing.too_long(t, &ceo)) {
+            Some(reason) => json!({ "decision": "block", "reason": reason }),
+            None => json!({}),
+        }
+    }
+
     /// The caller's direct reports, with what they own, whether they are free, what they did last and how many tasks
     /// the caller handed them today.
     pub fn team(&self, caller: &Employee) -> Result<Value> {
@@ -1481,6 +1493,24 @@ mod tests {
         assert!(at("workspace/clips/long.mp4").is_ok(), "no size or text limit on what plays");
         assert!(at("workspace/clips/voice.m4a").is_ok());
         assert!(at("../../outside.mp4").unwrap_err().message.contains("file must be in your folder"));
+    }
+
+    #[tokio::test]
+    async fn a_long_last_message_goes_back_once_while_its_run_is_live() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        office.working_on(Run::new(&ada.id, RunKind::Manual, "Count the jars.".into(), now()), &[]);
+        let long = "Jars. ".repeat(60);
+        let ask = |token: &str, text: &str, again: bool| office.closing(token, claude::Closing::Report, &json!({ "last_assistant_message": text, "stop_hook_active": again }));
+
+        let back = ask("t", &long, false);
+        assert_eq!(back["decision"], "block");
+        assert!(back["reason"].as_str().unwrap().contains("a report in Pat's Inbox has at most 300"), "{back}");
+        assert_eq!(ask("t", "Forty jars.", false), json!({}));
+        assert_eq!(ask("t", &long, true), json!({}), "once is enough");
+        assert_eq!(ask("gone", &long, false), json!({}), "the run is no longer live");
+        assert_eq!(office.closing("t", claude::Closing::Report, &json!({})), json!({}), "it ended without a message");
     }
 
     #[tokio::test]

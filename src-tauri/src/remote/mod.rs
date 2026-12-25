@@ -244,10 +244,10 @@ impl Remote {
         }
     }
 
-    /// Tells a connected phone when `events`, a live run's latest, hold a message its employee wrote. Only a whole one
-    /// counts: a piece of one still being written changes nothing the phone reads.
+    /// Tells a connected phone when `events`, a live run's latest, hold a message its employee wrote or one held back.
+    /// Only a whole one counts: a piece of one still being written changes nothing the phone reads.
     pub fn wrote(&self, events: &[RunEvent]) {
-        if events.iter().any(|e| matches!(e, RunEvent::Text { .. })) {
+        if events.iter().any(RunEvent::changes_what_it_said) {
             self.changed(What::Work);
         }
     }

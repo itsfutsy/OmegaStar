@@ -386,6 +386,7 @@ export type RunEvent =
   | { type: "requested"; requestId: string; personId: string; kind: RequestKind; message: string }
   | { type: "proposedHire"; proposalId: string; name: string; title: string }
   | { type: "skillChanged"; skill: string; file: string; change: SkillChangeKind }
+  | { type: "heldBack" }                           // the message just written did not go out: they write it again
   | { type: "visual"; id: string; title: string }   // a page the employee showed (show), served on omega-visual
   // A sub-agent's lifecycle. The start marks its position in the transcript. Later events update its row.
   | { type: "taskStarted"; taskId: string; toolUseId: string; name: string }

@@ -1,6 +1,7 @@
 //! A minimal streamable-HTTP MCP server on 127.0.0.1: JSON responses only, no sessions, no SSE.
 //! The path token identifies the calling run (and so the calling employee).
 
+use crate::claude::Closing;
 use crate::log::log;
 use crate::model::AppError;
 use crate::office::{Handoff, Office};
@@ -14,6 +15,7 @@ use serde_json::{json, Value};
 pub async fn serve(listener: tokio::net::TcpListener, office: Office) {
     let app = Router::new()
         .route("/mcp/{token}", post(handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/mcp/{token}/closing/{closing}", post(closing))
         .with_state(office);
     if let Err(e) = axum::serve(listener, app).await {
         log!("MCP server stopped: {e}");
@@ -25,6 +27,10 @@ async fn handle(State(office): State<Office>, Path(token): Path<String>, Json(ms
         Some(r) => Json(r).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+async fn closing(State(office): State<Office>, Path((token, closing)): Path<(String, Closing)>, Json(stop): Json<Value>) -> Json<Value> {
+    Json(office.closing(&token, closing, &stop))
 }
 
 /// `None` for notifications and responses, which get no reply.
