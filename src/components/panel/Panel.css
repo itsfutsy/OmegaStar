@@ -1,4 +1,4 @@
-/* A person's page beside the outline: the identity row, one band, the tabs, then a body box that fills the rest. */
+/* A person's page beside the outline: the identity row, one band, then a body box that fills the rest. */
 .mpage { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 
 /* Its height matches the outline's head and filter row, so the band's top meets the outline's rule as one line. */
@@ -36,7 +36,7 @@
 .mpage-state[data-tone="wait"] .mpage-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .mpage-state[data-tone="attn"], .mpage-state[data-tone="fail"] { color: var(--err-text); }
 
-/* A person's page keeps its one band (people and you); an employee's state is on their header's line. */
+/* The band is on a person's page only; an employee's state is on their header's line. */
 .band {
   flex: none; display: flex; align-items: flex-start; gap: 16px; min-height: 40px; padding: 10px 24px; font-size: var(--t-base); line-height: 20px;
   background: var(--raised); color: var(--ink-2); box-shadow: inset 0 1px 0 var(--line), inset 0 -1px 0 var(--line);
