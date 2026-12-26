@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, errorMessage, listening, subscribe } from "../api/client";
-import type { Conversations, Employee, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
+import type { Conversations, Employee, EventName, Events, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
 import { applyEvents, liveRunOf, loadTurns, updateTurn, type LiveRun } from "./runs";
 import { heldLabel } from "./format";
@@ -8,14 +8,18 @@ import { toast } from "./toasts";
 
 export type Query<T> = { data: T | undefined; error: string | null; loading: boolean; reload: () => void; set: (v: T) => void };
 
-/** Fetch with `fn` whenever `deps` (plain values) change, refetching (debounced, keeping stale data) when any of `events` fires. */
-export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: EventName[] = []): Query<T> {
+/** Which of an event's firings a query refetches for; every one of an event left out. */
+export type Only = { [E in EventName]?: (payload: Events[E]) => boolean };
+
+/** Fetch with `fn` whenever `deps` (plain values) change, refetching (debounced, keeping stale data) when any of `events`
+ *  fires, or only for the firings `only` picks. */
+export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: EventName[] = [], only: Only = {}): Query<T> {
   const depKey = JSON.stringify(deps);
   const [result, setResult] = useState<{ key: string; data?: T; error: string | null; loading: boolean }>({
     key: depKey, error: null, loading: true,
   });
-  const latest = useRef({ fn, depKey });
-  latest.current = { fn, depKey };
+  const latest = useRef({ fn, depKey, only });
+  latest.current = { fn, depKey, only };
   const seq = useRef(0);
   const load = useCallback(() => {
     if (latest.current.depKey !== depKey) return;
@@ -40,7 +44,8 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: Event
     if (!evKey) return;
     let t: number | undefined;
     const kick = () => { window.clearTimeout(t); t = window.setTimeout(load, 120); };
-    const offs = evKey.split(",").map((e) => subscribe(e as EventName, kick));
+    const on = <E extends EventName>(e: E) => subscribe(e, (payload) => { if (latest.current.only[e]?.(payload) ?? true) kick(); });
+    const offs = evKey.split(",").map((e) => on(e as EventName));
     return () => { window.clearTimeout(t); offs.forEach((o) => o()); };
   }, [evKey, load]);
 

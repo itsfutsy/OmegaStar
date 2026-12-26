@@ -27,6 +27,7 @@ mod work;
 mod work_lines;
 
 pub use handoffs::Handoff;
+pub use phone::Work as EmployeeWork;
 pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
 use visuals::read_file;
 
@@ -170,7 +171,7 @@ struct Active {
     /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
     /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
     references: Option<BTreeMap<String, String>>,
-    /// The latest messages it wrote, oldest first, for the phone (`keep_said`).
+    /// The latest messages it wrote, oldest first (`keep_said`).
     said: Vec<phone::Said>,
 }
 

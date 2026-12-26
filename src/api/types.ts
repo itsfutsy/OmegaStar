@@ -341,6 +341,13 @@ export type Conversations = {
 /** The routine an open card on a weekly review names: the card (`runId`, `card` index), the routine's name and whose
  *  it is. The computer picks it once for both apps. */
 export type CardRoutine = { runId: string; card: number; label: string; ownerId: string };
+/** What an employee is working on. `jobs`: every run working or waiting to start, working ones first, then the oldest
+ *  first. `next`: their next routines and checks, soonest first. `recent`: the last conversations to finish, newest first. */
+export type Work = { jobs: Job[]; next: ComingUp[]; recent: Finished[] };
+/** `startedAt`: null while it waits. `said`: the start of the last message they wrote in it, in their markdown. */
+export type Job = { runId: string; what: string; state: RunState; startedAt: string | null; said: string | null };
+export type ComingUp = { what: string; at: string };
+export type Finished = { runId: string; what: string; at: string; state: RunState };
 /** The Archive: its threads, newest first, and the routine each card you answered on a weekly review named, so a
  *  filed week can say which routine you said yes to stop. */
 export type Archive = { threads: Thread[]; routines?: CardRoutine[] };
@@ -630,6 +637,7 @@ export type Commands = {
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
+  employee_work: { args: { employeeId: string }; ret: Work };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
   checks: { args: { employeeId: string }; ret: Check[] };
   drop_check: { args: { checkId: string }; ret: Check };

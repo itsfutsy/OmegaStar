@@ -3,7 +3,7 @@
 import type { Transport } from "../api/client";
 import type {
   Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
-  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
+  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread, Work,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { heldUntil } from "../lib/usage";
@@ -15,6 +15,7 @@ import { dayKey } from "../lib/teamStats";
 import { setTheme } from "../lib/theme";
 import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/threads";
 import { toast } from "../lib/toasts";
+import { workTitle } from "../lib/workTitle";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
   onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
@@ -284,6 +285,36 @@ export function previewTransport(): Transport {
       ...e, live, lastRun, working: live.filter((r) => r.state === "running").length,
       presence: live.some((r) => r.state === "running") ? "working" : live.length ? "queued" : attention ? "attention" : "idle",
       nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, score: null, lastReport: null, next: null },
+    };
+  }
+  /** The last whole message of `r`, as far as the app keeps one: a message held back goes. */
+  function lastSaid(r: Run): string | null {
+    const said: string[] = [];
+    for (const ev of w.events[r.id] ?? []) {
+      if (ev.type === "text") said.push(ev.text);
+      else if (ev.type === "heldBack") said.pop();
+    }
+    return said.pop()?.trim().slice(0, 240) ?? null;
+  }
+  /** What `e` is on, what is up next and what they last finished, by the rules of the app's `Office::work`. */
+  function workOf(e: Employee): Work {
+    const { live } = view(e);
+    const people = w.people.map((p) => ({ ...p, openRequests: 0 }));
+    const what = (r: Run) => byId(rootOf(r))?.title ?? workTitle(r, w.employees.map(view), people);
+    const listed = new Set(live.map(rootOf));
+    const recent = w.runs
+      .filter((r) => r.employeeId === e.id && r.endedAt && r.state !== "cancelled" && r.kind.type !== "replyCheck" && r.kind.type !== "waitLook")
+      .sort((a, b) => b.endedAt!.localeCompare(a.endedAt!))
+      .filter((r) => !listed.has(rootOf(r)) && listed.add(rootOf(r)));
+    const ran = new Set(w.runs.flatMap((r) => (r.kind.type === "scheduled" ? [r.kind.scheduleId] : [])));
+    const next = w.settings.paused ? [] : [
+      ...w.schedules.filter((s) => s.employeeId === e.id && s.enabled && s.nextFire).map((s) => ({ what: s.label, at: s.nextFire! })),
+      ...w.checks.filter((c) => c.employeeId === e.id && c.state === "open" && !ran.has(`check:${c.id}`)).map((c) => ({ what: `${c.wait ? "Waiting for" : "Check"}: ${c.what}`, at: c.dueAt })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
+    return {
+      jobs: live.map((r) => ({ runId: r.id, what: what(r), state: r.state, startedAt: r.startedAt, said: lastSaid(r) })),
+      next: next.slice(0, 3),
+      recent: recent.slice(0, 3).map((r) => ({ runId: r.id, what: what(r), at: r.endedAt!, state: r.state })),
     };
   }
   function snapshot(): OrgSnapshot {
@@ -883,6 +914,11 @@ export function previewTransport(): Transport {
       throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
+    employee_work: ({ employeeId }) => {
+      const e = w.employees.find((x) => x.id === employeeId);
+      if (!e) throw notFound("employee not found");
+      return workOf(e);
+    },
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {
