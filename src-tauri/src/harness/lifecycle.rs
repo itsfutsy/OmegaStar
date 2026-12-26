@@ -215,7 +215,11 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
 }
 
 /// The bytes from which a text is worth more than one core.
-const LONG: usize = 1 << 20;
+const LONG: usize = 256 << 10;
+
+/// How much of a transcript is read at a time. From 4 MB up, the app is left holding several times more memory than
+/// the events it keeps.
+const PIECE: u64 = 1 << 20;
 
 /// A transcript as read so far. Reading on takes in only the lines written since.
 #[derive(Default)]
@@ -241,20 +245,27 @@ impl Replay {
         }
         transcript.seek(SeekFrom::Start(self.read))?;
         let mut text = vec![];
-        transcript.read_to_end(&mut text)?;
-        let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
-        if serde_json::from_slice::<serde::de::IgnoredAny>(&text[whole..]).is_err() {
-            text.truncate(whole);
+        while transcript.by_ref().take(PIECE).read_to_end(&mut text)? > 0 {
+            let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+            self.take_in(&text[..whole], home)?;
+            text.drain(..whole);
         }
-        let text = String::from_utf8(text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        for mut record in read_records(&text, home) {
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&text).is_ok() {
+            self.take_in(&text, home)?;
+        }
+        coalesce_progress(&mut self.events);
+        Ok(&self.events)
+    }
+
+    fn take_in(&mut self, lines: &[u8], home: &Path) -> std::io::Result<()> {
+        let text = std::str::from_utf8(lines).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        for mut record in read_records(text, home) {
             self.rewrite.settle(&mut record);
             let watch = &mut self.watch;
             self.events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
         }
-        self.read += text.len() as u64;
-        coalesce_progress(&mut self.events);
-        Ok(&self.events)
+        self.read += lines.len() as u64;
+        Ok(())
     }
 }
 

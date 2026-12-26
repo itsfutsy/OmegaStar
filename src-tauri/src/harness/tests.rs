@@ -181,11 +181,13 @@ fn a_transcript_read_as_it_grows_reads_as_the_whole() {
 }
 
 #[test]
-fn a_long_transcript_read_on_every_core_keeps_its_order() {
-    let said = |n: usize| json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("Point {n}")}]}}).to_string();
+fn a_long_transcript_read_in_pieces_on_every_core_keeps_its_order() {
+    // One message is longer than a piece, so a piece also ends inside a letter.
+    let point = |n: usize| if n == 5_000 { "€".repeat(1 << 20) } else { format!("Point {n}") };
+    let said = |n: usize| json!({"type":"assistant","message":{"content":[{"type":"text","text":point(n)}]}}).to_string();
     let log = (0..20_000).map(said).collect::<Vec<_>>().join("\n");
-    let points = (0..20_000).map(|n| RunEvent::Text { text: format!("Point {n}") }).collect::<Vec<_>>();
-    assert_eq!(replay(&log, Path::new(".")), points);
+    let points = (0..20_000).map(|n| RunEvent::Text { text: point(n) }).collect::<Vec<_>>();
+    assert!(replay(&log, Path::new(".")) == points);
 }
 
 #[test]
