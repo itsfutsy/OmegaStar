@@ -121,8 +121,8 @@ impl Office {
         let early = change(read.as_deref());
         self.edit_point(EditPoint::Editing);
         let db = self.db();
-        // The page is also written under `company_writing` alone (your save in You, putting back a run's change), so
-        // take it after the store and before the read the write trusts.
+        // The page is also written under `company_writing` alone (your save in You), so take it after the store and
+        // before the read the write trusts.
         let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
         let now = fs::read_to_string(&path).ok();
         let text = if now == read { early } else { change(now.as_deref()) }?;
