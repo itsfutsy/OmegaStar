@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { call, errorMessage } from "../../api/client";
-import { toast } from "../../lib/toasts";
+import { call } from "../../api/client";
+import { openInApp } from "../../lib/reader";
 import { Icon } from "../Icon";
 import { Overlay } from "../ui";
 
@@ -32,9 +32,6 @@ const playFresh = (e: SyntheticEvent<HTMLMediaElement>) => {
     void el.play().catch(() => {});
   }, { once: true });
 };
-
-/** Opens a card's file in its own app. */
-export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
 
 /**
  * A card's video or recording, played in place with the player's own controls, never on its own. It is served by the

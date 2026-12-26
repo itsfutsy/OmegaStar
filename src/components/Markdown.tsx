@@ -1,10 +1,8 @@
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
-import { call, errorMessage } from "../api/client";
 import { decoded } from "../lib/format";
-import { ReaderContext, textFile } from "../lib/reader";
-import { toast } from "../lib/toasts";
+import { openInApp, ReaderContext, textFile } from "../lib/reader";
 import { Lightbox, loadImage, type Shot } from "./Lightbox";
 
 const EXT = "png|jpe?g|gif|webp";
@@ -303,7 +301,7 @@ export function Markdown({ text, className, breaks = false }: { text: string; cl
       e.preventDefault();
       const at = path.dataset.openPath!;
       if (reader && textFile(at)) reader.open(at, path);
-      else call("open_report_path", { path: at }).catch((err) => toast(errorMessage(err), "err"));
+      else void openInApp(at);
     } else if (e.target instanceof HTMLImageElement && e.target.classList.contains("md-img")) {
       const all = [...ref.current!.querySelectorAll<HTMLImageElement>("img.md-img")];
       setView({ shots: all.map((img) => ({ path: img.dataset.path!, caption: img.dataset.caption ?? "" })), at: all.indexOf(e.target) });
