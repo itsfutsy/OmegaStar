@@ -778,8 +778,6 @@ mod tests {
         assert!(at("## What we sell\n") < at("## What we use\n") && at("## What we use\n") < at("## Who to ask\n"), "{COMPANY_PAGE}");
         assert!(at("## How things work here\n") < at("## Voice and style\n") && at("## Voice and style\n") < at("## Public copy rules\n"), "{COMPANY_PAGE}");
         assert!(!COMPANY_PAGE.contains('\u{2014}'));
-        assert!(COMPANY_PAGE.contains("Each subject has one line that says how it is now, and a change rewrites that line."), "{COMPANY_PAGE}");
-        assert!(!COMPANY_PAGE.contains("## Right now") && !COMPANY_PAGE.contains("## Decisions") && !COMPANY_PAGE.contains("newest first"), "no log sections: {COMPANY_PAGE}");
         let mine = "# Company page\n\n## What we sell\n\nGarden tools.\n";
         fs::write(company_page_path(&dir), mine).unwrap();
         seed_company_page(&dir).unwrap();

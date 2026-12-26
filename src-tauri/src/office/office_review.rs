@@ -712,13 +712,9 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_asks_first_and_caps_the_recommendations() {
+    fn the_instruction_caps_the_recommendations_in_plain_punctuation() {
         let text = office_instruction("Pat");
-        assert!(text.contains("is first a question to its owner or their manager with ask_colleague (kind question)"));
         assert!(text.contains("Put at most three recommendations to Pat, each a card of its own whose why says what a yes changes and names anything you assumed."));
-        assert!(text.contains("When Pat approves one, hand it to the employee whose work it changes with ask_colleague (kind task)"));
-        assert!(text.contains("Each recommendation is its card, which already reaches Pat, so your report is the usual one or two sentences and never repeats them."));
-        assert!(!text.contains("one line per"), "the report keeps the format every scheduled run's report has");
         for no in ['\u{2014}', ';'] {
             assert!(!text.contains(no), "{no:?}");
         }

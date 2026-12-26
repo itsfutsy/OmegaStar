@@ -205,7 +205,6 @@ mod tests {
         assert!(looks(&office, &ada).is_empty(), "a week in, the next look is eight hours on, kept to working hours");
         office.watch_tick(monday(8, 9)).await.unwrap();
         assert_eq!(looks(&office, &ada).len(), 1);
-
     }
 
     #[tokio::test]
@@ -238,7 +237,6 @@ mod tests {
         save(&sandbox, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
         sandbox.watch_tick(due).await.unwrap();
         assert!(looks(&sandbox, &ada).is_empty(), "a sandbox");
-
     }
 
     #[tokio::test]
@@ -264,7 +262,6 @@ mod tests {
         set_state(&office, &task, RunState::Succeeded);
         office.watch_tick(monday(0, 11)).await.unwrap();
         assert_eq!(looked(&bo), vec![RunKind::WaitLook { check_id: bos.id.clone() }]);
-
     }
 
     #[tokio::test]
@@ -298,7 +295,6 @@ mod tests {
         assert!(runs[0].prompt.contains(&format!("What they found: {FOUND}\n")), "{}", runs[0].prompt);
         office.watch_tick(monday(1, 12)).await.unwrap();
         assert!(looks(&office, &ada).is_empty(), "nothing more to look for");
-
     }
 
     #[tokio::test]
@@ -346,7 +342,6 @@ mod tests {
         assert!(looks(&office, &ada).is_empty());
         office.watch_tick(monday(0, 11)).await.unwrap();
         assert_eq!(looks(&office, &ada).len(), 1, "an hour on, as if no look had failed");
-
     }
 
     #[tokio::test]
@@ -366,7 +361,6 @@ mod tests {
             let dropped = office.run(&look.id).unwrap();
             assert_eq!((dropped.state, dropped.error.as_deref()), (RunState::Cancelled, Some("No longer needed: the wait turned up, closed or reached its date.")));
         }
-
     }
 
     #[tokio::test]
@@ -399,6 +393,5 @@ mod tests {
         assert!(office.refuse_in_look(&look.id, "my_checks").is_ok());
         assert_eq!(office.db().check(&w.id).unwrap().unwrap(), queued, "nothing recorded");
         assert!(office.look_result_tool(&look.id, &json!({ "verdict": "notYet" })).is_ok(), "a mistake does not use up its one result");
-
     }
 }

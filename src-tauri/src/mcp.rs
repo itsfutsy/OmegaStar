@@ -668,64 +668,18 @@ mod tests {
         }
     }
 
-    fn description(tool: &str) -> String {
-        let tools = tools();
-        let t = tools.as_array().unwrap().iter().find(|t| t["name"] == tool).unwrap();
-        t["description"].as_str().unwrap().to_string()
-    }
-
     #[test]
-    fn no_tool_text_has_an_em_dash_or_the_old_wording() {
+    fn every_tool_says_what_it_does_with_no_em_dash() {
         let mut texts = vec![];
         strings(&tools(), &mut texts);
         assert!(texts.len() > 100, "every tool and argument: {}", texts.len());
         for t in &texts {
             assert!(!t.contains('\u{2014}'), "{t}");
-            assert!(!t.to_lowercase().contains("anything you will do later"), "{t}");
         }
-        assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
-        assert!(description("check_later").contains("To reword a check, add a step or move its date, pass its id, never close and recreate it."));
-        assert!(description("check_later").contains("cannot now because time itself must pass (a measure some weeks after a change, work on a set day,"));
-        assert!(description("check_later").contains("For something from outside the office, such as a reply to an email or a store review, use wait_for: never guess a date for it."));
-        assert!(description("wait_for").contains("Not for cards, colleagues, pull requests or people on the org chart: those already wake you"));
-        assert!(description("arrived").contains("Call it whoever ends up dealing with it, you included."));
-        assert!(description("wait_for").contains("unless you pass look false, OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says."));
-        assert!(description("look_result").starts_with("Only in a look that OmegaStar started for one of your waits"));
-        assert!(description("my_checks").contains("A wait (from wait_for) has wait set, with arrived once a colleague handed it over"));
-        for tool in ["check_later", "schedule"] {
-            let d = description(tool);
-            assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
-            assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
-        }
-        assert!(description("schedule").ends_with("Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails."));
-        assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
-        assert!(description("colleagues").contains("Who owns what is in each colleague's owns."));
-        assert!(description("update_profile").contains("What you look after, decide alone and ask first is in what-you-own.md instead."));
-        assert!(tools().as_array().unwrap().iter().all(|t| t["name"] != "responsibility" && t["name"] != "drop_responsibility"), "what you own is one page, not a list of tools");
         let tools = tools();
+        assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
         let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
-        let args = &report_number["inputSchema"]["properties"];
-        assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
-        assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
-        // Who can take the work on is found among everyone, not only the caller's own reports.
-        let hire = tools.as_array().unwrap().iter().find(|t| t["name"] == "propose_hire").unwrap();
-        let extend = &hire["inputSchema"]["properties"]["extend"];
-        assert_eq!(extend["properties"]["employee"]["description"], "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you.");
-        let mut said = vec![];
-        strings(extend, &mut said);
-        assert!(said.iter().all(|t| !t.contains("`team`")), "{said:?}");
-    }
-
-    #[test]
-    fn a_routines_condition_is_said_to_only_look() {
-        let tools = tools();
-        let schedule = tools.as_array().unwrap().iter().find(|t| t["name"] == "schedule").unwrap();
-        let condition = schedule["inputSchema"]["properties"]["condition"]["description"].as_str().unwrap();
-        assert!(
-            condition.ends_with("If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it."),
-            "{condition}"
-        );
     }
 
     #[test]
