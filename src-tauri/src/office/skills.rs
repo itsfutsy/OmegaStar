@@ -659,22 +659,23 @@ impl FileCalls {
 
     /// The calls may have changed lines of the file at `path` that they do not show (`show`): a shell command naming it
     /// that may write (`shell::only_reads`), a script they wrote that names it and then ran, a Write of the whole file,
-    /// which leaves out the lines it drops, or an edit whose new words do not reach both its ends, or run into the line
-    /// before or after, or are not given, as Codex's are not.
+    /// which leaves out the lines it drops, or an edit with no words at an end of its old or new text, or with a line
+    /// break after only one of them, since it may change the text beside it too, or one whose texts are not given, as
+    /// Codex's are not.
     pub(super) fn hides(&self, path: &Path) -> bool {
         let target = lexical(path);
         let ran = |script: &Path| script.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.writing_commands().any(|c| c.contains(n)));
-        let takes_out = |edit: &Value| {
-            let (old, Some(new)) = (edit["old_string"].as_str().unwrap_or_default(), edit["new_string"].as_str()) else { return true };
-            let joins = (old.starts_with('\n') && !new.starts_with('\n')) || (old.ends_with('\n') && !new.ends_with('\n'));
-            joins || [new.lines().next(), new.lines().last()].iter().any(|l| l.is_none_or(|l| words(l).is_empty()))
+        let reaches_past = |edit: &Value| {
+            let [Some(old), Some(new)] = [&edit["old_string"], &edit["new_string"]].map(Value::as_str) else { return true };
+            let ends = [old.lines().next(), old.lines().last(), new.lines().next(), new.lines().last()];
+            old.ends_with('\n') != new.ends_with('\n') || ends.iter().any(|l| l.is_none_or(|l| words(l).is_empty()))
         };
         self.writing_commands().any(|c| self.names(c, path))
             || self.calls.iter().any(|(tool, input)| {
                 let Some(file) = input["file_path"].as_str().map(|f| lexical(&self.employee_dir.join(f))) else { return false };
                 match tool.as_str() {
                     "Write" => file == target || (input["content"].as_str().is_some_and(|text| self.names(text, path)) && ran(&file)),
-                    "Edit" | "MultiEdit" => file == target && input["edits"].as_array().map_or_else(|| takes_out(input), |edits| edits.iter().any(takes_out)),
+                    "Edit" | "MultiEdit" => file == target && input["edits"].as_array().map_or_else(|| reaches_past(input), |edits| edits.iter().any(reaches_past)),
                     _ => false,
                 }
             })
@@ -705,18 +706,30 @@ impl FileCalls {
     }
 
     /// The calls hold the words of `line`: in a shell command that may write, in a file they wrote (which may be a
-    /// script), or in an edit of the file at `path` that does more than quote it whole around its change. Marks and
-    /// spacing are set aside, since a command quotes a line in its own way.
-    pub(super) fn show(&self, path: &Path, line: &str) -> bool {
+    /// script), or in what an edit of the file at `path` took out or put in. Marks and spacing are set aside, since a
+    /// command quotes a line in its own way. `since` is what the file lost and gained while the run was at work
+    /// (`guarded::changes`).
+    pub(super) fn show(&self, path: &Path, line: &str, since: &[HashSet<String>; 2]) -> bool {
         let said = words(line);
         if said.is_empty() {
             return false;
         }
         let target = lexical(path);
         let edited = |edit: &Value| {
-            let [old, new] = ["old_string", "new_string"].map(|k| if let Value::String(text) = &edit[k] { Some(text) } else { None });
-            let quotes = old.is_some_and(|old| old.lines().any(|l| l == line)) && super::guarded::changes(old, new).iter().all(|lines| !lines.contains(line));
-            !quotes && [old, new].into_iter().flatten().flat_map(|text| text.lines()).map(words).any(|l| !l.is_empty() && (l.contains(&said) || said.contains(&l)))
+            let [old, new] = ["old_string", "new_string"].map(|k| edit[k].as_str().map_or(vec![], |text| text.split('\n').map(|l| l.trim_end_matches('\r')).collect::<Vec<_>>()));
+            let quoted = super::guarded::matched(&old, &new);
+            let taken_out = old.iter().enumerate().filter(|(i, _)| quoted.iter().all(|(o, _)| o != i));
+            let put_in = new.iter().enumerate().filter(|(i, _)| quoted.iter().all(|(_, n)| n != i));
+            // A line it only quotes is as it was, unless it is at an end of one text and not of the other: it may be part
+            // of a line, which the edit then split in two or ran together with the next.
+            let ends = |at: usize, text: &[&str]| [at == 0, at + 1 == text.len()];
+            let part = quoted.iter().filter(|(o, n)| {
+                ends(*o, &old).into_iter().zip(ends(*n, &new)).any(|(was, is)| {
+                    let (short, long) = (&since[usize::from(was)], &since[usize::from(is)]);
+                    was != is && short.iter().any(|s| s.contains(old[*o]) && long.iter().any(|l| l != s && l.contains(s)))
+                })
+            });
+            taken_out.chain(put_in).map(|(_, l)| *l).chain(part.map(|(o, _)| old[*o])).map(words).any(|l| !l.is_empty() && (l.contains(&said) || said.contains(&l)))
         };
         self.writing_commands().any(|c| words(c).contains(&said))
             || self.calls.iter().any(|(tool, input)| match tool.as_str() {
@@ -1142,7 +1155,8 @@ mod tests {
             vec![edit(" on Mondays", "")],
             vec![edit("- One (old)\n- Two", "\n- Two")],
             vec![edit("- One\n- Two\n", "- One")],
-            vec![edit("\n- One", "- 1")],
+            vec![edit("- One", "- One\n")],
+            vec![edit("- ", "- Say ")],
             vec![("Edit", json!({ "file_path": "../references/forums.md" }))],
             vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One\n", "new_string": "" }] }))],
         ] {
@@ -1169,20 +1183,56 @@ mod tests {
         let employee_dir = Path::new("/office/employees/e1");
         let forums = Path::new("/office/employees/references/forums.md");
         let line = "- Say \"hello\" first (Ada, 5 Nov 2026)";
-        let shows = |tool: &str, input: Value| FileCalls::of(&[call("t1", tool, input), result("t1", false)].join("\n"), employee_dir).show(forums, line);
+        let shows = |tool: &str, input: Value| FileCalls::of(&[call("t1", tool, input), result("t1", false)].join("\n"), employee_dir).show(forums, line, &Default::default());
         assert!(shows("Bash", json!({ "command": r#"printf '%s\n' "- Say \"hello\" first (Ada, 5 Nov 2026)" >> ../references/forums.md"# })), "however the command quotes it");
         assert!(shows("Write", json!({ "file_path": "workspace/add.py", "content": format!("LINE = '{line}'") })), "a script it wrote and ran");
         assert!(shows("Edit", json!({ "file_path": "../references/forums.md", "old_string": "- Say hi", "new_string": "- Say \"hello\"" })), "part of the line");
         assert!(!shows("Edit", json!({ "file_path": "notes.md", "old_string": "- Say hi", "new_string": line })), "an edit of another file");
-        let edit = |old: &str, new: &str| shows("Edit", json!({ "file_path": "../references/forums.md", "old_string": old.replace('L', line), "new_string": new.replace('L', line) }));
-        assert!(!edit("- One\nL\n- Two", "- 1\nL\n- 2") && !edit("L", "L\n- Two"), "only quoted around the change");
-        for (old, new) in [("L\n- One", "- One"), ("- One", "L\n- One"), ("L", "L, every time"), ("L\nL\n", "L\n"), ("L\n- One", "- One\nL"), ("L\n- One", "L - One")] {
-            assert!(edit(old, new), "taken out, put in, added to, once less, moved or run into the next: {old:?} to {new:?}");
-        }
-        let edits = json!([{ "old_string": format!("{line}\n- One"), "new_string": format!("{line}\n- 1") }, { "old_string": format!("{line}\n- 1"), "new_string": "- 1" }]);
-        assert!(shows("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": edits })), "one of its edits takes the line out");
         assert!(!shows("Bash", json!({ "command": format!("grep -n '{line}' ../references/forums.md") })));
         assert!(!shows("Bash", json!({ "command": "sed -i '' 's/hi/hey/' ../references/forums.md" })));
+    }
+
+    /// An edit of a file alone accounts for each line the file lost and gained, whole or in part, split or run together,
+    /// and for none of those it only quotes around its change, when another run then takes one out, adds to it or rewords it.
+    #[test]
+    fn an_edit_shows_the_lines_it_changes_and_not_those_it_only_quotes() {
+        let forums = Path::new("/office/employees/references/forums.md");
+        let file = "- One\n- Post on Mondays\n- Three\n- Three\n- Last\n".to_string();
+        let calls = |edits: &[(&str, &str)]| {
+            let edits: Vec<Value> = edits.iter().map(|(old, new)| json!({ "old_string": old, "new_string": new })).collect();
+            let input = json!({ "file_path": forums, "edits": edits });
+            FileCalls::of(&[call("t1", "MultiEdit", input), result("t1", false)].join("\n"), Path::new("/office/employees/e1"))
+        };
+        for edits in [
+            vec![("- One\n- Post on Mondays\n", "- Post on Mondays\n")],
+            vec![("- One\n- Post on Mondays", "- Post on Mondays\n- One")],
+            vec![("- One\n- Post on Mondays", "- One - Post on Mondays")],
+            vec![("Mondays", "Mondays and Fridays")],
+            vec![("- Three\n- Three\n", "- Three\n")],
+            vec![("- Post", "- Post\n- More")],
+            vec![("Post on Mondays", "Be brief\nPost on Mondays")],
+            vec![("ost on", "ost\n- Then on")],
+            vec![("on", "on\n")],
+            vec![("- One\n- Post", "- One")],
+            vec![("- One\n- Post on Mondays\n", "- One")],
+            vec![("- One\n- Post", "- 1\n- Post"), ("- Post on Mondays\n- Three", "- Three")],
+        ] {
+            let after = edits.iter().fold(file.clone(), |text, (old, new)| text.replacen(old, new, 1));
+            let since = super::super::guarded::changes(Some(&file), Some(&after));
+            let calls = calls(&edits);
+            assert!(calls.hides(forums) || since.iter().flatten().all(|line| calls.show(forums, line, &since)), "{edits:?}: {since:?}");
+        }
+        let line = "- Post on Mondays";
+        for (old, new) in [("- One\n- Post on Mondays\n- Three", "- 1\n- Post on Mondays\n- 3"), ("- One\n- Post", "- 1\n- Post"), (line, "- Post on Mondays\n- More")] {
+            for then in ["", "- Post on Mondays and Fridays\n", "- Fridays\n"] {
+                let after = file.replacen(old, new, 1).replacen("- Post on Mondays\n", then, 1);
+                let since = super::super::guarded::changes(Some(&file), Some(&after));
+                let calls = calls(&[(old, new)]);
+                assert!(!calls.hides(forums) && since[0].contains(line), "{old:?} to {new:?}, then {then:?}: {since:?}");
+                let shown: Vec<_> = [line, then.trim_end()].into_iter().filter(|l| calls.show(forums, l, &since)).collect();
+                assert!(shown.is_empty(), "{old:?} to {new:?}, then {then:?}: {shown:?}");
+            }
+        }
     }
 
     /// The file two runs both change in the tests below, before either does.

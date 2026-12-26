@@ -98,7 +98,7 @@ impl<'a> Part<'a> {
         let undoes = || self.in_hand.is_some_and(|lines| lines[usize::from(!put_in)].contains(line));
         if !self.since[usize::from(put_in)].contains(line) {
             Made::No
-        } else if self.calls.show(self.path, line) || (self.deleted && self.calls.removes(self.path)) {
+        } else if self.calls.show(self.path, line, &self.since) || (self.deleted && self.calls.removes(self.path)) {
             Made::Yes
         } else if self.hides && !undoes() {
             Made::Maybe
@@ -1479,7 +1479,7 @@ fn added<'a>(text: &[&'a str], pairs: &[(usize, usize)], base: usize) -> Vec<Opt
 }
 
 /// The pairs of indices of a longest run of lines `a` and `b` share in order, oldest first. Pure.
-fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+pub(super) fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let mut longest = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
