@@ -213,7 +213,7 @@ Fair. Nobody builds a company alone, which is why real people sit on the org cha
 
 ## Using it responsibly
 
-When you select Claude Code, OmegaStar runs it under your own login, so your use is covered by Anthropic's terms for your plan and its [Usage Policy](https://www.anthropic.com/legal/aup). In particular:
+When you select Claude Code, OmegaStar runs it under your own login, API key or cloud account, so your use is covered by the terms for that account and Anthropic's [Usage Policy](https://www.anthropic.com/legal/aup). In particular:
 
 - Use your own account. Don't share a login or run OmegaStar for other people on your subscription.
 - You are responsible for what your employees do through their tools, including messages to real people. If you want employees to say they are AI or sign as your assistant, write that on your company page.
