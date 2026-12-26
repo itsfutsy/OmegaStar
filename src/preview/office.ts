@@ -1255,7 +1255,7 @@ export function ownsChangeOffice(): World {
 /** More live work for conversations: three runs going at once on Juniper's thread (her reply, Otto's billing check
  *  and Mae's help-centre update, both delegated), and a finished answer of Otto's with 22 steps. Otto's check finishes a
  *  few seconds after the page loads (the transport times it). Otto is also looking again at something he said he
- *  would (`chk-6`): that run has no conversation, so his page's list of checks is where it shows. */
+ *  would (`chk-6`), and has just started on slow sign-in emails, with nothing written yet: his page has several jobs. */
 export function liveMoreOffice(): World {
   const w = fullOffice();
   const help = mk("help-1", "mae", { type: "delegated", parentRunId: "plan-2" }, "Update the three help-centre articles that quote $29 so they say $34 from 1 March.", { state: "running", end: ago(1) });
@@ -1275,6 +1275,9 @@ export function liveMoreOffice(): World {
   const recheck = mk("upgrade-check", "otto", { type: "scheduled", scheduleId: "check:chk-6", slot: ago(14), label: `Check: ${what}`, quiet: true }, `It is time to look again: ${what.toLowerCase()}.`, { state: "running", end: ago(4) });
   w.runs.unshift(recheck);
   w.events[recheck.id] = [init(8), said("Reading the upgrade job's log."), ...tool("u1", "Bash", "kubectl logs job/staging-db-upgrade --tail=200", "200 lines")];
+  const emails = mk("emails-1", "otto", { type: "manual" }, "Find out why sign-in emails take so long to arrive. Two studios wrote in about it.", { state: "running", end: ago(0.5) });
+  w.runs.unshift(emails);
+  w.events[emails.id] = [init(8), { type: "toolCall", id: "m1", tool: "Bash", brief: "kubectl logs deploy/mailer --since=24h" }];
   return w;
 }
 

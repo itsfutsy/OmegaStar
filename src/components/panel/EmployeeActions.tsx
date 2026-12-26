@@ -13,23 +13,23 @@ import { Popover, Roll } from "../ui";
 
 /** What they are doing now, after their title on the header's one line: working on what and for how long (the task
  *  opens its conversation), up next, needing you, or what is true while they are quiet. Working is ultramarine with its
- *  dot, and needing you is coral with a warning sign; the rest is quiet. `shown`: the page under it already says what
- *  went wrong and opens it, so this doesn't as well. */
-export function StateLine({ e, shown = false }: { e: EmployeeView; shown?: boolean }) {
+ *  dot, and needing you is coral with a warning sign; the rest is quiet. */
+export function StateLine({ e }: { e: EmployeeView }) {
   const { snap } = useOrg();
   const s = employeeState(e, snap?.employees ?? [], snap?.people ?? []);
-  const now = useNow(15_000, s.tone === "live");
+  const now = useNow(15_000);
   const run = s.run;
   const wrong = s.tone === "attn" || s.tone === "fail";
   const minutes = run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(run, now) ?? 0) / 60_000)) : null;
-  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Ready to help"}</span>;
+  // By the clock itself: the last tick can be from before they finished, which would read "in a moment".
+  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt)}` : "Ready to help"}</span>;
   return (
     <span className="mpage-state" data-tone={s.tone}>
       {wrong ? <Icon name="alert" size={14} /> : <span className="mpage-state-dot" aria-hidden />}
       <span className="mpage-state-word">{s.word}</span>
       {run && s.about ? <button className="mpage-state-what" onClick={() => openWork(run)} data-tip={s.about}>{shortTask(s.about)}</button> : null}
       {minutes !== null ? <span className="num"><Roll value={minutes} /> min</span> : null}
-      {run && wrong && !shown ? <button className="mpage-state-what" onClick={() => openRun(run.id)}>Take a look</button> : null}
+      {run && wrong ? <button className="mpage-state-what" onClick={() => openRun(run.id)}>Take a look</button> : null}
     </span>
   );
 }

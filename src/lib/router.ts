@@ -4,8 +4,8 @@ import { decoded } from "./format";
 import { YOU_ID } from "./org";
 import { conversationOf, threadFocus } from "./threads";
 
-/** An employee's Routines ("work"), Skills or Settings ("profile") tab. Without one, their page opens on Job. */
-export type PanelTab = "work" | "skills" | "profile";
+/** An employee's Job, Routines ("work"), Skills or Settings ("profile") tab. Without one, their page opens on Now. */
+export type PanelTab = "job" | "work" | "skills" | "profile";
 /** The Inbox's tabs. */
 export type InboxView = "inbox" | "snoozed" | "archive";
 const INBOX_VIEWS: InboxView[] = ["inbox", "snoozed", "archive"];
@@ -27,7 +27,7 @@ export type Route =
   /** A run (from `openRun`, or an old link to a run's own page): it opens the run's conversation. */
   | { page: "run"; runId: string };
 
-const TABS: PanelTab[] = ["work", "skills", "profile"];
+const TABS: PanelTab[] = ["job", "work", "skills", "profile"];
 
 function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decoded);

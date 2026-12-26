@@ -27,6 +27,8 @@
 .pf-acts .mpage-state[data-tone] { font-size: var(--t-base); font-weight: 500; color: var(--on); }
 .pf-acts .mpage-state[data-tone] .mpage-state-dot { background: var(--on); }
 .pf-acts .mpage-state[data-tone="wait"] .mpage-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--on); }
+/* Its place is kept, so the banner is the same height on every tab. */
+.pf-told .mpage-state { visibility: hidden; }
 .pf-acts .mpage-state-what { text-decoration-color: color-mix(in oklab, currentColor 45%, transparent); }
 .pf-acts .mpage-state-what:hover { text-decoration-color: currentColor; }
 .pf-close { position: absolute; top: 14px; right: 16px; color: var(--on); }
@@ -88,9 +90,31 @@ button.ed:hover .ed-pen, button.ed:focus-visible .ed-pen { opacity: 1; }
 .ed-acts button:active { background: var(--line); }
 .ed-acts .ed-remove:hover { color: var(--err-text); }
 
+/* Now: each job they are on, then headed rows. */
+.pf-look { margin: 0 0 20px; }
+.pf .now-jobs { margin-bottom: 24px; }
+/* Its padding is for the hover; without it the first name lines up with the other tabs. */
+.pf .now-jobs:first-child { margin-top: -10px; }
+.now-job {
+  display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 10px; width: calc(100% + 20px); margin: 0 -10px; padding: 10px;
+  border-radius: var(--r-input); text-align: left; font-size: var(--t-base); line-height: 1.45;
+}
+.now-job:hover { background: var(--sunken); }
+.now-job:active { background: var(--line); }
+.now-job:focus-visible { outline: none; box-shadow: var(--focus); }
+.now-job > i { width: 8px; height: 8px; margin-top: calc((1lh - 8px) / 2); border-radius: 50%; background: var(--live); }
+.now-what, .now-said { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.now-what { font-weight: 600; text-wrap: balance; color: var(--ink); }
+.now-for { margin-left: 6px; font-size: var(--t-sm); line-height: calc(var(--t-base) * 1.45); color: var(--muted); }
+.now-said { grid-column: 2 / -1; margin-top: 2px; color: var(--ink-2); }
+.now-none { color: var(--muted); }
+.now-idle { margin: 0 0 24px; font-size: var(--t-base); color: var(--muted); }
+.now-part { margin-bottom: 24px; }
+.now-part > h3 { margin: 0 0 4px; font-size: var(--t-md); font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
+.now-fail { flex: none; font-size: var(--t-sm); color: var(--err-text); }
+
 /* The job: headed parts that fold, each line one you click and change. */
-.pf-look, .pf-week { margin: 0 0 20px; }
-.pf-week { font-size: var(--t-lg); font-weight: 500; line-height: 1.3; letter-spacing: -0.02em; color: var(--ink-2); text-wrap: balance; }
+.pf-week { margin: 0 0 20px; font-size: var(--t-lg); font-weight: 500; line-height: 1.3; letter-spacing: -0.02em; color: var(--ink-2); text-wrap: balance; }
 .pf-week b { font-weight: 700; color: var(--ink); }
 .pf-part { margin-bottom: 8px; }
 .pf-part:has(.pf-lines) { margin-bottom: 20px; }

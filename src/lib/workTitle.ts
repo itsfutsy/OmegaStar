@@ -1,5 +1,5 @@
 import type { EmployeeView, PersonView, Run } from "../api/types";
-import { capitalize, firstName, runKindLabel, unmark } from "./format";
+import { capitalize, firstName, runKindLabel, unmark } from "./format.ts";
 
 export function kindNames(run: Run, employees: EmployeeView[], people: PersonView[]): { manager?: string; person?: string; asker?: string } {
   if (run.kind.type === "asked" || run.kind.type === "answered") {
@@ -52,12 +52,22 @@ function firstSentence(text: string): string {
   return capitalize(out);
 }
 
-/** What a piece of work is called where a person's state is shown: the conversation's name without "Re:", the task or
- *  question handed over without "Delegated by" or "Task from", in its own first sentence. */
+/** The question of the first card you answered in `prompt`: it opens a line, since the report may come first, and ends at
+ *  the first quote to close one, since it can hold quotes of its own. None after a chore's Done, which names no card.
+ *  Mirrors Rust `question_answered` in `office/inbox.rs`. */
+const questionAnswered = (prompt: string) => prompt.match(/(?:^|\n)Your card: "([\s\S]*?)"\n/)?.[1].replace(/\s+/g, " ").trim();
+
+/** What a piece of work is called where a person's state is shown: the conversation's name without "Re:", the card
+ *  you answered to start it, the task or question handed over without "Delegated by" or "Task from", in its own first
+ *  sentence. */
 export function workTitle(run: Run, employees: EmployeeView[], people: PersonView[]): string {
   if (run.title) return run.title;
   switch (run.kind.type) {
-    case "reply": case "task": return run.kind.label;
+    case "reply": {
+      const question = run.kind.card && !run.kind.task ? questionAnswered(run.prompt) : undefined;
+      return question ? `Your answer on “${question}”` : run.kind.label;
+    }
+    case "task": return run.kind.label;
     case "delegated": case "asked": return firstSentence(run.prompt) || workLabel(run, employees, people);
     case "manual": {
       const w = workLabel(run, employees, people);

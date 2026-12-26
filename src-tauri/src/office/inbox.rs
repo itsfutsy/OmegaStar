@@ -1022,8 +1022,20 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     }
     match card.ask {
         CardAsk::Chore { .. } if !typed => said,
-        _ => format!("Your card: \"{}\"\n{said}", claude::clip(&card.message, 300)),
+        _ => format!("{YOUR_CARD}{}\"\n{said}", claude::clip(&card.message, 300)),
     }
+}
+
+/// How `card_reply_text` opens, up to the question.
+const YOUR_CARD: &str = "Your card: \"";
+
+/// The question of the first card answered in `prompt`, as `card_reply_text` writes it, to call the run by. It opens a
+/// line, since the report may come first (`reply_with`), and ends at the first quote to close one, since it can hold
+/// quotes of its own. None when no card is named, as after a chore's Done. Mirrored by `questionAnswered` in
+/// `src/lib/workTitle.ts`. Pure.
+pub(super) fn question_answered(prompt: &str) -> Option<&str> {
+    let opened = prompt.strip_prefix(YOUR_CARD).or_else(|| prompt.split_once(&format!("\n{YOUR_CARD}")).map(|(_, rest)| rest))?;
+    opened.split_once("\"\n").map(|(question, _)| question)
 }
 
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.

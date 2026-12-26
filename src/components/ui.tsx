@@ -384,15 +384,19 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 // ---------------------------------------------------------------- Tabs
 
+/** One row of tabs. `badge`: a red number for what needs you. `count`: a quiet number of what the tab holds, with the words
+ *  a screen reader hears for it; nothing at 0. */
 export function Tabs<T extends string>({ tabs, value, onChange, className }: {
-  tabs: { id: T; label: string; badge?: number | string | null }[]; value: T; onChange: (t: T) => void; className?: string;
+  tabs: { id: T; label: string; badge?: number | string | null; count?: { n: number; spoken: string } }[]; value: T; onChange: (t: T) => void; className?: string;
 }) {
   const refs = useRef(new Map<T, HTMLButtonElement>());
   const [bar, setBar] = useState<{ left: number; width: number } | null>(null);
+  // A number that changes moves every tab after it.
+  const numbers = tabs.map((t) => `${t.badge ?? ""}/${t.count?.n ?? ""}`).join();
   useLayoutEffect(() => {
     const el = refs.current.get(value);
     if (el) setBar({ left: el.offsetLeft, width: el.offsetWidth });
-  }, [value, tabs.length]);
+  }, [value, tabs.length, numbers]);
   return (
     <div className={`tabs ${className ?? ""}`} role="tablist">
       {tabs.map((t, i) => (
@@ -409,6 +413,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, className }: {
         >
           {t.label}
           {t.badge ? <span className="tab-badge">{t.badge}</span> : null}
+          {t.count?.n ? <><span className="tab-count num" aria-hidden>{t.count.n}</span><span className="sr-only">, {t.count.spoken}</span></> : null}
         </button>
       ))}
       {bar ? <span className="tabs-bar" style={{ transform: `translateX(${bar.left}px) scaleX(${bar.width})` }} /> : null}

@@ -3,7 +3,7 @@
 use crate::backup;
 use crate::cards;
 use crate::model::*;
-use crate::office::{self, Office};
+use crate::office::{self, EmployeeWork, Office};
 use crate::remote::{self, Remote};
 use crate::update;
 use crate::vibe_typer;
@@ -314,6 +314,12 @@ pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String
 #[tauri::command]
 pub async fn parked_runs(office: O<'_>) -> Result<Vec<Run>> {
     office.parked_runs()
+}
+
+#[tauri::command]
+pub async fn employee_work(office: O<'_>, employee_id: String) -> Result<EmployeeWork> {
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.work(&employee_id)).await.map_err(|e| AppError::internal(format!("reading their work: {e}")))?
 }
 
 #[tauri::command]

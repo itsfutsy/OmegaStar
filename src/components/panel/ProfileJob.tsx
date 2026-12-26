@@ -1,12 +1,10 @@
 import { useCallback, useRef, useState } from "react";
 import { call } from "../../api/client";
-import type { EmployeeView, Run } from "../../api/types";
+import type { EmployeeView } from "../../api/types";
 import { firstName } from "../../lib/format";
-import { useOrg, useQuery } from "../../lib/hooks";
+import { useQuery } from "../../lib/hooks";
 import { addLine, changeLine, ownParts, readable, steady, type OwnLine, type OwnPart } from "../../lib/ownPage";
-import { openRun } from "../../lib/router";
 import { weekNumber } from "../../lib/weekNumber";
-import { workTitle } from "../../lib/workTitle";
 import { Icon } from "../Icon";
 import { ErrorNote, Skeleton } from "../ui";
 import { EditText } from "./EditText";
@@ -34,10 +32,8 @@ export function ProfileJob({ e, onOpenFile }: { e: EmployeeView; onOpenFile: (sk
   // The first heading starts open, and is still the open one when another arrives above it.
   const [open, setOpen] = useState<string[]>();
   if (parts && (!open || (open.length && !parts.some((p) => open.includes(keyOf(p)))))) setOpen(parts.slice(0, 1).map(keyOf));
-  const failed = e.presence === "attention" && e.lastRun ? e.lastRun : null;
   return (
     <>
-      {failed ? <NeedsALook e={e} run={failed} /> : null}
       <ThisWeek e={e} />
       {page.error ? <ErrorNote text={page.error} onRetry={page.reload} /> : null}
       {!parts && !page.error ? <div className="stack" style={{ gap: 12 }}><Skeleton h={28} /><Skeleton h={28} /><Skeleton h={28} /></div> : null}
@@ -115,20 +111,4 @@ function ThisWeek({ e }: { e: EmployeeView }) {
   if (!score) return number ? <p className="pf-week">{number}</p> : null;
   const now = weekNumber(score, stats.data?.numbers, e.id);
   return <p className="pf-week"><b className="num">{now.value}</b> {now.metric}{now.change ? `, ${now.change}` : ""}</p>;
-}
-
-/** The run that failed, was interrupted or is blocked: what it was, what went wrong, and one way to act. */
-function NeedsALook({ e, run }: { e: EmployeeView; run: Run }) {
-  const { snap } = useOrg();
-  const what = workTitle(run, snap?.employees ?? [], snap?.people ?? []);
-  const blocked = run.denials.length > 0;
-  const title = blocked ? `${what} is blocked` : run.state === "lost" ? `${what} was interrupted` : `${what} failed`;
-  const text = blocked
-    ? `${firstName(e.name)} needs your OK to use ${run.denials.map((d) => d.tool).filter((t, i, a) => a.indexOf(t) === i).join(", ")}. Allow it in the conversation, and it retries.`
-    : run.error ?? "It stopped before it finished.";
-  return (
-    <div className="pf-look">
-      <ErrorNote title={title} text={text} action={<button className="btn btn-sm" onClick={() => openRun(run.id)}>Open conversation</button>} />
-    </div>
-  );
 }

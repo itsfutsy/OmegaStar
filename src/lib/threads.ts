@@ -5,7 +5,7 @@
 import type { Card, Run, Thread } from "../api/types";
 
 export const isLive = (r: Run): boolean => r.state === "running" || r.state === "queued";
-export const didNotFinish = (r: Run): boolean => r.state === "failed" || r.state === "lost" || r.state === "cancelled";
+export const didNotFinish = (r: Pick<Run, "state">): boolean => r.state === "failed" || r.state === "lost" || r.state === "cancelled";
 
 /** When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
  *  Mirrors Rust `threads::activity_at`. */
