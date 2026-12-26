@@ -23,8 +23,7 @@ export function applyTheme(pref: ThemePref = theme.get()) {
 export function setTheme(pref: ThemePref, fade = true) {
   storageSet(KEY, pref);
   const apply = () => { applyTheme(pref); theme.set(pref); };
-  const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
-  if (fade && doc.startViewTransition && !reducedMotion()) doc.startViewTransition(apply);
+  if (fade && document.startViewTransition && !reducedMotion()) document.startViewTransition(apply);
   else apply();
 }
 

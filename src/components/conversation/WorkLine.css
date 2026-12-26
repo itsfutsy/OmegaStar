@@ -20,7 +20,6 @@
 .wl-roll > span { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .wl-verb { flex: none; font-weight: 550; }
 .wl-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
-.wl-what.mono { font-size: 11.5px; }
 /* Vibe Typer, in a pause: its words in the muted ink, as they are not work, and its name a link to the site. */
 .wl-roll > span:has(> .wl-vt) { align-items: center; }
 .wl-ad { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }

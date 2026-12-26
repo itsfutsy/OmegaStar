@@ -592,9 +592,7 @@ export function InboxScreen() {
         {whoEmployee ? <p className="ilist-note">Only {firstName(whoEmployee.name)}'s. <button type="button" className="linkish" onClick={() => pickWho(null)}>Show everyone's</button></p>
           : view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
           : projects.length ? <p className="ilist-note ilist-sum num" aria-label="Open by project">{projects.map((g) => `${g.name} ${g.count}`).join(" · ")}</p> : null}
-        {loading ? (
-          <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>
-        ) : shownRows ? (
+        {shownRows ? (
           <RowList
             key={`${view}:${grouping}`} rows={shownRows} selId={sel?.id ?? null} held={held.current}
             groupOf={view === "archive" ? (r) => (r.kind === "archived" ? r.day : null) : view === "inbox" ? groupOf : null} counted={view === "inbox"}
@@ -607,7 +605,7 @@ export function InboxScreen() {
               redraw((n) => n + 1);
             }}
           />
-        ) : <div className="irows" />}
+        ) : <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>}
       </section>
 
       <section ref={detailRef} className="ibx-detail" aria-label="Open item">
@@ -836,7 +834,7 @@ function useLeaving(rows: Row[]): { row: Row; leaving: boolean }[] {
         gone.current.delete(id);
         prev.current = prev.current.filter((r) => r.id !== id);
         tick((n) => n + 1);
-      }, wait || 420));
+      }, wait));
     }
   });
   useEffect(() => () => { for (const t of timers.current.values()) window.clearTimeout(t); }, []);
