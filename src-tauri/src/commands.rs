@@ -249,7 +249,8 @@ pub async fn conversations(office: O<'_>) -> Result<Conversations> {
 
 #[tauri::command]
 pub async fn thread(office: O<'_>, run_id: String) -> Result<Thread> {
-    office.thread(&run_id)
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.thread(&run_id)).await.map_err(|e| AppError::internal(format!("reading a thread: {e}")))?
 }
 
 #[tauri::command]
@@ -313,7 +314,8 @@ pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String
 
 #[tauri::command]
 pub async fn parked_runs(office: O<'_>) -> Result<Vec<Run>> {
-    office.parked_runs()
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.parked_runs()).await.map_err(|e| AppError::internal(format!("reading parked cards: {e}")))?
 }
 
 #[tauri::command]
@@ -516,7 +518,8 @@ pub async fn backup_now(office: O<'_>) -> Result<BackupStatus> {
 /// What OmegaStar itself needs you for, shown first in the Inbox.
 #[tauri::command]
 pub async fn alerts(office: O<'_>) -> Result<Vec<Alert>> {
-    office.alerts()
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || office.alerts()).await.map_err(|e| AppError::internal(format!("reading alerts: {e}")))?
 }
 
 /// Archives the alert of `kind` until what caused it comes back. Returns the alerts still showing.

@@ -15,8 +15,11 @@ import { ErrorNote, Skeleton } from "../ui";
 export function Now({ e }: { e: EmployeeView }) {
   // The whole messages of their own jobs are worth a read, never each word as it is typed.
   const work = useQuery(() => call("employee_work", { employeeId: e.id }), [e.id], ["org:changed", "run:updated", "run:event"], {
-    "run:updated": (run) => run.employeeId === e.id,
-    "run:event": ({ runId, events }) => e.live.some((r) => r.id === runId) && events.some((x) => x.type === "text" || x.type === "heldBack"),
+    keep: "employee_work",
+    only: {
+      "run:updated": (run) => run.employeeId === e.id,
+      "run:event": ({ runId, events }) => e.live.some((r) => r.id === runId) && events.some((x) => x.type === "text" || x.type === "heldBack"),
+    },
   });
   const now = useNow(15_000);
   const running = work.data?.jobs.filter((j) => j.state === "running") ?? [];

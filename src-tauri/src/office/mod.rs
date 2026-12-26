@@ -14,6 +14,7 @@ mod members;
 mod office_review;
 mod owns;
 mod phone;
+mod replays;
 mod requests;
 mod rewriting;
 mod runs;
@@ -235,6 +236,8 @@ struct Inner {
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
     /// tidy looks after every run update, so `skill_health` measures it at most once a minute.
     old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
+    /// The transcripts opened lately, as read so far. Never call `db()` while holding one.
+    replays: replays::Replays,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
@@ -406,6 +409,7 @@ impl Office {
             codex_hold: Mutex::new(codex_hold),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
+            replays: replays::Replays::default(),
             sandbox,
             polling: Mutex::new(HashMap::new()),
             #[cfg(test)]
