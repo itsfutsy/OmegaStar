@@ -4085,6 +4085,85 @@ mod tests {
         }
     }
 
+    /// You ask Kofi to change forums.md while Bo's run, which nobody watches, changes the line below, each with an
+    /// edit or a `sed`, whose command shows no whole line. Whichever ends first, Kofi's change stays as Kofi's and
+    /// Bo's goes, and is put to Ada, who keeps the file. When neither shows its line, both stay, since you may
+    /// have asked for either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_you_asked_for_stays_and_an_unwatched_one_beside_it_goes_however_each_is_written() {
+        let change = |how: &str, path: &Path, id: &str, from: &str, to: &str| {
+            let command = format!("perl -pi -e 's/{from}/{to}/' '{}'", path.display());
+            if how == "sed" {
+                return shell(id, &command);
+            }
+            let input = json!({ "file_path": path, "old_string": from, "new_string": to });
+            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Edit", "input": input }] } });
+            format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
+        };
+        for (kofis, bos) in [("edit", "sed"), ("sed", "edit"), ("edit", "edit"), ("sed", "sed")] {
+            for kofi_ends_first in [true, false] {
+                let dir = temp_path("keeper-hidden");
+                let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+                set_cap(&office, 3);
+                let was = format!("{was}- Café threads can wait\n- Post on Mondays\n");
+                fs::write(&path, &was).unwrap();
+                fake_claude(&office, &dir, &holding(&dir, &[(&kofi, change(kofis, &path, "k0", "can wait", "come first")), (&bo, change(bos, &path, "b0", "Mondays", "Fridays"))]));
+                let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+                let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+                let (started, _) = office.claim_runnable().unwrap();
+                let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+                let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+                let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+                let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+                if !kofi_ends_first {
+                    going.reverse();
+                }
+                for (e, going) in going {
+                    let_go(&dir, e, going).await;
+                }
+                let case = format!("Kofi: {kofis}, Bo: {bos}, Kofi ends first: {kofi_ends_first}");
+                let (kofis_line, both) = (was.replace("can wait", "come first"), (kofis, bos) == ("sed", "sed"));
+                assert_eq!(fs::read_to_string(&path).unwrap(), if both { kofis_line.replace("Mondays", "Fridays") } else { kofis_line }, "{case}");
+                let wanted = format!("{} Remove: \"- Post on Mondays\"", wants("Bo", "forums.md", "- Post on Fridays"));
+                assert_eq!(told(&office, &ada), if both { vec![] } else { vec![wanted] }, "{case}");
+                assert_eq!(reference_revisions(&office, &kofi, &kofi_run.id).len(), 1, "{case}");
+                assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty(), "{case}");
+                assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+                drop(office);
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// Bo's run reads forums.md from the shell, then changes it with a script or from the folder above, in a call that
+    /// does not give its full path: the line is put back and put to Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_direct_write_by_a_script_or_from_another_folder_is_put_back() {
+        for way in ["script", "folder"] {
+            let dir = temp_path("keeper-by-script");
+            let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+            let line = "- Café threads can wait";
+            let add = format!("echo '{line}' >> '{}'", path.display());
+            let script = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "w0", "name": "Write", "input": { "file_path": "workspace/fix.sh", "content": add } }] } });
+            let writes = match way {
+                "script" => format!("mkdir -p workspace\ncat > workspace/fix.sh <<'EOF'\n{add}\nEOF\ncat <<'EOF'\n{script}\nEOF\n{}", shell("s0", "sh workspace/fix.sh")),
+                _ => shell("s0", &format!("cd .. && echo '{line}' >> references/forums.md && cd - > /dev/null")),
+            };
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, format!("{}{writes}", shell("r0", &format!("cat '{}' > /dev/null", path.display()))))]));
+            let run = queue(&office, &bo, RunKind::Manual, None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            let going = start_holding(&office, &dir, started[0].clone()).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{line}\n"), "{way}: it did write");
+            let_go(&dir, &bo, going).await;
+            assert_eq!((fs::read_to_string(&path).unwrap(), told(&office, &ada)), (was, vec![wants("Bo", "forums.md", line)]), "{way}");
+            assert!(asks_nothing(&office, &run.id));
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
     /// Bo's run writes forums.md directly to name Kofi its keeper, and Kofi's run starts after that: Kofi cannot change
     /// it with `edit_reference`, while Bo's run works or after its line is put back, and Ada, who keeps it, can all along.
     #[cfg(unix)]

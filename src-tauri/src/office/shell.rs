@@ -29,7 +29,10 @@ fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
             (_, '\\') => {
                 let escaped = rest.chars().next()?;
                 rest = &rest[escaped.len_utf8()..];
-                word.get_or_insert_default().push(escaped);
+                // Before a line's end it joins the next line on.
+                if escaped != '\n' {
+                    word.get_or_insert_default().push(escaped);
+                }
             }
             (Some(_), _) => word.get_or_insert_default().push(c),
             (None, '\'' | '"') => {
@@ -89,6 +92,7 @@ mod tests {
             "for f in ../references/*.md; do echo \"== $f\"; tail -n 3 \"$f\"; done",
             "# what's there > now\nN=3 ls -la ../references || true # that's all",
             "if [ -f ../CLAUDE.md ]; then cat ../CLAUDE.md; fi",
+            "grep -n voice \\\n  ../references/forums.md",
             "rg -n voice ../references | sort -u -k2 2>/dev/null | uniq -c",
         ] {
             assert!(only_reads(read), "{read}");
@@ -104,6 +108,7 @@ mod tests {
             "sed -i '' 's/a/b/' ../references/forums.md",
             "sed -n '1w ../CLAUDE.md' notes.md",
             "sed -n 1p -i ../CLAUDE.md",
+            "sed -n 1p \\\n-i ../CLAUDE.md",
             "sort -u notes.md -o ../CLAUDE.md",
             "sort --output=../CLAUDE.md",
             "uniq notes.md ../CLAUDE.md",

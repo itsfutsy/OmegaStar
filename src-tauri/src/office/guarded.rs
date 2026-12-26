@@ -2,7 +2,7 @@
 //! to either.
 
 use super::*;
-use super::skills::{record, FileCalls, SkillEdit};
+use super::skills::{record, words, FileCalls, SkillEdit};
 use crate::cards;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -189,13 +189,11 @@ impl Office {
     fn settle_file(&self, run: &Run, e: &Employee, calls: &FileCalls, others: &[Other], found: &Found, f: &GuardedFile) -> Result<Option<Settled>> {
         let watched = super::ceo_watching(run);
         let others: Vec<&Other> = others.iter().filter(|o| o.calls.may_have_written(&f.path)).collect();
-        // A line is the run's when its calls show it and no conversation you are watching wrote it too. One in a place no
-        // other run's calls show, as after a script, is its own unless you may have asked for it elsewhere.
-        let own = |lines: &[&str]| -> Vec<bool> {
-            let shown = |line: &str, watched_only: bool| others.iter().any(|o| (o.watched || !watched_only) && o.calls.show(&f.path, line));
-            let nobody_elses = !others.iter().any(|o| o.watched) && !lines.iter().any(|l| shown(l, false));
-            lines.iter().map(|l| nobody_elses || (calls.show(&f.path, l) && (watched || !shown(l, true)))).collect()
-        };
+        // A line is the run's when its calls show it, or when they may hide it and no other run's show it. Not when a
+        // conversation you are watching wrote it too, or may have in a way that hides it: you may have asked for it.
+        let hides = calls.hides(&f.path) && (watched || !others.iter().any(|o| o.watched && o.calls.hides(&f.path)));
+        let shown = |line: &str, by_watched: bool| others.iter().any(|o| (o.watched || !by_watched) && o.calls.show(&f.path, line));
+        let own = |line: &str| if calls.show(&f.path, line) { watched || !shown(line, true) } else { hides && !shown(line, false) };
         // Every OmegaStar writer of these files holds one of these, so none lands between the read and the write.
         let db = self.db();
         let _writing = lock(&self.0.company_writing);
@@ -1411,16 +1409,20 @@ fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<Stri
 }
 
 /// What `now` would be without the run's own part of what changed in it from `expected`: each line that is its own and
-/// was put in is out, and each it took out is back in place. `own` tells, for the lines changed in one place, which are
-/// the run's. All of them being its own gives `expected` exactly. Line endings follow `now`. Pure.
-fn without(expected: Option<&String>, now: Option<&String>, own: impl Fn(&[&str]) -> Vec<bool>) -> Option<String> {
+/// was put in is out, and each it took out is back in place. `own` tells whether a line is the run's; one with no words
+/// goes with the others changed in its place. All of them being its own gives `expected` exactly. Line endings follow
+/// `now`. Pure.
+fn without(expected: Option<&String>, now: Option<&String>, own: impl Fn(&str) -> bool) -> Option<String> {
     let lines = |t: Option<&String>| t.map_or(vec![], |t| t.lines().map(String::from).collect::<Vec<_>>());
     let (was, is) = (lines(expected), lines(now));
     let (was, is): (Vec<&str>, Vec<&str>) = (was.iter().map(String::as_str).collect(), is.iter().map(String::as_str).collect());
     let (mut out, mut all, mut i, mut j) = (vec![], true, 0, 0);
     for (a, b) in matched(&was, &is).into_iter().chain([(was.len(), is.len())]) {
         let changed = [&was[i..a], &is[j..b]].concat();
-        for (at, (line, own)) in changed.iter().zip(own(&changed)).enumerate() {
+        let owned: Vec<Option<bool>> = changed.iter().map(|l| (!words(l).is_empty()).then(|| own(l))).collect();
+        let whole = owned.iter().flatten().all(|own| *own);
+        for (at, (line, own)) in changed.iter().zip(owned).enumerate() {
+            let own = own.unwrap_or(whole);
             all &= own;
             // Its own line taken out goes back, and another's put in stays.
             if own == (at < a - i) {
@@ -2617,14 +2619,16 @@ mod tests {
     fn a_runs_own_lines_are_told_from_the_others_changed_beside_them() {
         let text = |t: &str| Some(t.to_string());
         let (was, now) = (text("# Forums\n\n- One.\n- Two.\n- Three.\n"), text("# Forums\n\n- One.\n- 2.\n- Three.\n- Four.\n- Five.\n"));
-        let own = |lines: &'static [&'static str]| move |changed: &[&str]| changed.iter().map(|l| lines.contains(l)).collect::<Vec<_>>();
+        let own = |lines: &'static [&'static str]| move |line: &str| lines.contains(&line);
         assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Two.", "- 2.", "- Four.", "- Five."])), was);
         assert_eq!(without(was.as_ref(), now.as_ref(), own(&[])), now);
         assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Five."])), text("# Forums\n\n- One.\n- 2.\n- Three.\n- Four.\n"), "two runs' lines side by side");
         assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Two.", "- 2."])), text("# Forums\n\n- One.\n- Two.\n- Three.\n- Four.\n- Five.\n"));
-        assert_eq!(without(None, now.as_ref(), |l| vec![true; l.len()]), None, "a file it made goes");
-        assert_eq!(without(was.as_ref(), None, |l| vec![true; l.len()]), was, "one it deleted comes back");
-        assert_eq!(without(was.as_ref(), None, |l| vec![false; l.len()]), None);
+        let spaced = text("# Forums\n\n- One.\n\n- 2.\n\n- Two.\n- Three.\n");
+        assert_eq!(without(was.as_ref(), spaced.as_ref(), own(&["- 2."])), was, "the blank lines around its line go with it");
+        assert_eq!(without(None, now.as_ref(), |_| true), None, "a file it made goes");
+        assert_eq!(without(was.as_ref(), None, |_| true), was, "one it deleted comes back");
+        assert_eq!(without(was.as_ref(), None, |_| false), None);
         let crlf = text("- One.\r\n- Two.\r\n- Three.\r\n");
         assert_eq!(without(text("- One.\r\n").as_ref(), crlf.as_ref(), own(&["- Three."])), text("- One.\r\n- Two.\r\n"));
     }

@@ -649,22 +649,47 @@ impl FileCalls {
         Self { calls: file_calls(transcript), employee_dir: employee_dir.to_path_buf() }
     }
 
-    /// As `made_change`, with every shell command naming `path` counted unless it only reads (`shell::only_reads`). A
-    /// file in a folder beside the employees' own (a shared reference) is named by that folder, so removing the folder
-    /// counts.
+    /// The calls may have written the file at `path`: as `made_change`, or in a way that hides its lines (`hides`).
     pub(super) fn may_have_written(&self, path: &Path) -> bool {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let shared = self.employee_dir.parent().and_then(|all| path.strip_prefix(all).ok()).and_then(|rel| rel.components().next());
-        let near = if path.parent() == Some(&self.employee_dir) { name } else { format!("../{}", shared.map_or(name, |c| c.as_os_str().to_string_lossy().into_owned())) };
-        let full = path.to_string_lossy();
-        self.writing_commands().any(|c| c.contains(full.as_ref()) || c.contains(&near)) || edits_file(&self.calls, path, &self.employee_dir)
+        self.hides(path) || edits_file(&self.calls, path, &self.employee_dir)
+    }
+
+    /// The calls may have changed lines of the file at `path` that they do not show (`show`): a shell command naming it
+    /// that may write (`shell::only_reads`), a script they wrote that names it and then ran, a Write of the whole file,
+    /// which leaves out the lines it drops, or an edit whose new words do not reach both its ends or are not given, as
+    /// Codex's are not.
+    pub(super) fn hides(&self, path: &Path) -> bool {
+        let target = lexical(path);
+        let ran = |script: &Path| script.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.writing_commands().any(|c| c.contains(n)));
+        let takes_out = |edit: &Value| edit["new_string"].as_str().is_none_or(|new| [new.lines().next(), new.lines().last()].iter().any(|l| l.is_none_or(|l| words(l).is_empty())));
+        self.writing_commands().any(|c| self.names(c, path))
+            || self.calls.iter().any(|(tool, input)| {
+                let Some(file) = input["file_path"].as_str().map(|f| lexical(&self.employee_dir.join(f))) else { return false };
+                match tool.as_str() {
+                    "Write" => file == target || (input["content"].as_str().is_some_and(|text| self.names(text, path)) && ran(&file)),
+                    "Edit" | "MultiEdit" => file == target && input["edits"].as_array().map_or_else(|| takes_out(input), |edits| edits.iter().any(takes_out)),
+                    _ => false,
+                }
+            })
+    }
+
+    /// `text`, a command or a script, names the file at `path`: by its name when it is the employee's own, and else by
+    /// what holds it beside the employees' folders (the shared references' folder, so removing that counts), from
+    /// there, from the employee's folder or in full.
+    fn names(&self, text: &str, path: &Path) -> bool {
+        let shared = self.employee_dir.parent().filter(|_| path.parent() != Some(&self.employee_dir));
+        let Some((all, top)) = shared.and_then(|all| Some((all, path.strip_prefix(all).ok()?.iter().next()?.to_str()?))) else {
+            return path.file_name().and_then(|n| n.to_str()).is_some_and(|n| text.contains(n));
+        };
+        let (full, folder) = (all.join(top), all.to_string_lossy());
+        let from_there = || text.contains("cd ..") || text.match_indices(folder.as_ref()).any(|(i, _)| !text[i + folder.len()..].starts_with('/'));
+        text.contains(&format!("../{top}")) || text.contains(full.to_string_lossy().as_ref()) || (text.contains(top) && from_there())
     }
 
     /// The calls hold the words of `line`: in a shell command that may write, in a file they wrote (which may be a
     /// script), or in an edit of the file at `path`. Marks and spacing are set aside, since a command quotes a line in
     /// its own way.
     pub(super) fn show(&self, path: &Path, line: &str) -> bool {
-        let words = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
         let line = words(line);
         if line.is_empty() {
             return false;
@@ -684,6 +709,11 @@ impl FileCalls {
     fn writing_commands(&self) -> impl Iterator<Item = &str> {
         self.calls.iter().filter(|(tool, _)| tool == "Bash").filter_map(|(_, input)| input["command"].as_str()).filter(|c| !super::shell::only_reads(c))
     }
+}
+
+/// The letters and digits of `text`, by which two spellings of a line are told to be the same. Pure.
+pub(super) fn words(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// One of `calls` is a Write, Edit or MultiEdit of the file at `path`.
@@ -1057,6 +1087,42 @@ mod tests {
         let wrote = |command: &str| FileCalls::of(&[call("t1", "Bash", json!({ "command": command })), result("t1", false)].join("\n"), employee_dir).may_have_written(page);
         assert!(!wrote("grep -n Delivery ../CLAUDE.md"));
         assert!(wrote("grep -v Delivery ../CLAUDE.md > page.md && mv page.md ../CLAUDE.md"));
+    }
+
+    #[test]
+    fn a_way_of_writing_a_guarded_file_that_hides_its_lines_is_told_from_one_that_shows_them() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let forums = Path::new("/office/employees/references/forums.md");
+        let bash = |command: &str| ("Bash", json!({ "command": command }));
+        let edit = |old: &str, new: &str| ("Edit", json!({ "file_path": "../references/forums.md", "old_string": old, "new_string": new }));
+        let write = |file: &str, content: &str| ("Write", json!({ "file_path": file, "content": content }));
+        let calls = |made: &[(&str, Value)]| {
+            let lines: Vec<String> = made.iter().enumerate().flat_map(|(i, (tool, input))| [call(&format!("t{i}"), tool, input.clone()), result(&format!("t{i}"), false)]).collect();
+            FileCalls::of(&lines.join("\n"), employee_dir)
+        };
+        for hidden in [
+            vec![bash("sed -i '' 's/a/b/' ../references/forums.md")],
+            vec![bash("cd .. && sed -i '' 's/a/b/' references/forums.md")],
+            vec![bash("cd /office/employees && sed -i '' 's/a/b/' references/forums.md")],
+            vec![bash("cd '/office/employees/references' && sed -i '' 's/a/b/' forums.md")],
+            vec![write("workspace/fix.sh", "sed -i '' 's/a/b/' ../references/forums.md"), bash("sh workspace/fix.sh")],
+            vec![write("../references/forums.md", "# Forums\n")],
+            vec![edit(" on Mondays", "")],
+            vec![edit("- One (old)\n- Two", "\n- Two")],
+            vec![("Edit", json!({ "file_path": "../references/forums.md" }))],
+            vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One\n", "new_string": "" }] }))],
+        ] {
+            assert!(calls(&hidden).hides(forums), "{hidden:?}");
+        }
+        for shown in [
+            vec![edit("- One\n", "- One\n- Two\n")],
+            vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One", "new_string": "- Two" }] }))],
+            vec![bash("cat ../references/forums.md")],
+            vec![bash("python3 check.py skills/notes/references/forums.md")],
+            vec![write("workspace/notes.md", "See ../references/forums.md"), bash("python3 report.py")],
+        ] {
+            assert!(!calls(&shown).hides(forums), "{shown:?}");
+        }
     }
 
     #[test]
