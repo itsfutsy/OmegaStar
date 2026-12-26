@@ -475,6 +475,7 @@ export type AppSettings = {
   /** The office's IANA time zone ("Australia/Sydney"): schedules, checks and business hours follow it. null: not set
    *  yet, so the office keeps to UTC. */
   timeZone: string | null;
+  quickAsk: boolean;               // a shortcut opens a small box over any app to message someone; off by default
 };
 
 /** all: each as it comes. batched: an employee's decisions in the 90 seconds after their first show as one. off: none. */
@@ -577,6 +578,8 @@ export type Commands = {
   cancel_run: { args: { runId: string }; ret: null };
   /** A new conversation (a task under the hood), run at the same time as everything else. Every next message is `reply_to_run`. */
   start_task: { args: { employeeId: string; text: string; attachments: NewAttachment[] }; ret: Run };
+  /** Puts the quick ask box away; on a Mac the app it was opened over gets the keyboard back. */
+  hide_quick_ask: { args: Record<string, never>; ret: null };
   open_attachment: { args: { runId: string; name: string }; ret: null };
   read_image: { args: { path: string }; ret: string };
   open_image: { args: { path: string }; ret: null };

@@ -20,6 +20,7 @@ mod own_page;
 mod own_skills;
 mod power;
 mod proxy;
+mod quick_ask;
 mod reader;
 mod remote;
 mod rewrite;
@@ -164,6 +165,7 @@ impl EventSink for TauriSink {
         }
         self.notices().set(s.notifications.clone());
         self.remote.changed(remote::What::Team);
+        quick_ask::apply(&self.app, s.quick_ask);
     }
 }
 
@@ -404,6 +406,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(quick_ask::plugin())
         .register_uri_scheme_protocol("omega-visual", |ctx, req| visual_page(ctx.app_handle(), &req))
         .register_asynchronous_uri_scheme_protocol("omega-media", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -483,9 +486,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // The quick ask box goes when you click away from it, as a menu does.
+                WindowEvent::Focused(false) if window.label() == quick_ask::WINDOW => {
+                    quick_ask::put_away(window.app_handle(), quick_ask::Left::ClickedAway);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -504,6 +514,7 @@ pub fn run() {
             commands::run_now,
             commands::cancel_run,
             commands::start_task,
+            quick_ask::hide_quick_ask,
             commands::open_attachment,
             commands::read_image,
             commands::open_image,
