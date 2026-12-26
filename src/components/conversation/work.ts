@@ -11,10 +11,10 @@ import { saidElsewhere, skillWords, stepWords, type StepState } from "../Transcr
 import { toItems, type Part, type ToolItem, type TranscriptItem } from "../../lib/transcript";
 
 /** A step: the verb, what it acted on, and how it ended. `detail` opens under it. `runId` is the run it belongs to, or
- *  for a colleague asked, their run (with `child`); a skill written carries the change it opens (`skill`). */
+ *  for a colleague asked, their run; a skill written carries the change it opens (`skill`). */
 export type WorkRow = {
   key: string; icon: IconName; verb: string; object: string; code: boolean; state: StepState; runId: string;
-  tag?: string; meta?: string; detail?: string; avatar?: { name: string; hue: number; image?: string | null }; child?: Run;
+  tag?: string; meta?: string; detail?: string; avatar?: { name: string; hue: number; image?: string | null };
   skill?: { skill: string; file: string };
 };
 
@@ -89,7 +89,7 @@ export function rowsOf(turn: LiveRun, employees: EmployeeView[], part?: Part): W
         const e = employees.find((x) => x.id === it.employeeId);
         out.push({
           key: keys.delegate(it.childRunId), icon: it.asked ? "ask" : "branch", verb: delegateVerb(it.asked, it.handoff, e ? firstName(e.name) : "a colleague"),
-          object: it.task, code: false, state: childState(child), avatar: e ? { name: e.name, hue: e.hue, image: e.image } : undefined, runId: it.childRunId, child,
+          object: it.task, code: false, state: childState(child), avatar: e ? { name: e.name, hue: e.hue, image: e.image } : undefined, runId: it.childRunId,
         });
         break;
       }

@@ -4,17 +4,10 @@ import { duration, elapsedMs, runStateLabel, runStateTone, shortAge, unmark, whe
 import { useHeld, useNow } from "../lib/hooks";
 import { rollAnimations } from "../lib/motion";
 import { openRun } from "../lib/router";
-import { kindNames, workLabel } from "../lib/workTitle";
+import { workLabel } from "../lib/workTitle";
 import { Icon, type IconName } from "./Icon";
 import { StatePill } from "./ui";
 import "./RunRow.css";
-
-/** Who handed a delegated run over, as its second line says it: "From Juniper". */
-function handedBy(run: Run, employees: EmployeeView[], people: PersonView[]): string | null {
-  if (run.kind.type !== "delegated") return null;
-  const m = kindNames(run, employees, people).manager;
-  return m ? `From ${m}` : "From their manager";
-}
 
 export function kindIcon(run: Run): IconName {
   switch (run.kind.type) {
@@ -125,7 +118,7 @@ export function RunRow({ run, employees, people }: {
   // Ages move by the minute for the last hour; older ones change so rarely that the next reload keeps them right.
   const now = useNow(60_000, Date.now() - Date.parse(at) < HOUR_MS || run.state === "running");
   const label = workLabel(run, employees, people);
-  const detail = detailOf(run, label) || handedBy(run, employees, people) || "";
+  const detail = detailOf(run, label) || "";
   const took = run.endedAt ? duration(elapsedMs(run)) : "";
   return (
     <button className="runrow" data-state={run.state} onClick={() => openRun(run.id)} title={took ? `${whenShort(run.createdAt)} · took ${took}` : whenShort(run.createdAt)}>
