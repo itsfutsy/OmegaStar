@@ -1284,20 +1284,6 @@ fn a_conversation_with_you_is_found_while_it_runs() {
     assert!(db.ceo_watching_running(Some(&bo.id)).unwrap());
     assert!(!db.ceo_watching_running(Some(&ada.id)).unwrap());
 
-    let start = Utc::now();
-    let revise = |e: &Employee, skill: &str, file: &str, at| {
-        let change = SkillChange { skill: skill.into(), file: file.into(), change: ChangeKind::Modified };
-        let rev = SkillRevision { change, id: uuid::Uuid::new_v4().to_string(), run_id: None, at, before: None, after: Some("x".into()) };
-        db.insert_revision(&e.id, &rev).unwrap();
-    };
-    revise(&ada, "@company", "CLAUDE.md", start - chrono::Duration::minutes(5));
-    revise(&ada, "@own", "what-you-own.md", start + chrono::Duration::minutes(1));
-    assert!(!db.revised_since("@company", "CLAUDE.md", None, start).unwrap(), "changed before the run started");
-    assert!(db.revised_since("@own", "what-you-own.md", Some(&ada.id), start).unwrap());
-    assert!(!db.revised_since("@own", "what-you-own.md", Some(&bo.id), start).unwrap());
-    revise(&bo, "@company", "CLAUDE.md", start + chrono::Duration::minutes(2));
-    assert!(db.revised_since("@company", "CLAUDE.md", None, start).unwrap());
-
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

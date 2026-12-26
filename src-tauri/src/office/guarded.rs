@@ -2,9 +2,119 @@
 //! to either.
 
 use super::*;
-use super::skills::{record, SkillEdit};
+use super::skills::{record, words, FileCalls, SkillEdit};
 use crate::cards;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The guarded files (`own_skills::guarded_snapshot`) as an attempt of a run found them.
+#[derive(Clone)]
+pub(super) struct Found {
+    since: Ts,
+    /// Where the attempt's lines start in the run's transcript.
+    from: u64,
+    /// As they were on disk.
+    disk: own_skills::Snapshot,
+    /// As they should have been: without what the runs at work then that you were not watching had written in them
+    /// directly, which each of those runs' own end puts back.
+    accepted: own_skills::Snapshot,
+    /// The lines of each (its skill, its file) that a run at work then that you were watching had taken out, and put in.
+    in_hand: HashMap<(String, String), [HashSet<String>; 2]>,
+}
+
+/// A change to the guarded file at `path` that has no revision: your own save of the company page, or a run's change
+/// put back.
+pub(super) struct Unrecorded {
+    at: Ts,
+    path: PathBuf,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+/// One guarded file, by its place in the history (`skill`, `file`) and on disk.
+struct GuardedFile {
+    skill: String,
+    file: String,
+    path: PathBuf,
+}
+
+impl GuardedFile {
+    /// The name of the shared reference it is, if it is one.
+    fn reference(&self) -> Option<&str> {
+        self.file.strip_prefix("references/").filter(|_| self.skill == own_skills::COMPANY)
+    }
+
+    /// What it is, as a report says it in a run of `e`'s.
+    fn said(&self, e: &Employee) -> String {
+        match self.reference() {
+            Some(name) => format!("the shared file {name}"),
+            None if self.skill == own_skills::COMPANY => "the company page".into(),
+            None => format!("what {} owns", e.name),
+        }
+    }
+}
+
+/// Another run at work while one starts or ends.
+struct Other {
+    employee_id: String,
+    /// You are watching it, so what it writes in a guarded file stands.
+    watched: bool,
+    found: Found,
+    calls: FileCalls,
+}
+
+/// How sure it is that a run made a change to a line.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Made {
+    No,
+    /// It may have written the file since it started, in a way that does not show which lines (`FileCalls::hides`).
+    Maybe,
+    /// Its calls show it.
+    Yes,
+}
+
+/// One run's part in a guarded file, for telling whose a change to a line of it is.
+struct Part<'a> {
+    calls: &'a FileCalls,
+    path: &'a Path,
+    hides: bool,
+    /// The lines taken out, and the lines put in, since the run found the file.
+    since: [HashSet<String>; 2],
+    /// The lines a run you were watching had taken out, and put in, when this one found the file (`Found`).
+    in_hand: Option<&'a [HashSet<String>; 2]>,
+    deleted: bool,
+}
+
+impl<'a> Part<'a> {
+    /// The part in `f` of the run that `found` it and made `calls`: `was` is the file as the run found it, with each
+    /// change OmegaStar recorded or made since applied, and `now` as it is.
+    fn new(found: &'a Found, calls: &'a FileCalls, f: &'a GuardedFile, was: Option<&String>, now: Option<&String>) -> Self {
+        let in_hand = found.in_hand.get(&(f.skill.clone(), f.file.clone()));
+        Self { calls, path: &f.path, hides: calls.hides(&f.path), since: changes(was, now), in_hand, deleted: now.is_none() }
+    }
+
+    /// Whether the run put `line` in (`put_in`) or took it out. Never when the file read so when the run found it. Nor
+    /// `Maybe` when it only undoes what your conversation had done by then: that may have changed its mind.
+    fn made(&self, line: &str, put_in: bool) -> Made {
+        let undoes = || self.in_hand.is_some_and(|lines| lines[usize::from(!put_in)].contains(line));
+        if !self.since[usize::from(put_in)].contains(line) {
+            Made::No
+        } else if self.calls.show(self.path, line, &self.since) || (self.deleted && self.calls.removes(self.path)) {
+            Made::Yes
+        } else if self.hides && !undoes() {
+            Made::Maybe
+        } else {
+            Made::No
+        }
+    }
+}
+
+/// What a run's end left in a guarded file: the text a change to it is offered against, `was`, and the changes that were
+/// the run's own, from `before` to `after`.
+struct Settled {
+    was: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+}
 
 impl Office {
     /// The page every employee reads at the start of every run; empty until it exists.
@@ -28,12 +138,18 @@ impl Office {
         self.company_page()
     }
 
-    /// Writes the company page as you would in You: a plain write, which a run's guard counts as your edit. Hold
+    /// Writes the company page as you would in You: no revision, but noted for the runs working now. Hold
     /// `company_writing`.
     fn write_company_page(&self, text: &str) -> Result<()> {
-        fs::write(own_skills::company_page_path(&self.0.data_dir.join("employees")), text)?;
-        *lock(&self.0.company_saved) = Some(now());
+        let path = own_skills::company_page_path(&self.0.data_dir.join("employees"));
+        let before = fs::read_to_string(&path).ok();
+        fs::write(&path, text)?;
+        self.note_unrecorded(&path, before, Some(text.to_string()));
         Ok(())
+    }
+
+    fn note_unrecorded(&self, path: &Path, before: Option<String>, after: Option<String>) {
+        lock(&self.0.unrecorded).push(Unrecorded { at: now(), path: path.to_path_buf(), before, after });
     }
 
     /// The company page (`CLAUDE.md`) or a shared reference (`references/<name>`) as it is now; None when it does not
@@ -48,127 +164,210 @@ impl Office {
         fs::read_to_string(path).ok()
     }
 
-    /// You saved the company page in You at or after `since`, in this session.
-    fn company_saved_since(&self, since: Ts) -> bool {
-        lock(&self.0.company_saved).is_some_and(|at| at >= since)
-    }
-
-    /// The company page or a shared reference at `path` no longer holds what `run` left in it (`now`), or you saved the
-    /// page in You since the run started: something changed it after the put-back was decided, so writing the run's
-    /// `before` back would lose that change. Hold `company_writing`, so nothing lands between this and the write.
-    fn company_changed_since_run(&self, run: &Run, path: &Path, file: &str, now: Option<&String>) -> bool {
-        fs::read_to_string(path).ok().as_ref() != now
-            || (file == own_skills::COMPANY_FILE && self.company_saved_since(run.started_at.unwrap_or(run.created_at)))
-    }
-
-    /// Raises a flag on a live run without a desktop notification.
-    fn flag(&self, run_id: &str, message: String) {
-        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
-            a.needs_you.push(message);
-        }
-    }
-
-    /// An unattended run may have written this file. A due check or card follow-up can itself be a running
-    /// reply, so only a conversation you are actually watching counts as another possible editor.
-    pub(super) fn guard_change(&self, run: &Run, e: &Employee, key: &(String, String), mut before: Option<String>, now: Option<&String>) -> Result<()> {
-        let (skill, file) = (key.0.as_str(), key.1.as_str());
-        let since = run.started_at.unwrap_or(run.created_at);
-        let seen = (|| -> Result<GuardedAction> {
-            if skill == own_skills::OWN {
-                let db = self.db();
-                let revisions = db.file_revisions(&e.id, skill, file, since)?;
-                // Even a shell read names the file. Don't report your own saves back to you as the run's edit.
-                let wrote = !fully_recorded(before.as_ref(), now, &revisions);
-                return Ok(guarded_action(wrote, db.ceo_watching_running(Some(&e.id))?, !revisions.is_empty()));
-            }
-            let watching = self.db().ceo_watching_running(None)?;
-            let revised = if file.starts_with("references/") {
-                // A keeper's edit is part of the starting text for every overlapping run.
-                before = self.with_kept_changes(file, since, before.as_ref())?;
-                self.reference_revised(file, since)?
-            } else {
-                self.company_saved_since(since) || self.db().revised_since(skill, file, None, since)?
-            };
-            Ok(guarded_action(before.as_ref() != now, watching, revised))
-        })();
-        // When the store cannot tell, nothing is put back: that could lose your own edit.
-        let action = seen.unwrap_or_else(|err| {
-            log!("run {}: could not tell whether you were changing {skill}/{file}: {err}", run.id);
-            GuardedAction::FlagOnly
+    /// Notes the guarded files as run `run_id` of employee `employee_id` finds them when an attempt of it starts, for its
+    /// end (`settle_guarded`) and its `edit_reference` (`accepted_reference`). `from` is where the attempt's lines start
+    /// in its transcript. Read under the locks each OmegaStar writer of them holds, so no write is half done.
+    pub(super) fn note_found(&self, run_id: &str, employee_id: &str, from: u64) {
+        let dir = self.employee_dir(employee_id);
+        let seen = own_skills::guarded_snapshot(&dir);
+        // Only a run that found one of them other than it is now may have written in it.
+        let others = self.others_at_work(run_id, |id, found| {
+            let noted = |key: &&(String, String)| key.0 != own_skills::OWN || id == employee_id;
+            seen.keys().chain(found.accepted.keys()).filter(noted).any(|key| seen.get(key) != found.accepted.get(key))
         });
-        self.put_back_guarded(run, e, key, before.as_ref(), now, action)
-    }
-
-    /// Restore an unattended edit and offer it for approval when possible. If the file has changed
-    /// since the decision, keep it and flag it for review. Shared references are never proposed alone.
-    fn put_back_guarded(
-        &self,
-        run: &Run,
-        e: &Employee,
-        key: &(String, String),
-        before: Option<&String>,
-        now: Option<&String>,
-        action: GuardedAction,
-    ) -> Result<()> {
-        let (skill, file) = (key.0.as_str(), key.1.as_str());
-        let mut put_back = match action {
-            GuardedAction::Leave => return Ok(()),
-            GuardedAction::PutBack => true,
-            GuardedAction::FlagOnly => false,
-        };
-        let reference = file.strip_prefix("references/").filter(|_| skill == own_skills::COMPANY);
-        if put_back {
-            let card = {
-                // Profile saves, approvals and undo hold the store. Check the file again under the same lock
-                // before restoring it. Release either lock before `ask_card`, which takes the store.
-                let _profile = (skill == own_skills::OWN).then(|| self.db());
-                let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
-                let path = own_skills::recorded_path(&self.employee_dir(&e.id), skill, file)?;
-                let changed = if skill == own_skills::COMPANY {
-                    self.company_changed_since_run(run, &path, file, now)
-                } else {
-                    own_skills::read_guarded(&path).as_ref() != now
-                };
-                if changed {
-                    put_back = false;
-                    None
-                } else {
-                    own_skills::write_recorded(&path, skill, before.map(String::as_str))?;
-                    now.filter(|_| reference.is_none()).map(|text| self.guarded_card(e, skill, before.map(String::as_str), text))
-                }
-            };
-            if let Some(card) = card {
-                match card.and_then(|card| self.ask_card(&run.id, e, card, false)) {
-                    Ok(_) => return Ok(()),
-                    Err(err) => log!("run {}: proposing {skill}/{file} to you failed: {err}", run.id),
+        let found = {
+            let db = self.db();
+            let _writing = lock(&self.0.company_writing);
+            let disk = own_skills::guarded_snapshot(&dir);
+            let mut found = Found { since: now(), from, accepted: disk.clone(), disk, in_hand: HashMap::new() };
+            let files = guarded_files(&dir, found.disk.keys().chain(others.iter().flat_map(|o| o.found.accepted.keys())));
+            for f in files {
+                if let Err(err) = self.tell_apart(&db, employee_id, &others, &mut found, &f) {
+                    log!("run {run_id}: telling what the runs at work wrote in {}/{} from what it found failed: {err}", f.skill, f.file);
                 }
             }
-        }
-        let name = &e.name;
-        let parts: Vec<String> = if skill == own_skills::COMPANY {
-            let (added, removed) = line_changes(before.map(String::as_str), now.map(String::as_str));
-            let what = reference.map_or("the company page".to_string(), |r| format!("the shared reference {r}"));
-            let head = if put_back {
-                format!("{name} tried to change {what} in a run nobody was watching, so it was put back.")
-            } else {
-                format!("{name} changed {what} in a run nobody was watching while you were also changing it, so it was not put back.")
-            };
-            let tail = match (put_back, reference) {
-                (true, None) => format!("If you want this, tell {name} in a conversation or edit the page in You."),
-                (true, Some(_)) => format!("If you want this, tell {name} in a conversation."),
-                (false, None) => "Check the page in You.".to_string(),
-                (false, Some(_)) => format!("Check it in a conversation with {name}."),
-            };
-            let added = (!added.is_empty()).then(|| format!("It added: \"{added}\""));
-            let removed = (!removed.is_empty()).then(|| format!("It removed: \"{removed}\""));
-            [Some(head), added, removed, Some(tail)].into_iter().flatten().collect()
-        } else if put_back {
-            vec![format!("OmegaStar restored {name}'s responsibilities. Ask {name} about the proposed change.")]
-        } else {
-            vec![format!("{name}'s responsibilities changed during a background run. Review them on their profile.")]
+            found
         };
-        self.flag(&run.id, parts.join(" "));
+        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
+            a.found = Some(found);
+        }
+    }
+
+    /// Tells what the runs at work, `others`, have written directly in the guarded file `f` of employee `employee_id` from
+    /// what it held before, for a run that starts now and `found` it: what one you are not watching wrote goes out of
+    /// `accepted`, by the rule its own end puts it back by (`is_own`), and what one you are watching wrote is `in_hand`.
+    fn tell_apart(&self, db: &Store, employee_id: &str, others: &[Other], found: &mut Found, f: &GuardedFile) -> Result<()> {
+        let key = (f.skill.clone(), f.file.clone());
+        let (mut parts, now) = (vec![], found.disk.get(&key));
+        for o in others.iter().filter(|o| (f.skill != own_skills::OWN || o.employee_id == employee_id) && o.calls.may_have_written(&f.path)) {
+            let was = self.expected(db, employee_id, &o.found.disk, o.found.since, f)?;
+            parts.push((o, Part::new(&o.found, &o.calls, f, was.as_ref(), now)));
+        }
+        for (n, (o, part)) in parts.iter().enumerate() {
+            if o.watched {
+                let in_hand = found.in_hand.entry(key.clone()).or_default();
+                for (put_in, lines) in in_hand.iter_mut().enumerate() {
+                    lines.extend(part.since[put_in].iter().filter(|line| part.made(line, put_in == 1) != Made::No).cloned());
+                }
+                continue;
+            }
+            let expected = self.expected(db, employee_id, &o.found.accepted, o.found.since, f)?;
+            let own = |line: &str, put_in: bool| {
+                let beside = parts.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, (o, part))| (o.watched, part.made(line, put_in)));
+                is_own(false, part.made(line, put_in), beside)
+            };
+            match without(expected.as_ref(), found.accepted.get(&key), own) {
+                Some(text) => found.accepted.insert(key.clone(), text),
+                None => found.accepted.remove(&key),
+            };
+        }
         Ok(())
+    }
+
+    /// The guarded file `f` of employee `employee_id` as it read in `texts` at `since`, with each change recorded since
+    /// then, and each OmegaStar wrote with no record, applied in turn. From the texts a run accepted, this is how it
+    /// should read now: what the file holds beyond it was written directly by a run still at work, or by hand.
+    fn expected(&self, db: &Store, employee_id: &str, texts: &own_skills::Snapshot, since: Ts, f: &GuardedFile) -> Result<Option<String>> {
+        let revisions = if f.skill == own_skills::OWN {
+            db.file_revisions(employee_id, &f.skill, &f.file, since)?
+        } else {
+            db.shared_file_revisions(&f.skill, &f.file, since)?
+        };
+        let mut changes: Vec<_> = revisions.into_iter().map(|r| (r.at.timestamp_millis(), r.before, r.after)).collect();
+        let since = since.timestamp_millis();
+        let unrecorded = lock(&self.0.unrecorded);
+        changes.extend(unrecorded.iter().filter(|u| u.path == f.path && u.at.timestamp_millis() >= since).map(|u| (u.at.timestamp_millis(), u.before.clone(), u.after.clone())));
+        changes.sort_by_key(|(at, ..)| *at);
+        let text = texts.get(&(f.skill.clone(), f.file.clone()));
+        Ok(applied(text, changes.into_iter().map(|(_, before, after)| (before, after))))
+    }
+
+    /// Settles what `run`, which has ended, wrote directly in the company page, the shared references and what its
+    /// employee owns: only a conversation you are watching may. Its own changes there are recorded as its own, and
+    /// given back for its report. Any other run's are put back, and put to whoever decides (`offer`); what the report
+    /// should say of that is given back too. A change another run still at work made stays for that run's end.
+    pub(super) fn settle_guarded(&self, run: &Run, e: &Employee, calls: &FileCalls) -> (Vec<own_skills::FileChange>, Vec<String>) {
+        let _settling = lock(&self.0.settling);
+        let (mut recorded, mut notes) = (vec![], vec![]);
+        let Some(found) = lock(&self.0.active).get(&run.id).and_then(|a| a.found.clone()) else { return (recorded, notes) };
+        let dir = self.employee_dir(&e.id);
+        let mut files = guarded_files(&dir, found.accepted.keys().chain(own_skills::guarded_snapshot(&dir).keys()));
+        files.retain(|f| calls.may_have_written(&f.path));
+        let others = if files.is_empty() { vec![] } else { self.others_at_work(&run.id, |_, _| true) };
+        for f in files {
+            match self.settle_file(run, e, calls, &others, &found, &f) {
+                Ok(None) => {}
+                Ok(Some(s)) if super::ceo_watching(run) => recorded.extend(own_skills::file_change(&f.skill, &f.file, s.before, s.after)),
+                Ok(Some(s)) => notes.extend(self.offer(run, e, &f, s).unwrap_or_else(|err| {
+                    log!("run {}: putting its change to {}/{} to you failed: {err}", run.id, f.skill, f.file);
+                    Some(format!("OmegaStar put back a change to {}. Ask {} about it.", f.said(e), e.name))
+                })),
+                Err(err) => log!("run {}: settling {}/{} failed: {err}", run.id, f.skill, f.file),
+            }
+        }
+        // It has nothing more in these files, so another run's end takes what is left.
+        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+            a.found = None;
+        }
+        (recorded, notes)
+    }
+
+    /// The runs at work beside `run_id` that `matter`, by their employee and what they found, each with what its attempt
+    /// did so far.
+    fn others_at_work(&self, run_id: &str, matter: impl Fn(&str, &Found) -> bool) -> Vec<Other> {
+        let others: Vec<(String, String, Found)> = {
+            let active = lock(&self.0.active);
+            let others = active.iter().filter(|(id, _)| *id != run_id).filter_map(|(id, a)| Some((id, &a.employee_id, a.found.as_ref()?)));
+            others.filter(|(_, employee_id, found)| matter(employee_id, found)).map(|(id, employee_id, found)| (id.clone(), employee_id.clone(), found.clone())).collect()
+        };
+        let other = |(id, employee_id, found): (String, String, Found)| {
+            let watched = super::ceo_watching(&self.run(&id).ok()?);
+            let calls = FileCalls::of(&super::runs::attempt_text(&self.transcript_path(&id), found.from), &self.employee_dir(&employee_id));
+            Some(Other { employee_id, watched, found, calls })
+        };
+        others.into_iter().filter_map(other).collect()
+    }
+
+    /// Records `run`'s own change to the guarded file `f` when you are watching the run, and else puts it back. `None`
+    /// when it made none.
+    fn settle_file(&self, run: &Run, e: &Employee, calls: &FileCalls, others: &[Other], found: &Found, f: &GuardedFile) -> Result<Option<Settled>> {
+        let watched = super::ceo_watching(run);
+        // Every OmegaStar writer of these files holds one of these, so none lands between the read and the write.
+        let db = self.db();
+        let _writing = lock(&self.0.company_writing);
+        let expected = self.expected(&db, &e.id, &found.accepted, found.since, f)?;
+        let after = own_skills::read_guarded(&f.path);
+        if after == expected {
+            return Ok(None);
+        }
+        let at_start = self.expected(&db, &e.id, &found.disk, found.since, f)?;
+        let part = Part::new(found, calls, f, at_start.as_ref(), after.as_ref());
+        let mut beside = vec![];
+        for o in others.iter().filter(|o| o.calls.may_have_written(&f.path)) {
+            // A run of another employee's noted no text of what this one owns, so it may have made any change there.
+            let noted = f.skill != own_skills::OWN || o.employee_id == e.id;
+            let was = if noted { self.expected(&db, &e.id, &o.found.disk, o.found.since, f)? } else { expected.clone() };
+            beside.push((o.watched, Part::new(&o.found, &o.calls, f, was.as_ref(), after.as_ref())));
+        }
+        // A line is judged on its own, so two runs' lines side by side each go their own way.
+        let own = |line: &str, put_in: bool| is_own(watched, part.made(line, put_in), beside.iter().map(|(watched, o)| (*watched, o.made(line, put_in))));
+        let before = without(expected.as_ref(), after.as_ref(), own);
+        if before == after {
+            return Ok(None);
+        }
+        if !watched {
+            own_skills::write_recorded(&f.path, &f.skill, before.as_deref())?;
+            self.note_unrecorded(&f.path, after.clone(), before.clone());
+        } else if let Some(change) = own_skills::file_change(&f.skill, &f.file, before.clone(), after.clone()) {
+            db.insert_revision(&e.id, &own_skills::revision(change, Some(run.id.clone()), now()))?;
+        }
+        // `edit_reference` starts from a reference as the run found it (`accepted_reference`), so the offer does too.
+        let was = if f.reference().is_some() { at_start } else { expected };
+        Ok(Some(Settled { was, before, after }))
+    }
+
+    /// Puts a change to the guarded file `f`, which `run` wrote with nobody watching and OmegaStar put back, to whoever
+    /// decides. A shared reference's goes the way its `edit_reference` does (`edit_reference_tool`), or as news to the
+    /// colleague who keeps it; any other file's to you on a card (`guarded_card`). Gives back what the run's report
+    /// should say. Nothing when only blank lines or headings changed, or who keeps a reference.
+    fn offer(&self, run: &Run, e: &Employee, f: &GuardedFile, s: Settled) -> Result<Option<String>> {
+        let wanted = applied(s.was.as_ref(), [(s.before, s.after)]);
+        let was = s.was.as_deref();
+        let Some(wanted) = wanted else {
+            return Ok(Some(format!("OmegaStar put back {}, which {} had deleted.", f.said(e), e.name)));
+        };
+        let Some(name) = f.reference() else {
+            if line_changes(was, Some(&wanted)) == Default::default() {
+                return Ok(None);
+            }
+            let card = {
+                let _writing = (f.skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
+                self.guarded_card(e, &f.skill, was, &wanted)?
+            };
+            self.ask_card(&run.id, e, card, false)?;
+            return Ok(None);
+        };
+        let (front, body) = own_skills::front_matter(was.unwrap_or_default());
+        let wanted_body = own_skills::front_matter(&wanted).1;
+        let (added, removed) = line_changes(Some(body), Some(wanted_body));
+        if added.is_empty() && removed.is_empty() {
+            return Ok(None);
+        }
+        let keeper = self.db().reference_keeper(name)?.filter(|k| *k != e.slug.to_lowercase());
+        let Some(keeper) = keeper.and_then(|k| self.db().employees().ok()?.into_iter().find(|c| c.slug.to_lowercase() == k)) else {
+            self.edit_reference_tool(&run.id, e, &json!({ "name": name, "text": format!("{front}{wanted_body}") }))?;
+            return Ok(None);
+        };
+        let text = [
+            Some(format!("{} wants the shared reference {name}, which you keep, to change. Nothing has changed yet: make the change with edit_reference if it is right.", e.name)),
+            (!added.is_empty()).then(|| format!("Add: \"{added}\"")),
+            (!removed.is_empty()).then(|| format!("Remove: \"{removed}\"")),
+        ];
+        let text = text.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let id = format!("reference-wanted:{name}:{}", run.id);
+        let news = News { id, employee_id: keeper.id, from: e.id.clone(), text, created_at: now(), read_at: None, read_in: None, sent_in: Some(run.id.clone()), task: None };
+        self.db().save_news(&news)?;
+        Ok(Some(format!("{0} keeps the shared file {name}, so {1}'s change to it went to {0}.", keeper.name, e.name)))
     }
 
     /// Tells the change `keeper` made with `edit_reference` to the shared reference `name`, from `was` to `now_text`,
@@ -234,49 +433,25 @@ impl Office {
         own_skills::snapshot(&self.skills_dir(employee_id)).values().flat_map(|t| named_references(&t.replace('\\', "/"), &folder)).collect()
     }
 
-    /// Whether the shared reference `file` was revised since `since` other than with `edit_reference`, as by a
-    /// conversation with you, a tap on a tidy's card or an undo.
-    fn reference_revised(&self, file: &str, since: Ts) -> Result<bool> {
-        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
-        Ok(revisions.iter().any(|r| !self.kept_change(r)))
-    }
-
     /// Whether revision `r` was recorded by `edit_reference`, the only revision of a shared file a run nobody was
     /// watching records.
     fn kept_change(&self, r: &SkillRevision) -> bool {
         r.run_id.as_ref().is_some_and(|id| self.run(id).is_ok_and(|run| !super::ceo_watching(&run)))
     }
 
-    /// Notes the shared references as `snapshot` holds them when run `run_id`, which nobody is watching, starts, for its
-    /// `edit_reference` (`accepted_reference`).
-    pub(super) fn found_references(&self, run_id: &str, snapshot: &own_skills::Snapshot) {
-        let refs = snapshot.iter().filter(|((skill, file), _)| skill == own_skills::COMPANY && file.starts_with("references/"));
-        let refs: BTreeMap<String, String> = refs.map(|((_, file), text)| (file.clone(), text.clone())).collect();
-        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
-            a.references = Some(refs);
+    /// The shared reference `file` as run `run_id` accepts it: as the run found it when it started, with each change
+    /// recorded since then applied in turn (`expected`). As it is on disk when the run noted none. `None` when it does
+    /// not exist.
+    pub(super) fn accepted_reference(&self, run_id: &str, file: &str) -> Result<Option<String>> {
+        let path = self.0.data_dir.join("employees").join(file);
+        let found = lock(&self.0.active).get(run_id).and_then(|a| a.found.clone());
+        // Under the locks every OmegaStar writer of a company file holds, so a write half done is never read.
+        let db = self.db();
+        let _writing = lock(&self.0.company_writing);
+        match found {
+            Some(found) => self.expected(&db, "", &found.disk, found.since, &GuardedFile { skill: own_skills::COMPANY.into(), file: file.into(), path }),
+            None => Ok(fs::read_to_string(path).ok()),
         }
-    }
-
-    /// The shared reference `file` as the guard of a run that found it as `was` at `since` compares it: with each change
-    /// a keeper made with `edit_reference` since then applied in turn (`applied`), so that change is never taken for the
-    /// run's own. `None` when there should be no file.
-    fn with_kept_changes(&self, file: &str, since: Ts, was: Option<&String>) -> Result<Option<String>> {
-        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
-        Ok(applied(was, revisions.into_iter().filter(|r| self.kept_change(r)).map(|r| (r.before, r.after))))
-    }
-
-    /// The shared reference `file` as run `run_id`, started at `since`, accepts it: as the run found it when it started
-    /// (`found_references`), with each change recorded since then applied in turn. As it is on disk when the run noted
-    /// none. `None` when it does not exist.
-    pub(super) fn accepted_reference(&self, run_id: &str, since: Ts, file: &str) -> Result<Option<String>> {
-        let found = lock(&self.0.active).get(run_id).and_then(|a| a.references.as_ref().map(|refs| refs.get(file).cloned()));
-        let Some(found) = found else {
-            // Under the lock every OmegaStar writer of a company file holds, so a write half done is never read.
-            let _writing = lock(&self.0.company_writing);
-            return Ok(fs::read_to_string(self.0.data_dir.join("employees").join(file)).ok());
-        };
-        let revisions = self.db().shared_file_revisions(own_skills::COMPANY, file, since)?;
-        Ok(applied(found.as_ref(), revisions.into_iter().map(|r| (r.before, r.after))))
     }
 
     /// `edit_reference`. With `keeper` (`hand_reference_on`), names who keeps the shared reference `name`. Otherwise,
@@ -286,7 +461,7 @@ impl Office {
     /// as it is there. OmegaStar ends each line of prose the change adds or rewrites with the caller's name and today's
     /// date in place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it
     /// as the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
-    /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
+    /// direct write still on disk stays there for that run's own end to settle (`merged`). Refused when
     /// the reference is not on disk now, as when another run deleted or moved it. One that never was there, sent whole, is
     /// put to you on a card instead (`propose_reference`), and so is a change to one nobody keeps
     /// (`propose_reference_change`). `name` is first resolved to the one
@@ -315,8 +490,7 @@ impl Office {
             )));
         }
         let edit = SkillEdit::from_args(args)?;
-        let since = run.started_at.unwrap_or(run.created_at);
-        let Some(accepted) = self.accepted_reference(caller_run, since, &file)? else {
+        let Some(accepted) = self.accepted_reference(caller_run, &file)? else {
             return match edit {
                 SkillEdit::Whole { text, .. } if on_disk.is_none() => self.propose_reference(&run, caller, name, text),
                 _ => Err(AppError::not_found(format!("There is no shared reference {name}."))),
@@ -343,7 +517,7 @@ impl Office {
         if !mine && wanted != base {
             let (old, new) = match edit {
                 SkillEdit::Replace { old, new } => (lf(old), lf(new)),
-                SkillEdit::Whole { .. } => (base, wanted),
+                SkillEdit::Whole { .. } => changed_stretch(&base, &wanted),
             };
             return self.propose_reference_change(&run, caller, name, old, new);
         }
@@ -687,7 +861,7 @@ impl Office {
     /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, writes the
     /// employee's saved version (the card's file) into what they own, the company page or a new shared reference, or
     /// changes their profile exactly as the card shows. You decided, so it stands like your own edit: a run that
-    /// changed the same file meanwhile has its change shown to you, not put back over it. The company page and its shared
+    /// changed the same file meanwhile has only its own change put back. The company page and its shared
     /// references keep what changed on them since the proposal (`reconciled`). When that cannot be done safely, or a
     /// later proposal of the same employee's took its files' place (the base kept beside them is not its own), nothing is
     /// written and both the proposer and you are told why (`Carried::Stale`). One made before bases were kept is used
@@ -1163,16 +1337,6 @@ fn fates_brief(lines: &[LineFate]) -> Vec<BriefRow> {
         .collect()
 }
 
-/// What happens to a guarded file a run changed while you were not in it.
-#[derive(Debug, PartialEq)]
-enum GuardedAction {
-    /// The entire change is already accounted for by another run or editor.
-    Leave,
-    PutBack,
-    /// Shown to you but kept: putting it back could lose your own edit.
-    FlagOnly,
-}
-
 /// The lines added and removed over `changes` (each a before and after text) in turn, front matter aside: a line one
 /// change adds and a later one removes is in neither, and the other way round. Pure.
 fn summed_lines<'a>(changes: impl Iterator<Item = (&'a str, &'a str)>) -> (Vec<String>, Vec<String>) {
@@ -1270,44 +1434,52 @@ fn absent(name: &str) -> String {
     format!("{name} is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.")
 }
 
-/// What goes on disk when a keeper changes `base` to `kept` while the file holds `disk`: `kept`, less the lines of
-/// `base` that `disk` no longer has, with the lines `disk` added to `base` each after the line it follows in `base`.
-/// So another run's direct write is still there for that run's own guard to put back and show you, and one change
-/// can be applied to a text it was not made to. Lines are matched in order (`matched`), so a repeated line, such as a
-/// blank one, counts each time. Texts end lines with `\n`, and the result ends in one when `kept` does. Pure.
+/// What goes on disk when a keeper changes `base` to `kept` while the file holds `disk`: the lines of `base` that both
+/// still have, with the lines each added where it added them. In one place, those of `disk` come first, and those both
+/// added are there once. So another run's direct write is still there for that run's own end to settle, and one change
+/// can be applied to a text it was not made to, or that holds it already. Lines are matched in order (`matched`), so a
+/// repeated line, such as a blank one, counts each time. Texts end lines with `\n`, and the result ends in one when
+/// `kept` does. Pure.
 fn merged(base: &str, kept: &str, disk: &str) -> String {
-    let (base, kept_lines, disk): (Vec<&str>, Vec<&str>, Vec<&str>) = (base.lines().collect(), kept.lines().collect(), disk.lines().collect());
-    let stays = matched(&base, &disk);
-    let in_kept: HashMap<usize, usize> = matched(&base, &kept_lines).into_iter().collect();
-    let staying: HashSet<usize> = stays.iter().map(|(b, _)| *b).collect();
-    let gone: HashSet<usize> = (0..base.len()).filter(|i| !staying.contains(i)).filter_map(|i| in_kept.get(&i).copied()).collect();
-    // Each added line goes after the last line of `kept` that matches a line of `base` before it.
-    let mut added: BTreeMap<Option<usize>, Vec<&str>> = BTreeMap::new();
-    let (mut pair, mut after) = (0, None);
-    for (j, line) in disk.iter().enumerate() {
-        if let Some(&(i, _)) = stays.get(pair).filter(|(_, d)| *d == j) {
-            pair += 1;
-            after = (0..=i).rev().find_map(|i| in_kept.get(&i).copied()).or(after);
-        } else {
-            added.entry(after).or_default().push(line);
+    let [base, kept_lines, disk] = [base, kept, disk].map(|t| t.lines().collect::<Vec<_>>());
+    let (in_kept, in_disk) = (matched(&base, &kept_lines), matched(&base, &disk));
+    let (ours, theirs) = (added(&kept_lines, &in_kept, base.len()), added(&disk, &in_disk, base.len()));
+    let in_disk: HashMap<usize, usize> = in_disk.into_iter().collect();
+    let stay = in_kept.into_iter().filter_map(|(i, k)| Some((k, *in_disk.get(&i)?)));
+    let (mut out, mut k, mut d) = (vec![], 0, 0);
+    for (to_k, to_d) in stay.chain([(kept_lines.len(), disk.len())]) {
+        // What each added between two lines that stay: the ones in both once, the others in the order of their places.
+        let (our_places, our): (Vec<usize>, Vec<&str>) = ours[k..to_k].iter().copied().flatten().unzip();
+        let (their_places, their): (Vec<usize>, Vec<&str>) = theirs[d..to_d].iter().copied().flatten().unzip();
+        let (mut i, mut j) = (0, 0);
+        for (to_i, to_j) in matched(&our, &their).into_iter().chain([(our.len(), their.len())]) {
+            let mut between: Vec<(usize, &str)> = (j..to_j).map(|n| (their_places[n], their[n])).chain((i..to_i).map(|n| (our_places[n], our[n]))).collect();
+            between.sort_by_key(|(place, _)| *place);
+            out.extend(between.into_iter().map(|(_, line)| line).chain(our.get(to_i).copied()));
+            (i, j) = (to_i + 1, to_j + 1);
         }
+        out.extend(kept_lines.get(to_k));
+        (k, d) = (to_k + 1, to_d + 1);
     }
-    let mut out: Vec<&str> = added.remove(&None).unwrap_or_default();
-    for (k, line) in kept_lines.iter().enumerate() {
-        if !gone.contains(&k) {
-            out.push(line);
+    out.join("\n") + if kept.ends_with('\n') && !out.is_empty() { "\n" } else { "" }
+}
+
+/// Each line of `text` with its place among the `base` lines it was made from, or `None` for one of those (`pairs`, from
+/// `matched`). A line put in for the one before another comes before a line put in for that one. Pure.
+fn added<'a>(text: &[&'a str], pairs: &[(usize, usize)], base: usize) -> Vec<Option<(usize, &'a str)>> {
+    let (mut pairs, mut after) = (pairs.iter().peekable(), 0);
+    let place = |(at, line): (usize, &&'a str)| {
+        if let Some((i, _)) = pairs.next_if(|(_, there)| *there == at) {
+            after = i + 1;
+            return None;
         }
-        out.extend(added.remove(&Some(k)).unwrap_or_default());
-    }
-    let mut text = out.join("\n");
-    if kept.ends_with('\n') {
-        text.push('\n');
-    }
-    text
+        Some((after + pairs.peek().map_or(base, |(i, _)| *i), *line))
+    };
+    text.iter().enumerate().map(place).collect()
 }
 
 /// The pairs of indices of a longest run of lines `a` and `b` share in order, oldest first. Pure.
-fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+pub(super) fn matched(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let mut longest = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -1346,25 +1518,85 @@ fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<Stri
     out
 }
 
-/// An unbroken chain of recorded edits accounts for the entire change. A gap, even before the last
-/// save, can mean a background edit was included in that save and still needs review.
-fn fully_recorded(before: Option<&String>, now: Option<&String>, revisions: &[SkillRevision]) -> bool {
-    let mut text = before;
-    for r in revisions {
-        if r.before.as_ref() != text {
-            return false;
-        }
-        text = r.after.as_ref();
-    }
-    text == now
+/// The guarded files with these `keys` (skill, file) of the employee whose folder is `dir`, each once.
+fn guarded_files<'a>(dir: &Path, keys: impl Iterator<Item = &'a (String, String)>) -> Vec<GuardedFile> {
+    let file = |(skill, file): &(String, String)| Some(GuardedFile { path: own_skills::recorded_path(dir, skill, file).ok()?, skill: skill.clone(), file: file.clone() });
+    keys.collect::<BTreeSet<_>>().into_iter().filter_map(file).collect()
 }
 
-/// Decides by what this run did, not by what else is running. Pure.
-fn guarded_action(wrote: bool, watching: bool, revised_since_start: bool) -> GuardedAction {
-    match (wrote, watching || revised_since_start) {
-        (false, _) => GuardedAction::Leave,
-        (true, true) => GuardedAction::FlagOnly,
-        (true, false) => GuardedAction::PutBack,
+/// Whether a change to a line is the ending run's own, which you are `watching` or not: `mine` is how sure that is, and
+/// `beside` how sure it is of each other run at work, with whether you are watching that one. It is when the run's calls
+/// show it, or when they may hide it and no other run's show it. Not when a conversation you are watching made it too, or
+/// may have where the run's calls do not show it: you may have asked for it. Pure.
+fn is_own(watching: bool, mine: Made, beside: impl Iterator<Item = (bool, Made)>) -> bool {
+    let (mut asked, mut any) = (Made::No, Made::No);
+    for (watched, made) in beside {
+        any = any.max(made);
+        asked = asked.max(if watched { made } else { Made::No });
+    }
+    match mine {
+        Made::Yes => watching || asked < Made::Yes,
+        Made::Maybe => any < Made::Yes && (watching || asked == Made::No),
+        Made::No => false,
+    }
+}
+
+/// The lines taken out of `was`, and those put in, to make `now` (`matched`). Pure.
+pub(super) fn changes(was: Option<&String>, now: Option<&String>) -> [HashSet<String>; 2] {
+    let [was, now] = [was, now].map(|t| t.map_or(vec![], |t| t.lines().collect::<Vec<_>>()));
+    let (stay_was, stay_now): (HashSet<usize>, HashSet<usize>) = matched(&was, &now).into_iter().unzip();
+    let rest = |lines: &[&str], stay: &HashSet<usize>| lines.iter().enumerate().filter(|(i, _)| !stay.contains(i)).map(|(_, l)| l.to_string()).collect();
+    [rest(&was, &stay_was), rest(&now, &stay_now)]
+}
+
+/// What `now` would be without the run's own part of what changed in it from `expected`: each line that is its own and
+/// was put in is out, and each it took out is back in place. `own` tells whether a line put in (`true`) or taken out is
+/// the run's; one with no words goes with the others changed in its place. All of them being its own gives `expected`
+/// exactly. Line endings follow `now`. Pure.
+fn without(expected: Option<&String>, now: Option<&String>, own: impl Fn(&str, bool) -> bool) -> Option<String> {
+    let [was, is] = [expected, now].map(|t| t.map_or(vec![], |t| t.lines().collect::<Vec<_>>()));
+    let (mut out, mut all, mut i, mut j) = (vec![], true, 0, 0);
+    for (a, b) in matched(&was, &is).into_iter().chain([(was.len(), is.len())]) {
+        let owned = |lines: &[&str], put_in: bool| lines.iter().map(|l| (!words(l).is_empty()).then(|| own(l, put_in))).collect::<Vec<_>>();
+        let (gone, new) = (owned(&was[i..a], false), owned(&is[j..b], true));
+        let whole = gone.iter().chain(&new).flatten().all(|own| *own);
+        all &= whole;
+        let mut stay = is[j..b].iter().zip(new).filter(|(_, own)| !own.unwrap_or(whole)).map(|(line, _)| *line);
+        for (line, own) in was[i..a].iter().zip(gone) {
+            // Its own line goes back where it was, and one another run took out gives its place to one that run put in.
+            out.extend(if own.unwrap_or(whole) { Some(*line) } else { stay.next() });
+        }
+        out.extend(stay);
+        out.extend(was.get(a));
+        (i, j) = (a + 1, b + 1);
+    }
+    if all {
+        return expected.cloned();
+    }
+    if out.is_empty() && (expected.is_none() || now.is_none()) {
+        return None;
+    }
+    let text = now.or(expected).map_or("", String::as_str);
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    Some(out.join(end) + if text.ends_with('\n') && !out.is_empty() { end } else { "" })
+}
+
+/// The smallest run of whole lines in which `wanted` differs from `base`, as it reads in each, with as many lines
+/// around it as it takes for the first to be in `base` once and not blank. Pure.
+fn changed_stretch(base: &str, wanted: &str) -> (String, String) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (base.split_inclusive('\n').collect(), wanted.split_inclusive('\n').collect());
+    let mut start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    loop {
+        let old = a[start..a.len() - end].concat();
+        if (start == 0 && end == 0) || (!old.trim().is_empty() && base.matches(&old).count() == 1) {
+            return (old, b[start..b.len() - end].concat());
+        }
+        if start > 0 {
+            start -= 1;
+        } else {
+            end -= 1;
+        }
     }
 }
 
@@ -1622,9 +1854,10 @@ mod tests {
         let own = office.employee_dir(&e.id).join(own_skills::OWN_FILE);
         let (before, theirs) = ("The signups.".to_string(), "The signups and the churn.".to_string());
         fs::create_dir_all(own.parent().unwrap()).unwrap();
-        fs::write(&own, &theirs).unwrap();
-        let key = (own_skills::OWN.to_string(), own_skills::OWN_FILE.to_string());
-        office.put_back_guarded(&run, &e, &key, Some(&before), Some(&theirs), GuardedAction::PutBack).unwrap();
+        fs::write(&own, &before).unwrap();
+        starts(&office, &run, &e);
+        writes(&office, &run, &own, &theirs);
+        assert!(ends(&office, &run, &e).is_empty());
         assert_eq!(fs::read_to_string(&own).unwrap(), before, "put back until you decide");
         let card = office.run(&run.id).unwrap().cards.remove(0);
         assert_eq!((card.message.as_str(), card.key.as_deref(), card.proposal.clone()), ("Use Ada's update to what they own?", Some("owns:ada"), Some(Proposal::Owns)));
@@ -1639,6 +1872,36 @@ mod tests {
         assert_eq!(office.skill_history(&e.id).unwrap()[0].after.as_deref(), Some(theirs.as_str()), "recorded, so it can be undone");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Starts `run` of `e`'s as the office does: at work, with the guarded files noted as it finds them.
+    fn starts(office: &Office, run: &Run, e: &Employee) {
+        lock(&office.0.active).entry(run.id.clone()).or_insert_with(|| Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
+        office.note_found(&run.id, &e.id, 0);
+    }
+
+    /// `run` writes `text` straight to the file at `path`.
+    fn writes(office: &Office, run: &Run, path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        let call = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "Write", "input": { "file_path": path, "content": text } }] } });
+        let log = office.transcript_path(&run.id);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(log, format!("{call}\n")).unwrap();
+    }
+
+    /// `run` of `e`'s ends: what it wrote in the guarded files is settled and its cards are saved on it. Gives back what its
+    /// report should say of that.
+    fn ends(office: &Office, run: &Run, e: &Employee) -> Vec<String> {
+        let calls = FileCalls::of(&super::super::runs::attempt_text(&office.transcript_path(&run.id), 0), &office.employee_dir(&e.id));
+        let (recorded, notes) = office.settle_guarded(run, e, &calls);
+        assert!(recorded.is_empty(), "nobody is watching it");
+        let a = lock(&office.0.active).remove(&run.id).unwrap();
+        assert!(a.needs_you.iter().all(|m| a.cards.iter().any(|c| c.message == *m)), "no flag: {:?}", a.needs_you);
+        let mut saved = office.run(&run.id).unwrap();
+        (saved.cards, saved.needs_you) = (a.cards, a.needs_you);
+        saved.state = RunState::Succeeded;
+        office.db().save_run(&saved).unwrap();
+        notes
     }
 
     /// A tidy run of Ada's, running, and a manual run beside it, in an office at `dir`.
@@ -1660,34 +1923,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_profile_save_on_top_of_a_background_edit_is_kept_and_flagged_once_without_quoting_it() {
-        for late_save in [false, true] {
-            let dir = temp_path("owns-overlap");
-            let (office, e, run, _) = tidy_office(&dir).await;
-            let home = office.employee_dir(&e.id);
-            fs::create_dir_all(&home).unwrap();
-            let key = (own_skills::OWN.to_string(), own_skills::OWN_FILE.to_string());
-            let before = "# What Ada owns\n\nOrders.\n".to_string();
-            let theirs = format!("{before}Refunds.\n");
-            let saved = format!("{theirs}Stock.\n");
-            fs::write(home.join(own_skills::OWN_FILE), &theirs).unwrap();
-            let edit = OwnEdit { base: Some(theirs.clone()), text: saved.clone() };
-            office.save_profile(&e.id, e.draft(), e.draft(), Some(edit)).unwrap();
-            if late_save {
-                // The guard decided to restore the file just before the save landed.
-                office.put_back_guarded(&run, &e, &key, Some(&before), Some(&theirs), GuardedAction::PutBack).unwrap();
-            } else {
-                // The last revision matches the disk, but its starting text includes the run's change.
-                office.guard_change(&run, &e, &key, Some(before), Some(&saved)).unwrap();
-            }
-            assert_eq!(office.own_page(&e.id), Some(saved));
-            let active = lock(&office.0.active);
-            assert!(active[&run.id].cards.is_empty());
-            assert_eq!(active[&run.id].needs_you, ["Ada's responsibilities changed during a background run. Review them on their profile."]);
-            drop(active);
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
-        }
+    async fn a_profile_save_on_top_of_a_background_edit_stands_and_the_edit_comes_to_you_as_a_card() {
+        let dir = temp_path("owns-overlap");
+        let (office, e, run, _) = tidy_office(&dir).await;
+        let own = office.employee_dir(&e.id).join(own_skills::OWN_FILE);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let before = "# What Ada owns\n\nOrders.\n";
+        let theirs = format!("{before}Refunds.\n");
+        let saved = format!("{theirs}Stock.\n");
+        fs::write(&own, before).unwrap();
+        starts(&office, &run, &e);
+        writes(&office, &run, &own, &theirs);
+        office.save_profile(&e.id, e.draft(), e.draft(), Some(OwnEdit { base: Some(theirs.clone()), text: saved.clone() })).unwrap();
+        assert!(ends(&office, &run, &e).is_empty());
+        assert_eq!(office.own_page(&e.id), Some(format!("{before}Stock.\n")), "your line stands, and only the run's is put back");
+        let card = card_of(&office, &run, 0);
+        assert_eq!((card.message.as_str(), card.why.as_deref()), ("Use Ada's update to what they own?", Some("Adds \"Refunds.\"")));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1808,11 +2061,10 @@ mod tests {
         office.run(&run.id).unwrap().cards.remove(index)
     }
 
-    /// Writes `text` over the company page as a run leaves it: straight to the file, with your last save in You made
-    /// before that run started.
-    fn run_left_page(office: &Office, text: &str) {
-        fs::write(own_skills::company_page_path(&office.0.data_dir.join("employees")), text).unwrap();
-        *lock(&office.0.company_saved) = None;
+    /// Run `run` of `e`'s, which nobody is watching, starts and writes `text` straight over the company page.
+    fn writes_page(office: &Office, run: &Run, e: &Employee, text: &str) {
+        starts(office, run, e);
+        writes(office, run, &own_skills::company_page_path(&office.0.data_dir.join("employees")), text);
     }
 
     const USE: CardReply = CardReply::Choice { index: 0 };
@@ -1969,9 +2221,8 @@ mod tests {
             fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
         };
         let theirs = format!("{page}- Kofi opens the café.\n");
-        run_left_page(&office, &theirs);
-        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
-        office.put_back_guarded(&week, &e, &key, Some(&page), Some(&theirs), GuardedAction::PutBack).unwrap();
+        writes_page(&office, &week, &e, &theirs);
+        assert!(ends(&office, &week, &e).is_empty());
         assert_eq!(office.company_page().unwrap().text, page, "put back until you decide");
 
         let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
@@ -2002,9 +2253,8 @@ mod tests {
             fixtures::saved_run(&db, &e, RunKind::Manual, "Review your week.", RunState::Succeeded, 1, None)
         };
         let theirs = SELL.replace("- Refunds: Bo.", "- Refunds: Bo, by Friday.");
-        run_left_page(&office, &theirs);
-        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
-        office.put_back_guarded(&week, &e, &key, Some(&SELL.to_string()), Some(&theirs), GuardedAction::PutBack).unwrap();
+        writes_page(&office, &week, &e, &theirs);
+        assert!(ends(&office, &week, &e).is_empty());
         let edited = SELL.replace("- Refunds: Bo.", "- Refunds: Zoë.");
         office.save_company_page(&edited, None).unwrap();
 
@@ -2028,59 +2278,39 @@ mod tests {
         (theirs, mine)
     }
 
-
     #[tokio::test]
-    async fn a_save_in_you_after_a_put_back_was_decided_is_kept() {
-        let dir = temp_path("put-back-after-save");
-        let (office, e, tidy, _) = tidy_office(&dir).await;
-        let (theirs, mine) = run_and_yours();
-        run_left_page(&office, &theirs);
-        office.save_company_page(&mine, Some(&theirs)).unwrap();
-        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
-        office.put_back_guarded(&tidy, &e, &key, Some(&SELL.to_string()), Some(&theirs), GuardedAction::PutBack).unwrap();
-        assert_eq!(office.company_page().unwrap().text, mine, "your save stands");
-        let active = lock(&office.0.active);
-        let a = &active[&tidy.id];
-        assert!(a.cards.is_empty());
-        assert!(a.needs_you.iter().any(|m| m.contains("so it was not put back") && m.contains("Kofi closes the café.")), "{:?}", a.needs_you);
-        drop(active);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn a_put_back_and_a_save_in_you_at_once_keep_both() {
-        let dir = temp_path("put-back-and-save");
-        let (office, e, tidy, _) = tidy_office(&dir).await;
-        let (theirs, mine) = run_and_yours();
-        run_left_page(&office, &theirs);
-        let key = (own_skills::COMPANY.to_string(), own_skills::COMPANY_FILE.to_string());
-        let rt = tokio::runtime::Handle::current();
-        let start = std::sync::Barrier::new(2);
-        std::thread::scope(|s| {
-            let (office, rt, start, e, tidy, key, theirs, mine) = (&office, &rt, &start, &e, &tidy, &key, &theirs, &mine);
-            s.spawn(move || {
-                let _rt = rt.enter();
-                start.wait();
-                office.put_back_guarded(tidy, e, key, Some(&SELL.to_string()), Some(theirs), GuardedAction::PutBack).unwrap();
-            });
-            s.spawn(move || {
-                start.wait();
-                office.save_company_page(mine, Some(theirs)).unwrap();
-            });
-        });
-        let page = office.company_page().unwrap().text;
-        assert!(page.contains(YOU_ADD), "your line, whichever went first: {page}");
-        let active = lock(&office.0.active);
-        let a = &active[&tidy.id];
-        if page.contains(RUN_WROTE) {
-            assert!(a.cards.is_empty() && a.needs_you.iter().any(|m| m.contains("so it was not put back")), "kept and shown: {:?}", a.needs_you);
-        } else {
-            assert_eq!(fs::read_to_string(a.cards[0].file.as_deref().unwrap()).unwrap(), theirs, "put back and on a card");
+    async fn a_save_in_you_beside_a_runs_line_stands_and_the_line_comes_to_you_as_a_card() {
+        for at_once in [false, true] {
+            let dir = temp_path("put-back-and-save");
+            let (office, e, tidy, _) = tidy_office(&dir).await;
+            office.save_company_page(SELL, None).unwrap();
+            let (theirs, mine) = run_and_yours();
+            writes_page(&office, &tidy, &e, &theirs);
+            if at_once {
+                let rt = tokio::runtime::Handle::current();
+                let start = std::sync::Barrier::new(2);
+                std::thread::scope(|s| {
+                    let (office, rt, start, e, tidy, theirs, mine) = (&office, &rt, &start, &e, &tidy, &theirs, &mine);
+                    s.spawn(move || {
+                        let _rt = rt.enter();
+                        start.wait();
+                        ends(office, tidy, e);
+                    });
+                    s.spawn(move || {
+                        start.wait();
+                        office.save_company_page(mine, Some(theirs)).unwrap();
+                    });
+                });
+            } else {
+                office.save_company_page(&mine, Some(&theirs)).unwrap();
+                ends(&office, &tidy, &e);
+            }
+            assert_eq!(office.company_page().unwrap().text, mine.replace(RUN_WROTE, ""), "your line, whichever went first, and not the run's");
+            let card = card_of(&office, &tidy, 0);
+            assert_eq!((card.message.as_str(), card.why.as_deref()), ("Use Ada's change to the company page?", Some("Adds \"- Kofi closes the café.\"")));
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
         }
-        drop(active);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2299,25 +2529,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_run_that_changes_a_shared_reference_has_it_put_back_and_shown() {
+    async fn a_run_that_changes_a_shared_reference_has_it_put_back_and_put_to_you_on_a_card() {
         let dir = temp_path("reference-put-back");
         let (office, e, _, manual) = tidy_office(&dir).await;
-        lock(&office.0.active).insert(manual.id.clone(), Active { token: "m".into(), employee_id: e.id.clone(), ..Default::default() });
         let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
         fs::create_dir_all(&folder).unwrap();
-        let (before, theirs) = ("- Forum replies are one line (Ada, 2 Nov 2026)\n".to_string(), "- Forum replies can be long.\n".to_string());
-        fs::write(folder.join("forums.md"), &theirs).unwrap();
-        fs::write(folder.join("new.md"), "- A line nobody approved.\n").unwrap();
-        let key = |f: &str| (own_skills::COMPANY.to_string(), format!("references/{f}"));
-        office.put_back_guarded(&manual, &e, &key("forums.md"), Some(&before), Some(&theirs), GuardedAction::PutBack).unwrap();
-        office.put_back_guarded(&manual, &e, &key("new.md"), None, Some(&"- A line nobody approved.\n".to_string()), GuardedAction::PutBack).unwrap();
-        assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), before);
-        assert!(!folder.join("new.md").exists(), "a new reference is taken away");
-        let active = lock(&office.0.active);
-        assert!(active[&manual.id].cards.is_empty(), "a reference is never proposed on its own");
-        let flags = &active[&manual.id].needs_you;
-        assert!(flags[0].starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back.") && flags[0].ends_with("If you want this, tell Ada in a conversation."), "{flags:?}");
-        drop(active);
+        let before = "# Forums\n\n- Replies are one line (Ada, 2 Nov 2026)\n- Reply within a day.\n";
+        fs::write(folder.join("forums.md"), before).unwrap();
+        starts(&office, &manual, &e);
+        writes(&office, &manual, &folder.join("forums.md"), &before.replace("are one line (Ada, 2 Nov 2026)", "can be long."));
+        assert!(ends(&office, &manual, &e).is_empty());
+        assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), before, "put back until you decide");
+        let card = card_of(&office, &manual, 0);
+        assert_eq!(card.message, "Use Ada's change to the shared file forums.md?");
+        assert_eq!(fs::read_to_string(card.file.unwrap()).unwrap(), "**Now**\n\n- Replies are one line (Ada, 2 Nov 2026)\n\n**With the change**\n\n- Replies can be long.\n", "only the lines that change");
+        office.answer_card(&manual.id, 0, USE).unwrap();
+        assert!(fs::read_to_string(folder.join("forums.md")).unwrap().contains("- Replies can be long"));
+
+        starts(&office, &manual, &e);
+        writes(&office, &manual, &folder.join("new.md"), "- A line nobody approved.\n");
+        assert!(ends(&office, &manual, &e).is_empty());
+        assert!(!folder.join("new.md").exists(), "a new reference is taken away until you decide");
+        assert_eq!(card_of(&office, &manual, 0).message, "Add Ada's new shared file new.md?");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2551,25 +2784,93 @@ mod tests {
         assert_eq!(gone, with_line(page, "Who to ask", "Payroll: Kofi.", &[]), "a replaced line already gone is skipped");
     }
 
-    #[tokio::test]
-    async fn a_save_in_you_is_seen_by_a_runs_guard() {
-        let dir = temp_path("page");
-        let office = open_office(&dir).await;
-        let started = now();
-        assert!(!office.company_saved_since(started), "nothing saved yet");
-        office.save_company_page("# Company page\n\n- Releases: Sam.\n", None).unwrap();
-        assert!(office.company_saved_since(started), "a run that started before the save counts it as your edit");
-        assert!(!office.company_saved_since(now() + chrono::Duration::seconds(1)), "a run that started after it does not");
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    fn a_runs_own_lines_are_told_from_the_others_changed_beside_them() {
+        let text = |t: &str| Some(t.to_string());
+        let (was, now) = (text("# Forums\n\n- One.\n- Two.\n- Three.\n"), text("# Forums\n\n- One.\n- 2.\n- Three.\n- Four.\n- Five.\n"));
+        let own = |lines: &'static [&'static str]| move |line: &str, _: bool| lines.contains(&line);
+        assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Two.", "- 2.", "- Four.", "- Five."])), was);
+        assert_eq!(without(was.as_ref(), now.as_ref(), own(&[])), now);
+        assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Five."])), text("# Forums\n\n- One.\n- 2.\n- Three.\n- Four.\n"), "two runs' lines side by side");
+        assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Two.", "- 2."])), text("# Forums\n\n- One.\n- Two.\n- Three.\n- Four.\n- Five.\n"));
+        let spaced = text("# Forums\n\n- One.\n\n- 2.\n\n- Two.\n- Three.\n");
+        assert_eq!(without(was.as_ref(), spaced.as_ref(), own(&["- 2."])), was, "the blank lines around its line go with it");
+        assert_eq!(without(None, now.as_ref(), |_, _| true), None, "a file it made goes");
+        assert_eq!(without(was.as_ref(), None, |_, _| true), was, "one it deleted comes back");
+        assert_eq!(without(was.as_ref(), None, |_, _| false), None);
+        let crlf = text("- One.\r\n- Two.\r\n- Three.\r\n");
+        assert_eq!(without(text("- One.\r\n").as_ref(), crlf.as_ref(), own(&["- Three."])), text("- One.\r\n- Two.\r\n"));
+        let (was, now) = (text("- One.\n- Two.\n- Three.\n"), text("- 1.\n- 2.\n- Three.\n"));
+        assert_eq!(without(was.as_ref(), now.as_ref(), own(&["- Two.", "- 2."])), text("- 1.\n- Two.\n- Three.\n"), "each line where it stood");
+        assert_eq!(without(was.as_ref(), text("- 1.\n- Three.\n").as_ref(), own(&["- Two."])), text("- 1.\n- Two.\n- Three.\n"));
+        let added = text("- One.\n- One.\n- Two.\n- Three.\n");
+        assert_eq!(without(was.as_ref(), added.as_ref(), |_, put_in| put_in), was);
+        assert_eq!(without(was.as_ref(), added.as_ref(), |_, put_in| !put_in), added, "a line put in is told from one taken out");
+        assert_eq!(without(text("- One.\n").as_ref(), text("").as_ref(), |_, _| false), text(""), "a text with no lines has no line end");
+    }
+
+    /// Of a change to a line, how sure it is that the ending run made it, then each run beside it.
+    #[test]
+    fn a_change_is_the_ending_runs_unless_another_shows_it_or_you_may_have_asked_for_it() {
+        use Made::{Maybe, No, Yes};
+        for (watching, mine, beside, want) in [
+            (false, Yes, vec![], true),
+            (false, Maybe, vec![], true),
+            (false, No, vec![], false),
+            (false, Maybe, vec![(false, Maybe)], true),
+            (false, Maybe, vec![(false, Yes)], false),
+            (false, Yes, vec![(false, Yes), (true, Maybe)], true),
+            (false, Maybe, vec![(false, No), (true, Maybe)], false),
+            (false, Maybe, vec![(true, No)], true),
+            (false, Yes, vec![(true, Yes)], false),
+            (true, Yes, vec![(true, Yes), (false, Yes)], true),
+            (true, Maybe, vec![(true, Maybe), (false, Maybe)], true),
+            (true, Maybe, vec![(false, Yes)], false),
+            (true, No, vec![], false),
+        ] {
+            let said = |made: Made| ["no", "maybe", "yes"][made as usize];
+            let case = format!("watching: {watching}, its own: {}, beside: {:?}", said(mine), beside.iter().map(|(w, m)| (*w, said(*m))).collect::<Vec<_>>());
+            assert_eq!(is_own(watching, mine, beside.into_iter()), want, "{case}");
+        }
     }
 
     #[test]
-    fn guarded_action_puts_back_only_what_this_run_wrote_alone() {
-        assert_eq!(guarded_action(false, false, false), GuardedAction::Leave);
-        assert_eq!(guarded_action(false, true, true), GuardedAction::Leave);
-        assert_eq!(guarded_action(true, false, false), GuardedAction::PutBack);
-        assert_eq!(guarded_action(true, true, false), GuardedAction::FlagOnly);
-        assert_eq!(guarded_action(true, false, true), GuardedAction::FlagOnly);
+    fn a_change_applied_to_a_text_that_holds_it_already_adds_nothing() {
+        let base = "# Forums\n\n- One.\n";
+        let change = |after: &str| [(Some(base.to_string()), Some(after.to_string()))];
+        for (text, after, want) in [
+            ("# Forums\n\n- One.\n\n- Two.\n", "# Forums\n\n- One.\n\n- Two.\n", "# Forums\n\n- One.\n\n- Two.\n"),
+            ("# Forums\n\n- One.\n- Two.\n- Three.\n", "# Forums\n\n- One.\n- Two.\n", "# Forums\n\n- One.\n- Two.\n- Three.\n"),
+            ("# Forums\n\n- 1.\n- Three.\n", "# Forums\n\n- 1.\n", "# Forums\n\n- 1.\n- Three.\n"),
+            ("# Forums\n\n", "# Forums\n\n", "# Forums\n\n"),
+        ] {
+            assert_eq!(applied(Some(&text.to_string()), change(after)).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_change_applied_beside_another_to_the_next_line_doubles_no_line() {
+        for (base, text, after, want) in [
+            ("- Two\n- Fri\n", "- Two\n- Mon\n", "- 2\n- Mon\n", "- 2\n- Mon\n"),
+            ("- Two\n- Fri\n", "- Two\n- Mon\n", "- 2\n- Fri\n", "- 2\n- Mon\n"),
+            ("- Two\n- Fri\n", "- 2\n- Fri\n", "- Two\n- Mon\n", "- 2\n- Mon\n"),
+            ("- Two\n- Fri\n", "- Fri\n", "- Two\n", ""),
+            ("- 2\n- Mon\n", "- Two\n- Fri\n", "- Two\n- Fri\n", "- Two\n- Fri\n"),
+        ] {
+            assert_eq!(applied(Some(&text.to_string()), [(Some(base.to_string()), Some(after.to_string()))]).as_deref(), Some(want), "{base:?} to {after:?}, on {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_text_shows_only_the_lines_it_changes() {
+        let base = "# Forums\n\n- One.\n- Two.\n\n- One.\n";
+        let stretch = |wanted: &str| changed_stretch(base, wanted);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(stretch(&base.replace("Two", "2")), pair("- Two.\n", "- 2.\n"));
+        assert_eq!(stretch(&format!("{base}- Three.\n")), pair("- Two.\n\n- One.\n", "- Two.\n\n- One.\n- Three.\n"), "with enough above it to be one place");
+        assert_eq!(stretch(&format!("- Zero.\n{base}")), pair("# Forums\n", "- Zero.\n# Forums\n"));
+        assert_eq!(stretch(""), pair(base, ""));
+        assert_eq!(changed_stretch("", "- One.\n"), pair("", "- One.\n"));
     }
 
     #[test]
