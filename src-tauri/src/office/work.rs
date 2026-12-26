@@ -46,7 +46,7 @@ fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The open pieces of work employee `me` holds a hand-off in still queued or running.
+/// The pieces of work, open or closed, employee `me` holds a hand-off in still queued or running.
 fn held(db: &Store, me: &str) -> Result<Vec<String>> {
     Ok(db.active_runs_of(me)?.into_iter().filter(|r| r.parent_run_id().is_some()).filter_map(|r| r.work).collect())
 }
@@ -274,7 +274,7 @@ impl Office {
 
     /// Without `id`, the caller's work in hand, a line each. With `id`, a piece of work the caller owns or holds a
     /// hand-off in, in full, after putting the calling run and its thread in it when it is still open and the run is in
-    /// no other open piece.
+    /// no other piece.
     pub fn my_work_tool(&self, caller_run: &str, caller: &Employee, id: &str) -> Result<Value> {
         let db = self.db();
         let employees = db.employees()?;

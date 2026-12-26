@@ -1,4 +1,4 @@
-//! Codex as a harness: its app-server notifications as stream-json, the bridge's requests, and the run it prepares.
+//! Codex as a harness: its app-server notifications as OmegaStar's frames, the bridge's requests, and the run it prepares.
 
 use super::translate::*;
 use super::*;
@@ -13,7 +13,7 @@ fn setup() -> TurnSetup {
     TurnSetup { session: "s1".into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()], role: None }
 }
 
-/// Every line `notices` become, each as the run loop reads it.
+/// Every frame `notices` become.
 fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Frame> {
     notices.iter().flat_map(|(m, p)| {
         if *m == "turn/started" && p["threadId"] == "thr-1" && p["turn"]["id"] == "turn-1" {

@@ -1,5 +1,4 @@
-// Exercise both providers against the same persisted assignments. These tests
-// use synthetic offices. Only the opt-in acceptance test starts real CLIs.
+// Most of these run against both providers, in synthetic offices. The ones marked #[ignore] start real CLIs.
 use super::*;
 use crate::fixtures::{employee_named, open_office, task, temp_dir};
 

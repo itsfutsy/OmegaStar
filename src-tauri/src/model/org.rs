@@ -182,8 +182,7 @@ pub struct Employee {
     /// its own, so an older build reading this employee never shares a session with another.
     pub chat_session: String,
     pub hired_at: Ts,
-    /// Their ongoing duties (`responsibility`), each with what they may decide alone and must ask first. Only the office
-    /// tools change them: a save from the app keeps the stored list.
+    /// Duties an older build stored here; `fold_own` moves them to the employee's page and empties the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub responsibilities: Vec<Responsibility>,
     /// The jobs a new conversation with them offers, at most `cards::STARTERS_MAX`. Only they change them
@@ -356,7 +355,7 @@ pub struct EmployeeView {
 pub struct EmployeeStatus {
     /// Their latest weekly review's number, as "metric value (change)".
     pub number: Option<String>,
-    /// That number as the review recorded it, so a responsibility's measure matches its metric exactly. Desktop only.
+    /// That number as the review recorded it, for the profile's line about this week. Desktop only.
     pub score: Option<Score>,
     /// The first line of their last finished report, and when it finished.
     pub last_report: Option<Dated>,
@@ -578,7 +577,7 @@ pub enum HireWay {
 }
 
 /// Adding a responsibility to someone already on the team, offered beside a hire. Approving it (`extend_proposal`)
-/// stores `after` on `employee_id` exactly as the card shows it, in place of `before` when it changes one they have.
+/// writes `after` as a section of their what-you-own page as the card shows it, replacing `before` when they have it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HireExtend {
@@ -601,7 +600,7 @@ pub struct HireExtend {
     /// Either way works about as well, so the pick is a close call.
     #[serde(default)]
     pub close: bool,
-    /// You chose this way: the responsibility is stored and nobody was hired.
+    /// You chose this way: the responsibility is on their what-you-own page and nobody was hired.
     #[serde(default)]
     pub applied: bool,
 }

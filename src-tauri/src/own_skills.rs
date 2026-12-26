@@ -247,8 +247,7 @@ pub fn changed_notes(workspace: &Path, since: Ts) -> Vec<(String, Ts)> {
     v
 }
 
-/// The company page and what an employee owns are recorded under these names. Only a conversation
-/// with the person they all work for changes either, so Undo never overwrites a newer change to them.
+/// The company page and what an employee owns are recorded under these names.
 pub const COMPANY: &str = "@company";
 pub const COMPANY_FILE: &str = "CLAUDE.md";
 pub const OWN: &str = "@own";

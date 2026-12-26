@@ -469,7 +469,7 @@ impl Translator {
         }
     }
 
-    /// The `result` line that ends a turn, after a refusal's `rate_limit_event` when Codex ran out of usage.
+    /// The `Finished` frame that ends a turn, after the refusal's `Quota` when Codex ran out of usage.
     fn result(&mut self, turn: &Value) -> Vec<Frame> {
         let status = turn["status"].as_str().unwrap_or("unknown");
         let error = if turn["error"].is_object() { turn["error"].clone() } else { self.error.take().unwrap_or(Value::Null) };

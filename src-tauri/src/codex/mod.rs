@@ -96,7 +96,7 @@ fn login_var(name: &str) -> Option<OsString> {
 }
 
 /// A child process as `claude::command` makes one (no console window, the login shell's PATH, no Anthropic
-/// credentials or Claude proxy settings), with the login shell's `CODEX_HOME`.
+/// credentials or Claude proxy settings), with the Codex home (`codex_home`).
 pub(crate) fn command(program: &Path) -> tokio::process::Command {
     let mut c = claude::command(program);
     if let Some(h) = codex_home() {
@@ -143,7 +143,7 @@ pub(crate) fn response_to(v: &Value, id: u64) -> Option<std::result::Result<Valu
 }
 
 /// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed.
-/// The server is stopped when the answers are in. Asked from an empty folder, so no project config loads.
+/// The server is stopped when the answers are in. Asked from the system's temp folder, outside any project.
 async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result::Result<Value, String>>> {
     let mut c = command(program);
     c.args(["app-server"]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);

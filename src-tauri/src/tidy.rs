@@ -1,5 +1,5 @@
 //! The rules of tidying: when an employee is due one, and how a tidy is kept from losing what the
-//! person taught. Pure functions over findings and text; the Office runs them.
+//! person taught.
 
 use crate::model::*;
 use crate::own_skills::{self, Snapshot};
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-/// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
+/// The usual wait between automatic tidies, so a busy week is one: an outgrown file, leftover teaching or an office upgrade skips it.
 const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;

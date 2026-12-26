@@ -195,7 +195,6 @@ impl Store {
         }))
     }
 
-    /// Forgets what routine `schedule_id`'s condition came to, so its count starts again.
     /// The slot and this marker commit together before starting the command.
     /// Save the planned run, never shell output. No schema migration is needed.
     pub fn begin_poll(&self, id: &str, condition: &str, run: &Run) -> Result<()> {
@@ -236,6 +235,7 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets what routine `schedule_id`'s condition came to, so its count starts again.
     pub fn forget_condition(&self, schedule_id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM meta WHERE key = ?", [format!("pending_poll/{schedule_id}")])?;
         self.conn.execute("DELETE FROM condition_results WHERE schedule_id = ?", [schedule_id])?;
