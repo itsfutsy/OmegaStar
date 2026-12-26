@@ -17,11 +17,12 @@ import { Popover, Roll } from "../ui";
 export function StateLine({ e }: { e: EmployeeView }) {
   const { snap } = useOrg();
   const s = employeeState(e, snap?.employees ?? [], snap?.people ?? []);
-  const now = useNow(15_000, s.tone === "live");
+  const now = useNow(15_000);
   const run = s.run;
   const wrong = s.tone === "attn" || s.tone === "fail";
   const minutes = run && s.tone === "live" ? Math.max(1, Math.round((elapsedMs(run, now) ?? 0) / 60_000)) : null;
-  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt, now)}` : "Ready to help"}</span>;
+  // By the clock itself: the last tick can be from before they finished, which would read "in a moment".
+  if (s.tone === "plain") return <span className="mpage-state" data-tone="plain">{e.lastWorkedAt ? `Last worked ${relTime(e.lastWorkedAt)}` : "Ready to help"}</span>;
   return (
     <span className="mpage-state" data-tone={s.tone}>
       {wrong ? <Icon name="alert" size={14} /> : <span className="mpage-state-dot" aria-hidden />}
