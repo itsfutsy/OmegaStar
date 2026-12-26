@@ -635,6 +635,18 @@ mod tests {
         File::create(path).unwrap().set_len(11 * 1024 * 1024).unwrap();
     }
 
+    /// The backup of `office`: its summary, and the name of every file in it.
+    fn archived(office: &Path) -> (Summary, Vec<String>) {
+        let out = temp_dir("archive");
+        let snapshot = out.join("snapshot.db");
+        put(&snapshot, "db");
+        let dest = out.join("backup.zip");
+        let s = write_archive(office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let names = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+        (s, names)
+    }
+
     #[test]
     fn bulk_is_left_out() {
         let office = temp_dir("bulk");
@@ -653,16 +665,10 @@ mod tests {
         put(&office.join(remote::FILE), "{}");
         put(&office.join(remote::TEMP), "{}");
         put(&office.join("remote.json-notes/keep.md"), "keep me");
-        let out = temp_dir("bulk-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, 5);
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         assert!(names.contains(&"employees/e1/notes.md"), "{names:?}");
         assert!(names.contains(&"employees/e1/film.mp4"), "large files are kept: {names:?}");
         assert!(names.contains(&"runs/r1/transcript.jsonl"), "{names:?}");
@@ -673,7 +679,6 @@ mod tests {
         assert!(!names.iter().any(|n| [remote::FILE, remote::TEMP].contains(n)), "the pairing is left out: {names:?}");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
@@ -688,23 +693,16 @@ mod tests {
         put(&ws.join("plans/build-plan.md"), "keep me");
         put(&ws.join("builds/new-login/notes.md"), "keep me");
         put(&office.join("employees/e1/skills/e1-notes/SKILL.md"), "keep me");
-        let out = temp_dir("names-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, BULK_DIRS.len() as u32);
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         for kept in ["employees/e1/workspace/build", "employees/e1/workspace/plans/build-plan.md", "employees/e1/workspace/builds/new-login/notes.md", "employees/e1/skills/e1-notes/SKILL.md"] {
             assert!(names.contains(&kept), "{kept} kept: {names:?}");
         }
         assert!(!names.iter().any(|n| n.ends_with("out.txt")), "{names:?}");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     /// The file names in `dir`, sorted.
@@ -775,16 +773,10 @@ mod tests {
             put(&e1.join(base).join("2026-03-14-lease/build/scan.pdf"), "x");
             put(&e1.join(base).join("setup.dmg"), "x");
         }
-        let out = temp_dir("records-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, 2, "only the workspace's build folder and installer");
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         for kept in ["employees/e1/records/2026-03-14-lease/build/scan.pdf", "employees/e1/records/setup.dmg"] {
             assert!(names.contains(&kept), "{kept} kept: {names:?}");
         }
@@ -801,7 +793,6 @@ mod tests {
         assert_eq!(fingerprint(&office), fp, "the workspace's build folder is still bulk");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]

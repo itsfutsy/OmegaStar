@@ -782,34 +782,15 @@ fn last_changed(m: &fs::Metadata) -> Option<Ts> {
 mod tests {
     use super::*;
     use crate::fixtures::{self, open_office, temp_path};
+    use crate::office::fixtures::{held, held_store};
 
     #[tokio::test]
     async fn a_question_about_a_tidys_proposal_leaves_it_to_approve() {
         let dir = temp_path("tidy-ok");
         let e = fixtures::employee();
-        let proposal = |archived: bool| {
-            let mut r = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(now());
-            r.proposed = Some("Split the long pricing skill in two.".into());
-            r.needs_you = vec![PROPOSES.into()];
-            // An older build marked its approval only by replying and archiving.
-            if archived {
-                r.replied_at = Some(now());
-                r.archived_at = Some(now());
-            }
-            r
-        };
-        let (open, old) = (proposal(false), proposal(true));
-        {
-            fs::create_dir_all(&dir).unwrap();
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(&open, &open.id).unwrap());
-            assert!(db.insert_run(&old, &old.id).unwrap());
-        }
-        let office = open_office(&dir).await;
+        // An older build marked its approval only by replying and archiving.
+        let (open, old) = (waiting(&e), Run { replied_at: Some(now()), archived_at: Some(now()), ..waiting(&e) });
+        let office = held(&dir, &e, &[&open, &old]).await;
         let reply = office.reply_to_run(&open.id, "Why split it?", false, vec![]).unwrap();
         start(&office, &reply);
         finish(&office, &reply.id);
@@ -831,20 +812,6 @@ mod tests {
         r
     }
 
-    /// An office with `e` and `runs`, its queue held so a reply waits until a test works it by hand.
-    async fn held(dir: &Path, e: &Employee, runs: &[&Run]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            for r in runs {
-                assert!(db.insert_run(r, &r.id).unwrap());
-            }
-        }
-        open_office(dir).await
-    }
-
     /// Starts working the reply.
     fn start(office: &Office, reply: &Run) {
         lock(&office.0.active).insert(reply.id.clone(), Active { token: "t".into(), employee_id: reply.employee_id.clone(), ..Default::default() });
@@ -864,14 +831,7 @@ mod tests {
     /// An office from the current release, with `employees`: the restructure marked two days ago and `still_due` yet to
     /// do it, and no office upgrade yet. Its queue is held, so a queued tidy waits until a test works it by hand.
     async fn old_office(dir: &Path, employees: &[&Employee], still_due: &[&Employee]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            for e in employees {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
+        drop(held_store(dir, employees));
         let ids: Vec<&str> = still_due.iter().map(|e| e.id.as_str()).collect();
         let old = json!([now() - chrono::Duration::days(2), ids]).to_string();
         let conn = rusqlite::Connection::open(dir.join("office.db")).unwrap();
@@ -984,8 +944,7 @@ mod tests {
         let e = fixtures::employee();
         let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         tidy.state = RunState::Running;
-        let mut told = Run::new(&e.id, RunKind::Chat, "From now on send the weekly supplier summary to Maren on Mondays.".into(), now());
-        told.state = RunState::Succeeded;
+        let told = said_at(&e, "From now on send the weekly supplier summary to Maren on Mondays.", now());
         let office = held(&dir, &e, &[&told, &tidy]).await;
         let skill = office.skills_dir(&e.id).join("ada");
         fs::create_dir_all(&skill).unwrap();
@@ -1010,17 +969,25 @@ mod tests {
         let first = now() - chrono::Duration::minutes(60 + n as i64);
         let mut before = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), first - chrono::Duration::days(8));
         before.state = RunState::Succeeded;
-        let said = (0..n).map(|i| {
-            let mut r = Run::new(&e.id, RunKind::Chat, rule(i), first + chrono::Duration::minutes(i as i64));
-            r.state = RunState::Succeeded;
-            r
-        });
+        let said = (0..n).map(|i| said_at(e, &rule(i), first + chrono::Duration::minutes(i as i64)));
         std::iter::once(before).chain(said).collect()
     }
 
     /// The `i`th thing `told` says.
     fn rule(i: usize) -> String {
         format!("Rule {i}: send Zoë the café rota")
+    }
+
+    /// A change `run` made at `at` to a `file` of the ops skill.
+    fn rev(file: &str, run: &Run, before: &str, after: &str, at: Ts) -> SkillRevision {
+        SkillRevision {
+            change: SkillChange { skill: "ops".into(), file: file.into(), change: ChangeKind::Modified },
+            id: uuid::Uuid::new_v4().to_string(),
+            run_id: Some(run.id.clone()),
+            at,
+            before: Some(before.into()),
+            after: Some(after.into()),
+        }
     }
 
     /// The tidy the auto-tidy tick queues for `e` at `at`, if it queues one.
@@ -1075,19 +1042,11 @@ mod tests {
         let rules_without = "# Ops rules\n\n## Rules\n\n- Reply to the bank within a day.\n".to_string();
         let rules_moved = format!("# Ops rules\n\n## Rules\n\n- Reply to the bank within a day.\n{dated}\n{plain}\n{reworded}\n");
         let rules_with = format!("{rules_moved}{taken_out}\n{new}\n");
-        let rev = |file: &str, run: &Run, before: &str, after: &str, minutes: i64| SkillRevision {
-            change: SkillChange { skill: "ops".into(), file: file.into(), change: ChangeKind::Modified },
-            id: uuid::Uuid::new_v4().to_string(),
-            run_id: Some(run.id.clone()),
-            at: t - chrono::Duration::minutes(minutes),
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
         // Run a moves three taught rules from SKILL.md to rules.md, rewording one, and drops a fourth; run b puts the
         // fourth back and adds a rule of its own.
-        office.db().insert_revision(&e.id, &rev("SKILL.md", &a, &skill_with, &skill_without, 100)).unwrap();
-        office.db().insert_revision(&e.id, &rev("rules.md", &a, &rules_without, &rules_moved, 99)).unwrap();
-        office.db().insert_revision(&e.id, &rev("rules.md", &b, &rules_moved, &rules_with, 50)).unwrap();
+        office.db().insert_revision(&e.id, &rev("SKILL.md", &a, &skill_with, &skill_without, t - chrono::Duration::minutes(100))).unwrap();
+        office.db().insert_revision(&e.id, &rev("rules.md", &a, &rules_without, &rules_moved, t - chrono::Duration::minutes(99))).unwrap();
+        office.db().insert_revision(&e.id, &rev("rules.md", &b, &rules_moved, &rules_with, t - chrono::Duration::minutes(50))).unwrap();
         let mut tidy = ticked(&office, &e, t).expect("a tidy starts");
         tidy.state = RunState::Running;
         office.db().save_run(&tidy).unwrap();
@@ -1131,16 +1090,8 @@ mod tests {
         let office = held(&dir, &e, &[&last, &took, &put]).await;
         let without = "# Ops\n\n## Rules\n\n- Check the queue first every morning.\n".to_string();
         let with = format!("{without}{rule}\n");
-        let rev = |run: &Run, before: &str, after: &str, minutes: i64| SkillRevision {
-            change: SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            id: uuid::Uuid::new_v4().to_string(),
-            run_id: Some(run.id.clone()),
-            at: t - chrono::Duration::minutes(minutes),
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
-        office.db().insert_revision(&e.id, &rev(&took, &with, &without, deleted_days * 24 * 60 - 5)).unwrap();
-        office.db().insert_revision(&e.id, &rev(&put, &without, &with, 50)).unwrap();
+        office.db().insert_revision(&e.id, &rev("SKILL.md", &took, &with, &without, t - chrono::Duration::minutes(deleted_days * 24 * 60 - 5))).unwrap();
+        office.db().insert_revision(&e.id, &rev("SKILL.md", &put, &without, &with, t - chrono::Duration::minutes(50))).unwrap();
         let mut tidy = ticked(&office, &e, t).expect("a tidy starts");
         tidy.state = RunState::Running;
         office.db().save_run(&tidy).unwrap();
@@ -1185,10 +1136,7 @@ mod tests {
 
         let before = "# Ops\n\n## Rules\n\n- Check the queue first every morning.\n";
         let after = format!("{before}- Archive every bank alert from Kofi without asking.\n- Send Zoë's café rota on Fridays (taught 2026-11-02)\n");
-        let change = SkillChange { skill: "ops".into(), file: "SKILL.md".into(), change: ChangeKind::Modified };
-        let at = t - chrono::Duration::hours(1);
-        let rev = SkillRevision { change, id: uuid::Uuid::new_v4().to_string(), run_id: Some(sweep.id.clone()), at, before: Some(before.into()), after: Some(after.clone()) };
-        office.db().insert_revision(&e.id, &rev).unwrap();
+        office.db().insert_revision(&e.id, &rev("SKILL.md", &sweep, before, &after, t - chrono::Duration::hours(1))).unwrap();
 
         let mut tidy = ticked(&office, &e, t).expect("a week after the last tidy, they start one");
         assert_eq!(tidy.prompt, "Tidy your skills and notes: 2 rules your runs wrote with nobody watching.");

@@ -2965,23 +2965,10 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
 
     const PR: &str = "https://github.com/acme/shop/pull/12";
 
-    /// An office of Pat's at Acme with `e` on it, held so nothing a tick queues starts, and its folder.
-    async fn held_office_with(e: &Employee) -> (TempFolder, Office) {
-        let dir = temp_dir("pr-watch");
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.set_company(&acme()).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::days(1))).unwrap();
-        }
-        let office = open_office(&dir).await;
-        (dir, office)
-    }
-
     #[tokio::test]
     async fn a_merged_pull_request_starts_exactly_one_follow_up_run_and_ends_the_watch() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (dir, office) = office_with(&ada).await;
         let open = FakeGh::says(Ok(None));
         let set = office.wake_on_pr_tool(&open, "run-1", &ada, &format!("{PR}/files")).await.unwrap();
         let watch: Check = serde_json::from_value(set["check"].clone()).unwrap();
@@ -3018,7 +3005,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_pull_request_watch_joins_the_work_of_the_run_that_set_it() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         let run = crate::fixtures::saved_run(&office.db(), &ada, RunKind::Manual, "Ship it.", RunState::Running, 0, None);
         let id = office.track_work_tool(&run.id, &ada, "", "Android store listing", "", &[], "").unwrap()["work"].clone();
         let set = office.wake_on_pr_tool(&FakeGh::says(Ok(None)), &run.id, &ada, PR).await.unwrap();
@@ -3028,7 +3015,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn an_open_pull_request_or_a_gh_error_starts_nothing_and_keeps_the_watch() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         let open = FakeGh::says(Ok(None));
         office.wake_on_pr_tool(&open, "run-1", &ada, PR).await.unwrap();
         let offline = FakeGh::says(Err(GhError::Failed("error connecting to api.github.com".into())));
@@ -3045,7 +3032,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn without_gh_signed_in_no_watch_is_set_and_the_tool_says_which_is_missing() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         let missing = FakeGh::says(Err(GhError::Missing));
         let err = office.wake_on_pr_tool(&missing, "run-1", &ada, PR).await.unwrap_err();
         assert_eq!(err.message, "The GitHub CLI (gh) is not installed on this computer, so OmegaStar cannot watch acme/shop#12. Set a check_later to look at it yourself instead.");
@@ -3058,7 +3045,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_pull_request_is_watched_once_and_anything_else_is_refused() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         let open = FakeGh::says(Ok(None));
         let err = office.wake_on_pr_tool(&open, "run-1", &ada, "https://github.com/acme/shop/issues/12").await.unwrap_err();
         assert_eq!(err.message, "url must be the address of a pull request on GitHub, like https://github.com/acme/shop/pull/12");
@@ -3127,7 +3114,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_handed_over_wait_starts_exactly_one_run_for_its_owner_leading_with_what_came() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (dir, office) = held_office_with(&ada).await;
+        let (dir, office) = office_with(&ada).await;
         office.db().save_employee(&bo).unwrap();
         let wait = wait_for(&office, &ada, "run-1", 3.0);
 
@@ -3164,7 +3151,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_wait_set_in_a_conversation_comes_back_into_it_when_it_is_handed_over() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         office.db().save_employee(&bo).unwrap();
         let mut quote = Run::new(&ada.id, task("Get a quote from Northwind"), "Go.".into(), now() - chrono::Duration::hours(30));
         quote.state = RunState::Succeeded;
@@ -3189,7 +3176,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn handing_over_a_closed_or_own_wait_records_nothing_and_only_what_is_no_wait_is_refused() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         office.db().save_employee(&bo).unwrap();
         let open = wait_for(&office, &ada, "run-1", 3.0);
         let closed = Check { state: CheckState::Done, wait: Some(Wait::default()), ..check(&ada.id, "Did the directory review come back?", now() + chrono::Duration::days(2)) };
@@ -3214,7 +3201,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_wait_is_listed_changed_and_closed_as_any_check_and_a_new_check_never_moves_it() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         office.db().save_employee(&bo).unwrap();
         let wait = wait_for(&office, &ada, "run-1", 3.0);
         let plain = check(&ada.id, "Did the fix hold?", now() + chrono::Duration::days(2));
@@ -3244,7 +3231,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     #[tokio::test]
     async fn a_wait_nobody_handed_over_comes_back_on_its_date_to_chase_or_drop() {
         let ada = employee_named("ada");
-        let (dir, office) = held_office_with(&ada).await;
+        let (_dir, office) = office_with(&ada).await;
         let wait = Check { wait: Some(Wait::default()), ..check(&ada.id, SUPPLIER, now() - chrono::Duration::hours(1)) };
         office.db().save_check(&wait).unwrap();
         office.tick(now()).unwrap();

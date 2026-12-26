@@ -1603,6 +1603,7 @@ fn added_line(page: &str, section: &str, line: &str) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{self, open_office, temp_path};
+    use crate::office::fixtures::held;
 
     #[tokio::test]
     async fn a_change_to_what_they_own_put_back_comes_to_you_as_a_card_to_use() {
@@ -1611,14 +1612,7 @@ mod tests {
         let mut run = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
         run.state = RunState::Succeeded;
         run.ended_at = Some(now());
-        {
-            fs::create_dir_all(&dir).unwrap();
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(&run, &run.id).unwrap());
-        }
-        let office = open_office(&dir).await;
+        let office = held(&dir, &e, &[&run]).await;
         let own = office.employee_dir(&e.id).join(own_skills::OWN_FILE);
         let (before, theirs) = ("The signups.".to_string(), "The signups and the churn.".to_string());
         fs::create_dir_all(own.parent().unwrap()).unwrap();
@@ -1645,14 +1639,7 @@ mod tests {
         let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         tidy.state = RunState::Running;
         let manual = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
-        {
-            fs::create_dir_all(dir).unwrap();
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(&tidy, &tidy.id).unwrap() && db.insert_run(&manual, &manual.id).unwrap());
-        }
-        let office = open_office(dir).await;
+        let office = held(dir, &e, &[&tidy, &manual]).await;
         lock(&office.0.active).insert(tidy.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
         (office, e, tidy, manual)
     }
@@ -1845,10 +1832,8 @@ mod tests {
         assert_eq!(office.skill_history(&e.id).unwrap().len(), 2, "one revision each");
     }
 
-    #[tokio::test]
-    async fn a_tidy_that_cannot_be_combined_with_a_change_since_changes_nothing() {
-        let dir = temp_path("page-stale-conflict");
-        let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
+    /// Proposes `tidy`'s move of a company page line into forums.md. Returns the references folder, the page and the tidied page.
+    fn forums_proposed(office: &Office, e: &Employee, tidy: &Run) -> (PathBuf, String, String) {
         let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
         let page = format!("# Company page\n\n## How things work here\n\n- Cards stay plain (Ada, 1 Nov 2026)\n- Forum replies are one line (Ada, 2 Nov 2026)\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
         office.save_company_page(&page, None).unwrap();
@@ -1857,7 +1842,15 @@ mod tests {
         let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
         let lines = json!([{ "line": "Forum replies are one line (Ada, 2 Nov 2026)", "moved": "forums.md" }]);
         let forums = "# Forums\n\n- Reply within a day.\n- Forum replies are one line (Ada, 2 Nov 2026)\n";
-        office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        office.propose_company_page_tool(&tidy.id, e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        (folder, page, tidied)
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_cannot_be_combined_with_a_change_since_changes_nothing() {
+        let dir = temp_path("page-stale-conflict");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
+        let (folder, page, _) = forums_proposed(&office, &e, &tidy);
 
         let theirs = "# Forums\n\n- Reply within a day.\n- Zoë answers forum questions first.\n";
         fs::write(folder.join("forums.md"), theirs).unwrap();
@@ -1873,15 +1866,7 @@ mod tests {
     async fn a_line_taken_off_since_does_not_come_back_through_a_reference() {
         let dir = temp_path("page-stale-gone");
         let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
-        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
-        let page = format!("# Company page\n\n## How things work here\n\n- Cards stay plain (Ada, 1 Nov 2026)\n- Forum replies are one line (Ada, 2 Nov 2026)\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
-        office.save_company_page(&page, None).unwrap();
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("forums.md"), "# Forums\n\n- Reply within a day.\n").unwrap();
-        let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
-        let lines = json!([{ "line": "Forum replies are one line (Ada, 2 Nov 2026)", "moved": "forums.md" }]);
-        let forums = "# Forums\n\n- Reply within a day.\n- Forum replies are one line (Ada, 2 Nov 2026)\n";
-        office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        let (folder, _, tidied) = forums_proposed(&office, &e, &tidy);
 
         office.save_company_page(&tidied, None).unwrap();
         assert_eq!(office.answer_card(&tidy.id, 0, USE).unwrap_err().message, STALE);

@@ -211,6 +211,16 @@ async fn paired_phone(remote: &Remote, relay: &str) -> Phone {
     phone
 }
 
+/// An office linked to a test relay, with a phone paired to it.
+async fn linked(tag: &str) -> (Fixture, String, Remote, Phone) {
+    let f = Fixture::new(tag).await;
+    let relay = fake_relay().await;
+    let remote = Remote::new(relay.clone());
+    remote.start(f.office.clone());
+    let phone = paired_phone(&remote, &relay).await;
+    (f, relay, remote, phone)
+}
+
 #[tokio::test]
 async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
     let f = Fixture::new("remote-link").await;
@@ -267,11 +277,7 @@ async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
 
 #[tokio::test]
 async fn a_phone_hears_of_work_when_a_live_run_writes_a_whole_message_and_nothing_else() {
-    let f = Fixture::new("remote-work").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (_f, _relay, remote, mut phone) = linked("remote-work").await;
 
     remote.wrote(&[
         RunEvent::Init { model: "m".into(), skills: vec![] },
@@ -482,11 +488,7 @@ fn activity(remote: &Remote) -> Vec<String> {
 
 #[tokio::test]
 async fn what_the_phone_does_shows_in_settings_once_per_change() {
-    let f = Fixture::new("remote-activity").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (f, _relay, remote, mut phone) = linked("remote-activity").await;
     assert_eq!(activity(&remote), ["connected"]);
 
     let op = "0b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b";
@@ -513,11 +515,7 @@ async fn what_the_phone_does_shows_in_settings_once_per_change() {
 
 #[tokio::test]
 async fn a_write_that_worked_shows_in_settings_though_its_answer_was_too_large() {
-    let f = Fixture::new("remote-activity-big").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (f, _relay, remote, mut phone) = linked("remote-activity-big").await;
     let start = json!({ "employeeId": f.ada, "text": "x".repeat(api::MAX_FRAME - 300) });
     let answer = phone.call("start_task", start, Some("3b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await;
     assert_eq!(answer["err"]["code"], "too_large");
@@ -526,11 +524,7 @@ async fn a_write_that_worked_shows_in_settings_though_its_answer_was_too_large()
 
 #[tokio::test]
 async fn a_refused_write_is_not_shown_in_settings_though_its_refusal_was_too_large() {
-    let f = Fixture::new("remote-activity-refused").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (_f, _relay, remote, mut phone) = linked("remote-activity-refused").await;
     let archive = json!({ "runId": "r1", "archived": "\"".repeat(api::MAX_FRAME / 3) });
     let answer = phone.call("set_archived", archive, Some("7d2e9a41-5c3b-4f6a-8e1d-2b4c6a8e0f13")).await;
     assert_eq!(answer["err"]["code"], "too_large");
@@ -558,12 +552,7 @@ async fn only_the_phones_latest_activity_is_kept() {
 
 #[tokio::test]
 async fn the_phone_can_unpair_and_a_cancelled_code_stops_pairing() {
-    let f = Fixture::new("remote-unpair").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (f, _relay, remote, mut phone) = linked("remote-unpair").await;
     assert_eq!(phone.call("unpair", json!({}), None).await["ret"], Value::Null);
     wait_for(&remote, |s| s.state == State::Off).await;
     assert!(store::load(&f.dir).is_none());
@@ -577,11 +566,7 @@ async fn the_phone_can_unpair_and_a_cancelled_code_stops_pairing() {
 #[tokio::test]
 async fn the_phone_hears_unpaired_only_once_the_computer_has_forgotten_it() {
     use std::os::unix::fs::PermissionsExt;
-    let f = Fixture::new("remote-unforgotten").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (f, _relay, remote, mut phone) = linked("remote-unforgotten").await;
 
     let mode = |p: &std::path::Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     let was = std::fs::metadata(&f.dir).unwrap().permissions().mode();
@@ -600,11 +585,8 @@ async fn the_phone_hears_unpaired_only_once_the_computer_has_forgotten_it() {
 
 #[tokio::test]
 async fn a_hello_alone_is_not_a_session() {
-    let f = Fixture::new("remote-hello").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    drop(paired_phone(&remote, &relay).await);
+    let (f, relay, remote, phone) = linked("remote-hello").await;
+    drop(phone);
     let seen = wait_for(&remote, |s| s.state == State::Online).await.last_seen_at;
 
     let room = store::load(&f.dir).unwrap().room_id;
@@ -617,11 +599,7 @@ async fn a_hello_alone_is_not_a_session() {
 
 #[tokio::test]
 async fn a_phone_that_reconnects_is_not_connected_until_its_first_frame() {
-    let f = Fixture::new("remote-rejoin").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let _phone = paired_phone(&remote, &relay).await;
+    let (f, relay, remote, _phone) = linked("remote-rejoin").await;
 
     let room = store::load(&f.dir).unwrap().room_id;
     let _replacement = socket(&relay, &room, "phone").await;
@@ -630,11 +608,7 @@ async fn a_phone_that_reconnects_is_not_connected_until_its_first_frame() {
 
 #[tokio::test]
 async fn a_frame_that_does_not_open_starts_the_connection_again() {
-    let f = Fixture::new("remote-garbled").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let mut phone = paired_phone(&remote, &relay).await;
+    let (_f, _relay, _remote, mut phone) = linked("remote-garbled").await;
 
     let mut garbled = phone.keys.seal(b"{}");
     *garbled.last_mut().unwrap() ^= 1;
@@ -645,11 +619,7 @@ async fn a_frame_that_does_not_open_starts_the_connection_again() {
 
 #[tokio::test]
 async fn a_computer_replaced_in_the_room_stays_out_and_says_so() {
-    let f = Fixture::new("remote-replaced").await;
-    let relay = fake_relay().await;
-    let remote = Remote::new(relay.clone());
-    remote.start(f.office.clone());
-    let _phone = paired_phone(&remote, &relay).await;
+    let (f, relay, remote, _phone) = linked("remote-replaced").await;
 
     let room = store::load(&f.dir).unwrap().room_id;
     let mut other = socket(&relay, &room, "laptop").await;

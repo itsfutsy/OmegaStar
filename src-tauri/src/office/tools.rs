@@ -2390,17 +2390,14 @@ mod tests {
         fs::create_dir_all(home.join("workspace")).unwrap();
         fs::write(home.join("workspace/reply.md"), "Hi").unwrap();
         fs::write(o.dir.join("outside.md"), "Not theirs").unwrap();
-        let ask = |key: &str, file: &str| {
-            let input = json!({ "message": "Send it?", "key": key, "file": file, "choices": [{ "label": "Send", "recommended": true }] });
-            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": key, "name": "mcp__omega__notify", "input": input }] } }).to_string()
-        };
+        let raw = |id: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
+        let ask = |key: &str, file: &str| raw(key, json!({ "message": "Send it?", "key": key, "file": file, "choices": [{ "label": "Send", "recommended": true }] }));
         let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 900, "result": "Drafted.", "permission_denials": [] });
         fs::write(home.join("workspace/clip.mp4"), [0x00]).unwrap();
         fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
         let compare = json!({ "message": "Which cut?", "key": "cut", "choices": [{ "label": "Use it", "recommended": true }],
             "files": [{ "label": "Ours", "path": "workspace/clip.mp4" }, { "label": "Theirs", "path": "../../outside.mp4" }] });
         let list = json!({ "message": "Post these?", "key": "clips", "items": [{ "id": "c1", "text": "Ours.", "file": "workspace/clip.mp4" }, { "id": "c2", "text": "Theirs.", "file": "../../outside.mp4" }] });
-        let raw = |id: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
         let transcript = [ask("ours", "workspace/reply.md"), ask("theirs", "../../outside.md"), raw("cut", compare), raw("clips", list), done.to_string()].join("\n");
         fs::create_dir_all(o.dir.join("runs").join(&r.id)).unwrap();
         fs::write(o.dir.join("runs").join(&r.id).join("transcript.jsonl"), transcript).unwrap();

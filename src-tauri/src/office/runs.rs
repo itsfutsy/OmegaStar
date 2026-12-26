@@ -2064,6 +2064,7 @@ mod tests {
     mod parity;
     use super::*;
     use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path, TempFolder};
+    use crate::office::fixtures::{held, held_store, wait};
 
     #[test]
     fn a_streak_of_approvals_ends_at_the_first_run_you_chose_otherwise() {
@@ -2254,15 +2255,7 @@ mod tests {
     /// An office for Pat at Acme whose queue stays held, so nothing a test queues starts Claude Code. `runs` are
     /// saved once it is open, so one saved as working is not taken for one a restart cut off.
     async fn held_office(dir: &Path, employees: &[&Employee], runs: &[&Run]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.set_company(&acme()).unwrap();
-            for e in employees {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
+        held_store(dir, employees).set_company(&acme()).unwrap();
         let office = open_office(dir).await;
         for r in runs {
             assert!(office.db().insert_run(r, &r.id).unwrap());
@@ -2278,25 +2271,9 @@ mod tests {
         let a = Active {
             token: "t".into(),
             employee_id: run.employee_id.clone(),
-            beside: false,
-            pid: None,
-            cancelled: false,
-            needs_you: vec![],
-            cards: vec![],
-            score: None,
-            proposed: None,
-            superseded: vec![],
-            handed: Handed::default(),
-            unattended: vec![],
-            verdict: false,
-            title: None,
-            asked: false,
             transcript: Some(transcript),
             input: open.then_some(input),
-            waiting: vec![],
-            harness: None,
-            references: None,
-            said: vec![],
+            ..Default::default()
         };
         lock(&office.0.active).insert(run.id.clone(), a);
         heard
@@ -2567,12 +2544,7 @@ mod tests {
     async fn a_turn_held_by_the_cap_keeps_its_place_in_its_session() {
         let dir = temp_dir("cap-order");
         let ada = fixtures::employee();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&ada).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
-        let office = open_office(&dir).await;
+        let office = claiming_office(&dir, &[&ada]).await;
         {
             let db = office.db();
             for i in 0..3 {
@@ -2590,21 +2562,13 @@ mod tests {
             reply("Chose: The big room.", true);
             reply("Thanks, book it.", false);
         }
-        lock(&office.0.usage).held_until = None;
         let (started, _) = office.claim_runnable().unwrap();
         assert!(started.is_empty(), "the typed reply waits for the tap before it: {started:?}");
     }
 
     /// An office whose employees are saved and whose queue is held at open, so a test claims runs itself.
     async fn claiming_office(dir: &Path, employees: &[&Employee]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            for e in employees {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
+        drop(held_store(dir, employees));
         let office = open_office(dir).await;
         for employee in employees {
             own_skills::scaffold_role_skill(&office.skills_dir(&employee.id), employee, &[]).unwrap();
@@ -2697,12 +2661,9 @@ mod tests {
         let dir = temp_dir("not-before");
         let ada = fixtures::employee();
         let (bo, cy) = (employee_named("Bo"), employee_named("Cy"));
+        let office = claiming_office(&dir, &[&ada, &bo, &cy]).await;
         let (paused, due) = {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            for e in [&ada, &bo, &cy] {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            let db = office.db();
             let asker = finished(&db, &ada, RunKind::Manual, 30, "m1", "Asked around.");
             let ask = |e: &Employee, mins: i64| {
                 let mut r = Run::new(&e.id, RunKind::Asked { parent_run_id: asker.id.clone(), asked_by: ada.id.clone(), task: false }, "Which room?".into(), now());
@@ -2712,9 +2673,6 @@ mod tests {
             };
             (ask(&bo, 60), ask(&cy, -1))
         };
-        let office = open_office(&dir).await;
-        lock(&office.0.usage).held_until = None;
-        *lock(&office.0.account) = Some((now(), None));
         let (started, _) = office.claim_runnable().unwrap();
         let ids: Vec<&str> = started.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec![due.id.as_str()], "{paused:?} waits for its time");
@@ -2852,17 +2810,21 @@ mod tests {
         }
     }
 
+    /// A change to ada-notes' SKILL.md from `before` to `after`.
+    fn edit(before: &str, after: &str) -> own_skills::FileChange {
+        own_skills::FileChange {
+            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: Some(before.into()),
+            after: Some(after.into()),
+        }
+    }
+
     #[test]
     fn a_skill_edit_is_recorded_once_and_credited_to_the_run_that_wrote_it() {
         let (dir, db) = opening_store();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let since = now() - chrono::Duration::minutes(1);
-        let edit = |before: &str, after: &str| own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
         let seen = |change, wrote, own| vec![Seen { change, wrote, own }];
         let runs_of = || db.revisions(&e.id).unwrap().into_iter().map(|r| r.run_id).collect::<Vec<_>>();
         // A check that worked beside a conversation ends first, having seen the conversation's edit.
@@ -2889,11 +2851,6 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let since = now() - chrono::Duration::minutes(1);
-        let edit = |before: &str, after: &str| own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
         let history = || db.revisions(&e.id).unwrap().into_iter().map(|r| (r.run_id, r.before, r.after)).collect::<Vec<_>>();
         let row = |run: Option<&str>, before: &str, after: &str| (run.map(String::from), Some(before.to_string()), Some(after.to_string()));
         // A conversation changes the file twice with `edit_skill`, each recorded at once as its own.
@@ -3001,21 +2958,7 @@ mod tests {
             db.save_employee(e).unwrap();
         }
         let saved = |e: &Employee, what: &str, wait: Option<Wait>, state: CheckState| {
-            let c = Check {
-                id: uuid::Uuid::new_v4().to_string(),
-                employee_id: e.id.clone(),
-                what: what.into(),
-                how: "Search the support inbox".into(),
-                due_at: now() + chrono::Duration::days(3),
-                state,
-                created_at: now() - chrono::Duration::days(1),
-                run_id: None,
-                closed_at: None,
-                result: None,
-                pr: None,
-                wait,
-                work: None,
-            };
+            let c = Check { wait, state, ..crate::office::fixtures::wait(&e.id, what, now() - chrono::Duration::days(1), 4) };
             db.save_check(&c).unwrap();
             c
         };
@@ -3036,17 +2979,23 @@ mod tests {
         assert!(!text.contains("Ada's own") && !text.contains("Cy left"), "{text}");
     }
 
+    /// A run of `e`'s routine `schedule` that ended in `state`, `minutes` ago.
+    fn routine_run(e: &Employee, schedule: &str, minutes: i64, state: RunState) -> Run {
+        let at = now() - chrono::Duration::minutes(minutes);
+        let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
+        let mut r = Run::new(&e.id, kind, "Go.".into(), at);
+        r.state = state;
+        r.ended_at = Some(at);
+        r
+    }
+
     #[tokio::test]
     async fn a_routine_that_works_again_files_its_failures() {
         let dir = temp_path("streak");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let run = |mins: i64, state: RunState| {
-            let at = now() - chrono::Duration::minutes(mins);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&ada.id, kind, "Go.".into(), at);
-            r.state = state;
-            r.ended_at = Some(at);
+            let r = routine_run(&ada, "s1", mins, state);
             assert!(office.db().insert_run(&r, &r.id).unwrap());
             r
         };
@@ -3236,10 +3185,7 @@ mod tests {
             "type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "duration_ms": 900, "api_error_status": 429,
             "result": "API Error: Server is temporarily limiting requests (not your usage limit) · All credentials for model example-model are cooling down via provider claude (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 12m30s)",
         });
-        let claude = dir.join("claude");
-        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{result}\nEOF\n"));
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
@@ -3255,12 +3201,7 @@ mod tests {
         let dir = temp_path("asked-as-it-worked");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        let claude = dir.join("claude");
-        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        fake_claude(&office, &dir, "");
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         lock(&office.0.active).get_mut(&run.id).unwrap().asked = true;
@@ -3282,15 +3223,10 @@ mod tests {
             r.state = RunState::Succeeded;
             assert!(office.db().insert_run(&r, &r.id).unwrap());
         }
-        let claude = dir.join("claude");
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
         let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
         let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.text.clone());
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
-            fixtures::program(&claude, format!("#!/bin/sh\n{end}"));
+        for (script, state, then) in [("echo broke >&2\nexit 1\n", RunState::Failed, "Rule 0"), ("", RunState::Succeeded, "Rule 40")] {
+            fake_claude(&office, &dir, script);
             let run = queue(&office, &ada, tidy(), None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             office.clone().execute(started[0].clone()).await;
@@ -3306,26 +3242,10 @@ mod tests {
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let set: Ts = "2027-03-01T09:00:00Z".parse().unwrap();
-        let wait = Check {
-            id: "w1".into(),
-            employee_id: ada.id.clone(),
-            what: "Reply from the supplier Northwind to our quote request, to the support inbox".into(),
-            how: "Search the support inbox for Northwind".into(),
-            due_at: set + chrono::Duration::days(14),
-            state: CheckState::Open,
-            created_at: set,
-            run_id: None,
-            closed_at: None,
-            result: None,
-            pr: None,
-            wait: Some(Wait::default()),
-            work: None,
-        };
+        let wait = wait(&ada.id, "Reply from the supplier Northwind to our quote request, to the support inbox", set, 14);
         office.db().save_check(&wait).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });
-        let claude = dir.join("claude");
-        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), time_zone: Some("UTC".into()), ..office.settings().unwrap() };
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{}\nEOF\n", result_line("Could not open the support inbox.")));
+        let settings = AppSettings { time_zone: Some("UTC".into()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let hold = |on: bool| lock(&office.0.usage).held_until = on.then(|| now() + chrono::Duration::hours(1));
         let looks = || office.db().active_runs_of(&ada.id).unwrap().iter().filter(|r| matches!(r.kind, RunKind::WaitLook { .. })).count();
@@ -3387,11 +3307,7 @@ mod tests {
         run.restarted = true;
         db.save_run(&run).unwrap();
 
-        let fc = own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some("old".into()),
-            after: Some("new".into()),
-        };
+        let fc = edit("old", "new");
         run.cost_usd = Some(0.5);
         run.tokens = vec![ModelTokens { model: "claude-opus-4-5".into(), tokens: 1200 }];
         reset_for_requeue(&mut run, std::slice::from_ref(&fc.change), Limit::Usage);
@@ -3420,19 +3336,15 @@ mod tests {
         let skill = office.skills_dir(&ada.id).join("supplier-orders").join("SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         fs::write(&skill, "Order on Mondays.\n").unwrap();
-        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
-        let claude = dir.join("claude");
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
-        let run_with = |script: String| {
-            fixtures::program(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n"));
+        let run_with = |script: &str| {
+            fake_claude(&office, &dir, script);
             let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
             (office.clone(), started[0].clone())
         };
 
-        let (o, edits) = run_with(format!("printf 'Order on Mondays and Thursdays.\\n' > '{}'\n", skill.display()));
+        let (o, edits) = run_with(&format!("printf 'Order on Mondays and Thursdays.\\n' > '{}'\n", skill.display()));
         o.execute(edits.clone()).await;
         let ran = office.run(&edits.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
@@ -3441,7 +3353,7 @@ mod tests {
         let diff: Vec<_> = history.iter().filter(|r| r.run_id.as_deref() == Some(edits.id.as_str())).map(|r| (r.before.as_deref(), r.after.as_deref())).collect();
         assert_eq!(diff, vec![(Some("Order on Mondays.\n"), Some("Order on Mondays and Thursdays.\n"))], "its diff is on record under its id");
 
-        let (o, idle) = run_with(String::new());
+        let (o, idle) = run_with("");
         o.execute(idle.clone()).await;
         let ran = office.run(&idle.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
@@ -3483,14 +3395,20 @@ mod tests {
         script
     }
 
+    /// Makes the office's claude a shell script that runs `body`.
+    #[cfg(unix)]
+    fn claude_script(office: &Office, dir: &Path, body: &str) {
+        let claude = dir.join("claude");
+        fixtures::program(&claude, format!("#!/bin/sh\n{body}"));
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+    }
+
     /// Makes the office's claude a shell script that runs `script`, then ends as a run that succeeded.
     #[cfg(unix)]
     fn fake_claude(office: &Office, dir: &Path, script: &str) {
         let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
-        let claude = dir.join("claude");
-        fixtures::program(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(office, dir, &format!("{script}cat <<'EOF'\n{done}\nEOF\n"));
     }
 
     /// Runs `e` with nobody watching, its claude writing each of `files` from the shell and saying so in its transcript,
@@ -3966,8 +3884,7 @@ mod tests {
             let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 2);
             let bos_line = "- Bo answers in Bokmål";
-            let read = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "r0", "name": "Bash", "input": { "command": format!("cat '{}'", path.display()) } }] } });
-            let reading = format!("cat '{}' >/dev/null\ncat <<'EOF'\n{read}\nEOF\n", path.display());
+            let reading = shell("r0", &format!("cat '{}'", path.display()));
             fake_claude(&office, &dir, &holding(&dir, &[(&kofi, reading), (&bo, writing(&[(&path, &format!("{was}{bos_line}\n"))]))]));
             let (kofi_run, bo_run) = (queue(&office, &kofi, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
             let (started, _) = office.claim_runnable().unwrap();
@@ -4065,7 +3982,6 @@ mod tests {
         let kofi_run = queue(&office, &kofi, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         let kofi_going = start_holding(&office, &dir, started[0].clone()).await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
         let mut chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
         let handed = was.replace("keeper: ada", "keeper: bo");
         let hand = office.edit_reference_tool(&chat.id, &ada, &json!({ "name": "forums.md", "keeper": "Bo" })).unwrap();
@@ -4375,8 +4291,7 @@ mod tests {
             let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 2);
             let command = format!("rm '{}'", path.display());
-            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "t0", "name": "Bash", "input": { "command": command } }] } });
-            fake_claude(&office, &dir, &holding(&dir, &[(&bo, format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")), (&ada, String::new())]));
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, shell("t0", &command)), (&ada, String::new())]));
             let (ada_run, bo_run) = (queue(&office, &ada, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
             let (started, _) = office.claim_runnable().unwrap();
             let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
@@ -4523,12 +4438,8 @@ mod tests {
         let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None, edited: false }] };
         let card = |r: &mut Run, ask: CardAsk| r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), ask)];
         let scheduled = |schedule: &str, ago: i64, ask: CardAsk, replied: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
-            r.replied_at = replied.then_some(at);
+            let mut r = routine_run(&e, schedule, ago, RunState::Succeeded);
+            r.replied_at = replied.then_some(r.created_at);
             card(&mut r, ask);
             assert!(db.insert_run(&r, &r.id).unwrap());
             r
@@ -4603,11 +4514,7 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, question: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Invoices".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
+            let mut r = routine_run(&e, "s1", ago, RunState::Succeeded);
             if question {
                 r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0, details: vec![] })];
             }
@@ -4633,11 +4540,7 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, chore: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
+            let mut r = routine_run(&e, "s1", ago, RunState::Succeeded);
             r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] })];
             if chore {
                 r.cards.push(Card::new("Reconnect Chrome", None, None, CardAsk::Chore { subject: "chrome".into(), url: None }));
@@ -4848,13 +4751,7 @@ mod tests {
         run.employee_id = e.id.clone();
         run.started_at = Some(run.created_at);
         run.ended_at = Some(now());
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(run, &run.id).unwrap());
-        }
-        open_office(dir).await
+        held(dir, e, &[run]).await
     }
 
     /// How many runs `e` has, of every kind.
@@ -4934,12 +4831,8 @@ mod tests {
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         *lock(&office.0.account) = Some((now(), None));
         own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        let claude = dir.join("claude");
         fs::write(dir.join("stderr.txt"), stderr).unwrap();
-        fixtures::program(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n", result_line("Done.")));
         let run = queue(&office, &ada, kind, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.len(), 1);
@@ -4955,15 +4848,8 @@ mod tests {
     async fn talking_to(name: &str, script: &str) -> (TempFolder, Office, Run, tokio::task::JoinHandle<()>) {
         let dir = temp_path(name);
         let ada = fixtures::employee();
-        fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
-        let office = Office::open(dir.clone(), Arc::new(fixtures::Told::default()), Build::new("0.0.0".into())).await.unwrap();
-        *lock(&office.0.account) = Some((now(), None));
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let claude = dir.join("claude");
-        fixtures::program(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}"));
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        let office = claiming_office(&dir, &[&ada]).await;
+        claude_script(&office, &dir, &format!("d=\"$(dirname \"$0\")\"\n{script}"));
         let run = queue(&office, &ada, task("Run the tests"), None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.len(), 1);

@@ -107,9 +107,9 @@ impl Office {
 mod tests {
     use super::*;
     use crate::fixtures::{acme, employee_named, open_office, saved_run, temp_dir, TempFolder};
+    use crate::office::fixtures::{wait, HOW};
 
     const SUPPLIER: &str = "Reply from the supplier Northwind to our quote request of 3 March, to the support inbox";
-    const HOW: &str = "Search the support inbox for Northwind; if nothing came, email them again";
     const FOUND: &str = "Northwind replied on 4 March, subject 'Re: Quote request', message id <q-7@northwind.example>: they can ship in two weeks.";
 
     /// `hour` o'clock UTC on Monday 1 March 2027, `days` later.
@@ -134,25 +134,6 @@ mod tests {
         }
         let office = open_office(&dir).await;
         (dir, office)
-    }
-
-    /// An open wait of `employee_id`'s for `what`, set at `set` and due `days` later, as `wait_for` saves it.
-    fn wait(employee_id: &str, what: &str, set: Ts, days: i64) -> Check {
-        Check {
-            id: uuid::Uuid::new_v4().to_string(),
-            employee_id: employee_id.into(),
-            what: what.into(),
-            how: HOW.into(),
-            due_at: set + chrono::Duration::days(days),
-            state: CheckState::Open,
-            created_at: set,
-            run_id: None,
-            closed_at: None,
-            result: None,
-            pr: None,
-            wait: Some(Wait::default()),
-            work: None,
-        }
     }
 
     /// Saves each of `checks`.

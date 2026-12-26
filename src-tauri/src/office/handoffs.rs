@@ -1054,7 +1054,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{open_office, saved_run, task};
-    use crate::office::fixtures::{employee, held_office, office, saved, standup, Office0};
+    use crate::office::fixtures::{employee, held_office, office, saved, standup, wait, Office0};
 
     fn delegated(parent: &Run) -> RunKind {
         RunKind::Delegated { parent_run_id: parent.id.clone() }
@@ -2227,6 +2227,12 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         o.news_seen.iter().map(|(_, who, text)| (who.clone(), text.clone())).collect()
     }
 
+    /// Saves `e`'s check `c1`, set 40 minutes ago to chase the supplier order.
+    fn chase(db: &Store, e: &Employee) {
+        let check = wait(&e.id, "Chase the supplier order", now() - chrono::Duration::minutes(40), 0);
+        db.save_check(&Check { id: "c1".into(), wait: None, due_at: now(), ..check }).unwrap();
+    }
+
     #[test]
     fn a_check_hears_the_news_since_it_was_set_even_when_another_run_read_it() {
         let o = office();
@@ -2236,22 +2242,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ago = |mins: i64| now() - chrono::Duration::minutes(mins);
         sent(&o.db, &ada, &ben, "The supplier now delivers on Tuesdays.", 50);
         // T0: Ben sets a check to chase the supplier order.
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: ago(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         // T1: Ada tells Ben the order is cancelled.
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         // T2: Ben's unrelated task reads both.
@@ -2278,22 +2269,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", None);
         let ben = employee(&o.db, "Ben", None);
         let employees = vec![ada.clone(), ben.clone()];
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: now() - chrono::Duration::minutes(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));

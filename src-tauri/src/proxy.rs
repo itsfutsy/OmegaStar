@@ -358,11 +358,6 @@ pub(crate) async fn fake_proxy_out_of_codex() -> String {
 }
 
 #[cfg(test)]
-async fn fake_proxy_with_failure(failed_url: Option<&'static str>, failed_account: Option<&'static str>) -> String {
-    fake_proxy_with(failed_url, failed_account, 34).await
-}
-
-#[cfg(test)]
 async fn fake_proxy_with(failed_url: Option<&'static str>, failed_account: Option<&'static str>, codex_used: u64) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
@@ -641,7 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_claude_readings_keep_their_account_without_diluting_the_average() {
-        let url = fake_proxy_with_failure(None, Some("d")).await;
+        let url = fake_proxy_with(None, Some("d"), 34).await;
         let proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
         let sample = usage(&proxy, false).await.unwrap().claude.unwrap();
         assert_eq!(sample.five_hour.unwrap().percent, 90.0);
@@ -654,12 +649,12 @@ mod tests {
     #[tokio::test]
     async fn upstream_failures_leave_the_other_provider_readable() {
         let proxy = |url| ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
-        let url = fake_proxy_with_failure(Some(USAGE_URL), None).await;
+        let url = fake_proxy_with(Some(USAGE_URL), None, 34).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert!(!readings.claude.unwrap_err().refused);
         assert_eq!(readings.codex.unwrap().five_hour.unwrap().percent, 34.0);
 
-        let url = fake_proxy_with_failure(Some("https://chatgpt.com/backend-api/wham/usage"), None).await;
+        let url = fake_proxy_with(Some("https://chatgpt.com/backend-api/wham/usage"), None, 34).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert_eq!(readings.claude.unwrap().five_hour.unwrap().percent, 60.0);
         let limits = readings.codex.unwrap();

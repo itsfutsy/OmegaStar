@@ -377,6 +377,7 @@ fn asked(args: &Value) -> Result<Rewrite> {
 mod tests {
     use super::*;
     use crate::fixtures::{self, open_office, temp_path, TempFolder};
+    use crate::office::fixtures::held;
     use crate::rewrite::fake::Fake;
 
     const WORDS: [&str; 8] = ["cash", "cards", "coins", "tips", "tax", "rent", "beans", "milk"];
@@ -385,13 +386,7 @@ mod tests {
     /// was taught.
     async fn billing_office(tag: &str) -> (TempFolder, Office, Employee) {
         let (dir, e) = (temp_path(tag), Employee { auto_tidy: true, ..fixtures::employee() });
-        fs::create_dir_all(&dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
-        let office = open_office(&dir).await;
+        let office = held(&dir, &e, &[]).await;
         write(&office, &e, "ada", "SKILL.md", "---\nname: ada\ndescription: Everything Ada does.\n---\n\n- Use `ada-billing` to bill a customer.\n");
         write(&office, &e, "ada-billing", "SKILL.md", &long_page());
         (dir, office, e)
