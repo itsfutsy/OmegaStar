@@ -1597,27 +1597,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         db.save_check(&Check { state: CheckState::Done, ..d }).unwrap();
         assert_eq!(review_brief(&db, &bo, "Pat", since).unwrap(), "");
 
-        let review = |instruction: &str| Schedule {
-            id: "r1".into(),
-            employee_id: bo.id.clone(),
-            label: "Weekly review".into(),
-            cron: "0 7 * * 1".into(),
-            instruction: instruction.into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: false,
-            model: None,
-            effort: None,
-            review: true,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
-        };
+        let review = |instruction: &str| Schedule { instruction: instruction.into(), review: true, ..self::routine(&bo.id, "0 7 * * 1") };
         assert_eq!(slot_prompt(&db, &review("Count the signups."), &bo, t).unwrap(), "Count the signups.", "the employee's own edit stands");
         assert_eq!(slot_prompt(&db, &review(" "), &bo, t).unwrap(), review_instruction("Pat"));
         let with_brief = slot_prompt(&db, &review(" "), &ada, t).unwrap();

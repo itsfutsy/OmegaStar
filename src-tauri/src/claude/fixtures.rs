@@ -35,7 +35,7 @@ pub(super) fn run(kind: RunKind) -> Run {
     Run::new("e1", kind, "Go.".into(), chrono::Utc::now())
 }
 
-/// The handbook and the system prompt of every kind of run, with someone in every section.
+/// The handbook, and the system prompt and first message of every kind of run, with someone in every section.
 pub(super) fn every_text() -> Vec<String> {
     let mut s = snap();
     s.counterpart = Some(("Bo".into(), "Ops".into()));
@@ -70,7 +70,7 @@ pub(super) fn every_text() -> Vec<String> {
         RunKind::WaitLook { check_id: "c1".into() },
     ];
     let mut texts = vec![handbook(&s)];
-    texts.extend(kinds.into_iter().map(|k| system_prompt(&s, &run(k))));
+    texts.extend(kinds.into_iter().map(run).flat_map(|r| [system_prompt(&s, &r), first_message(&s, &r)]));
     let check_back = Run { check: Some("c1".into()), ..run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: true, card: false }) };
     texts.push(system_prompt(&s, &check_back));
     let watch = Schedule { id: "s1".into(), employee_id: "e1".into(), label: "Orders".into(), cron: "0 9 * * *".into(), instruction: "Run `./orders.sh`. If it prints nothing, stop.".into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None, office: false };

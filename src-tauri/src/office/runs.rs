@@ -2093,28 +2093,7 @@ mod tests {
             db.set_company(&acme()).unwrap();
             db.save_employee(&theo).unwrap();
             for (id, label) in [("s1", "Newsletter draft"), ("s2", "Inbox sweep")] {
-                let s = Schedule {
-                    id: id.into(),
-                    employee_id: theo.id.clone(),
-                    label: label.into(),
-                    cron: "0 9 * * 1".into(),
-                    instruction: "Go.".into(),
-                    enabled: true,
-                    created_at: None,
-                    misfire: Misfire::CatchUp,
-                    quiet: false,
-                    model: None,
-                    effort: None,
-                    review: false,
-                    active_hours: false,
-                    condition: None,
-                    condition_log: None,
-                    set_by_manager: false,
-                    unattended: false,
-                    next_fire: None,
-                    office: false,
-                };
-                db.save_schedule(&s, now()).unwrap();
+                db.save_schedule(&fixtures::schedule(&theo, id, label), now()).unwrap();
             }
             let answered = |schedule: &str, ago: i64, chose: Option<&str>| {
                 let at = now() - chrono::Duration::hours(ago);

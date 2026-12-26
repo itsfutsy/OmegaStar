@@ -912,25 +912,11 @@ mod tests {
         s.manager = Some(("Mo".into(), "Head of Marketing".into()));
         s.manager_is_agent = true;
         let routine = |id: &str, set_by_manager: bool| Schedule {
-            id: id.into(),
-            employee_id: "e1".into(),
-            label: "Inbox sweep".into(),
             cron: "0 8 * * *".into(),
             instruction: "Draft replies.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::default(),
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
             set_by_manager,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former(id.into(), "e1".into(), "Inbox sweep".into())
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
         let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
@@ -1146,25 +1132,11 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
     fn a_tidy_due_the_upgrade_checks_once_and_proposes_conditions_without_setting_them() {
         let mut s = snap();
         let watch = Schedule {
-            id: "s7".into(),
-            employee_id: "e1".into(),
-            label: "Café orders".into(),
             cron: "0 9 * * *".into(),
             instruction: "Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
             quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former("s7".into(), "e1".into(), "Café orders".into())
         };
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });

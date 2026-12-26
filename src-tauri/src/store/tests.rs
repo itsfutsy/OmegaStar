@@ -380,22 +380,27 @@ INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data
     assert_eq!((s.notifications.mode, s.notifications.quiet), (NotifyMode::Batched, None));
 }
 
-#[test]
-fn news_is_unread_until_marked() {
-    let dir = temp_dir("store");
-    let db = Store::open(&dir.join("office.db")).unwrap();
-    let (ada, bo) = (employee("Ada", None), employee("Bo", None));
-    let news = |text: &str, mins: i64| News {
+/// Unread news from `from` to `to`, sent `mins` minutes ago.
+fn news(from: &Employee, to: &Employee, text: &str, mins: i64) -> News {
+    News {
         id: uuid::Uuid::new_v4().to_string(),
-        employee_id: bo.id.clone(),
-        from: ada.id.clone(),
+        employee_id: to.id.clone(),
+        from: from.id.clone(),
         text: text.into(),
         created_at: Utc::now() - chrono::Duration::minutes(mins),
         read_at: None,
         read_in: None,
         sent_in: None,
         task: None,
-    };
+    }
+}
+
+#[test]
+fn news_is_unread_until_marked() {
+    let dir = temp_dir("store");
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let (ada, bo) = (employee("Ada", None), employee("Bo", None));
+    let news = |text: &str, mins: i64| news(&ada, &bo, text, mins);
     let (later, earlier) = (news("The till is counted.", 5), news("The shelf is counted.", 10));
     db.save_news(&later).unwrap();
     db.save_news(&earlier).unwrap();
@@ -416,17 +421,7 @@ fn news_since_an_instant_counts_read_and_unread() {
     let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
-    let news = |text: &str, mins: i64| News {
-        id: uuid::Uuid::new_v4().to_string(),
-        employee_id: bo.id.clone(),
-        from: ada.id.clone(),
-        text: text.into(),
-        created_at: Utc::now() - chrono::Duration::minutes(mins),
-        read_at: None,
-        read_in: None,
-        sent_in: None,
-        task: None,
-    };
+    let news = |text: &str, mins: i64| news(&ada, &bo, text, mins);
     let (old, read, unread) = (news("The shelf is counted.", 30), news("The till is counted.", 10), news("The door is locked.", 5));
     db.save_news(&old).unwrap();
     db.save_news(&unread).unwrap();
@@ -938,25 +933,16 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
     }
     let t = Utc::now();
     let schedule = |id: &str, e: &Employee, label: &str, quiet: bool, review: bool, set_by_manager: bool| Schedule {
-        id: id.into(),
-        employee_id: e.id.clone(),
-        label: label.into(),
         cron: "0 9 * * *".into(),
         instruction: "Go.".into(),
         enabled: id != "off",
         created_at: Some(t),
-        misfire: Misfire::CatchUp,
         quiet,
-        model: None,
-        effort: None,
         review,
-        active_hours: false,
         condition: (id == "post").then(|| "test -s new.txt".into()),
-        condition_log: None,
         set_by_manager,
-        unattended: false,
-        next_fire: None,
         office: id == "monthly",
+        ..Schedule::former(id.into(), e.id.clone(), label.into())
     };
     let schedules = [
         schedule("sweep", &ada, "Sweep", true, false, false),
@@ -1107,16 +1093,7 @@ fn the_weekly_review_counts() {
         assert!(db.insert_run(&r, &r.id).unwrap());
         r
     };
-    let scheduled = |id: &str, label: &str, quiet: bool, review: bool, hours: i64| RunKind::Scheduled {
-        schedule_id: id.into(),
-        slot: at(hours),
-        label: label.into(),
-        quiet,
-        model: None,
-        effort: None,
-        review,
-        office: false,
-    };
+    let scheduled = |id: &str, label: &str, quiet: bool, review: bool, hours: i64| sweep(id, label, quiet, review, at(hours));
     insert(&ada, scheduled("s1", "Sweep", true, false, 1), RunState::Succeeded, 1);
     let mut notified = run(&ada, scheduled("s1", "Sweep", true, false, 2), RunState::Succeeded);
     notified.created_at = at(2);
@@ -1360,25 +1337,12 @@ fn the_latest_number_and_report_are_found() {
     let t = Utc::now();
     let hours = |h: i64| t - chrono::Duration::hours(h);
     let schedule = |id: &str, review: bool| Schedule {
-        id: id.into(),
-        employee_id: ada.id.clone(),
-        label: if review { "Weekly review".into() } else { "Sweep".into() },
         cron: "0 7 * * 1".into(),
         instruction: "Go.".into(),
         enabled: true,
-        created_at: None,
-        misfire: Misfire::CatchUp,
         quiet: !review,
-        model: None,
-        effort: None,
         review,
-        active_hours: false,
-        condition: None,
-        set_by_manager: false,
-        unattended: false,
-        office: false,
-        next_fire: None,
-        condition_log: None,
+        ..Schedule::former(id.into(), ada.id.clone(), if review { "Weekly review" } else { "Sweep" }.into())
     };
     db.save_schedule(&schedule("r1", true), t).unwrap();
     db.save_schedule(&schedule("s1", false), t).unwrap();
@@ -1744,25 +1708,12 @@ fn condition_results_racing_on_separate_connections_all_count() {
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
     let s = Schedule {
-        id: "s1".into(),
-        employee_id: ada.id.clone(),
-        label: "Café watch".into(),
         cron: "*/10 * * * *".into(),
         instruction: "Answer each new order.".into(),
         enabled: true,
-        created_at: None,
-        misfire: Misfire::CatchUp,
         quiet: true,
-        model: None,
-        effort: None,
-        review: false,
-        active_hours: false,
         condition: Some("./new-orders.sh".into()),
-        set_by_manager: false,
-        unattended: false,
-        office: false,
-        next_fire: None,
-        condition_log: None,
+        ..Schedule::former("s1".into(), ada.id.clone(), "Café watch".into())
     };
     db.save_schedule(&s, Utc::now()).unwrap();
     let n = 8;

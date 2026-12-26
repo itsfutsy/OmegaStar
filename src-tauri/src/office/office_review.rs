@@ -290,7 +290,7 @@ impl Office {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{acme, employee_named, open_office, person, task, temp_dir, TempFolder};
+    use crate::fixtures::{acme, employee_named, open_office, person, schedule, task, temp_dir, TempFolder};
 
     /// Ada, who reports to you, then Bo and Cy, who report to her, then Zoë, who reports to you: hired a day apart in
     /// that order, so Ada is the steward.
@@ -339,31 +339,6 @@ mod tests {
             r.chain = Some(if paused { r.id.clone() } else { from.id.clone() });
             r.not_before = paused.then(|| r.created_at + chrono::Duration::minutes(10));
         })
-    }
-
-    /// The schedule `id` of `e` called `label`.
-    fn schedule(e: &Employee, id: &str, label: &str) -> Schedule {
-        Schedule {
-            id: id.into(),
-            employee_id: e.id.clone(),
-            label: label.into(),
-            cron: "0 9 * * *".into(),
-            instruction: "Go.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            condition_log: None,
-            office: false,
-            next_fire: None,
-        }
     }
 
     /// Writes `text` as `e`'s skill `skill`.

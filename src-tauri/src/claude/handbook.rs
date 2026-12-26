@@ -601,25 +601,13 @@ When Pat's usual asks change, update them with `update_profile` in a conversatio
     fn the_handbook_lists_a_schedules_model_effort_and_review() {
         let mut s = snap();
         let schedule = |label: &str| Schedule {
-            id: "s1".into(),
-            employee_id: "e1".into(),
-            label: label.into(),
             cron: "*/15 * * * *".into(),
             instruction: "Sweep the inbox.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::default(),
             quiet: true,
             model: Some("haiku".into()),
             effort: Some(Effort::Low),
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former("s1".into(), "e1".into(), label.into())
         };
         let mut review = schedule("Weekly review");
         review.quiet = false;

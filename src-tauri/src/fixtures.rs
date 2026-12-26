@@ -1,6 +1,6 @@
 //! Test fixtures shared across the crate's test modules. Tests change what they need with struct update syntax.
 
-use crate::model::{Build, Clearance, Company, Employee, HumanRequest, Person, PersonManager, Run, RunEvent, RunKind, RunState, SkillGrant};
+use crate::model::{Build, Clearance, Company, Employee, HumanRequest, Person, PersonManager, Run, RunEvent, RunKind, RunState, Schedule, SkillGrant};
 use crate::office::{EventSink, Office};
 use crate::store::Store;
 use std::path::{Path, PathBuf};
@@ -95,6 +95,11 @@ pub fn person() -> Person {
 /// A slot of the "Inbox sweep" schedule `id`, due now.
 pub fn scheduled(id: &str, quiet: bool) -> RunKind {
     RunKind::Scheduled { schedule_id: id.into(), slot: chrono::Utc::now(), label: "Inbox sweep".into(), quiet, model: None, effort: None, review: false, office: false }
+}
+
+/// The schedule `id` of `e` called `label`, every morning at nine.
+pub fn schedule(e: &Employee, id: &str, label: &str) -> Schedule {
+    Schedule { cron: "0 9 * * *".into(), instruction: "Go.".into(), enabled: true, ..Schedule::former(id.into(), e.id.clone(), label.into()) }
 }
 
 /// Pat's company, Acme.
