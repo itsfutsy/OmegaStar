@@ -283,9 +283,9 @@ impl Office {
     /// for the caller's run nobody is watching, changes a reference the caller keeps by the office's record
     /// (`Store::reference_keeper`), the only place a keeper is read from: no text on disk or in a revision makes anyone
     /// its keeper. The change starts from the text the run accepts (`accepted_reference`), and its front matter stays
-    /// as it is there. OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in
-    /// place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it as
-    /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
+    /// as it is there. OmegaStar ends each line of prose the change adds or rewrites with the caller's name and today's
+    /// date in place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it
+    /// as the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
     /// direct write still on disk stays there for that run's own guard to put back and flag (`merged`). Refused when
     /// the reference is not on disk now, as when another run deleted or moved it. One that never was there, sent whole, is
     /// put to you on a card instead (`propose_reference`), and so is a change to one nobody keeps
@@ -374,7 +374,7 @@ impl Office {
         Ok(json!({ "changed": true, "reference": name, "told": told }))
     }
 
-    /// Puts the new shared reference `name` to you on a card that shows its whole `text`, each line signed and `caller`
+    /// Puts the new shared reference `name` to you on a card that shows its whole `text`, its prose signed and `caller`
     /// named as its keeper, for Use it to make it (`carry_out`). Nothing is written to the shared references until then.
     /// The card's topic names the caller, so a newer version of theirs takes its place, and a colleague's is another card.
     fn propose_reference(&self, run: &Run, caller: &Employee, name: &str, text: &str) -> Result<Value> {
@@ -1219,15 +1219,15 @@ fn unsigned<'a>(line: &'a str, signers: &HashSet<String>) -> &'a str {
 }
 
 /// `text` with each line of its body that is not in `base` (compared trimmed) ending with `({name}, {date})` in place of
-/// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings and front
-/// matter stay as they are, and so do line endings. Pure.
+/// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings, code, the
+/// rows of a table and front matter stay as they are, and so do line endings. Pure.
 fn signed(text: &str, base: &str, name: &str, date: &str, signers: &HashSet<String>) -> String {
     let had: HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
     let (front, body) = own_skills::front_matter(text);
     let mut out = front.to_string();
-    for line in body.split_inclusive('\n') {
+    for (line, verbatim) in body.split_inclusive('\n').zip(crate::rewrite::verbatim(body)) {
         let content = line.trim_end_matches(['\n', '\r']);
-        if content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
+        if verbatim || content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
             out += line;
         } else {
             out += &format!("{} ({name}, {date}){}", unsigned(content, signers), &line[content.len()..]);

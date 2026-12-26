@@ -201,7 +201,7 @@ fn level(words: &str) -> usize {
     if title.is_empty() || title.starts_with(char::is_whitespace) { words.len() - title.len() } else { 0 }
 }
 
-/// Whether `words` open or close a code block. Pure.
+/// Whether `words` open a code block, or could close one. Pure.
 fn is_fence(words: &str) -> bool {
     words.starts_with("~~~") || (words.starts_with("```") && !words.trim_start_matches('`').contains('`'))
 }
@@ -218,11 +218,16 @@ fn whole_lines(text: &str) -> Vec<Line> {
     out
 }
 
+/// For each line of `text`, whether it only works as it stands: code, a fence around it, or a row of a table. Pure.
+pub(crate) fn verbatim(text: &str) -> Vec<bool> {
+    lines(text).iter().map(|l| matches!(l.kind, Kind::Code | Kind::Table) || is_fence(tidy::without_marker(&l.text))).collect()
+}
+
 /// Each line of `text`, a tab at the start of one read as four spaces. Pure.
 fn lines(text: &str) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
-    // How far in the open fence starts, and the words of each list item still open, the outermost first.
-    let (mut fence, mut items) = (None, vec![]);
+    // How far in the open fence starts and its mark, and the words of each list item still open, the outermost first.
+    let (mut fence, mut items): (Option<(usize, String)>, _) = (None, vec![]);
     for line in text.lines() {
         let (space, t) = line.split_at(indent(line));
         let line = space.replace('\t', "    ") + t.trim_end();
@@ -245,11 +250,19 @@ fn lines(text: &str) -> Vec<Line> {
         if matches!(kind, Kind::Item(_)) {
             items.push(line.len() - words.len());
         }
-        // An item can open a code block of its own: "- ```".
-        let edge = is_fence(if fence.is_some() { t } else { words });
-        out.push(Line { kind, depth: fence.unwrap_or(depth), text: line.clone() });
-        if edge {
-            fence = if fence.is_some() { None } else { Some(line.len() - words.len()) };
+        out.push(Line { kind, depth: fence.as_ref().map_or(depth, |(depth, _)| *depth), text: line.clone() });
+        match &fence {
+            // Only its own mark, as long or longer and less than four spaces further in, closes a block: one can show
+            // another's fences. Brackets may follow it, as v0.6.10 to v0.7.0 put a name there.
+            Some((start, mark)) if depth < start + 4 && t.starts_with(mark) => {
+                let after = t.trim_start_matches(|c| mark.starts_with(c));
+                if after.is_empty() || after.starts_with(" (") {
+                    fence = None;
+                }
+            }
+            // An item can open a code block of its own: "- ```".
+            None if is_fence(words) => fence = Some((line.len() - words.len(), words.chars().take_while(|c| words.starts_with(*c)).collect())),
+            _ => {}
         }
     }
     out
