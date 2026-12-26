@@ -4310,7 +4310,7 @@ mod tests {
     }
 
     /// Your conversation with Kofi adds a line to forums.md, then Bo's run, which nobody watches, deletes the file. It
-    /// comes back whichever ends first, and Bo's report says so.
+    /// comes back with that line, whichever ends first, and Bo's report says so.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_shared_reference_an_unwatched_run_deletes_comes_back_beside_your_conversation() {
@@ -4318,7 +4318,8 @@ mod tests {
             let dir = temp_path("keeper-deleted-beside");
             let (office, [_, bo, kofi], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 3);
-            let add = shell("k0", &format!("echo '- Kofi reads the café threads' >> '{}'", path.display()));
+            let kofis_line = "- Kofi reads the café threads";
+            let add = shell("k0", &format!("echo '{kofis_line}' >> '{}'", path.display()));
             fake_claude(&office, &dir, &holding(&dir, &[(&kofi, add), (&bo, shell("b0", &format!("rm '{}'", path.display())))]));
             let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
             let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
@@ -4333,7 +4334,7 @@ mod tests {
             for (e, going) in going {
                 let_go(&dir, e, going).await;
             }
-            assert_eq!(fs::read_to_string(&path).ok(), Some(was), "Kofi ends first: {kofi_ends_first}");
+            assert_eq!(fs::read_to_string(&path).ok(), Some(format!("{was}{kofis_line}\n")), "Kofi ends first: {kofi_ends_first}");
             let report = office.run(&bo_run.id).unwrap().summary.unwrap_or_default();
             assert!(report.contains("OmegaStar put back the shared file forums.md, which Bo had deleted."), "{report}");
             assert!(reference_revisions(&office, &kofi, &kofi_run.id).is_empty(), "the deletion is not on record as Kofi's");
