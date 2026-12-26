@@ -51,7 +51,7 @@ export function InstallRow({ name, tool, found, confirmed, onEdit, onSave }: {
     return (
       <Row
         title={INSTALL} name={name} mark={false}
-        desc={<>Where OmegaStar runs {tool} from.<span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => submit("")}>Find automatically</button></span></>}
+        desc={<>Where OmegaStar runs {tool} from.<span className="set-note"><button type="button" className="set-link" onClick={() => submit("")}>Find automatically</button></span></>}
       >
         <form className="set-field-row" onSubmit={(e) => { e.preventDefault(); if (draft.trim() !== start) submit(draft.trim()); }}>
           <input
@@ -110,7 +110,7 @@ export function ClaudeCodeRows({ st, path, proxy, proxyOn, change, saves, onStat
           desc={
             <>
               {st.account?.loggedIn ? <>{st.account.email} · {st.account.orgName}{st.account.plan ? ` · ${st.account.plan}` : null}</> : `Not signed in. Run this in ${SHELL}, then come back.`}
-              {setup ? null : <span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => setSetup(true)}>Use a CLI proxy instead</button></span>}
+              {setup ? null : <span className="set-note"><button type="button" className="set-link" onClick={() => setSetup(true)}>Use a CLI proxy instead</button></span>}
             </>
           }
         >
