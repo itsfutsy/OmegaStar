@@ -2343,6 +2343,37 @@ mod tests {
         }
     }
 
+    /// A name on the end of a command or a row breaks it for whoever copies it.
+    #[test]
+    fn office_signs_no_line_of_code_and_no_row_of_a_table() {
+        let signers: HashSet<String> = ["ada"].map(String::from).into();
+        let by_ada = |text: &str| signed(text, "", "Ada", "13 Dec 2026", &signers);
+        for set in [
+            "```sh\n./café.sh --all \\\n  --quiet\n\n# then the till\n./till.sh\n```\n",
+            "```\r\n./till.sh\r\n```\r\n",
+            "~~~\n```\n./till.sh\n~~~\n",
+            "````\n```sh\n./till.sh\n```\n./café.sh\n````\n",
+            "```\n```sh\n./till.sh\n```\n",
+            "```\n./never-closed.sh",
+            "- ```\n  ./till.sh\n  ```\n",
+            "    ./café.sh\n\n    ./till.sh\n",
+            "| Café | Price |\n|:---|---:|\n| Zoë's | $4 |\n",
+        ] {
+            assert_eq!(by_ada(set), set);
+        }
+        assert_eq!(
+            by_ada("# Till\nRun this:\n\n```sh\n./till.sh\n```\nThen look:\n\n| Day | Sum |\n|---|---|\n| Mon | $4 |\n\n- Close up\n    - Lights first\n\n  Then the door:\n\n      ./door.sh\n\n  Go home\n"),
+            "# Till\nRun this: (Ada, 13 Dec 2026)\n\n```sh\n./till.sh\n```\nThen look: (Ada, 13 Dec 2026)\n\n| Day | Sum |\n|---|---|\n| Mon | $4 |\n\n- Close up (Ada, 13 Dec 2026)\n    - Lights first (Ada, 13 Dec 2026)\n\n  Then the door: (Ada, 13 Dec 2026)\n\n      ./door.sh\n\n  Go home (Ada, 13 Dec 2026)\n",
+            "the words around them are signed, however far in they start"
+        );
+        for page in [
+            "```md\n1. Count\n\n    ```sh\n    ./till.sh\n    ```\n```\nGo home\n",
+            "```sh (Zoë, 2 Nov 2026)\n./till.sh\n``` (Zoë, 2 Nov 2026)\nGo home\n",
+        ] {
+            assert_eq!(by_ada(page), page.replace("Go home", "Go home (Ada, 13 Dec 2026)"), "the words after a block are signed");
+        }
+    }
+
     #[test]
     fn a_keepers_change_leaves_another_runs_direct_write_where_it_was() {
         let base = "---\nkeeper: ada\n---\n# Forums\n\n- One\n- Two\n";
