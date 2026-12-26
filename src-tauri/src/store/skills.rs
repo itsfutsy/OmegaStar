@@ -199,18 +199,4 @@ impl Store {
         let v = readable("skill_revisions", st.query_map(params![employee_id, ms(since)], |r| Ok((from_row(r, 0)?, from_row(r, 1)?)))?)?;
         Ok(v)
     }
-
-    /// The file was recorded as changed since `since`, by one employee or by anyone.
-    pub fn revised_since(&self, skill: &str, file: &str, employee_id: Option<&str>, since: Ts) -> Result<bool> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT 1 FROM skill_revisions WHERE json_extract(data, '$.skill') = ?1 AND json_extract(data, '$.file') = ?2
-                   AND (?3 IS NULL OR employee_id = ?3) AND at >= ?4 LIMIT 1",
-                params![skill, file, employee_id, ms(since)],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    }
 }
