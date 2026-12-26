@@ -3894,19 +3894,20 @@ mod tests {
         assert_eq!(reply, json!({ "changed": true, "reference": "forums.md", "told": ["Bo"] }));
         let adas = format!("- Café threads get a reply within a day (Ada, {})\n", signing_day(&office));
         let kept = format!("{was}{adas}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{bos_line}{adas}"), "Bo's line waits for Bo's own guard");
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas}{bos_line}"), "Bo's line waits for Bo's own guard");
 
         let_go(&dir, &ada, ada_going).await;
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{bos_line}{adas}"), "Ada's run wrote nothing itself, so its end leaves the file");
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas}{bos_line}"), "Ada's run wrote nothing itself, so its end leaves the file");
         let_go(&dir, &bo, bo_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), kept, "Ada's change stays and Bo's line goes");
         assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", "- Café threads can wait")], "to Ada, who keeps it");
         assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id));
         let revs = reference_revisions(&office, &ada, &ada_run.id);
-        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(kept.as_str()))], "Ada's change is on record without Bo's line");
+        let (seen, made) = (format!("{was}{bos_line}"), format!("{was}{adas}{bos_line}"));
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(seen.as_str()), Some(made.as_str()))], "Ada's change is recorded from the text her run found");
         assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty());
-        office.revert_revision(&revs[0].id).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), was, "so Undo takes it back once Bo's line is gone");
+        assert!(office.revert_revision(&revs[0].id).is_err(), "the file changed again since, so Undo is refused");
+        assert_eq!(fs::read_to_string(&path).unwrap(), kept);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4179,6 +4180,94 @@ mod tests {
             let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| r.after.unwrap().strip_prefix(&r.before.unwrap()).unwrap().to_string()).collect();
             assert_eq!(kept, if adds { vec![format!("{kofis_line}\n")] } else { vec![] }, "{case}");
             assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Your conversation with Kofi adds a line to forums.md, and only then does Bo's run start, which nobody watches and
+    /// which takes that line out or rewords it. Whichever ends first, your line is back, and what Bo wanted is put to
+    /// Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_your_conversation_added_comes_back_when_an_unwatched_run_takes_it_out() {
+        for (rewords, kofi_ends_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = temp_path("keeper-talk-line");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let (kofis_line, bos_line) = ("- Kofi reads the café threads", "- Kofi skips them");
+            let kofis = shell("k0", &format!("echo '{kofis_line}' >> '{}'", path.display()));
+            let bos = if rewords { rewording("b0", &path, kofis_line, bos_line) } else { shell("b0", &format!("perl -ni -e 'print unless /{kofis_line}/' '{}'", path.display())) };
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, kofis), (&bo, bos)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let case = format!("Bo rewords it: {rewords}, Kofi ends first: {kofi_ends_first}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), if rewords { format!("{was}{bos_line}\n") } else { was.clone() }, "{case}");
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{kofis_line}\n"), "{case}");
+            let news = told(&office, &ada);
+            assert!(news.len() == 1 && news[0].ends_with(&format!("Remove: \"{kofis_line}\"")), "{case}: {news:?}");
+            assert_eq!(news[0].contains(&format!("Add: \"{bos_line}\"")), rewords, "{case}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Your conversation with Kofi adds a line to forums.md, Bo's run starts and only reads the file with a program
+    /// OmegaStar does not know, and the conversation then rewords its line. Whichever ends first, the file is as the
+    /// conversation left it, and Bo's run is not said to have changed it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_your_conversation_rewords_stays_so_beside_a_run_that_only_read_it() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-talk-rewords");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let (first, then) = ("- Kofi reads the café threads", "- Kofi skips them");
+            // Kofi's run says it is working once its line is in, and rewords it once Bo's run is working too.
+            let up = |e: &Employee| dir.join(format!("{}-up", e.id)).display().to_string();
+            let kofis = [
+                shell("k0", &format!("echo '{first}' >> '{}'", path.display())),
+                format!("touch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n", up(&kofi), up(&bo)),
+                rewording("k1", &path, first, then),
+            ];
+            let bos = shell("b0", &format!("awk 1 '{}' > /dev/null", path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, kofis.concat()), (&bo, bos)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let left = format!("{was}{then}\n");
+            for _ in 0..600 {
+                if fs::read_to_string(&path).is_ok_and(|text| text == left) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), left, "Kofi ends first: {kofi_ends_first}");
+            assert!(told(&office, &ada).is_empty() && asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "Kofi ends first: {kofi_ends_first}");
+            let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| (r.before.unwrap(), r.after.unwrap())).collect();
+            assert_eq!(kept, [(was, left)], "Kofi ends first: {kofi_ends_first}");
             drop(office);
             let _ = fs::remove_dir_all(&dir);
         }

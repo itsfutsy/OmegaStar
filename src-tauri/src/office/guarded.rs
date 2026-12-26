@@ -14,9 +14,11 @@ pub(super) struct Found {
     from: u64,
     /// As they were on disk.
     disk: own_skills::Snapshot,
-    /// As they should have been: without what the runs at work then had written in them directly, which each of those
-    /// runs' own end settles.
+    /// As they should have been: without what the runs at work then that you were not watching had written in them
+    /// directly, which each of those runs' own end puts back.
     accepted: own_skills::Snapshot,
+    /// The lines of each (its skill, its file) that a run at work then that you were watching had taken out, and put in.
+    in_hand: HashMap<(String, String), [HashSet<String>; 2]>,
 }
 
 /// A change to the guarded file at `path` that has no revision: your own save of the company page, or a run's change
@@ -77,23 +79,28 @@ struct Part<'a> {
     hides: bool,
     /// The lines taken out, and the lines put in, since the run found the file.
     since: [HashSet<String>; 2],
+    /// The lines a run you were watching had taken out, and put in, when this one found the file (`Found`).
+    in_hand: Option<&'a [HashSet<String>; 2]>,
     deleted: bool,
 }
 
 impl<'a> Part<'a> {
-    /// `found` is the file as the run found it, with each change OmegaStar recorded or made since applied, and `now`
-    /// as it is.
-    fn new(calls: &'a FileCalls, path: &'a Path, found: Option<&String>, now: Option<&String>) -> Self {
-        Self { calls, path, hides: calls.hides(path), since: changes(found, now), deleted: now.is_none() }
+    /// The part in `f` of the run that `found` it and made `calls`: `was` is the file as the run found it, with each
+    /// change OmegaStar recorded or made since applied, and `now` as it is.
+    fn new(found: &'a Found, calls: &'a FileCalls, f: &'a GuardedFile, was: Option<&String>, now: Option<&String>) -> Self {
+        let in_hand = found.in_hand.get(&(f.skill.clone(), f.file.clone()));
+        Self { calls, path: &f.path, hides: calls.hides(&f.path), since: changes(was, now), in_hand, deleted: now.is_none() }
     }
 
-    /// Whether the run put `line` in (`put_in`) or took it out. Never when the file read so when the run found it.
+    /// Whether the run put `line` in (`put_in`) or took it out. Never when the file read so when the run found it. Nor
+    /// `Maybe` when it only undoes what your conversation had done by then: that may have changed its mind.
     fn made(&self, line: &str, put_in: bool) -> Made {
+        let undoes = || self.in_hand.is_some_and(|lines| lines[usize::from(!put_in)].contains(line));
         if !self.since[usize::from(put_in)].contains(line) {
             Made::No
         } else if self.calls.show(self.path, line) || (self.deleted && self.calls.removes(self.path)) {
             Made::Yes
-        } else if self.hides {
+        } else if self.hides && !undoes() {
             Made::Maybe
         } else {
             Made::No
@@ -101,10 +108,10 @@ impl<'a> Part<'a> {
     }
 }
 
-/// What a run's end left in a guarded file: the text it should hold but for the run, `expected`, and the changes that
-/// were the run's own, from `before` to `after`.
+/// What a run's end left in a guarded file: the text a change to it is offered against, `was`, and the changes that were
+/// the run's own, from `before` to `after`.
 struct Settled {
-    expected: Option<String>,
+    was: Option<String>,
     before: Option<String>,
     after: Option<String>,
 }
@@ -172,35 +179,46 @@ impl Office {
             let db = self.db();
             let _writing = lock(&self.0.company_writing);
             let disk = own_skills::guarded_snapshot(&dir);
-            let mut accepted = disk.clone();
-            for o in &others {
-                if let Err(err) = self.take_out_unsettled(&db, employee_id, o, &disk, &mut accepted) {
-                    log!("run {run_id}: telling what a run at work wrote from what it found failed: {err}");
+            let mut found = Found { since: now(), from, accepted: disk.clone(), disk, in_hand: HashMap::new() };
+            let files = guarded_files(&dir, found.disk.keys().chain(others.iter().flat_map(|o| o.found.accepted.keys())));
+            for f in files {
+                if let Err(err) = self.tell_apart(&db, employee_id, &others, &mut found, &f) {
+                    log!("run {run_id}: telling what the runs at work wrote in {}/{} from what it found failed: {err}", f.skill, f.file);
                 }
             }
-            Found { since: now(), from, disk, accepted }
+            found
         };
         if let Some(a) = lock(&self.0.active).get_mut(run_id) {
             a.found = Some(found);
         }
     }
 
-    /// Takes what the run at work `other` may have written directly in the guarded files of employee `employee_id`,
-    /// which are as in `disk`, out of `accepted`. Its own end settles that.
-    fn take_out_unsettled(&self, db: &Store, employee_id: &str, other: &Other, disk: &own_skills::Snapshot, accepted: &mut own_skills::Snapshot) -> Result<()> {
-        let dir = self.employee_dir(employee_id);
-        let names: BTreeSet<(String, String)> = disk.keys().chain(other.found.accepted.keys()).cloned().collect();
-        for key in names.into_iter().filter(|(skill, _)| skill != own_skills::OWN || other.employee_id == employee_id) {
-            let f = GuardedFile { path: own_skills::recorded_path(&dir, &key.0, &key.1)?, skill: key.0.clone(), file: key.1.clone() };
-            if !other.calls.may_have_written(&f.path) {
+    /// Tells what the runs at work, `others`, have written directly in the guarded file `f` of employee `employee_id` from
+    /// what it held before, for a run that starts now and `found` it: what one you are not watching wrote goes out of
+    /// `accepted`, by the rule its own end puts it back by (`is_own`), and what one you are watching wrote is `in_hand`.
+    fn tell_apart(&self, db: &Store, employee_id: &str, others: &[Other], found: &mut Found, f: &GuardedFile) -> Result<()> {
+        let key = (f.skill.clone(), f.file.clone());
+        let (mut parts, now) = (vec![], found.disk.get(&key));
+        for o in others.iter().filter(|o| (f.skill != own_skills::OWN || o.employee_id == employee_id) && o.calls.may_have_written(&f.path)) {
+            let was = self.expected(db, employee_id, &o.found.disk, o.found.since, f)?;
+            parts.push((o, Part::new(&o.found, &o.calls, f, was.as_ref(), now)));
+        }
+        for (n, (o, part)) in parts.iter().enumerate() {
+            if o.watched {
+                let in_hand = found.in_hand.entry(key.clone()).or_default();
+                for (put_in, lines) in in_hand.iter_mut().enumerate() {
+                    lines.extend(part.since[put_in].iter().filter(|line| part.made(line, put_in == 1) != Made::No).cloned());
+                }
                 continue;
             }
-            let expected = self.expected(db, employee_id, &other.found.accepted, other.found.since, &f)?;
-            let at_start = self.expected(db, employee_id, &other.found.disk, other.found.since, &f)?;
-            let part = Part::new(&other.calls, &f.path, at_start.as_ref(), disk.get(&key));
-            match without(expected.as_ref(), accepted.get(&key), |line, put_in| part.made(line, put_in) != Made::No) {
-                Some(text) => accepted.insert(key, text),
-                None => accepted.remove(&key),
+            let expected = self.expected(db, employee_id, &o.found.accepted, o.found.since, f)?;
+            let own = |line: &str, put_in: bool| {
+                let beside = parts.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, (o, part))| (o.watched, part.made(line, put_in)));
+                is_own(false, part.made(line, put_in), beside)
+            };
+            match without(expected.as_ref(), found.accepted.get(&key), own) {
+                Some(text) => found.accepted.insert(key.clone(), text),
+                None => found.accepted.remove(&key),
             };
         }
         Ok(())
@@ -233,9 +251,8 @@ impl Office {
         let (mut recorded, mut notes) = (vec![], vec![]);
         let Some(found) = lock(&self.0.active).get(&run.id).and_then(|a| a.found.clone()) else { return (recorded, notes) };
         let dir = self.employee_dir(&e.id);
-        let names: BTreeSet<(String, String)> = found.accepted.keys().cloned().chain(own_skills::guarded_snapshot(&dir).into_keys()).collect();
-        let files = names.into_iter().filter_map(|(skill, file)| Some(GuardedFile { path: own_skills::recorded_path(&dir, &skill, &file).ok()?, skill, file }));
-        let files: Vec<GuardedFile> = files.filter(|f| calls.may_have_written(&f.path)).collect();
+        let mut files = guarded_files(&dir, found.accepted.keys().chain(own_skills::guarded_snapshot(&dir).keys()));
+        files.retain(|f| calls.may_have_written(&f.path));
         let others = if files.is_empty() { vec![] } else { self.others_at_work(&run.id, |_, _| true) };
         for f in files {
             match self.settle_file(run, e, calls, &others, &found, &f) {
@@ -284,13 +301,13 @@ impl Office {
             return Ok(None);
         }
         let at_start = self.expected(&db, &e.id, &found.disk, found.since, f)?;
-        let part = Part::new(calls, &f.path, at_start.as_ref(), after.as_ref());
+        let part = Part::new(found, calls, f, at_start.as_ref(), after.as_ref());
         let mut beside = vec![];
         for o in others.iter().filter(|o| o.calls.may_have_written(&f.path)) {
             // A run of another employee's noted no text of what this one owns, so it may have made any change there.
             let noted = f.skill != own_skills::OWN || o.employee_id == e.id;
-            let at_start = if noted { self.expected(&db, &e.id, &o.found.disk, o.found.since, f)? } else { expected.clone() };
-            beside.push((o.watched, Part::new(&o.calls, &f.path, at_start.as_ref(), after.as_ref())));
+            let was = if noted { self.expected(&db, &e.id, &o.found.disk, o.found.since, f)? } else { expected.clone() };
+            beside.push((o.watched, Part::new(&o.found, &o.calls, f, was.as_ref(), after.as_ref())));
         }
         // A line is judged on its own, so two runs' lines side by side each go their own way.
         let own = |line: &str, put_in: bool| is_own(watched, part.made(line, put_in), beside.iter().map(|(watched, o)| (*watched, o.made(line, put_in))));
@@ -304,7 +321,9 @@ impl Office {
         } else if let Some(change) = own_skills::file_change(&f.skill, &f.file, before.clone(), after.clone()) {
             db.insert_revision(&e.id, &own_skills::revision(change, Some(run.id.clone()), now()))?;
         }
-        Ok(Some(Settled { expected, before, after }))
+        // `edit_reference` starts from a reference as the run found it (`accepted_reference`), so the offer does too.
+        let was = if f.reference().is_some() { at_start } else { expected };
+        Ok(Some(Settled { was, before, after }))
     }
 
     /// Puts a change to the guarded file `f`, which `run` wrote with nobody watching and OmegaStar put back, to whoever
@@ -312,8 +331,8 @@ impl Office {
     /// colleague who keeps it; any other file's to you on a card (`guarded_card`). Gives back what the run's report
     /// should say. Nothing when only blank lines or headings changed, or who keeps a reference.
     fn offer(&self, run: &Run, e: &Employee, f: &GuardedFile, s: Settled) -> Result<Option<String>> {
-        let wanted = applied(s.expected.as_ref(), [(s.before, s.after)]);
-        let was = s.expected.as_deref();
+        let wanted = applied(s.was.as_ref(), [(s.before, s.after)]);
+        let was = s.was.as_deref();
         let Some(wanted) = wanted else {
             return Ok(Some(format!("OmegaStar put back {}, which {} had deleted.", f.said(e), e.name)));
         };
@@ -420,8 +439,9 @@ impl Office {
         r.run_id.as_ref().is_some_and(|id| self.run(id).is_ok_and(|run| !super::ceo_watching(&run)))
     }
 
-    /// The shared reference `file` as run `run_id` accepts it: as OmegaStar's records say it reads (`expected`), without
-    /// what another run wrote in it directly. As it is on disk when the run noted none. `None` when it does not exist.
+    /// The shared reference `file` as run `run_id` accepts it: as the run found it when it started, with each change
+    /// recorded since then applied in turn (`expected`). As it is on disk when the run noted none. `None` when it does
+    /// not exist.
     pub(super) fn accepted_reference(&self, run_id: &str, file: &str) -> Result<Option<String>> {
         let path = self.0.data_dir.join("employees").join(file);
         let found = lock(&self.0.active).get(run_id).and_then(|a| a.found.clone());
@@ -429,7 +449,7 @@ impl Office {
         let db = self.db();
         let _writing = lock(&self.0.company_writing);
         match found {
-            Some(found) => self.expected(&db, "", &found.accepted, found.since, &GuardedFile { skill: own_skills::COMPANY.into(), file: file.into(), path }),
+            Some(found) => self.expected(&db, "", &found.disk, found.since, &GuardedFile { skill: own_skills::COMPANY.into(), file: file.into(), path }),
             None => Ok(fs::read_to_string(path).ok()),
         }
     }
@@ -1496,6 +1516,12 @@ fn applied(text: Option<&String>, changes: impl IntoIterator<Item = (Option<Stri
         out = Some(if crlf { text.replace('\n', "\r\n") } else { text });
     }
     out
+}
+
+/// The guarded files with these `keys` (skill, file) of the employee whose folder is `dir`, each once.
+fn guarded_files<'a>(dir: &Path, keys: impl Iterator<Item = &'a (String, String)>) -> Vec<GuardedFile> {
+    let file = |(skill, file): &(String, String)| Some(GuardedFile { path: own_skills::recorded_path(dir, skill, file).ok()?, skill: skill.clone(), file: file.clone() });
+    keys.collect::<BTreeSet<_>>().into_iter().filter_map(file).collect()
 }
 
 /// Whether a change to a line is the ending run's own, which you are `watching` or not: `mine` is how sure that is, and
