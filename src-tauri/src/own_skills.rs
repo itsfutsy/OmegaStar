@@ -383,7 +383,7 @@ pub(crate) fn read_guarded(path: &Path) -> Option<String> {
 }
 
 /// The names of the shared references on disk. A link in the folder's place holds none.
-fn reference_names(employees_dir: &Path) -> Vec<String> {
+pub(crate) fn reference_names(employees_dir: &Path) -> Vec<String> {
     let dir = references_dir(employees_dir);
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return vec![];

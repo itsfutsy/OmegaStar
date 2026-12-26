@@ -642,11 +642,14 @@ pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path) ->
 pub(super) struct FileCalls {
     calls: Vec<(String, Value)>,
     employee_dir: PathBuf,
+    /// The names of the shared references on disk.
+    references: Vec<String>,
 }
 
 impl FileCalls {
     pub(super) fn of(transcript: &str, employee_dir: &Path) -> Self {
-        Self { calls: file_calls(transcript), employee_dir: employee_dir.to_path_buf() }
+        let references = employee_dir.parent().map(own_skills::reference_names).unwrap_or_default();
+        Self { calls: file_calls(transcript), employee_dir: employee_dir.to_path_buf(), references }
     }
 
     /// The calls may have written the file at `path`: as `made_change`, or in a way that hides its lines (`hides`).
@@ -675,21 +678,25 @@ impl FileCalls {
 
     /// `text`, a command or a script, names the file at `path`: by its name when it is the employee's own, and else from
     /// the employee's folder, from the employees' folder or in full. Naming the folder that holds it counts too, since a
-    /// command may remove it or change all in it, but not where only other files in it are named.
+    /// command may remove it or change all in it, unless it is only to reach another file there (`cd ../references`,
+    /// then that file's name). Case is set aside, as a Mac's disk does.
     fn names(&self, text: &str, path: &Path) -> bool {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let low = |s: &str| s.to_ascii_lowercase();
+        let (text, name) = (low(text), low(path.file_name().and_then(|n| n.to_str()).unwrap_or_default()));
         let shared = self.employee_dir.parent().filter(|_| path.parent() != Some(&self.employee_dir));
-        let Some((all, top)) = shared.and_then(|all| Some((all.to_string_lossy(), path.strip_prefix(all).ok()?.iter().next()?.to_str()?))) else {
-            return text.contains(name);
+        let Some((all, top)) = shared.and_then(|all| Some((low(&all.to_string_lossy()), low(path.strip_prefix(all).ok()?.iter().next()?.to_str()?)))) else {
+            return text.contains(&name);
         };
-        let from_there = text.contains("cd ..") || text.match_indices(all.as_ref()).any(|(i, _)| !text[i + all.len()..].starts_with('/'));
-        let another = text.match_indices(".md").any(|(i, _)| text[..i].ends_with(|c: char| c.is_ascii_alphanumeric()));
-        text.match_indices(top).any(|(i, _)| {
+        let from_there = text.contains("cd ..") || text.match_indices(&all).any(|(i, _)| !text[i + all.len()..].starts_with('/'));
+        let (in_all, in_top) = (format!("{all}/"), format!("{top}/"));
+        let by_itself = |before: &str| !before.ends_with(&in_top) && !before.ends_with(|c: char| c.is_alphanumeric() || "-_".contains(c));
+        let another = self.references.iter().map(|r| low(r)).any(|r| r != name && text.match_indices(&r).any(|(i, _)| by_itself(&text[..i])));
+        text.match_indices(&top).any(|(i, _)| {
             let (before, after) = (&text[..i], &text[i + top.len()..]);
             let inside = after.strip_prefix('/').unwrap_or_default();
-            let inside = &inside[..inside.find(|c: char| c.is_whitespace() || "'\"`;|&()<>".contains(c)).unwrap_or(inside.len())];
-            let reaches = top == name || inside == name || inside.contains(['*', '?', '[', '{', '$']) || (inside.is_empty() && (text.contains(name) || !another));
-            reaches && (from_there || before.ends_with("../") || before.strip_suffix('/').is_some_and(|b| b.ends_with(all.as_ref())))
+            let inside = inside[..inside.find(|c: char| c.is_whitespace() || "'\"`;|&()<>".contains(c)).unwrap_or(inside.len())].trim_start_matches(['.', '/']);
+            let reaches = top == name || inside == name || inside.contains(['*', '?', '[', '{', '$']) || (inside.is_empty() && (text.contains(&name) || !another));
+            reaches && (from_there || before.ends_with("../") || before.ends_with(&in_all))
         })
     }
 
@@ -1105,7 +1112,7 @@ mod tests {
         let write = |file: &str, content: &str| ("Write", json!({ "file_path": file, "content": content }));
         let calls = |made: &[(&str, Value)]| {
             let lines: Vec<String> = made.iter().enumerate().flat_map(|(i, (tool, input))| [call(&format!("t{i}"), tool, input.clone()), result(&format!("t{i}"), false)]).collect();
-            FileCalls::of(&lines.join("\n"), employee_dir)
+            FileCalls { references: vec!["forums.md".into(), "voice.md".into()], ..FileCalls::of(&lines.join("\n"), employee_dir) }
         };
         for hidden in [
             vec![bash("sed -i '' 's/a/b/' ../references/forums.md")],
@@ -1113,7 +1120,9 @@ mod tests {
             vec![bash("cd /office/employees && sed -i '' 's/a/b/' references/forums.md")],
             vec![bash("cd '/office/employees/references' && sed -i '' 's/a/b/' forums.md")],
             vec![write("workspace/fix.sh", "sed -i '' 's/a/b/' ../references/forums.md"), bash("sh workspace/fix.sh")],
-            vec![bash("rm -rf ../references")],
+            vec![bash("rm -rf ../references && echo done >> workspace/notes.md")],
+            vec![bash("grep -rl a ../references | xargs sed -i '' 's/a/b/'; python3 /tmp/count.py ../references/voice.md ../CLAUDE.md")],
+            vec![bash("sed -i '' 's/a/b/' ../references/./Forums.md")],
             vec![bash("for f in ../references/*.md; do sed -i '' 's/a/b/' \"$f\"; done; echo done >> workspace/notes.md")],
             vec![bash("python3 -c \"import pathlib; p = pathlib.Path('/office/employees/references') / 'forums.md'; p.write_text('')\"")],
             vec![write("../references/forums.md", "# Forums\n")],
