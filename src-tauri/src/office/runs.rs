@@ -4100,9 +4100,7 @@ mod tests {
             if how == "sed" {
                 return shell(id, &command);
             }
-            let input = json!({ "file_path": path, "old_string": from, "new_string": to });
-            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Edit", "input": input }] } });
-            format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
+            editing(id, path, from, to, &command)
         };
         for (kofis, bos) in [("edit", "sed"), ("sed", "edit"), ("edit", "edit"), ("sed", "sed")] {
             for kofi_ends_first in [true, false] {
@@ -4137,6 +4135,14 @@ mod tests {
                 let _ = fs::remove_dir_all(&dir);
             }
         }
+    }
+
+    /// Shell lines that do `command`, as a run's own Edit call `id` of the file at `path`, from `old` to `new`.
+    #[cfg(unix)]
+    fn editing(id: &str, path: &Path, old: &str, new: &str, command: &str) -> String {
+        let input = json!({ "file_path": path, "old_string": old, "new_string": new });
+        let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Edit", "input": input }] } });
+        format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
     }
 
     /// Shell lines that reword `from` as `to` in the file at `path` with a command that shows no whole line, as a run's
@@ -4219,6 +4225,48 @@ mod tests {
             assert!(news.len() == 1 && news[0].ends_with(&format!("Remove: \"{kofis_line}\"")), "{case}: {news:?}");
             assert_eq!(news[0].contains(&format!("Add: \"{bos_line}\"")), rewords, "{case}");
             assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+            drop(office);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Bo's run, which nobody watches, edits a line of forums.md and quotes the one below, which it leaves as it is. Your
+    /// conversation with Kofi then takes that one out by its number. Whichever ends first, it stays out, on record as
+    /// Kofi's, and only the line Bo's run changed is back, and put to Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_an_unwatched_edit_only_quotes_stays_out_when_your_conversation_takes_it_out() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-quoted-line");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let left = format!("{was}- Café threads can wait\n");
+            let was = format!("{left}- Post on Mondays\n");
+            fs::write(&path, &was).unwrap();
+            let around = |line: &str| format!("- Café threads {line}\n- Post on Mondays");
+            let bos = editing("b0", &path, &around("can wait"), &around("come first"), &format!("perl -pi -e 's/can wait/come first/' '{}'", path.display()));
+            let kofis = shell("k0", &format!("perl -ni -e 'print unless $. == {}' '{}'", was.lines().count(), path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, bos), (&kofi, kofis)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (bo_run, kofi_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &kofi, talk, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), left.replace("can wait", "come first"), "Kofi ends first: {kofi_ends_first}");
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), left, "Kofi ends first: {kofi_ends_first}");
+            let wanted = format!("{} Remove: \"- Café threads can wait\"", wants("Bo", "forums.md", "- Café threads come first"));
+            assert_eq!(told(&office, &ada), [wanted], "Kofi ends first: {kofi_ends_first}");
+            let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| crate::office::guarded::changed_lines(&r.before.unwrap(), &r.after.unwrap()).1.join("\n")).collect();
+            assert_eq!(kept, ["- Post on Mondays"], "Kofi ends first: {kofi_ends_first}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "Kofi ends first: {kofi_ends_first}");
             drop(office);
             let _ = fs::remove_dir_all(&dir);
         }

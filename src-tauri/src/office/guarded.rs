@@ -1542,7 +1542,7 @@ fn is_own(watching: bool, mine: Made, beside: impl Iterator<Item = (bool, Made)>
 }
 
 /// The lines taken out of `was`, and those put in, to make `now` (`matched`). Pure.
-fn changes(was: Option<&String>, now: Option<&String>) -> [HashSet<String>; 2] {
+pub(super) fn changes(was: Option<&String>, now: Option<&String>) -> [HashSet<String>; 2] {
     let [was, now] = [was, now].map(|t| t.map_or(vec![], |t| t.lines().collect::<Vec<_>>()));
     let (stay_was, stay_now): (HashSet<usize>, HashSet<usize>) = matched(&was, &now).into_iter().unzip();
     let rest = |lines: &[&str], stay: &HashSet<usize>| lines.iter().enumerate().filter(|(i, _)| !stay.contains(i)).map(|(_, l)| l.to_string()).collect();

@@ -659,12 +659,16 @@ impl FileCalls {
 
     /// The calls may have changed lines of the file at `path` that they do not show (`show`): a shell command naming it
     /// that may write (`shell::only_reads`), a script they wrote that names it and then ran, a Write of the whole file,
-    /// which leaves out the lines it drops, or an edit whose new words do not reach both its ends or are not given, as
-    /// Codex's are not.
+    /// which leaves out the lines it drops, or an edit whose new words do not reach both its ends, or run into the line
+    /// before or after, or are not given, as Codex's are not.
     pub(super) fn hides(&self, path: &Path) -> bool {
         let target = lexical(path);
         let ran = |script: &Path| script.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.writing_commands().any(|c| c.contains(n)));
-        let takes_out = |edit: &Value| edit["new_string"].as_str().is_none_or(|new| [new.lines().next(), new.lines().last()].iter().any(|l| l.is_none_or(|l| words(l).is_empty())));
+        let takes_out = |edit: &Value| {
+            let (old, Some(new)) = (edit["old_string"].as_str().unwrap_or_default(), edit["new_string"].as_str()) else { return true };
+            let joins = (old.starts_with('\n') && !new.starts_with('\n')) || (old.ends_with('\n') && !new.ends_with('\n'));
+            joins || [new.lines().next(), new.lines().last()].iter().any(|l| l.is_none_or(|l| words(l).is_empty()))
+        };
         self.writing_commands().any(|c| self.names(c, path))
             || self.calls.iter().any(|(tool, input)| {
                 let Some(file) = input["file_path"].as_str().map(|f| lexical(&self.employee_dir.join(f))) else { return false };
@@ -701,18 +705,22 @@ impl FileCalls {
     }
 
     /// The calls hold the words of `line`: in a shell command that may write, in a file they wrote (which may be a
-    /// script), or in an edit of the file at `path`. Marks and spacing are set aside, since a command quotes a line in
-    /// its own way.
+    /// script), or in an edit of the file at `path` that does more than quote it whole around its change. Marks and
+    /// spacing are set aside, since a command quotes a line in its own way.
     pub(super) fn show(&self, path: &Path, line: &str) -> bool {
-        let line = words(line);
-        if line.is_empty() {
+        let said = words(line);
+        if said.is_empty() {
             return false;
         }
         let target = lexical(path);
-        let edited = |input: &Value| ["old_string", "new_string"].iter().filter_map(|k| input[*k].as_str()).flat_map(str::lines).map(words).any(|l| !l.is_empty() && (l.contains(&line) || line.contains(&l)));
-        self.writing_commands().any(|c| words(c).contains(&line))
+        let edited = |edit: &Value| {
+            let [old, new] = ["old_string", "new_string"].map(|k| if let Value::String(text) = &edit[k] { Some(text) } else { None });
+            let quotes = old.is_some_and(|old| old.lines().any(|l| l == line)) && super::guarded::changes(old, new).iter().all(|lines| !lines.contains(line));
+            !quotes && [old, new].into_iter().flatten().flat_map(|text| text.lines()).map(words).any(|l| !l.is_empty() && (l.contains(&said) || said.contains(&l)))
+        };
+        self.writing_commands().any(|c| words(c).contains(&said))
             || self.calls.iter().any(|(tool, input)| match tool.as_str() {
-                "Write" => input["content"].as_str().is_some_and(|t| words(t).contains(&line)),
+                "Write" => input["content"].as_str().is_some_and(|t| words(t).contains(&said)),
                 "Edit" | "MultiEdit" if input["file_path"].as_str().is_some_and(|f| lexical(&self.employee_dir.join(f)) == target) => {
                     edited(input) || input["edits"].as_array().into_iter().flatten().any(edited)
                 }
@@ -1133,6 +1141,8 @@ mod tests {
             vec![write("../references/forums.md", "# Forums\n")],
             vec![edit(" on Mondays", "")],
             vec![edit("- One (old)\n- Two", "\n- Two")],
+            vec![edit("- One\n- Two\n", "- One")],
+            vec![edit("\n- One", "- 1")],
             vec![("Edit", json!({ "file_path": "../references/forums.md" }))],
             vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One\n", "new_string": "" }] }))],
         ] {
@@ -1164,6 +1174,13 @@ mod tests {
         assert!(shows("Write", json!({ "file_path": "workspace/add.py", "content": format!("LINE = '{line}'") })), "a script it wrote and ran");
         assert!(shows("Edit", json!({ "file_path": "../references/forums.md", "old_string": "- Say hi", "new_string": "- Say \"hello\"" })), "part of the line");
         assert!(!shows("Edit", json!({ "file_path": "notes.md", "old_string": "- Say hi", "new_string": line })), "an edit of another file");
+        let edit = |old: &str, new: &str| shows("Edit", json!({ "file_path": "../references/forums.md", "old_string": old.replace('L', line), "new_string": new.replace('L', line) }));
+        assert!(!edit("- One\nL\n- Two", "- 1\nL\n- 2") && !edit("L", "L\n- Two"), "only quoted around the change");
+        for (old, new) in [("L\n- One", "- One"), ("- One", "L\n- One"), ("L", "L, every time"), ("L\nL\n", "L\n"), ("L\n- One", "- One\nL"), ("L\n- One", "L - One")] {
+            assert!(edit(old, new), "taken out, put in, added to, once less, moved or run into the next: {old:?} to {new:?}");
+        }
+        let edits = json!([{ "old_string": format!("{line}\n- One"), "new_string": format!("{line}\n- 1") }, { "old_string": format!("{line}\n- 1"), "new_string": "- 1" }]);
+        assert!(shows("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": edits })), "one of its edits takes the line out");
         assert!(!shows("Bash", json!({ "command": format!("grep -n '{line}' ../references/forums.md") })));
         assert!(!shows("Bash", json!({ "command": "sed -i '' 's/hi/hey/' ../references/forums.md" })));
     }
