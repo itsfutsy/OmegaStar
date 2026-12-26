@@ -148,8 +148,14 @@ impl Office {
         Ok(())
     }
 
+    /// Notes a write that has no revision. It returns in the next millisecond, so a revision made after it is also later
+    /// than it in `expected`, which goes by the millisecond. Hold a lock every writer of the file holds.
     fn note_unrecorded(&self, path: &Path, before: Option<String>, after: Option<String>) {
-        lock(&self.0.unrecorded).push(Unrecorded { at: now(), path: path.to_path_buf(), before, after });
+        let at = now();
+        lock(&self.0.unrecorded).push(Unrecorded { at, path: path.to_path_buf(), before, after });
+        while now().timestamp_millis() == at.timestamp_millis() {
+            std::thread::sleep(Duration::from_micros(100));
+        }
     }
 
     /// The company page (`CLAUDE.md`) or a shared reference (`references/<name>`) as it is now; None when it does not
@@ -1835,6 +1841,26 @@ fn added_line(page: &str, section: &str, line: &str) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{self, open_office, temp_path};
+
+    /// A run's end puts a line back, then an `edit_reference` writes it again at once.
+    #[tokio::test]
+    async fn a_line_put_back_and_then_recorded_is_expected_to_stay() {
+        let dir = temp_path("put-back-then-recorded");
+        let office = open_office(&dir).await;
+        let f = GuardedFile { skill: own_skills::COMPANY.into(), file: "references/forums.md".into(), path: dir.join("forums.md") };
+        let (without, with) = ("# Forums\n".to_string(), "# Forums\n- Zoë answers café threads\n".to_string());
+        let texts = own_skills::Snapshot::from([((f.skill.clone(), f.file.clone()), without.clone())]);
+        for _ in 0..50 {
+            let since = now();
+            office.note_unrecorded(&f.path, Some(with.clone()), Some(without.clone()));
+            let change = own_skills::file_change(&f.skill, &f.file, Some(without.clone()), Some(with.clone())).unwrap();
+            let db = office.db();
+            db.insert_revision("ada", &own_skills::revision(change, None, now())).unwrap();
+            assert_eq!(office.expected(&db, "ada", &texts, since, &f).unwrap().as_ref(), Some(&with));
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn a_change_to_what_they_own_put_back_comes_to_you_as_a_card_to_use() {
