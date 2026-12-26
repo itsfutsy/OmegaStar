@@ -14,11 +14,13 @@ mod members;
 mod office_review;
 mod owns;
 mod phone;
+mod replays;
 mod requests;
 mod rewriting;
 mod runs;
 mod schedules;
 mod settings;
+mod shell;
 mod skills;
 mod tidying;
 mod tools;
@@ -168,9 +170,8 @@ struct Active {
     waiting: Vec<String>,
     /// The harness it runs on, once it is prepared: a limit it meets holds only that harness's employees.
     harness: Option<Harness>,
-    /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
-    /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
-    references: Option<BTreeMap<String, String>>,
+    /// The company page, the shared references and what its employee owns, as this attempt found them.
+    found: Option<guarded::Found>,
     /// The latest messages it wrote, oldest first (`keep_said`).
     said: Vec<phone::Said>,
 }
@@ -216,8 +217,11 @@ struct Inner {
     awake: AtomicBool,
     /// Quit has begun: runs it kills stay running for the next start to put back in the queue, and none start.
     closing: AtomicBool,
-    /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
-    company_saved: Mutex<Option<Ts>>,
+    /// The changes OmegaStar wrote to the guarded files with no revision, oldest first, for the runs working then.
+    unrecorded: Mutex<Vec<guarded::Unrecorded>>,
+    /// Held while a finished run's changes to the guarded files are settled, so one run at a time takes what is its own.
+    /// Taken before any other lock.
+    settling: Mutex<()>,
     /// Held while a proposed company line is checked against those waiting and its card raised, and while a change to
     /// the page settles them, so two proposals of one decision at once make one card. Never taken holding the store.
     company_lines: Mutex<()>,
@@ -235,6 +239,8 @@ struct Inner {
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
     /// tidy looks after every run update, so `skill_health` measures it at most once a minute.
     old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
+    /// The transcripts opened lately, as read so far. Never call `db()` while holding one.
+    replays: replays::Replays,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
@@ -399,13 +405,15 @@ impl Office {
             account: Mutex::new(None),
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
-            company_saved: Mutex::new(None),
+            unrecorded: Mutex::new(vec![]),
+            settling: Mutex::new(()),
             company_lines: Mutex::new(()),
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             codex_hold: Mutex::new(codex_hold),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
+            replays: replays::Replays::default(),
             sandbox,
             polling: Mutex::new(HashMap::new()),
             #[cfg(test)]

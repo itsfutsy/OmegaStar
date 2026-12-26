@@ -99,7 +99,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const proposals = useProposals();
-  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
+  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"], { keep: "alerts" });
   // The badge counts decisions: what OmegaStar itself needs you for, hire proposals, and every entry the Inbox shows,
   // less the answers still on their way (inside an Undo), so it always matches the Inbox's own count. The dock shows it too.
   const pending = usePending();

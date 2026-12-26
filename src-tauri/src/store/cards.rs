@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// The runs `Store::cards_due_back` looks through.
+pub(super) const DUE_BACK_CLAUSE: &str = concat!("WHERE ", put_off!(), " AND state != 'running'
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.backAt') IS NOT NULL AND json_extract(c.value, '$.backAt') <= ?)
+             ORDER BY created_at, rowid");
+
+/// The runs of `Store::parked_runs`. The `+` keeps SQLite off the index by employee, which reads every run they made.
+pub(super) const PARKED_CLAUSE: &str = concat!("WHERE ", put_off!(), " AND +employee_id IN (SELECT id FROM employees WHERE departed_at IS NULL)
+               AND EXISTS (SELECT 1 FROM ", cards!(), "
+                           WHERE json_extract(c.value, '$.parked') = 1)
+             ORDER BY created_at DESC, rowid DESC");
+
 impl Store {
     /// An employee's finished runs with a card you have not answered yet, oldest first.
     pub fn open_cards(&self, employee_id: &str) -> Result<Vec<Run>> {
@@ -143,25 +155,13 @@ impl Store {
     pub fn cards_due_back(&self, at: Ts) -> Result<Vec<Run>> {
         // The stored times compare as text: a second's leeway keeps every earlier one, and the exact test is below.
         let by = serde_json::to_value(at + chrono::Duration::seconds(1))?;
-        let runs = self.runs_where(
-            concat!("WHERE json_valid(data) AND state != 'running'
-               AND EXISTS (SELECT 1 FROM ", cards!(), "
-                           WHERE json_extract(c.value, '$.backAt') IS NOT NULL AND json_extract(c.value, '$.backAt') <= ?)
-             ORDER BY created_at, rowid"),
-            &[&by.as_str()],
-        )?;
+        let runs = self.runs_where(DUE_BACK_CLAUSE, &[&by.as_str()])?;
         Ok(runs.into_iter().filter(|r| r.cards.iter().any(|c| c.back_at.is_some_and(|t| t <= at))).collect())
     }
 
     /// Current employees' runs holding a card you parked, newest first.
     pub fn parked_runs(&self) -> Result<Vec<Run>> {
-        self.runs_where(
-            concat!("WHERE employee_id IN (SELECT id FROM employees WHERE departed_at IS NULL) AND json_valid(data)
-               AND EXISTS (SELECT 1 FROM ", cards!(), "
-                           WHERE json_extract(c.value, '$.parked') = 1)
-             ORDER BY created_at DESC, rowid DESC"),
-            &[],
-        )
+        self.runs_where(PARKED_CLAUSE, &[])
     }
 
     /// Whether `employee_id` closed a card about `topic` with `close_ask` after `since`.

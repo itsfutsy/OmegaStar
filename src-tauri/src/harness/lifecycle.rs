@@ -3,6 +3,7 @@ use super::{Helper, Outcome, Update};
 use crate::model::*;
 use std::{
     collections::{HashMap, HashSet},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -213,22 +214,78 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
     events.reverse();
 }
 
-/// Replay a line at a time. A partial final record is ignored by the parser.
-pub fn replay_reader(reader: impl std::io::BufRead, home: &Path) -> std::io::Result<Vec<RunEvent>> {
-    let (mut watch, mut rewrite) = (TaskWatch::default(), Rewrite::default());
-    let mut events = vec![];
-    for line in reader.lines() {
-        let mut record = super::read_record(&line?, home);
-        rewrite.settle(&mut record);
-        events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
+/// The bytes from which a text is worth more than one core.
+const LONG: usize = 256 << 10;
+
+/// How much of a transcript is read at a time. From 4 MB up, the app is left holding several times more memory than
+/// the events it keeps.
+const PIECE: u64 = 1 << 20;
+
+/// A transcript as read so far. Reading on takes in only the lines written since.
+#[derive(Default)]
+pub struct Replay {
+    watch: TaskWatch,
+    rewrite: Rewrite,
+    events: Vec<RunEvent>,
+    /// How many bytes of the transcript `events` covers.
+    read: u64,
+}
+
+impl Replay {
+    /// Reads on in the file at `path`, as `read_on` does.
+    pub fn read_file(&mut self, path: &Path, home: &Path) -> std::io::Result<&[RunEvent]> {
+        self.read_on(std::fs::File::open(path)?, home)
     }
-    coalesce_progress(&mut events);
-    Ok(events)
+
+    /// Reads on to the end of `transcript`, and gives everything in it. One shorter than what was read is another
+    /// file, so it is read from its start. A last line still being written is left for the next read.
+    pub(super) fn read_on(&mut self, mut transcript: impl Read + Seek, home: &Path) -> std::io::Result<&[RunEvent]> {
+        if transcript.seek(SeekFrom::End(0))? < self.read {
+            *self = Self::default();
+        }
+        transcript.seek(SeekFrom::Start(self.read))?;
+        let mut text = vec![];
+        while transcript.by_ref().take(PIECE).read_to_end(&mut text)? > 0 {
+            let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+            self.take_in(&text[..whole], home)?;
+            text.drain(..whole);
+        }
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&text).is_ok() {
+            self.take_in(&text, home)?;
+        }
+        coalesce_progress(&mut self.events);
+        Ok(&self.events)
+    }
+
+    fn take_in(&mut self, lines: &[u8], home: &Path) -> std::io::Result<()> {
+        let text = std::str::from_utf8(lines).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        for mut record in read_records(text, home) {
+            self.rewrite.settle(&mut record);
+            let watch = &mut self.watch;
+            self.events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
+        }
+        self.read += lines.len() as u64;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
-    replay_reader(transcript.as_bytes(), home).unwrap()
+    Replay::default().read_on(std::io::Cursor::new(transcript), home).unwrap().to_vec()
+}
+
+/// Every line of `text` read, in order. A long text, such as a big job's whole log, is shared out over the cores.
+fn read_records(text: &str, home: &Path) -> Vec<Update> {
+    let read = |lines: &[&str]| lines.iter().map(|line| super::read_record(line, home)).collect::<Vec<_>>();
+    let lines: Vec<&str> = text.lines().collect();
+    if text.len() < LONG {
+        return read(&lines);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|s| {
+        let shares: Vec<_> = lines.chunks(lines.len().div_ceil(cores)).map(|share| s.spawn(move || read(share))).collect();
+        shares.into_iter().flat_map(|share| share.join().unwrap()).collect()
+    })
 }
 
 /// One line of at most 200 characters.

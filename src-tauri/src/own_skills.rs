@@ -382,7 +382,7 @@ pub(crate) fn read_guarded(path: &Path) -> Option<String> {
 }
 
 /// The names of the shared references on disk. A link in the folder's place holds none.
-fn reference_names(employees_dir: &Path) -> Vec<String> {
+pub(crate) fn reference_names(employees_dir: &Path) -> Vec<String> {
     let dir = references_dir(employees_dir);
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return vec![];
@@ -449,6 +449,7 @@ pub fn reference_keeper(text: &str) -> Option<String> {
     front.lines().find_map(value).filter(|k| !k.is_empty())
 }
 
+#[derive(Clone)]
 pub struct FileChange {
     pub change: SkillChange,
     pub before: Option<String>,
