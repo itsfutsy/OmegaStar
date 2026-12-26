@@ -578,7 +578,7 @@ mod tests {
         let week = limits.seven_day.unwrap();
         assert_eq!(week.percent, 70.0);
         assert_eq!(week.resets_at.unwrap().timestamp(), 2000000000);
-        assert!(limits.note.is_some());
+        assert_eq!(limits.note.unwrap(), "The CLI proxy read usage for 2 of 3 Codex accounts.");
     }
 
     #[test]
@@ -631,7 +631,7 @@ mod tests {
             "primary_window": { "limit_window_seconds": 3600, "used_percent": 10 },
             "secondary_window": { "limit_window_seconds": 604800, "used_percent": -1 }
         }})).is_none());
-        assert!(codex_limits(vec![], 0).note.is_some());
+        assert_eq!(codex_limits(vec![], 0).note.unwrap(), "The CLI proxy has no enabled Codex accounts.");
     }
 
     #[tokio::test]
@@ -658,7 +658,8 @@ mod tests {
         let readings = usage(&proxy(url), true).await.unwrap();
         assert_eq!(readings.claude.unwrap().five_hour.unwrap().percent, 60.0);
         let limits = readings.codex.unwrap();
-        assert!(limits.note.is_some() && limits.five_hour.is_none() && limits.seven_day.is_none());
+        assert_eq!(limits.note.unwrap(), "The CLI proxy could not read Codex usage.");
+        assert!(limits.five_hour.is_none() && limits.seven_day.is_none());
     }
 
     #[tokio::test]

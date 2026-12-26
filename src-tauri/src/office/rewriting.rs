@@ -541,8 +541,9 @@ mod tests {
             assert!(why.contains("only for a tidy run, or a conversation"), "{why}");
         }
         let run = tidying(&office, &e, TidyReason::Manual);
-        for skill in ["omega-skill-craft", "../ada", "nothing"] {
-            assert!(office.rewrite_skill_tool(&model(), &run.id, &e, &json!({ "skill": skill, "text": short(&WORDS) })).await.is_err(), "{skill}");
+        for (skill, why) in [("omega-skill-craft", "managed by OmegaStar"), ("../ada", "invalid skill path"), ("nothing", "has no SKILL.md")] {
+            let refused = office.rewrite_skill_tool(&model(), &run.id, &e, &json!({ "skill": skill, "text": short(&WORDS) })).await.unwrap_err();
+            assert!(refused.message.contains(why), "{skill}: {}", refused.message);
         }
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page());
     }
