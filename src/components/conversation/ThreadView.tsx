@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, NewAttachment, Run, Thread } from "../../api/types";
 import { capitalize, firstName, relTime, typing } from "../../lib/format";
-import { dropConversation, refreshConversations, useOrg, useQuery, type Conversation } from "../../lib/hooks";
+import { fileConversations, useOrg, useQuery, type Conversation } from "../../lib/hooks";
 import { closeReader, openReader, ReaderContext, useReaderPath, type ReaderOpener } from "../../lib/reader";
 import { snoozePresets } from "../../lib/status";
 import { toast } from "../../lib/toasts";
@@ -280,18 +280,18 @@ export function ThreadSkeleton() {
  *  once, with nothing to confirm; when related runs or several threads went, it says how many, and Undo brings back
  *  exactly what it filed. Resolves false, having said why and put back what it could not file, when any failed. */
 export async function markDone(...rootIds: string[]): Promise<boolean> {
-  rootIds.forEach(dropConversation);
   const filed: string[] = [];
   let ok = true;
-  for (const runId of rootIds) {
-    try {
-      filed.push(...(await call("set_archived", { runId, archived: true })));
-    } catch (err) {
-      ok = false;
-      toast(errorMessage(err), "err");
+  await fileConversations(rootIds, async () => {
+    for (const runId of rootIds) {
+      try {
+        filed.push(...(await call("set_archived", { runId, archived: true })));
+      } catch (err) {
+        ok = false;
+        toast(errorMessage(err), "err");
+      }
     }
-  }
-  if (!ok) refreshConversations();
+  });
   const went = rootIds.filter((id) => filed.includes(id)).length;
   const also = filed.length - went;
   if (also || went > 1) {

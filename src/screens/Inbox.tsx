@@ -127,8 +127,8 @@ export function InboxScreen() {
   const pending = usePending();
   const shell = useShell();
   const archive = useQuery(() => (view === "archive" ? call("archived") : Promise.resolve(undefined)), [view], ["run:updated"]);
-  const parked = useQuery(() => call("parked_runs"), [], ["run:updated"]);
-  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
+  const parked = useQuery(() => call("parked_runs"), [], ["run:updated"], { keep: "parked_runs" });
+  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"], { keep: "alerts" });
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
   // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
