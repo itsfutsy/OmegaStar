@@ -206,9 +206,20 @@ fn is_fence(words: &str) -> bool {
     words.starts_with("~~~") || (words.starts_with("```") && !words.trim_start_matches('`').contains('`'))
 }
 
-/// The lines of `text`, a paragraph or list item that runs over several joined into one, so a rule is read whole, and a
-/// tab at the start of one read as four spaces. Pure.
+/// The lines of `text`, a paragraph or list item that runs over several joined into one, so a rule is read whole. Pure.
 fn whole_lines(text: &str) -> Vec<Line> {
+    let mut out: Vec<Line> = vec![];
+    for line in lines(text) {
+        match out.last_mut().filter(|l| line.kind == Kind::Text && matches!(l.kind, Kind::Text | Kind::Item(_))) {
+            Some(open) => open.text += &format!(" {}", line.text.trim()),
+            None => out.push(line),
+        }
+    }
+    out
+}
+
+/// Each line of `text`, a tab at the start of one read as four spaces. Pure.
+fn lines(text: &str) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
     // How far in the open fence starts, and the words of each list item still open, the outermost first.
     let (mut fence, mut items) = (None, vec![]);
@@ -236,10 +247,7 @@ fn whole_lines(text: &str) -> Vec<Line> {
         }
         // An item can open a code block of its own: "- ```".
         let edge = is_fence(if fence.is_some() { t } else { words });
-        match out.last_mut().filter(|l| kind == Kind::Text && matches!(l.kind, Kind::Text | Kind::Item(_))) {
-            Some(open) => open.text += &format!(" {t}"),
-            None => out.push(Line { kind, depth: fence.unwrap_or(depth), text: line.clone() }),
-        }
+        out.push(Line { kind, depth: fence.unwrap_or(depth), text: line.clone() });
         if edge {
             fence = if fence.is_some() { None } else { Some(line.len() - words.len()) };
         }
