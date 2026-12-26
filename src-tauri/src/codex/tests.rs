@@ -798,7 +798,8 @@ fn role_delivery_is_bound_to_the_employee_file_and_has_a_full_text_fallback() {
 #[test]
 fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
     let mut s = codex_snapshot(fixtures::employee());
-    s.run_dir = fixtures::temp_dir("recovery");
+    let dir = fixtures::temp_dir("recovery");
+    s.run_dir = dir.clone();
     let mut r = Run::new("e1", fixtures::task("Review"), "Review once.".into(), chrono::Utc::now());
     r.restarted = true;
     let log = [
@@ -825,5 +826,4 @@ fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
         assert_eq!(msg.matches("Do not publish.").count(), 1);
         assert!(msg.contains("Review once.") && msg.contains("Drafted.") && !msg.contains("Use blue."));
     }
-    std::fs::remove_dir_all(s.run_dir).unwrap();
 }

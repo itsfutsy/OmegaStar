@@ -107,13 +107,37 @@ pub fn task(label: &str) -> RunKind {
     RunKind::Task { label: label.into(), from: None, context: String::new() }
 }
 
+/// One test's own folder, removed when it drops. Name it before the office kept in it, which then closes first: Windows
+/// can't remove an open file.
+pub struct TempFolder(PathBuf);
+
+impl std::ops::Deref for TempFolder {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempFolder {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A path of its own for one test's folder, named after `tag`, not made yet.
-pub fn temp_path(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("omegastar-{tag}-{}", uuid::Uuid::new_v4()))
+pub fn temp_path(tag: &str) -> TempFolder {
+    TempFolder(std::env::temp_dir().join(format!("omegastar-{tag}-{}", uuid::Uuid::new_v4())))
 }
 
 /// A new, empty folder for one test, named after `tag`.
-pub fn temp_dir(tag: &str) -> PathBuf {
+pub fn temp_dir(tag: &str) -> TempFolder {
     let dir = temp_path(tag);
     std::fs::create_dir_all(&dir).unwrap();
     dir

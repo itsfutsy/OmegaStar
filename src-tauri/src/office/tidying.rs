@@ -819,8 +819,6 @@ mod tests {
         assert!(s.replied_at.is_some() && s.approved_at.is_some() && s.archived_at.is_some(), "approved after a question, and filed");
         assert_eq!(office.approve_tidy(&open.id).unwrap_err().message, "you already approved that tidy");
         assert_eq!(office.approve_tidy(&old.id).unwrap_err().message, "that tidy is archived, so reopen it to approve it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished tidy of `e` whose proposal waits for approval.
@@ -947,8 +945,6 @@ mod tests {
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_none(), "a page change you turned down is not proposed again");
         office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n", None).unwrap();
         assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_some(), "a new line to tidy on the page is");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -980,8 +976,6 @@ mod tests {
         succeed(&mut approved);
         page("- The app is out on Android.\n- Prices are in euros, café included.\n- Orders ship from Lyon.\n");
         assert_eq!(changes(&tidy(TidyReason::Auto)), Some(claude::PageChanges { gone: vec![], new: lines(&["- Orders ship from Lyon."]) }), "since the last tidy that checked the page");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1009,8 +1003,6 @@ mod tests {
         start(&office, &approved);
         let refused = office.supersede_rule_tool(&approved.id, rule, "send the weekly supplier summary to Maren on Mondays").unwrap_err();
         assert_eq!(refused.message, "supersede_rule is only for a tidy run that has not been approved yet");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `n` things you told `e`, a minute apart and ending an hour ago, and the tidy that finished a week before them.
@@ -1117,8 +1109,6 @@ mod tests {
         let without: Vec<String> = tidy::dropped(&snap(&rules_with), &snap(&rules_without), &[], &[]).into_iter().map(|l| l.line).collect();
         assert_eq!(lost, vec![dated, plain, reworded, taken_out], "{lost:?}");
         assert_eq!(without, vec![dated, plain, reworded, taken_out, new], "{without:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// What a tidy starting now may remove of `rule`, which one run took out of `ops` SKILL.md `deleted_days` ago and
@@ -1237,8 +1227,6 @@ mod tests {
         let next = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t);
         assert!(office.tidy_brief(&next, &e).unwrap().unwrap().unattended.is_empty(), "the next tidy reads from this one on");
         assert!(ticked(&office, &e, t + chrono::Duration::days(8)).is_none(), "and they start no other");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1260,8 +1248,6 @@ mod tests {
         handed.extend(tidy_once(&office, &e, third, true));
         assert_eq!(handed, (0..95).map(rule).collect::<Vec<_>>(), "every one once, in order");
         assert!(ticked(&office, &e, now()).is_none(), "none left, so the next waits the week");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1279,8 +1265,6 @@ mod tests {
         assert_eq!(tidy_once(&office, &e, later, true), (40..80).map(rule).collect::<Vec<_>>(), "the failed batch again");
         let last = ticked(&office, &e, now()).unwrap();
         assert_eq!(tidy_once(&office, &e, last, true), (80..95).map(rule).collect::<Vec<_>>());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Something you told `e` at `at`, in a conversation.
@@ -1322,8 +1306,6 @@ mod tests {
             "an approved tidy reviews no teaching, so it never stands in for it"
         );
         assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "and once handed, they are not handed again");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1343,8 +1325,6 @@ mod tests {
         all.sort();
         assert_eq!(handed, all, "every one once, ties at the boundary included");
         assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A long message whose key instruction sits past character 900, with a two-byte character at the cut.
@@ -1393,8 +1373,6 @@ mod tests {
         let shown: String = line.split('`').step_by(2).collect();
         assert!(shown.chars().count() < 600, "the prompt stays bounded, a file path aside: {} characters", shown.chars().count());
         assert!(reachable(&prompt, "KEY: always copy Bo on the Lyon invoices."), "the instruction past character 900 is reachable: {line}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1419,8 +1397,6 @@ mod tests {
         let office = open_office(&dir).await;
         assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..40).map(rule).collect::<Vec<_>>(), "after a restart, the same batch");
         assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (40..45).map(rule).collect::<Vec<_>>());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1470,8 +1446,6 @@ mod tests {
         drop(office);
         let office = open_office(&dir).await;
         assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "and not again after a restart");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Starts tidy `tidy` of `e` and builds its brief, as a run does. Returns the run and what it was handed.
@@ -1512,8 +1486,6 @@ mod tests {
             office.db().save_run(&tidy).unwrap();
             assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..40).map(rule).collect::<Vec<_>>(), "its batch comes again");
             assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (40..45).map(rule).collect::<Vec<_>>(), "and then the rest");
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
         }
     }
 
@@ -1530,8 +1502,6 @@ mod tests {
         // That tidy, under an older build, was handed the newest 40 rows: the 2 notes and rules 3 to 40.
         assert_eq!(tidy_once(&office, &e, new_tidy(&e), true), (0..3).map(rule).collect::<Vec<_>>(), "the 3 it never saw");
         assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1551,8 +1521,6 @@ mod tests {
         succeeded(&office, later);
         succeeded(&office, earlier);
         assert!(tidy_once(&office, &e, new_tidy(&e), true).is_empty(), "the one that saw less, finishing last, takes nothing back");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1572,8 +1540,6 @@ mod tests {
         start(&office, &tidy);
         let ok = office.supersede_rule_tool(&tidy.id, "Send the weekly supplier summary to finance every Friday", "send the weekly supplier summary to Maren on Mondays").unwrap();
         assert_eq!(ok["recorded"], true);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1590,8 +1556,6 @@ mod tests {
         office.db().insert_run(&more, &more.id).unwrap();
         let next = ticked(&office, &e, now() + chrono::Duration::days(8)).unwrap();
         assert_eq!(tidy_once(&office, &e, next, true), vec!["Cc Zoë on café orders.".to_string()], "only what came after");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1616,8 +1580,6 @@ mod tests {
         let refused = office.propose_changes_tool(&late.id, "Leave them apart.").unwrap_err();
         assert!(refused.message.starts_with("Those changes are already approved"), "{}", refused.message);
         assert_eq!(office.run(&open.id).unwrap().proposed.as_deref(), Some(revised), "an approved plan stays as approved");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1631,8 +1593,6 @@ mod tests {
         assert!(office.conversations().unwrap().inbox.is_empty(), "it never brought the proposal to you");
         let archived: Vec<String> = office.archive().unwrap().threads.into_iter().map(|t| t.root.id).collect();
         assert_eq!(archived, vec![stopped.id.clone()], "so it is in the Archive, not lost between the two");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1653,8 +1613,6 @@ mod tests {
         }
         office.approve_tidy(&open.id).unwrap();
         assert!(office.conversations().unwrap().inbox.is_empty(), "approved, it no longer waits");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1676,8 +1634,6 @@ mod tests {
         }
         assert!(office.run(&revised.id).unwrap().archived_at.is_none());
         assert!(office.run(&asked.id).unwrap().archived_at.is_some(), "an answer alone stays filed");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `r` with a card nobody has answered.
@@ -1703,8 +1659,6 @@ mod tests {
         }
         office.approve_tidy(&open.id).unwrap();
         assert!(office.conversations().unwrap().inbox.is_empty(), "nothing in it waits on you now");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1718,8 +1672,6 @@ mod tests {
         assert_eq!(office.conversations().unwrap().inbox, vec![back.id.clone()], "its card waits on you");
         office.answer_card(&back.id, 0, CardReply::Reject).unwrap();
         assert!(office.conversations().unwrap().inbox.is_empty(), "answered, it is filed again");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Writes the shared reference `name` as `text`, and gives back the path a skill points to it by.
@@ -1788,8 +1740,6 @@ mod tests {
         let queued = ticked(&office, &ada, now()).expect("a line changed in a reference Ada uses");
         assert_eq!(queued.prompt, "Tidy your skills and notes: the shared reference public-copy.md you use changed since your last tidy.");
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi's skills do not use it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     const PAGE_PROMPT: &str = "Tidy your skills and notes: the company page changed since your last tidy.";
@@ -1831,8 +1781,6 @@ mod tests {
         brief_and_end(&office, &ada, queued, false);
         let queued = ticked(&office, &ada, day(37)).expect("a failed tidy's copy is not the one compared against, so the change starts another a week on");
         assert_eq!(queued.prompt, PAGE_PROMPT);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Writes `e`'s skill `ada-billing`, at least `chars` long.
@@ -1882,8 +1830,6 @@ mod tests {
         assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "a second reason counts for nothing, so the size it was kept at does not creep up");
         billing(&office, &e, 18_200);
         assert!(long(), "it grew by more than half since that tidy kept it, so it is flagged again");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1908,8 +1854,6 @@ mod tests {
         assert_eq!(record.iter().map(|d| (d.outcome, d.reason.as_str())).collect::<Vec<_>>(), vec![(SizeOutcome::Reworded, rule)]);
         let next = tidy_from(&office, &e, 0);
         assert!(brief_and_end(&office, &e, next, true).findings.iter().all(|f| f.kind != HealthKind::TooLong), "yes or no, it was put to you");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1936,8 +1880,6 @@ mod tests {
         let next = office.tidy(&ada.id).unwrap();
         assert_eq!(next.prompt, "Tidy your skills and notes: you asked for one.");
         assert!(brief_and_end(&office, &ada, next, true).upgrade.is_none(), "once");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1968,8 +1910,6 @@ mod tests {
         let record = office.db().size_decisions(&e.id).unwrap();
         brief_and_end(&office, &e, approved("`ada-billing` now points to ada-archive instead of ada-old."), true);
         assert_eq!(office.db().size_decisions(&e.id).unwrap(), record, "nor does it replace a reason given before");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2005,8 +1945,6 @@ mod tests {
         let want = vec![hunk(&["# Public copy"], &["-   Say café,  never cafe (Zoë, 9 Dec 2026)"], &["- Say crème brûlée, never creme brulee (Zoë, 10 Dec 2026)"])];
         assert_eq!(changed, changes_of("public-copy.md", want), "since the last tidy that checked it");
         assert_eq!(brief_and_end(&office, &kofi, tidy(&kofi, TidyReason::Auto), true).references, vec![], "nor is Kofi told of it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2059,8 +1997,6 @@ mod tests {
         fs::remove_file(office.skills_dir(&e.id).join("ada-billing/log.md")).unwrap();
         brief_and_end(&office, &e, tidy_from(&office, &e, 0), true);
         assert_eq!(decided(), vec![], "no longer long, so nothing is kept about it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The line `menu-words.md` starts with, and a rewording of it.
@@ -2116,8 +2052,6 @@ mod tests {
         let brief = brief_and_end(&office, &users[1], queued[1].clone(), true);
         let want = vec![hunk(&["# Menu words"], &[MENU_WAS], &[MENU_REWORDED]), hunk(&["# Menu words"], &[], &["- Orders ship from Zürich on Mondays."])];
         assert_eq!(brief.references, changes_of("menu-words.md", want), "the rewording is still shown at the next tidy");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2156,8 +2090,6 @@ mod tests {
         assert_eq!(office.tidy_tick(day(40)).unwrap(), 1, "Pat's copy from day 10 is 30 days old, though the reference was edited that day");
         let last = office.db().tidy_runs(&pat.id).unwrap().remove(0);
         assert!(last.state == RunState::Queued && last.prompt == MENU_PROMPT, "Pat: {:?}", last.state);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Ends `tidy` as `brief_and_end` does, recorded as started on `on`. Gives back the shared references it was told of.
@@ -2219,8 +2151,6 @@ mod tests {
         assert!(told.contains(&claude::ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }), "{told:?}");
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi kept no copy of menu.md, so nothing shows when it went");
         assert_eq!(office.tidy_tick(day(120)).unwrap(), 0, "a deleted reference is told once");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2243,8 +2173,6 @@ mod tests {
 
         reference(&office, "say.md", &say("- Crème brûlée.\n- Creme brulee.\n", ""));
         assert!(ticked(&office, &ada, day(8)).is_some(), "a line moved to another section");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// One run of changed lines in a reference, under `headings`.
@@ -2294,8 +2222,6 @@ mod tests {
         assert_eq!(queued.prompt, MENU_PROMPT);
         assert_eq!(tidied_on(&office, &users[1], queued, day(22)), changes_of("menu-words.md", want));
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi does not use it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2307,8 +2233,6 @@ mod tests {
         let queued = ticked(&office, &ada, now()).expect("a line moved is material");
         let want = vec![hunk(&["# Always say", "## Examples"], &["- Crème brûlée."], &["- Creme brulee."]), hunk(&["# Never say", "## Examples"], &["- Creme brulee."], &["- Crème brûlée."])];
         assert_eq!(tidied_on(&office, &ada, queued, now()), changes_of("say.md", want));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2319,8 +2243,6 @@ mod tests {
         let told = tidied_on(&office, &ada, tidy_from(&office, &ada, 0), now());
         let want = vec![hunk(&["## Always say"], &["- Crème brûlée on the dessert menu."], &[]), hunk(&["## Never say"], &[], &["- Crème brûlée on the dessert menus."])];
         assert_eq!(told, changes_of("say.md", want));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2342,8 +2264,6 @@ mod tests {
 
         reference(&office, "say.md", "#   Menu words\n- Say   crème brûlée (Ada, 14 Dec 2026)\n\n\n-  Never say creme brulee.\n- Pay the BAS (due, 28 Feb 2027)\n");
         assert_eq!(office.tidy_tick(day(30)).unwrap(), 1, "a date the line gives is what it says, not a signature");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `menu-words.md` with `MENU_WAS` under the heading `always` and a line under `never`, then a shell block whose
@@ -2389,8 +2309,6 @@ mod tests {
         let want = vec![hunk(&["# Menu words"], &["## Always say", MENU_WAS, "- Creme brulee."], &[]), hunk(&["# Menu words", "## Never say"], &[], &[MENU_WAS, "- Creme brulee.", "## Always say"])];
         assert_eq!(told, changes_of("menu-words.md", want));
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi does not use it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2410,8 +2328,6 @@ mod tests {
         assert_eq!(office.tidy_tick(day(19)).unwrap(), 0, "with no copy, it waits for the last tidy to be 30 days old");
         let queued = ticked(&office, &ada, day(20)).expect("restored after the last tidy, though its modified time is older");
         assert_eq!(queued.prompt, "Tidy your skills and notes: the shared reference pricing.md you use changed since your last tidy.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2453,7 +2369,5 @@ mod tests {
         assert!(brief_and_end(&office, &dee, manual, true).upgrade.is_some(), "her next tidy by hand carries it");
         let u = office.db().upgrades().unwrap();
         assert_eq!([&ada, &bo, &cy, &dee].map(|e| u.of(&e.id).len()), [0, 2, 0, 0]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

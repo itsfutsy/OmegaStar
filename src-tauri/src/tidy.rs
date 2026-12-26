@@ -856,13 +856,12 @@ mod tests {
         let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[], &[]);
         assert_eq!(lines(&lost), vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)"]);
 
-        let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("tidy");
         fs::create_dir_all(dir.join("ada")).unwrap();
         fs::write(dir.join("ada/SKILL.md"), &gone).unwrap();
         assert_eq!(restore(&dir, "ada", &lost, |_| ()).unwrap().len(), 1);
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1014,9 +1013,9 @@ mod tests {
         assert_eq!(at(8, 0, &used, true).as_deref(), Some("the shared reference menu-words.md you use changed since your last tidy"), "a changed reference is said first");
     }
 
-    /// An employee folder holding `files` as (path inside it, characters). Returns the folder, which the caller removes.
-    fn folder(files: &[(&str, usize)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("omegastar-sizes-{}", uuid::Uuid::new_v4()));
+    /// An employee folder holding `files` as (path inside it, characters).
+    fn folder(files: &[(&str, usize)]) -> crate::fixtures::TempFolder {
+        let dir = crate::fixtures::temp_path("sizes");
         for (rel, n) in files {
             fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
             fs::write(dir.join(rel), "x".repeat(*n)).unwrap();
@@ -1058,7 +1057,6 @@ mod tests {
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
         let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured, references: &[], page_changed: false });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1087,12 +1085,11 @@ mod tests {
         assert_eq!(at(), None, "half as much again is not more than half");
         old("downloads/notes.zip", 1);
         assert_eq!(at().as_deref(), Some("`workspace/` grew by more than half since your last tidy"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn snapshots_leave_out_dependencies_and_data() {
-        let dir = std::env::temp_dir().join(format!("omegastar-snapshot-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("snapshot");
         let skill = dir.join("ada-reports");
         for (rel, text) in [("SKILL.md", "# Reports"), ("node_modules/x.js", "x"), ("data/pull.json", "{}"), ("log.jsonl", "{}"), ("out.csv", "a,b"), ("Rates.CSV", "a,b")] {
             fs::create_dir_all(skill.join(rel).parent().unwrap()).unwrap();
@@ -1100,7 +1097,6 @@ mod tests {
         }
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

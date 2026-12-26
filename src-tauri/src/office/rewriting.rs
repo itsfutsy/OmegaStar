@@ -376,14 +376,14 @@ fn asked(args: &Value) -> Result<Rewrite> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{self, open_office, temp_path};
+    use crate::fixtures::{self, open_office, temp_path, TempFolder};
     use crate::rewrite::fake::Fake;
 
     const WORDS: [&str; 8] = ["cash", "cards", "coins", "tips", "tax", "rent", "beans", "milk"];
 
     /// An office whose queue is held, with Ada, whose `ada-billing` page is well over its limit and holds two rules she
     /// was taught.
-    async fn billing_office(tag: &str) -> (PathBuf, Office, Employee) {
+    async fn billing_office(tag: &str) -> (TempFolder, Office, Employee) {
         let (dir, e) = (temp_path(tag), Employee { auto_tidy: true, ..fixtures::employee() });
         fs::create_dir_all(&dir).unwrap();
         {
@@ -491,13 +491,11 @@ mod tests {
 
         assert_eq!(office.revert_run(&run.id).unwrap().undone, 2, "and one Undo takes both back");
         assert_eq!((read(&office, &e, "SKILL.md"), read(&office, &e, "examples.md")), (Some(old), None));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn after_a_yes_a_rewrite_goes_in_once_it_passes() {
-        let (dir, office, e) = billing_office("rewrite-trusted").await;
+        let (_dir, office, e) = billing_office("rewrite-trusted").await;
         office.db().approve_rewrites(&e.id, now()).unwrap();
         let run = tidying(&office, &e, TidyReason::Auto);
         let said = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
@@ -508,13 +506,11 @@ mod tests {
         assert_eq!(by, vec![Some(run.id.clone()); 2], "and its history says which run, so you can undo it");
         assert_eq!(office.revert_run(&run.id).unwrap().undone, 2);
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_rewrite_that_comes_out_worse_changes_nothing_and_is_tried_only_so_often() {
-        let (dir, office, e) = billing_office("rewrite-worse").await;
+        let (_dir, office, e) = billing_office("rewrite-worse").await;
         office.db().approve_rewrites(&e.id, now()).unwrap();
         let run = tidying(&office, &e, TidyReason::Auto);
         for _ in 0..TRIES {
@@ -532,13 +528,11 @@ mod tests {
         fs::write(office.run_dir(&run.id).join("shown-long.txt"), "ada-billing/SKILL.md\n").unwrap();
         office.review_tidy(&mut done, Handed::default());
         assert_eq!(office.pages_to_rewrite(&e).unwrap(), 0);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn only_a_tidy_or_a_conversation_with_you_rewrites_a_page() {
-        let (dir, office, e) = billing_office("rewrite-who").await;
+        let (_dir, office, e) = billing_office("rewrite-who").await;
         let working = |kind: RunKind| {
             let mut r = Run::new(&e.id, kind, "go".into(), now());
             r.state = RunState::Running;
@@ -556,13 +550,11 @@ mod tests {
             assert!(office.rewrite_skill_tool(&model(), &run.id, &e, &json!({ "skill": skill, "text": short(&WORDS) })).await.is_err(), "{skill}");
         }
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_page_that_changed_since_keeps_the_change_or_goes_back_to_be_carried_over() {
-        let (dir, office, e) = billing_office("rewrite-changed").await;
+        let (_dir, office, e) = billing_office("rewrite-changed").await;
         write(&office, &e, "ada-billing", "examples.md", "# Cases\n\n- The café paid twice.\n\n## Rules word for word\n\n- Bill in euros only (taught 2026-01-01)\n");
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
@@ -574,10 +566,8 @@ mod tests {
         let words = read(&office, &e, "examples.md").unwrap();
         assert!(words.contains("- Then it paid in milk.") && words.contains("Zoë closes the till"), "both are there: {words}");
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), short(&WORDS));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
 
-        let (dir, office, e) = billing_office("rewrite-clash").await;
+        let (_dir, office, e) = billing_office("rewrite-clash").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
         end(&office, &run);
@@ -590,13 +580,11 @@ mod tests {
         let told = office.db().active_runs_of(&e.id).unwrap();
         assert!(told.len() == 1 && told[0].prompt.contains("call rewrite_skill: it goes in without a card now"), "and she is told to carry it over: {told:?}");
         assert!(told[0].kind.is_conversation(), "in a run that may");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_no_leaves_the_page_and_the_next_rewrite_asks_again() {
-        let (dir, office, e) = billing_office("rewrite-no").await;
+        let (_dir, office, e) = billing_office("rewrite-no").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
         let mut done = end(&office, &run);
@@ -613,13 +601,11 @@ mod tests {
         let next = tidying(&office, &e, TidyReason::Auto);
         let said = office.rewrite_skill_tool(&model(), &next.id, &e, &args(&short(&WORDS))).await.unwrap();
         assert_eq!(said["proposed"].as_bool(), Some(true), "{said}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_page_tried_too_often_hears_how_its_last_version_did() {
-        let (dir, office, e) = billing_office("rewrite-often").await;
+        let (_dir, office, e) = billing_office("rewrite-often").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         for _ in 0..TRIES {
             office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
@@ -627,13 +613,11 @@ mod tests {
         let why = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap_err().message;
         assert!(why.contains("was tested 4 times in this run and the last version passed") && !why.contains("worse"), "{why}");
         assert!(office.waiting_rewrite(&e).unwrap().is_some(), "and it still waits on its card");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn two_runs_at_once_put_one_first_rewrite_to_you() {
-        let (dir, office, e) = billing_office("rewrite-two").await;
+        let (_dir, office, e) = billing_office("rewrite-two").await;
         write(&office, &e, "ada-shipping", "SKILL.md", &long_page().replace("ada-billing", "ada-shipping"));
         let (tidy, other) = (tidying(&office, &e, TidyReason::Auto), tidying(&office, &e, TidyReason::Manual));
         let shipping = json!({ "skill": "ada-shipping", "text": short(&WORDS).replace("ada-billing", "ada-shipping") });
@@ -643,13 +627,11 @@ mod tests {
         assert!(refused.len() == 1 && refused[0].contains("still waits for"), "the later one hears it must wait: {refused:?}");
         let cards = [end(&office, &tidy), end(&office, &other)].into_iter().flat_map(|r| r.cards).collect::<Vec<_>>();
         assert!(cards.len() == 1 && cards[0].waiting(), "and no card is taken back unseen: {cards:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_page_whose_rewrite_passed_and_did_not_go_in_is_still_due() {
-        let (dir, office, e) = billing_office("rewrite-passed").await;
+        let (_dir, office, e) = billing_office("rewrite-passed").await;
         office.db().approve_rewrites(&e.id, now()).unwrap();
         let run = tidying(&office, &e, TidyReason::Auto);
         let page = office.skills_dir(&e.id).join("ada-billing").join("SKILL.md");
@@ -661,13 +643,11 @@ mod tests {
         office.review_tidy(&mut done, Handed::default());
         assert!(office.db().size_decisions(&e.id).unwrap().is_empty(), "it did not come out worse, so nothing says it did");
         assert_eq!(office.pages_to_rewrite(&e).unwrap(), 1);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_yes_keeps_a_rule_whose_other_copy_went_while_the_card_waited() {
-        let (dir, office, e) = billing_office("rewrite-copy").await;
+        let (_dir, office, e) = billing_office("rewrite-copy").await;
         write(&office, &e, "ada-billing", "till.md", "# Till\n\n- Bill the café before noon because Zoë closes the till then (taught 2026-02-01)\n");
         let run = tidying(&office, &e, TidyReason::Auto);
         let said = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
@@ -677,10 +657,8 @@ mod tests {
         let why = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().message;
         assert!(why.contains("Nothing was changed yet"), "{why}");
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page(), "the only copy left stays");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
 
-        let (dir, office, e) = billing_office("rewrite-copy-test").await;
+        let (_dir, office, e) = billing_office("rewrite-copy-test").await;
         office.db().approve_rewrites(&e.id, now()).unwrap();
         write(&office, &e, "ada-billing", "till.md", "# Till\n\n- Bill the café before noon because Zoë closes the till then (taught 2026-02-01)\n");
         let run = tidying(&office, &e, TidyReason::Auto);
@@ -691,13 +669,11 @@ mod tests {
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), long_page());
         let said = office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
         assert_eq!((said["changed"].as_bool(), said["rulesKeptWordForWord"].as_u64()), (Some(true), Some(2)), "and the next try copies it: {said}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn undo_takes_a_rewrite_back_whole_or_not_at_all() {
-        let (dir, office, e) = billing_office("rewrite-undo").await;
+        let (_dir, office, e) = billing_office("rewrite-undo").await;
         office.db().approve_rewrites(&e.id, now()).unwrap();
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
@@ -708,13 +684,11 @@ mod tests {
         assert_eq!((done.undone, done.kept.iter().map(|k| k.file.as_str()).collect::<BTreeSet<_>>()), (0, BTreeSet::from(["SKILL.md", "examples.md"])));
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), reworded);
         assert!(read(&office, &e, "examples.md").unwrap().contains("Zoë closes the till"), "the short page keeps the words behind it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_run_with_no_room_for_a_card_leaves_the_one_that_waits() {
-        let (dir, office, e) = billing_office("rewrite-full").await;
+        let (_dir, office, e) = billing_office("rewrite-full").await;
         let first = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &first.id, &e, &args(&short(&WORDS))).await.unwrap();
         end(&office, &first);
@@ -728,13 +702,11 @@ mod tests {
         assert!(office.waiting_rewrite(&e).unwrap().is_some());
         assert!(office.answer_card(&first.id, 0, CardReply::Choice { index: 0 }).unwrap().is_empty(), "and its yes still works");
         assert_eq!(read(&office, &e, "SKILL.md").unwrap(), short(&WORDS));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_yes_to_a_page_that_is_gone_says_so_and_starts_nothing() {
-        let (dir, office, e) = billing_office("rewrite-gone").await;
+        let (_dir, office, e) = billing_office("rewrite-gone").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         office.rewrite_skill_tool(&model(), &run.id, &e, &args(&short(&WORDS))).await.unwrap();
         end(&office, &run);
@@ -744,13 +716,11 @@ mod tests {
         assert_eq!((runs(&office, &e), read(&office, &e, "examples.md")), (0, None));
         assert!(!office.db().rewrites_approved(&e.id).unwrap(), "no page went in, so the next still asks");
         assert!(office.answer_card(&run.id, 0, CardReply::Reject).unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_file_named_like_another_but_for_its_capitals_never_reaches_a_card() {
-        let (dir, office, e) = billing_office("rewrite-capitals").await;
+        let (_dir, office, e) = billing_office("rewrite-capitals").await;
         let run = tidying(&office, &e, TidyReason::Auto);
         let text = short(&WORDS).replace("`examples.md`", "`examples.md` or `Examples.md`");
         let why = office.rewrite_skill_tool(&model(), &run.id, &e, &json!({ "skill": "ada-billing", "text": text, "beside": { "Examples.md": "- The café paid twice." } })).await.unwrap_err().message;
@@ -758,8 +728,6 @@ mod tests {
         assert!(end(&office, &run).cards.is_empty());
         // Were one to come through all the same, holding both is holding one, not waiting on itself for good.
         assert_eq!(office.hold_all(&e.id, "ada-billing", ["Examples.md", "examples.md"].map(String::from).into()).unwrap().len(), 1);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -768,7 +736,6 @@ mod tests {
         write_all(&dir.join(SCRATCH).join("a-test"), &BTreeMap::from([("SKILL.md".to_string(), long_page())])).unwrap();
         drop(open_office(&dir).await);
         assert!(!dir.join(SCRATCH).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -822,8 +789,6 @@ mod tests {
         office.rewrite_skill_tool(&model(), &third.id, &e, &a).await.unwrap();
         finish(&third);
         assert_eq!(due(), 0, "and with none left it is done");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Prints what the real test finds. `was` and `now` in the folder are the skill before and after, each whole.
@@ -836,8 +801,8 @@ mod tests {
             Ok("codex") => Model { harness: Harness::Codex, program: codex::locate(None).expect("Codex"), env: vec![] },
             _ => Model { harness: Harness::Claude, program: claude::locate(None).expect("Claude Code"), env: vec![] },
         };
-        let scratch = Scratch(temp_path("rewrite-live"));
-        let (a, b, empty) = (scratch.0.join("a"), scratch.0.join("b"), scratch.0.join("c"));
+        let scratch = temp_path("rewrite-live");
+        let (a, b, empty) = (scratch.join("a"), scratch.join("b"), scratch.join("c"));
         for (from, to) in [("was", &a), ("now", &b)] {
             let files: BTreeMap<String, String> = fs::read_dir(dir.join(from)).unwrap().flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), fs::read_to_string(f.path()).unwrap())).collect();
             write_all(to, &files).unwrap();

@@ -637,7 +637,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::Fake;
     use super::*;
-    use crate::fixtures::temp_dir;
+    use crate::fixtures::{temp_dir, TempFolder};
 
     const PAGE: &str = "---\nname: ada-billing\ndescription: Use when you bill a customer.\n---\n\n# Billing\n\n## Rules\n\n\
 - Bill the café on the 28 February run, never later (taught 2026-02-01)\n\
@@ -806,7 +806,7 @@ mod tests {
     }
 
     /// A folder with the skill as it was, as it would be, and an empty one.
-    fn folders(tag: &str, was: &str, now: &str) -> std::path::PathBuf {
+    fn folders(tag: &str, was: &str, now: &str) -> TempFolder {
         let dir = temp_dir(tag);
         for (name, text) in [("a", was), ("b", now)] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
@@ -843,6 +843,5 @@ mod tests {
 
         let few = Fake { words: vec!["cash"], ..Default::default() };
         assert!(test(&few, "Ada", "SKILL.md", at(), &[], None).await.is_err(), "too few situations judge nothing");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

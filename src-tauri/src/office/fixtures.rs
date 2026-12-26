@@ -1,17 +1,11 @@
 //! Test helpers the office's tool and hand-off tests share.
 
 use super::*;
-use crate::fixtures::{acme, employee_named, open_office, temp_path};
+use crate::fixtures::{acme, employee_named, open_office, temp_path, TempFolder};
 
 pub(super) struct Office0 {
-    pub(super) dir: PathBuf,
     pub(super) db: Store,
-}
-
-impl Drop for Office0 {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
+    pub(super) dir: TempFolder,
 }
 
 /// A temp store whose CEO is called Pat.

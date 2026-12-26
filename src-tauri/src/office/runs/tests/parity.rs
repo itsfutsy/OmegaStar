@@ -164,11 +164,12 @@ async fn a_live_correction_is_distilled() {
 }
 
 /// A new office where Ada has the files OMEGASTAR_REWRITE names as her `ada-billing` skill, able to start real runs.
+/// Its folder stays, for you to read what the run wrote.
 async fn live_office(tag: &str) -> (PathBuf, Office, Employee) {
     let bridge = PathBuf::from(std::env::var_os("OMEGASTAR_TEST_BRIDGE").expect("Set OMEGASTAR_TEST_BRIDGE to the built desktop binary"));
     assert!(bridge.is_absolute() && bridge.is_file());
     let from = PathBuf::from(std::env::var_os("OMEGASTAR_REWRITE").expect("Set OMEGASTAR_REWRITE to the folder"));
-    let dir = temp_dir(tag);
+    let dir = std::mem::ManuallyDrop::new(temp_dir(tag)).to_path_buf();
     let office = open_office(&dir).await;
     *lock(&office.0.account) = Some((now(), None));
     let e = Employee { harness: Some(Harness::Claude), ..employee_named("Ada") };

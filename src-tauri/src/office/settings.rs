@@ -995,7 +995,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let other = office.refresh_usage().await.codex.unwrap();
         assert!(other.accounts.is_empty() && other.five_hour.is_none() && other.seven_day.is_none());
         assert!(other.note.is_some());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1013,7 +1012,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(office.codex_pool_reset().await.map(|t| t.timestamp()), Some(2000000000), "its only account's 5-hour window resets then");
         office.0.proxy_refused.store(true, Ordering::Relaxed);
         assert_eq!(office.codex_pool_reset().await, None, "a refused key is not tried again");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1045,7 +1043,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         office.refresh_usage().await;
         let u = office.usage_limits();
         assert_eq!((u.proxy_issue, u.five_hour.map(|w| w.percent)), (None, Some(60.0)));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1061,8 +1058,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         office.tick(until).unwrap();
         assert!(office.usage_limits().held_until.is_none());
         assert!(!office.save_settings_edit(edit, false).unwrap().paused, "an explicit resume still works");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1077,7 +1072,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert!(office.save_settings(with(1320, 1440)).is_err(), "midnight is minute 0");
         let saved = office.save_settings(with(1320, 480)).unwrap();
         assert_eq!(office.settings().unwrap().notifications, saved.notifications, "overnight, 10 pm to 8 am");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1090,7 +1084,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(office.save_settings(with(None)).unwrap().time_zone.as_deref(), Some("Australia/Sydney"), "leaving it out keeps it");
         assert_eq!(office.save_settings(with(Some("Europe/London"))).unwrap().time_zone.as_deref(), Some("Europe/London"));
         assert_eq!(office.settings().unwrap().zone(), chrono_tz::Europe::London);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1136,7 +1129,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         settings.proxy.url = "http://another.example".into();
         assert!(office.save_settings(settings).is_err());
         drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1169,9 +1161,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert!(restored.join("backup.json").is_file());
         again.backup_now().await.expect("a restored office backs up again");
         drop(again);
-        for d in [dir, backups, restored] {
-            let _ = fs::remove_dir_all(d);
-        }
     }
 
     /// An older build had a switch that put the proxy's keys in backups. An office that had it on opens, keeps its keys,
@@ -1203,9 +1192,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let saved = Store::open(&restored.join("office.db")).unwrap().settings().unwrap().unwrap();
         assert_eq!(saved.proxy, ProxySettings { url: s.proxy.url, ..Default::default() }, "the address stays, the keys do not");
         assert_eq!(saved.backup, s.backup);
-        for d in [dir, backups, restored] {
-            let _ = fs::remove_dir_all(d);
-        }
     }
 
     #[test]
@@ -1227,9 +1213,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
             drop(free);
             drop(office.0.backing_up.lock().await);
             drop(office);
-            for d in [dir, backups] {
-                let _ = fs::remove_dir_all(d);
-            }
         });
     }
 
@@ -1275,9 +1258,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(told_of().len(), 2);
         assert_eq!(told_of()[1], backup::alert_body(Some(last_at), &e.message, Local::now()), "the attempt that first finds it up pops up");
         drop(office);
-        for d in [dir, backups] {
-            let _ = fs::remove_dir_all(d);
-        }
     }
 
     #[tokio::test]
@@ -1301,9 +1281,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         }
         assert_eq!(told.0.lock().unwrap().len(), 1, "one pop-up for the stretch");
         drop(office);
-        for d in [dir, backups] {
-            let _ = fs::remove_dir_all(d);
-        }
     }
 
     #[tokio::test]
@@ -1338,8 +1315,6 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         let gone = office.run_detail(&old.id).unwrap();
         assert!(gone.events.is_empty());
         assert_eq!(gone.run.summary.as_deref(), Some("All done."), "the row and its report stay");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

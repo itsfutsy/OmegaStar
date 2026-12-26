@@ -494,7 +494,7 @@ mod tests {
     async fn early_notifications_cannot_redirect_steering_or_cancel_another_turn() {
         let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
-        let threads = crate::fixtures::temp_dir("bridge");
+        let folder = crate::fixtures::temp_dir("bridge");
         let input = |text: &str| Input { text: text.into(), uuid: None };
         let mut b = Bridge {
             server,
@@ -508,7 +508,7 @@ mod tests {
             wait_for_end: false,
             interrupt: false,
             deferred: None,
-            threads,
+            threads: folder.clone(),
             deadline: None,
             giving_up: false,
         };
@@ -537,7 +537,6 @@ mod tests {
         let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "turn/interrupt");
         assert_eq!(request["params"], json!({"threadId":"p","turnId":"next"}));
-        std::fs::remove_dir_all(b.threads).unwrap();
     }
 
     #[cfg(unix)]
@@ -547,6 +546,7 @@ mod tests {
         let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
         let mut tr = Translator::default();
         tr.begin("p", "current");
+        let folder = crate::fixtures::temp_dir("bridge-wait");
         let mut b = Bridge {
             server,
             tr,
@@ -559,7 +559,7 @@ mod tests {
             wait_for_end: false,
             interrupt: false,
             deferred: None,
-            threads: crate::fixtures::temp_dir("bridge-wait"),
+            threads: folder.clone(),
             deadline: None,
             giving_up: false,
         };
@@ -594,6 +594,5 @@ mod tests {
         b.server_line(done).await.unwrap();
         b.time_wait();
         assert!(!b.giving_up && b.deadline.is_none(), "a turn that ended leaves nothing to time");
-        std::fs::remove_dir_all(b.threads).unwrap();
     }
 }

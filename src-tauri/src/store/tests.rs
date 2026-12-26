@@ -1,13 +1,7 @@
 use super::*;
-use crate::{fixtures, threads};
+use crate::fixtures::{self, temp_dir};
+use crate::threads;
 use chrono::Utc;
-use std::path::PathBuf;
-
-fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("omegastar-store-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// An employee reporting to `manager_id`, or to you.
 fn employee(name: &str, manager_id: Option<&str>) -> Employee {
@@ -71,7 +65,7 @@ fn a_failed_commit_rolls_back_and_leaves_the_connection_usable() {
 
 #[test]
 fn the_opening_note_queries() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -110,14 +104,11 @@ fn the_opening_note_queries() {
     insert(run(&ada, RunKind::Delegated { parent_run_id: "long-ago".into() }, RunState::Succeeded), 300, "a3");
     assert_eq!(db.parents_since(at(60)).unwrap(), HashSet::from([asker.id.clone()]));
     assert_eq!(db.parents_since(at(400)).unwrap(), HashSet::from([asker.id, "long-ago".to_string()]));
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_unreadable_row_is_left_out() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -172,14 +163,11 @@ fn an_unreadable_row_is_left_out() {
         .unwrap();
     assert!(db.watched_requests().unwrap().is_empty());
     assert!(db.requests_of_run(&queued_id).unwrap().is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn unreadable_running_rows_are_lost() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -210,9 +198,6 @@ fn unreadable_running_rows_are_lost() {
         let next = run(&ada, RunKind::Manual, RunState::Running);
         assert!(db.insert_run(&next, session).unwrap(), "a new run takes {session}");
     }
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The plan SQLite picks for `sql` with `n` values bound, one line per step.
@@ -225,7 +210,7 @@ fn plan(db: &Store, sql: &str, n: usize) -> String {
 
 #[test]
 fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_opening() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -287,13 +272,11 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
     assert_eq!(db.open_checks_in_work(&w).unwrap(), vec![check]);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_conversation_comes_whole_from_any_of_its_runs_and_brings_no_other() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     let bo = employee("Bo", Some(&ada.id));
@@ -328,14 +311,11 @@ fn a_conversation_comes_whole_from_any_of_its_runs_and_brings_no_other() {
     assert_eq!(ids(&db.conversation_runs(std::slice::from_ref(&from_turn)).unwrap()), ids(std::slice::from_ref(&from_turn)));
     assert_eq!(ids(&db.conversation_runs(&[report, from_turn.clone()]).unwrap()), ids(&[reply, ask, deeper, answer, from_turn]));
     assert!(db.conversation_runs(&[]).unwrap().is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_old_office_still_opens() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
@@ -398,14 +378,11 @@ INSERT INTO runs(id, employee_id, lane, state, session, inited, created_at, data
     assert_eq!(s.backup, BackupSettings::default());
     assert_eq!(s.watch, WatchSettings::default());
     assert_eq!((s.notifications.mode, s.notifications.quiet), (NotifyMode::Batched, None));
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn news_is_unread_until_marked() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     let news = |text: &str, mins: i64| News {
@@ -432,14 +409,11 @@ fn news_is_unread_until_marked() {
     assert_eq!(db.unread_news_of("r2").unwrap(), 0);
     assert_eq!(db.unread_news_of("r1").unwrap(), 1);
     assert_eq!(db.unread_news(&bo.id).unwrap(), vec![earlier, later]);
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn news_since_an_instant_counts_read_and_unread() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     let news = |text: &str, mins: i64| News {
@@ -461,14 +435,11 @@ fn news_since_an_instant_counts_read_and_unread() {
     let since: Vec<String> = db.news_since(&bo.id, Utc::now() - chrono::Duration::minutes(20)).unwrap().into_iter().map(|n| n.text).collect();
     assert_eq!(since, vec!["The till is counted.", "The door is locked."], "read or not, oldest first, none from before");
     assert!(db.news_since(&ada.id, Utc::now() - chrono::Duration::minutes(20)).unwrap().is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn answered_cards_are_your_decisions_this_session_has_not_heard() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     let card = |question: &str, ask: CardAsk, how: AnswerHow, mins: i64, held: bool| {
@@ -523,14 +494,11 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
     assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_skill_keeps_its_latest_use() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (used, since) = db.skill_use("e1").unwrap();
     assert!(used.is_empty() && since <= Utc::now());
@@ -552,14 +520,11 @@ fn a_skill_keeps_its_latest_use() {
     drop(db);
     let db = Store::open(&dir.join("office.db")).unwrap();
     assert!(db.skill_use("e1").unwrap().1 > since, "an office that counted only the Skill tool starts counting again");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn taught_since_keeps_only_your_own_words() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -581,9 +546,6 @@ fn taught_since_keeps_only_your_own_words() {
     let taught: Vec<String> = db.taught_since(&ada.id, None, Some(10)).unwrap().into_iter().map(|(_, t)| t).collect();
     assert_eq!(taught.len(), 1, "{taught:?}");
     assert!(taught[0].ends_with("Try the other folder."));
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn tables(db: &Store) -> BTreeSet<String> {
@@ -594,7 +556,7 @@ fn tables(db: &Store) -> BTreeSet<String> {
 
 #[test]
 fn a_briefs_table_is_left_alone() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -625,21 +587,15 @@ CREATE INDEX IF NOT EXISTS briefs_by_session ON briefs(employee_id, session, cre
         v
     };
     assert_eq!(rows, vec![("b1".to_string(), brief.to_string())]);
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_fresh_office_has_no_briefs_table() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let t = tables(&db);
     assert!(t.contains("runs"));
     assert!(!t.contains("briefs") && !t.contains("briefs_by_session"));
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn with_card(mut r: Run, ask: CardAsk, answered: bool) -> Run {
@@ -651,7 +607,7 @@ fn with_card(mut r: Run, ask: CardAsk, answered: bool) -> Run {
 
 #[test]
 fn a_runs_one_card_becomes_its_list_once() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -675,13 +631,11 @@ fn a_runs_one_card_becomes_its_list_once() {
     assert!(!raw_json.contains("\"card\""), "{raw_json}");
     assert_eq!(ids(&db.open_topic_runs("chore:chrome").unwrap()), ids(&[get("chore")]));
     assert_eq!(ids(&db.open_cards(&ada.id).unwrap()), ids(&[get("chore"), get("choice")]));
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn revisions_of_dependency_and_data_files_are_dropped_once() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -704,13 +658,11 @@ fn revisions_of_dependency_and_data_files_are_dropped_once() {
     revise("ada-reports", "late.json");
     db.drop_unrecorded_revisions().unwrap();
     assert!(files().contains("late.json"), "it runs once");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_approved_tidy_filed_with_an_open_card_comes_back_once() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -735,13 +687,11 @@ fn an_approved_tidy_filed_with_an_open_card_comes_back_once() {
     let late = filed(None);
     db.surface_hidden_cards().unwrap();
     assert!(get(&late).archived_at.is_some(), "it runs once");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn open_cards_are_found_by_chore_and_by_schedule() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -789,14 +739,11 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
     let newer = scheduled("s1", 5, choices(), false);
     let found = db.open_cards_of_schedule("s1", newer.created_at).unwrap();
     assert_eq!(found.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![older.id, older_items.id, put_off.id]);
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn cards_said_later_to_parked_and_withdrawn_are_found() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     db.save_employee(&ada).unwrap();
@@ -832,13 +779,11 @@ fn cards_said_later_to_parked_and_withdrawn_are_found() {
     assert!(db.withdrew_since(&ada.id, "ask:boost", now - chrono::Duration::minutes(15)).unwrap());
     assert!(!db.withdrew_since(&bo.id, "ask:boost", now - chrono::Duration::minutes(15)).unwrap(), "someone else's");
     assert!(!db.withdrew_since(&ada.id, "ask:other", now - chrono::Duration::minutes(15)).unwrap());
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_due_check_is_run_once() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -890,9 +835,6 @@ fn a_due_check_is_run_once() {
     assert_eq!((to_run(&db), ahead(&db)), (vec![], vec![later.id.clone()]));
     db.save_check(&Check { due_at: now + hour * 2, ..asked.clone() }).unwrap();
     assert_eq!(ahead(&db), vec![later.id, asked.id.clone()], "set again for a later day, it runs again");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One of each kind of run. `i` makes its ids unique, since `insert_run` skips a second run of the
@@ -929,7 +871,7 @@ fn every_kind(i: usize) -> Vec<RunKind> {
 
 #[test]
 fn the_inbox_query_matches_reaches_you() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     let bo = employee("Bo", Some(&ada.id));
@@ -979,14 +921,11 @@ fn the_inbox_query_matches_reaches_you() {
         .collect();
     assert!(differ.is_empty(), "the query and reaches_you differ on {differ:#?}");
     assert!(!want.is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_routine_line_counts_what_its_runs_did_since_it_began() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     // Ada reports to you, Bo to Ada, and Cy to a person in the team who is no agent.
     // Ada is autonomous, so her routine's condition runs.
@@ -1155,7 +1094,7 @@ fn a_routine_line_counts_what_its_runs_did_since_it_began() {
 
 #[test]
 fn the_weekly_review_counts() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", Some("x")));
     db.save_employee(&ada).unwrap();
@@ -1215,15 +1154,12 @@ fn the_weekly_review_counts() {
     let found: Vec<(String, String)> = db.unattended_revisions(&ada.id, since).unwrap().into_iter().map(|(rev, r)| (rev.id, r.id)).collect();
     assert_eq!(found, vec![(newer, asker.id.clone()), (older, delegated.id.clone())]);
     assert!(db.unattended_revisions(&bo.id, since).unwrap().is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A working conversation counts as you watching; the turn a card tap starts and a due check's turn do not.
 #[test]
 fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1242,7 +1178,7 @@ fn a_card_tap_or_a_due_check_turn_is_not_you_watching() {
 /// The keepers are seeded once, kept across a reopen, and change only through `set_reference_keeper`.
 #[test]
 fn reference_keepers_are_seeded_once_and_change_only_when_set() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let seed = |pairs: &[(&str, &str)]| db.seed_reference_keepers(&pairs.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()).unwrap();
     assert!(seed(&[("forums.md", "Ada")]));
@@ -1257,13 +1193,11 @@ fn reference_keepers_are_seeded_once_and_change_only_when_set() {
     let db = Store::open(&dir.join("office.db")).unwrap();
     assert!(!db.seed_reference_keepers(&BTreeMap::from([("forums.md".to_string(), "ada".to_string())])).unwrap(), "nor after the office opens again");
     assert_eq!(db.reference_keeper("forums.md").unwrap(), None);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_conversation_with_you_is_found_while_it_runs() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     db.save_employee(&ada).unwrap();
@@ -1293,9 +1227,6 @@ fn a_conversation_with_you_is_found_while_it_runs() {
     assert!(!db.revised_since("@own", "what-you-own.md", Some(&bo.id), start).unwrap());
     revise(&bo, "@company", "CLAUDE.md", start + chrono::Duration::minutes(2));
     assert!(db.revised_since("@company", "CLAUDE.md", None, start).unwrap());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 
@@ -1305,7 +1236,7 @@ fn sweep(id: &str, label: &str, quiet: bool, review: bool, slot: Ts) -> RunKind 
 
 #[test]
 fn usage_week_respects_local_days_and_latest_routine_metadata() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1334,7 +1265,7 @@ fn usage_week_respects_local_days_and_latest_routine_metadata() {
 
 #[test]
 fn usage_counts_what_runs_did_and_cost() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     db.save_employee(&ada).unwrap();
@@ -1386,14 +1317,11 @@ fn usage_counts_what_runs_did_and_cost() {
     assert_eq!(of(&ada), Some((ada.id.clone(), 6, 2, 1, 1, 2.0)), "finished runs since then, everything they did and cost");
     assert_eq!(of(&bo), Some((bo.id.clone(), 2, 0, 0, 0, 0.05)));
     assert_eq!(usage.len(), 2);
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn search_finds_runs_by_their_words_newest_first() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo, cy) = (employee("Ada", None), employee("Bo", None), employee("Cy", None));
     for e in [&ada, &bo, &cy] {
@@ -1421,14 +1349,11 @@ fn search_finds_runs_by_their_words_newest_first() {
     assert_eq!(found("  Invoice ", 2), vec![carded, reported]);
     assert!(found("refund", 10).is_empty());
     assert!(found("  ", 10).is_empty());
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_latest_number_and_report_are_found() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1492,14 +1417,11 @@ fn the_latest_number_and_report_are_found() {
     });
     assert_eq!(db.last_report(&ada.id, since).unwrap().map(|r| r.id), Some(raised), "a quiet run that raised something");
     assert_eq!(db.last_report(&ada.id, t + chrono::Duration::hours(1)).unwrap(), None);
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn runs_about_a_request_are_found_by_kind() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1517,9 +1439,6 @@ fn runs_about_a_request_are_found_by_kind() {
     assert!(!db.has_run_for("q1", RequestRun::Unanswered).unwrap());
     assert_eq!(db.active_run_for("q2", RequestRun::Unanswered).unwrap().map(|r| r.id), Some(unanswered.id));
     assert!(!db.has_run_for("q2", RequestRun::Nudge).unwrap(), "another request's kind");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1543,7 +1462,7 @@ fn sql_fragments_match_the_rules_they_mirror() {
 
 #[test]
 fn team_stats_lists_each_card_that_asked_you_who_asked_it_and_whether_you_answered() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
@@ -1582,14 +1501,11 @@ fn team_stats_lists_each_card_that_asked_you_who_asked_it_and_whether_you_answer
         ],
         "each ask names who asked; your answers, Later included, carry a time; replaced and withdrawn ones never reached an answer; news is no ask; a run still working counts from when it began"
     );
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
@@ -1624,9 +1540,6 @@ fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
         ],
         "every report kept, oldest first, each with its review's time; a run with no number adds nothing"
     );
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A message you wrote yourself to `e`, or one OmegaStar wrote for you from a tap when `omega_wrote`, queued now.
@@ -1644,7 +1557,7 @@ fn reply_to(to: &str) -> RunKind {
 #[test]
 fn the_sidebar_asks_come_due_at_your_thirtieth_own_message_and_never_return_once_answered() {
     use SidebarAsk::{Phone, Star};
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -1681,8 +1594,6 @@ fn the_sidebar_asks_come_due_at_your_thirtieth_own_message_and_never_return_once
     drop(db);
     let db = Store::open(&path).unwrap();
     assert_eq!(db.due_asks().unwrap(), vec![], "still answered after the office reopens");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Writes 30 messages of yours as an older build did, which counts nothing when it writes a run.
@@ -1696,7 +1607,7 @@ fn old_messages(db: &Store, ada: &Employee) {
 
 #[test]
 fn messages_sent_before_the_asks_existed_count_when_the_office_opens() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -1707,13 +1618,11 @@ fn messages_sent_before_the_asks_existed_count_when_the_office_opens() {
     drop(db);
     let db = Store::open(&path).unwrap();
     assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone, SidebarAsk::Star], "30 messages from an older build make both due straight after updating");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_office_that_answered_the_star_gets_the_phone_app_ask_straight_after_updating() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -1724,13 +1633,11 @@ fn an_office_that_answered_the_star_gets_the_phone_app_ask_straight_after_updati
     drop(db);
     let db = Store::open(&path).unwrap();
     assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn answering_an_ask_before_it_is_due_keeps_it_away() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1739,13 +1646,11 @@ fn answering_an_ask_before_it_is_due_keeps_it_away() {
         message(&db, &ada, fixtures::task("Book the venue"), false);
     }
     assert_eq!(db.due_asks().unwrap(), vec![SidebarAsk::Phone]);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
@@ -1776,14 +1681,11 @@ fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
     want.sort();
     assert_eq!(seen, want, "every model summed, per day; asked-for work counts to whoever did it; finished runs only, failures counted; a run from before tokens were kept adds nothing");
     assert!(s.staff.iter().find(|x| x.employee_id == bo.id).unwrap().departed_at.is_some(), "staff keeps who left");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn everyone_already_hired_is_due_each_upgrade_once() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     assert!(db.upgrades().unwrap().due.is_empty(), "a new office starts current");
@@ -1806,13 +1708,11 @@ fn everyone_already_hired_is_due_each_upgrade_once() {
     let u = db.upgrades().unwrap();
     assert!(u.of(&ada.id).is_empty() && u.of(&maren.id).is_empty(), "a new hire is never added, and it is set only once");
     assert_eq!(u.of(&kofi.id).len(), 3);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_office_saved_with_the_restructure_still_due_reads_as_version_one() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
@@ -1835,13 +1735,11 @@ fn an_office_saved_with_the_restructure_still_due_reads_as_version_one() {
     drop(db);
     let db = Store::open(&path).unwrap();
     assert_eq!(db.upgrades().unwrap(), u, "reopening marks nobody twice, and a new hire is never due");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn condition_results_racing_on_separate_connections_all_count() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let path = dir.join("office.db");
     let db = Store::open(&path).unwrap();
     let ada = employee("Ada", None);
@@ -1890,14 +1788,11 @@ fn condition_results_racing_on_separate_connections_all_count() {
     assert!(!db.record_condition("s1", "./new-orders.sh", Utc::now(), ConditionOutcome::Nothing, None).unwrap(), "a deleted routine records nothing");
     db.save_schedule(&s, Utc::now()).unwrap();
     assert_eq!(db.condition_log("s1", "./new-orders.sh").unwrap(), None, "its record went with it");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
-    let dir = temp_dir();
+    let dir = temp_dir("store");
     let db = Store::open(&dir.join("office.db")).unwrap();
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
@@ -1917,6 +1812,4 @@ fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
     insert(RunKind::Scheduled { schedule_id: "old-office".into(), slot: slot(2), label: "Office review".into(), quiet: false, model: None, effort: None, review: false, office: true }, 2);
     let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
     assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, either review and a check are not");
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }

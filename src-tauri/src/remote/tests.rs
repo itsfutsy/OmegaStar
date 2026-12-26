@@ -734,7 +734,6 @@ async fn a_sandbox_never_links_a_phone() {
     let remote = Remote::new(fake_relay().await);
     remote.start(crate::fixtures::open_office(&dir).await);
     assert_eq!(remote.pair_start().await.unwrap_err().message, NO_LINK);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Pairs a real phone through the relay at `OMEGASTAR_RELAY` and serves it the fixture office for `REMOTE_E2E_SECS`
