@@ -458,9 +458,9 @@ impl Office {
     /// for the caller's run nobody is watching, changes a reference the caller keeps by the office's record
     /// (`Store::reference_keeper`), the only place a keeper is read from: no text on disk or in a revision makes anyone
     /// its keeper. The change starts from the text the run accepts (`accepted_reference`), and its front matter stays
-    /// as it is there. OmegaStar ends each line the change adds or rewrites with the caller's name and today's date in
-    /// place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it as
-    /// the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
+    /// as it is there. OmegaStar ends each line of prose the change adds or rewrites with the caller's name and today's
+    /// date in place of any it had (`signed`), takes its top line from the record (`with_keeper`), writes it, records it
+    /// as the run's change from the accepted text to the new one, and tells it (`tell_reference_change`). Another run's
     /// direct write still on disk stays there for that run's own end to settle (`merged`). Refused when
     /// the reference is not on disk now, as when another run deleted or moved it. One that never was there, sent whole, is
     /// put to you on a card instead (`propose_reference`), and so is a change to one nobody keeps
@@ -548,7 +548,7 @@ impl Office {
         Ok(json!({ "changed": true, "reference": name, "told": told }))
     }
 
-    /// Puts the new shared reference `name` to you on a card that shows its whole `text`, each line signed and `caller`
+    /// Puts the new shared reference `name` to you on a card that shows its whole `text`, its prose signed and `caller`
     /// named as its keeper, for Use it to make it (`carry_out`). Nothing is written to the shared references until then.
     /// The card's topic names the caller, so a newer version of theirs takes its place, and a colleague's is another card.
     fn propose_reference(&self, run: &Run, caller: &Employee, name: &str, text: &str) -> Result<Value> {
@@ -1383,15 +1383,15 @@ fn unsigned<'a>(line: &'a str, signers: &HashSet<String>) -> &'a str {
 }
 
 /// `text` with each line of its body that is not in `base` (compared trimmed) ending with `({name}, {date})` in place of
-/// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings and front
-/// matter stay as they are, and so do line endings. Pure.
+/// any such endings it had, so OmegaStar, not the writer, says who changed it and when. Blank lines, headings, code, the
+/// rows of a table and front matter stay as they are, and so do line endings. Pure.
 fn signed(text: &str, base: &str, name: &str, date: &str, signers: &HashSet<String>) -> String {
     let had: HashSet<&str> = own_skills::front_matter(base).1.lines().map(str::trim).collect();
     let (front, body) = own_skills::front_matter(text);
     let mut out = front.to_string();
-    for line in body.split_inclusive('\n') {
+    for (line, verbatim) in body.split_inclusive('\n').zip(crate::rewrite::verbatim(body)) {
         let content = line.trim_end_matches(['\n', '\r']);
-        if content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
+        if verbatim || content.trim().is_empty() || heading(content) || had.contains(content.trim()) {
             out += line;
         } else {
             out += &format!("{} ({name}, {date}){}", unsigned(content, signers), &line[content.len()..]);
@@ -2573,6 +2573,37 @@ mod tests {
         assert_eq!(unsigned("- A rule (ada, 9 Dec 2026) (Bo, 9 December 2026).", &signers), "- A rule", "every ending goes");
         for line in ["- Ask (Bo)", "- Ask (later, maybe)", "- (Ada, 9 Dec 2026", "- Café (, 9 Dec 2026)", "- Price rises to $10 (from $8, 1 Jan 2027)", "- Pay the BAS (due, 28 Feb 2027)", "- Closed (the shop and the café, 25 Dec 2026)"] {
             assert_eq!(unsigned(line, &signers), line, "not an ending: {line}");
+        }
+    }
+
+    /// A name on the end of a command or a row breaks it for whoever copies it.
+    #[test]
+    fn office_signs_no_line_of_code_and_no_row_of_a_table() {
+        let signers: HashSet<String> = ["ada"].map(String::from).into();
+        let by_ada = |text: &str| signed(text, "", "Ada", "13 Dec 2026", &signers);
+        for set in [
+            "```sh\n./café.sh --all \\\n  --quiet\n\n# then the till\n./till.sh\n```\n",
+            "```\r\n./till.sh\r\n```\r\n",
+            "~~~\n```\n./till.sh\n~~~\n",
+            "````\n```sh\n./till.sh\n```\n./café.sh\n````\n",
+            "```\n```sh\n./till.sh\n```\n",
+            "```\n./never-closed.sh",
+            "- ```\n  ./till.sh\n  ```\n",
+            "    ./café.sh\n\n    ./till.sh\n",
+            "| Café | Price |\n|:---|---:|\n| Zoë's | $4 |\n",
+        ] {
+            assert_eq!(by_ada(set), set);
+        }
+        assert_eq!(
+            by_ada("# Till\nRun this:\n\n```sh\n./till.sh\n```\nThen look:\n\n| Day | Sum |\n|---|---|\n| Mon | $4 |\n\n- Close up\n    - Lights first\n\n  Then the door:\n\n      ./door.sh\n\n  Go home\n"),
+            "# Till\nRun this: (Ada, 13 Dec 2026)\n\n```sh\n./till.sh\n```\nThen look: (Ada, 13 Dec 2026)\n\n| Day | Sum |\n|---|---|\n| Mon | $4 |\n\n- Close up (Ada, 13 Dec 2026)\n    - Lights first (Ada, 13 Dec 2026)\n\n  Then the door: (Ada, 13 Dec 2026)\n\n      ./door.sh\n\n  Go home (Ada, 13 Dec 2026)\n",
+            "the words around them are signed, however far in they start"
+        );
+        for page in [
+            "```md\n1. Count\n\n    ```sh\n    ./till.sh\n    ```\n```\nGo home\n",
+            "```sh (Zoë, 2 Nov 2026)\n./till.sh\n``` (Zoë, 2 Nov 2026)\nGo home\n",
+        ] {
+            assert_eq!(by_ada(page), page.replace("Go home", "Go home (Ada, 13 Dec 2026)"), "the words after a block are signed");
         }
     }
 
