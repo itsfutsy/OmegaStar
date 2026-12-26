@@ -258,7 +258,7 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
         .unwrap();
     db.conn.execute("INSERT INTO work(id, owner, state, created_at, data) VALUES ('w9', ?1, 'open', 0, 'not json')", [&ada.id]).unwrap();
     db.conn.execute_batch("DROP INDEX runs_by_work; DROP INDEX checks_by_work; DROP INDEX runs_by_turn_of; DROP INDEX work_by_run;").unwrap();
-    db.conn.execute_batch("DROP INDEX runs_that_could_need_you; DROP INDEX runs_open_tasks; DROP INDEX runs_by_answer_to;").unwrap();
+    db.conn.execute_batch("DROP INDEX runs_that_could_need_you; DROP INDEX runs_open_tasks; DROP INDEX runs_by_answer_to; DROP INDEX runs_put_off;").unwrap();
     drop(db);
 
     let db = Store::open(&path).unwrap();
@@ -275,6 +275,10 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     assert!(needs_you.contains("USING INDEX runs_that_could_need_you"), "{needs_you}");
     let tasks = inbox_plan(inbox::OPEN_TASKS_CLAUSE, 0);
     assert!(tasks.contains("USING INDEX runs_open_tasks"), "{tasks}");
+    for clause in [cards::PARKED_CLAUSE, cards::DUE_BACK_CLAUSE] {
+        let put_off = inbox_plan(clause, clause.matches('?').count());
+        assert!(put_off.contains("USING INDEX runs_put_off") && !put_off.contains("TEMP B-TREE"), "{put_off}");
+    }
     let replies = inbox_plan(inbox::OPEN_REPLIES_CLAUSE, 0);
     assert!(replies.contains("SEARCH runs USING INDEX runs_by_turn_of"), "{replies}");
     let linked = inbox_plan(inbox::CONVERSATION_RUNS_CLAUSE, 1);
