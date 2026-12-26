@@ -2057,7 +2057,7 @@ mod tests {
     mod parity;
     use super::*;
     use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path, TempFolder};
-    use crate::office::fixtures::{held, held_store, wait};
+    use crate::office::fixtures::{held, held_store};
 
     #[test]
     fn a_streak_of_approvals_ends_at_the_first_run_you_chose_otherwise() {
@@ -3230,7 +3230,7 @@ mod tests {
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let set: Ts = "2027-03-01T09:00:00Z".parse().unwrap();
-        let wait = wait(&ada.id, "Reply from the supplier Northwind to our quote request, to the support inbox", set, 14);
+        let wait = crate::office::fixtures::wait(&ada.id, "Reply from the supplier Northwind to our quote request, to the support inbox", set, 14);
         office.db().save_check(&wait).unwrap();
         claude_script(&office, &dir, &format!("cat <<'EOF'\n{}\nEOF\n", result_line("Could not open the support inbox.")));
         let settings = AppSettings { time_zone: Some("UTC".into()), ..office.settings().unwrap() };
