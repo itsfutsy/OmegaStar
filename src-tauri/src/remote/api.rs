@@ -660,6 +660,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_your_answer_to_a_card_started_goes_by_the_cards_question() {
+        let f = Fixture::new("remote-api-card-names").await;
+        let (bo, db) = bo(&f);
+        let named = |task, card, title: Option<&str>, prompt: &str| {
+            let first = saved_run(&db, &bo, RunKind::Manual, "Look into the lids.", RunState::Succeeded, 30, None);
+            db.save_run(&Run { title: title.map(String::from), ..first.clone() }).unwrap();
+            let kind = RunKind::Reply { to_run_id: first.id.clone(), label: "A colleague's answer".into(), task, card };
+            let reply = saved_run(&db, &bo, kind, prompt, RunState::Queued, 1, Some(&first.id));
+            let jobs = member(&f, &bo.id)["jobs"].clone();
+            let what = jobs.as_array().unwrap().iter().find(|j| j["runId"] == reply.id.as_str()).unwrap()["what"].clone();
+            what.as_str().unwrap().to_string()
+        };
+        let label = "A colleague's answer";
+        let one = "Your card: \"Order the lids?\"\nChose: Go.";
+        let long = format!("Your card: \"{}\"\nChose: Go.", "é".repeat(300));
+        let cases = [
+            (one, "Your answer on “Order the lids?”"),
+            ("Your card: \"Order the lids?\"\nChose: Go.\n\nYour card: \"Paint the shelf?\"\nChose: Blue.", "Your answer on “Order the lids?”"),
+            ("Your report (A colleague's answer):\n\nLids are low.\n\nAda's reply:\n\nYour card: \"Order the lids?\"\nChose: Go.", "Your answer on “Order the lids?”"),
+            ("Your card: \"Is \"glass\" or \"tin\" right?\"\nAnswered: \"Tin, not \"glass\".\"\nThat closed it.", "Your answer on “Is \"glass\" or \"tin\" right?”"),
+            ("Your card: \"Order these?\n- Lids\"\nChose: Go.", "Your answer on “Order these? - Lids”"),
+            (&long, &format!("Your answer on “{}…”", "é".repeat(102))),
+            ("Done: signed in to the shop.", label),
+            ("He said Your card: \"Order the lids?\"\nChose: Go.", label),
+            ("Your card: \"Order the lids?", label),
+        ];
+        for (prompt, what) in cases {
+            assert_eq!(named(false, true, None, prompt), what, "{prompt}");
+        }
+        assert_eq!(named(false, true, Some("Spring stocktake"), one), "Spring stocktake", "a conversation's own name wins");
+        assert_eq!(named(true, true, None, one), label, "a conversation you started keeps its label");
+        assert_eq!(named(false, false, None, one), label, "your own words are no answer to a card");
+    }
+
+    #[tokio::test]
     async fn team_lists_the_next_three_routines_and_checks_and_none_while_schedules_are_paused() {
         use chrono::{Duration, Timelike};
         let f = Fixture::new("remote-api-next").await;

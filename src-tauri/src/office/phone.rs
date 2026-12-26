@@ -144,13 +144,15 @@ impl Activity {
 }
 
 /// A short name for what a run is about, on one line of at most `WHAT_CHARS` characters, a long one ending in `…`: its
-/// name, else a conversation's or a reply's label, else what was asked in its first sentence, else what kind of run
-/// it is. Close to the org chart's `workTitle` (`lib/workTitle.ts`) but not word for word: it names no person or
-/// colleague, drops more openers from what was asked ("ok", "hey, can you"), says "New task" for a blank one, names
-/// other kinds in the words written for the employee ("A colleague's answer"), keeps up to 120, and capitalises.
+/// name, else the card you answered to start it, else a conversation's or a reply's label, else what was asked in its
+/// first sentence, else what kind of run it is. Close to the org chart's `workTitle` (`lib/workTitle.ts`) but not word
+/// for word: it names no person or colleague, drops more openers from what was asked ("ok", "hey, can you"), says "New
+/// task" for a blank one, names other kinds in the words written for the employee ("A colleague's answer"), keeps up to
+/// 120, and capitalises.
 fn what(run: &Run) -> String {
     let what = match (&run.title, &run.kind) {
         (Some(title), _) => title.clone(),
+        (None, RunKind::Reply { label, task: false, card: true, .. }) => inbox::question_answered(&run.prompt).map_or_else(|| label.clone(), your_answer_on),
         (None, RunKind::Reply { label, .. } | RunKind::Task { label, .. }) => label.clone(),
         (None, RunKind::Manual) if run.prompt == DEFAULT_PROMPT => threads::report_label(&run.kind),
         (None, RunKind::Manual | RunKind::Delegated { .. } | RunKind::Asked { .. }) => threads::task_label(&run.prompt, &run.attachments),
@@ -163,6 +165,12 @@ fn what(run: &Run) -> String {
     let mut chars = what.chars();
     let what: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
     cut(&what, WHAT_CHARS)
+}
+
+/// What a run is called that your answer to the card asking `question` started. A long question is cut inside its quotes.
+fn your_answer_on(question: &str) -> String {
+    let named = |q: &str| format!("Your answer on “{q}”");
+    named(&cut(&claude::one_line(question), WHAT_CHARS - named("").chars().count()))
 }
 
 const SAID_KEPT: usize = 30;
