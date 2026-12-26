@@ -3957,16 +3957,19 @@ mod tests {
 
     /// The news a colleague who keeps the shared reference `reference` gets when a direct write of `name`'s to it, adding
     /// `added`, is put back.
+    #[cfg(unix)]
     fn wants(name: &str, reference: &str, added: &str) -> String {
         format!("{name} wants the shared reference {reference}, which you keep, to change. Nothing has changed yet: make the change with edit_reference if it is right. Add: \"{added}\"")
     }
 
     /// What `e` has been told and has not read.
+    #[cfg(unix)]
     fn told(office: &Office, e: &Employee) -> Vec<String> {
         office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect()
     }
 
     /// Run `id` asks nothing of you: no flag, and no card but the news of a keeper's change.
+    #[cfg(unix)]
     fn asks_nothing(office: &Office, id: &str) -> bool {
         let run = office.run(id).unwrap();
         run.needs_you.iter().all(|m| run.cards.iter().any(|c| c.message == *m)) && run.cards.iter().all(|c| c.ask == CardAsk::News)
