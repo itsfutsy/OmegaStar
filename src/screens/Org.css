@@ -62,14 +62,14 @@
 
 /* The fold's travelling copies. */
 .fnode { position: absolute; overflow: visible; }
-.fnode-frame { position: absolute; inset: 0; border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-card); }
+.fnode-frame { position: absolute; inset: 0; border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .fpart { position: absolute; display: block; margin: 0; }
 .fpart.mcard-state { display: flex; }
 
 /* Loading: the chart's shape, held still. */
 .org-skel { display: flex; align-items: center; justify-content: center; }
 .org-skel-tree { display: flex; flex-direction: column; align-items: center; }
-.org-skel-card { width: 248px; height: 78px; display: flex; gap: 10px; padding: 12px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-card); background: var(--surface); }
+.org-skel-card { width: 248px; height: 78px; display: flex; gap: 10px; padding: 12px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
 .org-skel-stem { width: 1px; height: 40px; background: var(--line-strong); }
 .org-skel-row { position: relative; display: flex; gap: 40px; padding-top: 20px; }
 /* The bus runs from the first card's centre to the last's, each card hanging from it. */

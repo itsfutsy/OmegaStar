@@ -136,7 +136,7 @@ export function startFold(root: HTMLElement, target: FoldTarget, selectedId: str
       add(n, [{ width: `${a.w}px`, height: `${a.h}px` }, { width: `${b.w}px`, height: `${b.h}px` }], gather);
       add(n, [{ left: `${a.x}px`, top: `${a.y}px` }, { left: `${b.x}px`, top: `${b.y}px` }], glide);
       add(frame, [
-        { boxShadow: "inset 0 0 0 1px var(--line-card)", background: "var(--surface)", borderRadius: "6px", offset: 0 },
+        { boxShadow: "inset 0 0 0 1px var(--line)", background: "var(--surface)", borderRadius: "6px", offset: 0 },
         { boxShadow: "inset 0 0 0 1px transparent", background: "var(--surface)", offset: 0.5 },
         { background: "var(--canvas)", offset: 0.8 },
         { boxShadow: "inset 0 0 0 1px transparent", background: "var(--canvas)", borderRadius: "5px" },

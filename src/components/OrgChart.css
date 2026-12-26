@@ -22,7 +22,7 @@
    lines it carries, so these line heights are fixed. */
 .mcard {
   width: 100%; height: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; text-align: left;
-  border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-card); overflow: hidden;
+  border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden;
   transition: box-shadow var(--d-ui) var(--ease), background var(--d-ui) var(--ease), translate var(--d-ui) var(--ease);
 }
 /* Under the pointer a card lifts a step: the raised surface, a stronger rule and a soft shadow under it. It is what
