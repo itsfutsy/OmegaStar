@@ -69,8 +69,8 @@ function SkillView({ e, opened }: { e: EmployeeView; opened: Opened }) {
     return <div className="tab-scroll stack" style={{ gap: 12 }}><Skeleton h={72} r={12} /><Skeleton h={40} /><Skeleton h={40} /><Skeleton h={40} /></div>;
   }
   const runById = new Map((runs.data ?? []).map((r) => [r.id, r]));
-  // What they own is on the page itself, so its way back lands at the top; a skill's lands on the skills.
-  const back = (skill: string) => (pseudoFolder(skill) ? openMember(e.id, null, null, true) : go(null));
+  // What they own is on the Job tab, so its way back lands there; a skill's lands on the skills.
+  const back = (skill: string) => (pseudoFolder(skill) ? openMember(e.id, "job", null, true) : go(null));
   if (opened.kind === "file") {
     const s = pseudoFolder(opened.skill) ?? skills.data.find((x) => x.name === opened.skill);
     return (
