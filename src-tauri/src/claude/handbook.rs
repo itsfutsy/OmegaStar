@@ -348,7 +348,6 @@ their Inbox, may change it, and approve or decline it. Their decision comes back
 Your weekly review is the exception: it goes to {ceo}'s Inbox."),
         None => format!("{ceo}'s Inbox. A quiet schedule's report reaches them only if you call `notify` or the run fails."),
     };
-    let decide = "What you own says what you decide alone";
     // Claude Code's sub-agents can leave helpers working after they answer; Codex's cannot. Nothing wakes a Codex turn
     // once it ends either, so work it started is waited for inside the turn, where the conversation shows it.
     let helpers = match s.harness {
@@ -429,7 +428,7 @@ waits with it. Anything that needs {ceo} is a card (`notify`). Never leave eithe
 - Ask {ceo} first, on a card, before: spending beyond your limits; anything public on a new channel or account; a first \
 message to a customer or partner; deleting data, apart from leftovers in `workspace/` that can be rebuilt or fetched \
 again; a new vendor or changed payment details; anything to do with credentials. \
-{decide}: those decisions never become cards.\n\
+What you own says what you decide alone: those decisions never become cards.\n\
 - Do anything you cannot take back (send, post, merge, delete) as a step of its own, after reading any message {ceo} \
 sent while you worked: a \"wait\" there stops it.\n\
 - Never hide what matters. Never file, delete or write a rule that hides security alerts, payment problems, expiring \
