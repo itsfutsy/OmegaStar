@@ -48,10 +48,9 @@
 .advanced .input-affix .input { padding-left: 22px; }
 
 /* channels editor */
-.channels { display: flex; flex-direction: column; gap: 8px; }
+.channels { display: flex; flex-direction: column; }
 .channel {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; align-items: start; padding: 10px 10px 10px 8px;
-  border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); animation: riseIn var(--d-ui) var(--ease);
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; align-items: start;
 }
 .channel-grip { display: flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 2px; }
 .channel-grip button { width: 22px; height: 18px; border-radius: var(--r-inner); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }

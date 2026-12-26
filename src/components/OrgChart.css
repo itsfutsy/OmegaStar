@@ -41,7 +41,6 @@
 .mcard-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
 .mcard-state-live { color: var(--live-text); }
 .mcard-state-live .mcard-dot { background: var(--live); }
-.mcard-state-wait { color: var(--ink-2); }
 .mcard-state-wait .mcard-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .mcard-state-attn, .mcard-state-fail { color: var(--err-text); }
 /* Someone who needs you: the coral surface, and the state at the name's size and weight, the strongest mark on the
@@ -50,7 +49,6 @@
 .mcard-needs:hover { background: color-mix(in oklab, var(--err-soft) 80%, var(--err) 8%); box-shadow: 0 4px 12px -6px color-mix(in oklab, var(--ink) 28%, transparent); }
 .mcard-needs .mcard-state { font-size: var(--t-base); font-weight: 600; line-height: 17px; }
 .mcard-state-attn .mcard-dot, .mcard-state-fail .mcard-dot { background: var(--err); }
-.mcard-state-wait-on { color: var(--ink-2); }
 .mcard-state-plain { color: var(--ink-2); font-weight: 400; }
 
 /* The smallest window: two lines, name and the state or the role. */
