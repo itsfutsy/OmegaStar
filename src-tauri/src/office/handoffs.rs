@@ -1703,7 +1703,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(chain_up(&o.db, &r.id).unwrap().1, r.id, "what it hands on counts there");
         let note = second["note"].as_str().unwrap();
         assert!(note.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Cy by itself at "), "{note}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1735,7 +1734,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
         let back = office.ask_colleague(&theirs.id, &cy, "Ada", "Can you check the till?", "task", Handoff::default()).unwrap_err();
         assert!(back.message.starts_with("OmegaStar stopped this hand-off: Cy and Ada have passed this back and forth all day."), "{}", back.message);
-        drop(office);
     }
 
     #[test]
@@ -1775,7 +1773,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let held: Vec<Vec<String>> = o.db.active_runs_of(&ada.id).unwrap().into_iter().map(|r| r.reports).collect();
         assert_eq!(held, vec![vec![shelf.id.clone()]], "Ada's next run brings it after all");
         assert_eq!(saved(&o.db, &shelf.id).noted_in, None);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1807,7 +1804,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let talking = saved_run(&o.db, &ada, task("The stock"), "Get Bo on the shelves.", RunState::Running, 5, None);
         let v = office.delegate(&talking.id, &ada, "Bo", "Count shelf 6.", Handoff::default()).unwrap();
         assert!(v["note"].as_str().unwrap().ends_with("as your next turn in this conversation."), "{v}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1822,7 +1818,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(ask.message.starts_with("Bo is already waiting on you further up this chain, so they cannot answer now."), "{}", ask.message);
         let task = office.delegate(&asked_ada.id, &ada, "Bo", "Count the shelf.", Handoff::default()).unwrap_err();
         assert!(task.message.starts_with("Bo is already waiting on you further up this chain, so they cannot take this now."), "{}", task.message);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1850,7 +1845,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         started.state = RunState::Running;
         o.db.save_run(&started).unwrap();
         assert_ne!(run_id(&office.ask_colleague(&later.id, &ada, "Cy", "And the projector?", "question", Handoff::default()).unwrap()), first);
-        drop(office);
     }
 
     /// `key` with `quiet` off.
@@ -1902,7 +1896,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         for t in [&again, &late] {
             assert!(!t["note"].as_str().unwrap().contains('\u{2014}'), "{t}");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1944,7 +1937,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &done).unwrap().is_empty(), "held, not a run");
         assert!(o.db.active_runs_of(&ada.id).unwrap().iter().any(|r| r.reports == vec![first.clone()]), "held for Ada's next run");
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 0);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1961,7 +1953,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(saved(&o.db, &first).prompt, "Écris la fiche.\n\nLater, Ada added:\n\nAjoute les photos.");
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Écris la fiche d'hiver.", keyed("fiche boutique hiver")).unwrap()), first);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1995,7 +1986,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let due = due_answers(&o.db, &plan).unwrap();
         assert_eq!(due.len(), 1, "a run, not a quiet note");
         assert!(due[0].0.prompt.contains("Count the tins in the café."), "{}", due[0].0.prompt);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2022,7 +2012,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(!due_answers(&o.db, &plan).unwrap().iter().any(|(r, _)| r.prompt.contains("Shelf two")), "quiet stays quiet");
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         assert!(caught_up(&o.db, &employees, &next).held.iter().any(|(_, _, text, _)| text == "Shelf two, aisle four."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2068,7 +2057,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(run_id(&office.delegate(&plan.id, &ada, "Bo", "In the window.", hang(&sale)).unwrap()), before, "a task delegated in no piece is joined too");
         assert_eq!(saved(&o.db, &before).work, Some(sale.clone()));
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 3);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2096,7 +2084,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(tasks[0], tasks[1]);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 1);
         lock(&LINE_UP).retain(|(id, _)| *id != plan.id);
-        drop(office);
     }
 
     /// Saves `r` as a quiet hand-off.

@@ -1538,7 +1538,6 @@ mod tests {
         let full = |name: &str| fs::canonicalize(clips.join(name)).unwrap().to_string_lossy().into_owned();
         assert_eq!((cards[0].files[0].path.clone(), cards[0].files[1].label.as_str()), (full("old.mp4"), "After"), "kept as full paths");
         assert_eq!(cards[1].file_at("item/0"), Some(full("c1.mp4").as_str()));
-        drop(office);
     }
 
     #[tokio::test]
@@ -1580,7 +1579,6 @@ mod tests {
             let read = rx.recv_timeout(Duration::from_secs(5)).expect("a pipe put in its place never holds the read");
             assert!(read.unwrap_err().message.starts_with("Nothing is at"));
         }
-        drop(office);
     }
 
     /// The Office on `o`'s store, held so nothing it queues starts, keeping its notifications in the sink it returns.
@@ -1622,7 +1620,6 @@ mod tests {
         assert_eq!((used.title.as_str(), used.description.as_str()), ("Member of technical staff", "Runs the test machines."));
         assert!(replies[0].prompt.ends_with("Used: your profile reads your update now, and your handbook shows it from your next run."), "{}", replies[0].prompt);
         assert_eq!(told.0.lock().unwrap().len(), 1);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1667,7 +1664,6 @@ mod tests {
         assert!(waiting(&tap.id).is_empty(), "a change with you replaces the card");
         let now = profile();
         assert_eq!((now.title.as_str(), now.description.as_str()), (ada.title.as_str(), "Verifies every PR."));
-        drop(office);
     }
 
     #[test]
@@ -1734,7 +1730,6 @@ mod tests {
 
         office.update_profile_tool(&alone.id, &ada, &json!({ "starters": [] })).unwrap();
         assert!(labels().is_empty());
-        drop(office);
     }
 
     #[tokio::test]
@@ -1773,7 +1768,6 @@ mod tests {
         office.close_ask_tool(&ada, "venue", "Asked it wrongly.").unwrap();
         assert_eq!(office.notify_tool(&later.id, &ada, &venue("Cheapest in July.")).unwrap()["notified"], false, "soon after closing it");
         assert_eq!(told.0.lock().unwrap().clone(), vec!["Merge these?".to_string(), "Book the hall?".to_string()]);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1862,7 +1856,6 @@ mod tests {
         assert_eq!(open(&asker), 1);
         let v = raise(&asker, &json!({ "message": "PR 1 is live", "key": "pr:1", "news": true }));
         assert!(v["note"].as_str().unwrap().starts_with("Recorded."), "{v}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1888,7 +1881,6 @@ mod tests {
         let v = office.notify_tool(&working.id, &ada, &ask).unwrap();
         assert!(v["note"].as_str().unwrap().contains("Chose: Merge."), "{v}");
         assert!(lock(&office.0.active)[&working.id].cards.iter().all(|c| !c.is_open()));
-        drop(office);
     }
 
     #[tokio::test]
@@ -1908,7 +1900,6 @@ mod tests {
         let again = office.close_ask_tool(&ada, &key, "Again.").unwrap();
         assert_eq!((again["closed"].as_u64(), again["note"].as_str()), (Some(0), Some("That card was closed already, so there is nothing to do.")));
         assert_eq!(saved(&o.db, &run.id).cards[0].answer.as_ref().unwrap().text, "Every episode went out.", "its answer stays");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1927,7 +1918,6 @@ mod tests {
         assert_eq!(office.notify_tool(&old.id, &ada, &ask("Add a Sunday shift?", "sunday")).unwrap()["notified"], false, "your reply a minute ago");
         assert_eq!(told.0.lock().unwrap().len(), 1);
         assert_eq!(saved(&o.db, &fresh.id).cards.len(), 1, "the card is raised all the same");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1962,7 +1952,6 @@ mod tests {
             std::os::unix::fs::symlink(home.join("workspace/shots/notes.md"), home.join("workspace/shots/fake.png")).unwrap();
             assert!(refused("workspace/shots/fake.png").contains("is not a png, jpg, gif or webp file"), "judged by where a link leads");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1983,7 +1972,6 @@ mod tests {
         let not_a_list = json!({ "section": "Who to ask", "line": "Cy signs off refunds.", "why": "Bo moved.", "replaces": "Bo signs off refunds." });
         assert!(office.propose_company_line_tool(&r.id, &ada, &not_a_list).unwrap_err().message.starts_with("replaces is a list"));
         assert_eq!(told.0.lock().unwrap().len(), 1);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2029,7 +2017,6 @@ mod tests {
         let why = settled[0].1.answer.as_ref().unwrap().text.clone();
         assert!(why.starts_with(&format!("It replaced \"{daily}\", which is no longer on the company page.")), "{why}");
         assert_eq!((waiting(&rb).len(), waiting(&rc).len()), (1, 1), "the kitchen and the refunds still wait: other subjects");
-        drop(office);
     }
 
     /// The company lines on `run`'s cards still waiting on you, in order.
@@ -2078,7 +2065,6 @@ mod tests {
             let named = card.brief.iter().any(|r| r.text.contains(&format!("\"{theirs}\"")));
             assert_eq!(named, conflict, "{mine}: a card names the waiting line it conflicts with, and only that: {:?}", card.brief);
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -2111,7 +2097,6 @@ mod tests {
             office.answer_card(&ra.id, 0, CardReply::Choice { index: 0 }).unwrap();
             assert_eq!(waiting_lines(&o, &rb), [opposite], "approving {first} leaves the opposite waiting");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -2137,7 +2122,6 @@ mod tests {
             assert!(note.contains(&format!("{line}. {said}")), "{day}: {note}");
         }
         assert_eq!(note.matches("no room").count(), 1, "{note}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2170,7 +2154,6 @@ mod tests {
         assert!(office.company_page().unwrap().text.contains(&format!("- {mondays}")));
         assert_eq!(waiting_lines(&o, &rb), [fridays], "a conflict is yours to settle, so it still waits");
         assert_eq!(waiting_lines(&o, &rc), ["Publish LinkedIn posts on Fridays."], "another channel still waits");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2213,7 +2196,6 @@ mod tests {
         let apart = at_once("Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Fridays.");
         assert!(apart.iter().all(Result::is_ok), "{apart:?}");
         assert_eq!(waiting(), 3, "two decisions are two cards");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2231,7 +2213,6 @@ mod tests {
         assert_eq!(draft["clearance"], "supervised");
         assert_eq!(draft["skills"], json!({ "builtins": true, "keys": [] }));
         assert_eq!(draft["workspaces"], json!([]));
-        drop(office);
     }
 
     /// The arguments of a `propose_hire` that also offers giving `section` to `who`.
@@ -2294,7 +2275,6 @@ mod tests {
         assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
         assert_eq!(office.own_page(&mae.id).as_deref(), Some(page));
         assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2324,7 +2304,6 @@ mod tests {
         assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: you take on \"Support\", and nobody was hired."), "{}", told.prompt);
         assert!(told.prompt.ends_with("It is under What you own from your next run. Finish with a short report on how you will cover it."), "{}", told.prompt);
         assert!(!told.prompt.contains("ask_colleague"), "{}", told.prompt);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2378,7 +2357,6 @@ mod tests {
         assert!(!plain["note"].as_str().unwrap().contains("both ways"));
         let bo = plain["proposal"]["id"].as_str().unwrap();
         assert_eq!(office.extend_proposal(bo, None).unwrap_err().message, "This proposal only offers a hire.");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2402,14 +2380,13 @@ mod tests {
         fs::create_dir_all(o.dir.join("runs").join(&r.id)).unwrap();
         fs::write(o.dir.join("runs").join(&r.id).join("transcript.jsonl"), transcript).unwrap();
 
-        let office = open_office(&o.dir).await;
+        let _office = open_office(&o.dir).await;
         let cards = o.db.run(&r.id).unwrap().unwrap().run.cards;
         let files: Vec<_> = cards.iter().map(|c| c.file.clone()).collect();
         assert_eq!(files[..2], [Some(fs::canonicalize(home.join("workspace/reply.md")).unwrap().to_string_lossy().into_owned()), None]);
         let clip = fs::canonicalize(home.join("workspace/clip.mp4")).unwrap().to_string_lossy().into_owned();
         assert_eq!(cards[2].files, vec![LabelledFile { label: "Ours".into(), path: clip.clone() }], "only the files notify would have kept");
         assert_eq!((cards[3].file_at("item/0"), cards[3].file_at("item/1")), (Some(clip.as_str()), None));
-        drop(office);
     }
 
     #[test]
@@ -2437,7 +2414,6 @@ mod tests {
         let cleared = office.schedule_tool("r0", &ada, &json!({ "id": id, "condition": "" })).unwrap();
         assert!(cleared["schedule"].get("condition").is_none(), "{cleared}");
         assert_eq!(office.schedule_tool("r0", &bo, &watch).unwrap_err().message, CONDITION_NEEDS_AUTONOMY);
-        drop(office);
     }
 
     /// Ada (autonomous, reports to you) with Bo and Eve reporting to her, Cy reporting to Bo, and Di reporting to you.
@@ -2519,7 +2495,6 @@ mod tests {
         let stored = o.db.schedule(&id).unwrap().unwrap().0;
         assert_eq!((stored.cron.as_str(), stored.label.as_str(), stored.set_by_manager), ("30 8 * * 1-5", "Supplier", true));
         assert_eq!(office.unschedule_tool(&ada, &id).unwrap(), json!({ "deleted": id }));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2560,7 +2535,6 @@ mod tests {
         assert!(!o.db.schedule(&own_id).unwrap().unwrap().0.set_by_manager);
         // Di, who is not Ada's report, hears nothing about Ada's routines.
         assert_eq!(office.unschedule_tool(&di, &id).unwrap_err().message, format!("'{id}' is not one of your schedules. Call schedules() for the list."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2599,7 +2573,6 @@ mod tests {
         let when = second["when"].as_str().unwrap().trim_end_matches('.');
         assert_eq!(cards[1].why.as_deref(), Some(format!("{when}. Answer the café's posts.").as_str()), "when it runs, then what it does");
         assert!(saved(&o.db, &talk.id).cards.is_empty() && saved(&o.db, &tapped.id).cards.is_empty());
-        drop(office);
     }
 
     #[tokio::test]
@@ -2624,7 +2597,6 @@ mod tests {
         assert_eq!(repeated, 5, "four clock times, five runs");
         assert_eq!(office.schedule_tool(&alone.id, &ada, &drafts(&night("0-4"))).unwrap_err().message, cap);
         office.schedule_tool(&alone.id, &ada, &drafts(&night("0-3"))).unwrap();
-        drop(office);
     }
 
     #[tokio::test]
@@ -2667,7 +2639,6 @@ mod tests {
         saved_run(&o.db, &ada, task("About Bo"), "How is Bo doing?", RunState::Running, 0, None);
         office.tick(at).unwrap();
         assert!(queued(&later));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2692,7 +2663,6 @@ mod tests {
         assert_eq!(named(&mine["yourReports"], "Supplier drafts")["setByYou"], false, "{mine}");
         let own = "'Supplier drafts' is Bo's own routine, so only Bo can change or remove it: hand Bo a task if it should change.";
         assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "enabled": false })).unwrap_err().message, own);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2710,7 +2680,6 @@ mod tests {
         let id = office.schedule_tool(&talk.id, &ada, &drafts("0 8 * * *")).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
         assert!(office.schedule_tool(&full.id, &ada, &json!({ "id": id, "cron": "0 9 * * *" })).is_err());
         assert_eq!(o.db.schedule(&id).unwrap().unwrap().0.cron, "0 8 * * *", "the change is put back");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2736,7 +2705,6 @@ mod tests {
         office.name_thread_tool(&report.id, "Weekly numbers").unwrap();
         assert_eq!(saved(&o.db, &report.id).title.as_deref(), Some("Weekly numbers"));
         assert_eq!(lock(&office.0.active)[&report.id].title.as_deref(), Some("Weekly numbers"));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2762,7 +2730,6 @@ mod tests {
         office.report_number_tool(&review.id, &without).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("", ""), "both are optional");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2790,7 +2757,6 @@ mod tests {
         assert_eq!(score.last_change, "Send Zoë's digest at 9 am", "what last week's review proposed, as OmegaStar found it");
         let longer = json!({ "metric": "Signups", "value": "42", "change": "+3", "didntWork": "é".repeat(201) });
         assert_eq!(office.report_number_tool(&this.id, &longer).unwrap_err().message, "didntWork is at most 200 characters.");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2804,7 +2770,6 @@ mod tests {
         office.report_number_tool(&review.id, &json!({ "metric": "Signups", "value": "42", "change": "first count" })).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.worked.as_str(), score.didnt_work.as_str(), score.last_change.as_str()), ("", "", ""));
-        drop(office);
     }
 
     /// Records what it opens, and the notes files it shows as "beside {root}: {path}", and fails on anything ending
@@ -2909,6 +2874,5 @@ mod tests {
         let office = held_office(&o).await;
         assert!(office.open_tool(&talking.id, &ada, "workspace").unwrap_err().message.starts_with("It did not open: there is no screen to open it on."));
         assert!(office.open_tool(&talking.id, &ada, "workspace/RUN.TXT").unwrap_err().message.starts_with("It did not open: there is no screen to show it on."));
-        drop(office);
     }
 }
