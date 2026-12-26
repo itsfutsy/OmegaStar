@@ -52,7 +52,7 @@ export const isPaired = (st: RemoteStatus | undefined): boolean => !!st?.deviceN
 /** The Phone group's line: the phone, where its link stands, and when it last did something. */
 export function phoneSummary(st: RemoteStatus): string {
   const last = st.activity[0];
-  return dots(st.deviceName, linkWords(st), last ? `last used ${whenAt(last.at, true)}` : null);
+  return dots(st.deviceName, linkWords(st), last ? `last used ${whenAt(last.at)}` : null);
 }
 
 /** The live pairing code, until its five minutes are up; it ticks so the code goes away on time. */
@@ -140,7 +140,7 @@ export function PairCard({ status, saves }: {
         <p className="set-pair-sub">Read and answer your Inbox from the OmegaStar app on your phone.</p>
         <div className="set-pair-step"><Swap on={key}>{line}</Swap></div>
         {st?.error ? <p className="set-pair-note set-err">{sentence(st.error)}</p> : null}
-        <FailLine id="set-pair-fail" save={save} />
+        <FailLine save={save} />
         <div className="set-pair-acts" data-shown={open}>
           <button type="button" className="btn" onClick={() => void copy()}>
             <States at={copied ? 1 : 0} labels={[<><Icon name="copy" size={13} />Copy link</>, <><Icon name="check" size={13} />Copied</>]} />

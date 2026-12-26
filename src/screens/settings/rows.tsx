@@ -5,7 +5,7 @@ import {
 import { call, errorMessage } from "../../api/client";
 import type { AppSettings } from "../../api/types";
 import { refreshOrg, type Query } from "../../lib/hooks";
-import { capitalize, whenInline, whenShort } from "../../lib/format";
+import { capitalize, whenInline } from "../../lib/format";
 import { curve, ms } from "../../lib/motion";
 import { Icon } from "../../components/Icon";
 import { Roll } from "../../components/ui";
@@ -42,10 +42,8 @@ export function sentence(text: string): string {
   return /[.!?…]$/.test(s) ? s : `${s}.`;
 }
 
-/** "Today at 3:00 am", "Fri at 8:00 am"; `inline` lowers Today, Tomorrow and Yesterday for the middle of a sentence. */
-export function whenAt(iso: string, inline = false): string {
-  return (inline ? whenInline : whenShort)(iso).replace(/ (\d{1,2}:\d{2} [ap]m)$/, " at $1");
-}
+/** "today at 3:00 am", "Fri at 8:00 am", for the middle of a sentence. */
+export const whenAt = (iso: string) => whenInline(iso).replace(/ (\d{1,2}:\d{2} [ap]m)$/, " at $1");
 
 /** A group's summary: the parts that apply, in order, joined by middle dots. */
 export function dots(...parts: (string | null | false)[]): string {
@@ -150,7 +148,7 @@ function SaveMark({ state }: { state?: SaveState }) {
 }
 
 /** A failed save: the reason in coral words and Try again, opening its own space under the description. */
-export function FailLine({ id, save }: { id: string; save?: RowSave }) {
+export function FailLine({ id, save }: { id?: string; save?: RowSave }) {
   const failed = save?.state === "failed";
   const [kept, setKept] = useState(save);
   if (failed && save !== kept) setKept(save);
