@@ -998,11 +998,11 @@ pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
     }
 }
 
-/// "d1", "d1 and d3", or "d1, d3 and d4".
-pub fn listed(ids: &[&str]) -> String {
-    match ids {
-        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => ids.concat(),
+/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+pub fn listed<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
+    match names {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {}", rest.join(", "), last.borrow()),
+        _ => names.concat(),
     }
 }
 

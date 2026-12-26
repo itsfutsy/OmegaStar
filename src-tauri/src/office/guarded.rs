@@ -1434,11 +1434,6 @@ fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
 }
 
-/// `line` with its spacing made single. Pure.
-fn spaced(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// How deep a Markdown heading `line` is, the number of `#` before a space or the end, or None for a line that is not
 /// a heading. Pure.
 fn heading_level(line: &str) -> Option<usize> {
@@ -1461,9 +1456,9 @@ fn headings_above(lines: &[(&str, String)], at: usize) -> Vec<String> {
 }
 
 /// The lines of a shared reference's body after its front matter, trimmed, without blank lines, each with the form it
-/// is compared in (`spaced`). Pure.
+/// is compared in (`claude::one_line`). Pure.
 fn body_lines(text: &str) -> Vec<(&str, String)> {
-    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, spaced(l))).collect()
+    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, claude::one_line(l))).collect()
 }
 
 /// The most lines taken out times lines put in that `reference_diff` lines up one by one; past it the whole changed

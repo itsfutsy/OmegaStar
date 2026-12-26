@@ -41,7 +41,7 @@ pub(super) fn every_text() -> Vec<String> {
     s.counterpart = Some(("Bo".into(), "Ops".into()));
     s.source = Some("This began with Pat's own message to Mo.".into());
     s.colleagues = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: "Knows the warehouse.".into() }];
-    s.reports = vec![Report { name: "Cy".into(), slug: "cy".into(), title: "Clerk".into(), description: "Files what comes in.".into() }];
+    s.reports = vec![Colleague { name: "Cy".into(), slug: "cy".into(), title: "Clerk".into(), description: "Files what comes in.".into() }];
     s.people = vec![Person { id: "p1".into(), ..fixtures::person() }];
     let request = |kind: fn(String, String) -> RunKind| kind("q1".into(), "p1".into());
     let kinds = vec![

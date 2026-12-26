@@ -2,6 +2,7 @@
 //! paces them; and how their reports are held, brought home and caught up on, with where each hand-off began.
 
 use super::*;
+use crate::cards;
 
 /// The loop guard: once a chain holds PAIR_HANDOFFS asks between the same two employees within PAIR_WINDOW, or
 /// CHAIN_HANDOFFS hand-offs in all, the next hand-off waits PAUSE and goes as a chain of its own. Answers never count,
@@ -227,7 +228,7 @@ impl Office {
             })?;
             to.into_iter().map(|e| e.name).collect()
         };
-        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", and_list(&names));
+        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", cards::listed(&names));
         Ok(json!({ "told": names, "note": note }))
     }
 
@@ -530,14 +531,6 @@ pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
         .or(if by_first.len() == 1 { Some(by_first[0]) } else { None })
         .cloned()
         .ok_or_else(|| AppError::invalid(format!("'{to}' is not a colleague. Call colleagues() for the list.")))
-}
-
-/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
-pub(super) fn and_list(names: &[String]) -> String {
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.join(""),
-    }
 }
 
 /// An employee's name, for a hand-off they may have left since.

@@ -545,21 +545,14 @@ impl Office {
         });
         let manager_is_agent = e.manager_id.as_ref().is_some_and(|m| employees.iter().any(|x| &x.id == m));
         let boss = company.reports_to.as_ref().and_then(|b| people.iter().find(|p| &p.id == b)).map(|p| (p.name.clone(), p.title.clone()));
-        let reports = employees
-            .iter()
-            .filter(|x| x.reports_to(&e.id))
-            .map(|x| harness::launch::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), description: x.description.clone() })
-            .collect();
-        let colleagues = employees
-            .iter()
-            .filter(|x| x.id != e.id && x.manager_id.as_deref() != Some(&e.id))
-            .map(|x| harness::launch::Colleague {
-                name: x.name.clone(),
-                slug: x.slug.clone(),
-                title: x.title.clone(),
-                description: x.description.clone(),
-            })
-            .collect();
+        let introduce = |x: &Employee| harness::launch::Colleague {
+            name: x.name.clone(),
+            slug: x.slug.clone(),
+            title: x.title.clone(),
+            description: x.description.clone(),
+        };
+        let reports = employees.iter().filter(|x| x.reports_to(&e.id)).map(introduce).collect();
+        let colleagues = employees.iter().filter(|x| x.id != e.id && x.manager_id.as_deref() != Some(&e.id)).map(introduce).collect();
         let counterpart = match &run.kind {
             RunKind::Asked { asked_by: id, .. } | RunKind::Answered { from: id, .. } => {
                 employees.iter().find(|x| &x.id == id).map(|x| (x.name.clone(), x.title.clone()))

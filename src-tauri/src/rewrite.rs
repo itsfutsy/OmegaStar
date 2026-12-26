@@ -96,9 +96,9 @@ pub fn draft(now: &BTreeMap<String, String>, limit: usize, r: &Rewrite) -> std::
     if let Some((a, b)) = files.keys().find_map(|a| names().find(|b| *b != a && b.to_lowercase() == a.to_lowercase()).map(|b| (a, b))) {
         return Err(format!("`{a}` and `{b}` differ only in capitals, and most computers keep those as one file. Put both under one name."));
     }
-    let hay: Vec<String> = after(&files).iter().map(|t| plain(t)).collect();
-    let left: BTreeSet<String> = r.left_out.iter().map(|d| plain(d.trim().trim_matches('`'))).collect();
-    let missing: Vec<String> = exact_details(was).into_iter().filter(|d| !left.contains(&plain(d)) && !hay.iter().any(|t| holds(t, &plain(d)))).collect();
+    let hay: Vec<String> = after(&files).iter().map(|t| one_line(t)).collect();
+    let left: BTreeSet<String> = r.left_out.iter().map(|d| one_line(d.trim().trim_matches('`'))).collect();
+    let missing: Vec<String> = exact_details(was).into_iter().filter(|d| !left.contains(&one_line(d)) && !hay.iter().any(|t| holds(t, &one_line(d)))).collect();
     if !missing.is_empty() {
         let more = if missing.len() > NAMED { format!("\n({} more)", missing.len() - NAMED) } else { String::new() };
         let list: Vec<String> = missing.iter().take(NAMED).map(|d| format!("- {}", clip(d, 200))).collect();
@@ -133,8 +133,8 @@ fn in_order(rule: &str) -> Vec<String> {
 /// The exact details of the page `was` that the page `now` does not hold, but for those in `left_out`: a run finds them
 /// only by opening another file, so they are what a test asks about first. Pure.
 pub fn moved(was: &str, now: &str, left_out: &[String]) -> Vec<String> {
-    let (now, left) = (plain(now), left_out.iter().map(|d| plain(d.trim().trim_matches('`'))).collect::<BTreeSet<_>>());
-    exact_details(was).into_iter().filter(|d| !left.contains(&plain(d)) && !holds(&now, &plain(d))).collect()
+    let (now, left) = (one_line(now), left_out.iter().map(|d| one_line(d.trim().trim_matches('`'))).collect::<BTreeSet<_>>());
+    exact_details(was).into_iter().filter(|d| !left.contains(&one_line(d)) && !holds(&now, &one_line(d))).collect()
 }
 
 /// `EXAMPLES` as it reads with `rules` first under `WORDS_HEADING`, each a bullet: `there`, or a new file. Pure.
@@ -313,13 +313,8 @@ fn taught_rules(text: &str) -> Vec<String> {
     blocks.into_iter().filter(|b| b.taught && !in_order(&b.text).is_empty()).map(|b| b.text).collect()
 }
 
-/// `text` as details are compared: every stretch of white space one space. Case stays, since `-d` is not `-D`. Pure.
-fn plain(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// Whether `text` holds `detail` whole: `10` is not in `100`, `10.5` or `10-14`, and `--live` is not in `--live-test`.
-/// Both are `plain`. Pure.
+/// Both are `one_line`, case kept, since `-d` is not `-D`. Pure.
 fn holds(text: &str, detail: &str) -> bool {
     let figure = !detail.contains(char::is_alphabetic);
     let joins = |c: Option<char>, next: Option<char>| match c {

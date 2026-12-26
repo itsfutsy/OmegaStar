@@ -4,6 +4,7 @@
 use super::schedules::{runs_text, usd};
 use super::tidying::steward;
 use super::*;
+use crate::cards;
 use crate::own_page;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,15 +68,6 @@ pub(super) fn place_office_review(db: &Store) -> Result<()> {
             db.save_schedule(&s, now())?;
             db.set_office_review_seeded(true)
         }
-    }
-}
-
-/// `items` joined as a list is said: "A", "A and B", "A, B and C". Pure.
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -178,7 +170,7 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
                     .collect();
                 let folders = if into.len() == 1 { "folder" } else { "folders" };
                 if !into.is_empty() {
-                    pointers.push(format!("- {}'s {skill}/{file} points into {} {folders}: \"{}\"", e.name, and_list(&into), quote(line)));
+                    pointers.push(format!("- {}'s {skill}/{file} points into {} {folders}: \"{}\"", e.name, cards::listed(&into), quote(line)));
                 }
             }
         }

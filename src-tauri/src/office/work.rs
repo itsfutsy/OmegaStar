@@ -2,6 +2,7 @@
 //! `work_done`), and how one stands, read from the runs and checks attached to it.
 
 use super::*;
+use crate::cards;
 
 /// Most characters in what came of a piece of work (`work_done`).
 const RESULT_CHARS: usize = 500;
@@ -148,7 +149,7 @@ fn add_waiters(db: &Store, work: &Work, by: &Employee, colleagues: &[Employee], 
     }
     let mut says = vec![];
     if !added.is_empty() {
-        let who = handoffs::and_list(&added);
+        let who = cards::listed(&added);
         says.push(match work.state {
             WorkState::Open => format!("OmegaStar tells {who} when it closes, at the top of their next run; nobody is woken."),
             _ => {
@@ -158,7 +159,7 @@ fn add_waiters(db: &Store, work: &Work, by: &Employee, colleagues: &[Employee], 
         });
     }
     if !already.is_empty() {
-        says.push(format!("{} {} waiting on it already.", handoffs::and_list(&already), if already.len() == 1 { "was" } else { "were" }));
+        says.push(format!("{} {} waiting on it already.", cards::listed(&already), if already.len() == 1 { "was" } else { "were" }));
     }
     if let Some(owner) = owner {
         says.push(format!("{owner} owns it, so is not added."));
@@ -324,7 +325,7 @@ impl Office {
             let told = close(&db, &mut work, state, result, &caller.id, now())?;
             Ok((work, told))
         })?;
-        let told = if told.is_empty() { String::new() } else { format!(" OmegaStar tells {} at the top of their next run; nobody was woken.", handoffs::and_list(&told)) };
+        let told = if told.is_empty() { String::new() } else { format!(" OmegaStar tells {} at the top of their next run; nobody was woken.", cards::listed(&told)) };
         Ok(json!({ "closed": work.state.as_str(), "note": format!("Closed.{told} Hand-offs, checks and waits still open in it carry on.") }))
     }
 }
