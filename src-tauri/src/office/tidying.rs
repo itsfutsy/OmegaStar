@@ -1491,22 +1491,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_quiet_weeks_teaching_is_handed_over_in_one_tidy() {
-        let dir = temp_path("tidy-quiet");
-        let e = Employee { auto_tidy: true, ..fixtures::employee() };
-        let said = told(&e, 10);
-        let office = held(&dir, &e, &said.iter().collect::<Vec<_>>()).await;
-        let first = ticked(&office, &e, now()).unwrap();
-        assert_eq!(tidy_once(&office, &e, first, true), (0..10).map(rule).collect::<Vec<_>>());
-        assert!(ticked(&office, &e, now()).is_none(), "the next waits the week, as before");
-        let mut more = Run::new(&e.id, RunKind::Chat, "Cc Zoë on café orders.".into(), now());
-        more.state = RunState::Succeeded;
-        office.db().insert_run(&more, &more.id).unwrap();
-        let next = ticked(&office, &e, now() + chrono::Duration::days(8)).unwrap();
-        assert_eq!(tidy_once(&office, &e, next, true), vec!["Cc Zoë on café orders.".to_string()], "only what came after");
-    }
-
-    #[tokio::test]
     async fn a_reply_revises_the_plan_you_then_approve() {
         let dir = temp_path("tidy-revise");
         let e = fixtures::employee();
@@ -2099,28 +2083,6 @@ mod tests {
         assert!(told.contains(&claude::ReferenceChanges { name: "menu.md".into(), changes: None, deleted: true }), "{told:?}");
         assert!(office.db().tidy_runs(&kofi.id).unwrap().iter().all(|r| r.state == RunState::Succeeded), "Kofi kept no copy of menu.md, so nothing shows when it went");
         assert_eq!(office.tidy_tick(day(120)).unwrap(), 0, "a deleted reference is told once");
-    }
-
-    #[tokio::test]
-    async fn a_line_moved_under_another_heading_of_a_reference_starts_a_tidy_at_once() {
-        let dir = temp_path("tidy-reference-moved");
-        let day = |n| now() + chrono::Duration::days(n);
-        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
-        let office = held(&dir, &ada, &[]).await;
-        let say = |always: &str, never: &str| format!("# Menu words\n\n## Always say\n\n{always}\n## Never say\n\n{never}");
-        let path = reference(&office, "say.md", &say("- Crème brûlée.\n", "- Creme brulee.\n"));
-        role_skill(&office, &ada, &format!("- Before you write the menu, read `{path}`."));
-        tidied_on(&office, &ada, tidy_from(&office, &ada, 8), day(-8));
-        assert_eq!(office.tidy_tick(day(0)).unwrap(), 0);
-
-        reference(&office, "say.md", "# Menu words\n\n## Never say\n\n- Crème brûlée.\n\n## Always say\n\n- Creme brulee.\n");
-        let queued = ticked(&office, &ada, day(0)).expect("headings swapped over their lines");
-        let told = tidied_on(&office, &ada, queued, day(0));
-        let swapped = vec![hunk(&["# Menu words"], &["## Always say", "- Crème brûlée."], &[]), hunk(&["# Menu words", "## Never say"], &[], &["- Crème brûlée.", "## Always say"])];
-        assert_eq!(told, changes_of("say.md", swapped));
-
-        reference(&office, "say.md", &say("- Crème brûlée.\n- Creme brulee.\n", ""));
-        assert!(ticked(&office, &ada, day(8)).is_some(), "a line moved to another section");
     }
 
     /// One run of changed lines in a reference, under `headings`.

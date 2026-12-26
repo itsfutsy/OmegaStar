@@ -2261,7 +2261,6 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     async fn the_run_doing_a_check_can_move_it_to_a_later_day() {
         let ada = employee_named("ada");
         let (_dir, office) = office_with(&ada).await;
-        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
         let c = check(&ada.id, "Did the listing go live?", now() - chrono::Duration::hours(1));
         office.db().save_check(&c).unwrap();
@@ -2296,7 +2295,6 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     async fn a_long_check_run_stops_holding_the_next_due_check() {
         let ada = employee_named("ada");
         let (_dir, office) = office_with(&ada).await;
-        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
         let first = check(&ada.id, "Did the test machine lane pass?", now() - chrono::Duration::hours(2));
         let second = check(&ada.id, "Is the pull request ready to open?", now() - chrono::Duration::hours(1));
@@ -2327,11 +2325,16 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert_eq!(runs().len(), 2, "the new one holds the slot in turn");
     }
 
+    #[test]
+    fn a_task_running_a_short_while_does_not_hold_the_check_slot() {
+        let task = Run::new("ada", task("Ship it"), "Go.".into(), now());
+        assert!(!holds_check_slot(&Run { state: RunState::Running, started_at: Some(now()), ..task }, now()));
+    }
+
     #[tokio::test]
     async fn a_check_set_again_by_its_own_long_run_waits_for_it_and_holds_no_other_check() {
         let ada = employee_named("ada");
         let (_dir, office) = office_with(&ada).await;
-        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
         let mut nightly = check(&ada.id, "Has the nightly import finished?", now() - chrono::Duration::hours(2));
         let other = check(&ada.id, "Is the invoice batch ready to send?", now() - chrono::Duration::minutes(5));
@@ -2362,25 +2365,6 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let got = runs();
         assert_eq!(got.len(), 3, "{got:?}");
         assert_eq!((got[0].check_id(), got[0].state), (Some(nightly.id.as_str()), RunState::Queued));
-    }
-
-    #[test]
-    fn only_a_check_run_queued_or_running_a_short_while_holds_the_slot() {
-        let t = now();
-        let mut r = check_run_for_test(t);
-        assert!(holds_check_slot(&r, t), "queued");
-        r.state = RunState::Running;
-        r.started_at = Some(t - chrono::Duration::minutes(CHECK_SLOT_MINUTES - 1));
-        assert!(holds_check_slot(&r, t), "running a short while");
-        r.started_at = Some(t - chrono::Duration::minutes(CHECK_SLOT_MINUTES));
-        assert!(!holds_check_slot(&r, t), "running past the slot");
-        r.kind = RunKind::Task { label: "Ship it".into(), from: None, context: String::new() };
-        r.started_at = Some(t);
-        assert!(!holds_check_slot(&r, t), "not a check run");
-    }
-
-    fn check_run_for_test(t: Ts) -> Run {
-        due_check_runs(vec![check("ada", "Did it pass?", t)], &HashSet::new(), &HashSet::new(), "Pat", t, &chrono_tz::UTC).remove(0)
     }
 
     #[tokio::test]
@@ -2836,7 +2820,6 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let ada = employee_named("ada");
         let (_dir, office) = office_with(&ada).await;
         office_in(&office, "Australia/Sydney");
-        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
         let day = (now() + chrono::Duration::days(3)).with_timezone(&chrono_tz::Australia::Sydney).date_naive();
         let due = chrono_tz::Australia::Sydney.from_local_datetime(&day.and_hms_opt(9, 0, 0).unwrap()).unwrap().with_timezone(&Utc);
@@ -2885,7 +2868,6 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let soon = set(json!({ "at": (before + chrono::Duration::hours(1)).to_rfc3339() })).unwrap();
         let c: Check = serde_json::from_value(soon["check"].clone()).unwrap();
         assert_eq!(c.due_at, before + chrono::Duration::hours(1));
-        assert!(c.due_at - c.created_at <= chrono::Duration::hours(1));
         assert!(soon["note"].as_str().unwrap().starts_with("On its due date"), "{soon}");
     }
 

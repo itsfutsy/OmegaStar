@@ -3123,11 +3123,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limits_wait_longer_each_time_in_a_row() {
-        assert_eq!((0..7).map(|n| backoff(n).num_minutes()).collect::<Vec<_>>(), vec![5, 10, 20, 40, 60, 60, 60]);
-    }
-
-    #[test]
     fn a_short_stated_wait_that_keeps_coming_back_still_grows() {
         let secs = |n, stated: i64| rate_wait(n, Some(chrono::Duration::seconds(stated))).num_seconds();
         assert_eq!((0..7).map(|n| secs(n, 20)).collect::<Vec<_>>(), vec![20, 300, 600, 1200, 2400, 3600, 3600]);

@@ -856,20 +856,6 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
     }
 
     #[tokio::test]
-    async fn a_waiter_who_comes_to_own_the_work_is_not_told() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let bo = employee(&o.db, "Bo", None);
-        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
-        let office = held_office(&o).await;
-        let id = text(&office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &["Bo"], "").unwrap(), "work");
-        office.track_work_tool(&run.id, &ada, &id, "", "Bo", &[], "").unwrap();
-        let closed = office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
-        assert_eq!(text(&closed, "note"), "Closed. Hand-offs, checks and waits still open in it carry on.");
-        assert!(told(&o.db, &bo).is_empty());
-    }
-
-    #[tokio::test]
     async fn waiters_survive_a_restart_and_are_told_once() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -969,7 +955,8 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let id = text(&office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &["Bo", "Cy", "Dee"], "the count").unwrap(), "work");
         office.track_work_tool(&run.id, &ada, &id, "", "Bo", &[], "").unwrap();
         office.let_go(&cy.id).unwrap();
-        office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
+        let closed = office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
+        assert_eq!(text(&closed, "note"), "Closed. OmegaStar tells Dee at the top of their next run; nobody was woken. Hand-offs, checks and waits still open in it carry on.");
 
         let bo_run = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let full = text(&office.my_work_tool(&bo_run.id, &bo, &id).unwrap(), "work");

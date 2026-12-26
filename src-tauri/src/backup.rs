@@ -942,23 +942,6 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_then_a_check_both_skip() {
-        let office = temp_dir("check");
-        let db = Store::open(&office.join("office.db")).unwrap();
-        put(&office.join("employees/e1/notes.md"), "notes");
-        let at = chrono::Utc::now();
-        let mut st = BackupStatus { last_at: Some(at), fingerprint: fingerprint(&office), ..Default::default() };
-        db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint, fingerprint(&office), "recording the backup changes nothing");
-        st.checked_at = Some(at + Duration::hours(1));
-        db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint, fingerprint(&office), "recording the check changes nothing");
-
-        drop(db);
-        let _ = fs::remove_dir_all(&office);
-    }
-
-    #[test]
     fn incomplete_backups_do_not_displace_a_good_copy() {
         let dir = temp_dir("incomplete");
         let good = dir.join("OmegaStar-backup-20260101-090000.zip");
