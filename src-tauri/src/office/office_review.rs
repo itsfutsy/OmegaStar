@@ -681,6 +681,7 @@ mod tests {
     #[test]
     fn the_instruction_caps_the_recommendations_in_plain_punctuation() {
         let text = office_instruction("Pat");
+        assert!(text.contains("is first a question to its owner or their manager") && text.contains("When Pat approves one, hand it to the employee"), "{text}");
         assert!(text.contains("Put at most three recommendations to Pat, each a card of its own whose why says what a yes changes and names anything you assumed."));
         for no in ['\u{2014}', ';'] {
             assert!(!text.contains(no), "{no:?}");

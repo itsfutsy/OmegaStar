@@ -1011,6 +1011,9 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         let f = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
         assert!(f.contains("When one is true for your colleagues too (the tools and accounts we use, a fact, our voice, how Pat likes to work), also propose it for the company page with `propose_company_line`."), "{f}");
         assert!(f.contains("3. **Check your rules agree.**") && f.contains("the newest word from Pat is the current one"), "{f}");
+        for rule in ["never touch `records/`", "merging skills, renaming or retiring one;", "removing a rule you were taught"] {
+            assert!(f.contains(rule), "the tidy no longer says: {rule}");
+        }
         assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
         assert!(approved.contains("Rewrite each rule quoted after `Now:` word for word as its `Would read:` line"), "{approved}");

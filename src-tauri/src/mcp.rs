@@ -680,6 +680,9 @@ mod tests {
         assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
         let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
+        for rule in ["The condition only looks: it changes nothing, sends nothing", "the catch names the guess that could be wrong"] {
+            assert!(texts.iter().any(|t| t.contains(rule)), "no tool says: {rule}");
+        }
     }
 
     #[test]

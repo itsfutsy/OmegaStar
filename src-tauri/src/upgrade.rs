@@ -155,10 +155,13 @@ mod tests {
             "Run `./café-orders.sh`, if the output is empty, stop.",
             "Run `./errors.sh`. If the output is not empty, stop and alert Pat.",
             "Run `./orders.sh`. If it prints nothing, carry on; if it prints anything, stop.",
+            "Run `./orders.sh`. If it prints nothing, don't stop: tell Pat all is quiet.",
             "Run `./orders.sh`. If it prints nothing, do not stop.",
             "Run `./orders.sh`. If it prints nothing, stop and tell Pat it was quiet.",
             "Run `./errors.sh`. If it prints \"ERROR\", stop.",
+            "Run `./orders.sh`. If it prints only \"\", stop.",
             "Run `./zoë.sh`. If it prints only `nichts Neues`, stop.",
+            "Run `./orders.sh`. If it never prints anything, stop.",
             "Run `./orders.sh`. If it prints nothing, stop; otherwise tell Zoë.",
             "Run `./orders.sh`. If it prints nothing, stop, then tell Zoë.",
         ];
