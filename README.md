@@ -19,6 +19,7 @@
   <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange?style=flat-square">
   <img alt="Requires Claude Code" src="https://img.shields.io/badge/requires-Claude%20Code-555555?style=flat-square">
   <a href="https://buymeacoffee.com/futsy"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <a href="https://nipunaranasinghe.github.io/awesome-ai-agents/#emerging?q=OmegaStar"><img alt="Emerging in Awesome AI Agents" src="https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da?style=flat-square"></a>
 </p>
 
 <p align="center">
