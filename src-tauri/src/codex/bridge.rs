@@ -202,8 +202,6 @@ impl Bridge {
                     self.pending = None;
                 }
                 self.interrupt = false;
-            } else if self.pending.is_none() {
-                self.interrupt = false;
             }
             return Ok(());
         }
@@ -462,10 +460,6 @@ async fn run(c: BridgeConfig) -> i32 {
                 Some(line) if line == CLOSE.trim_end() => stdin_open = false,
                 Some(line) => match incoming(&line) {
                     Incoming::User { text, uuid } => b.queue.push_back(Input { text, uuid }),
-                    Incoming::Interrupt => {
-                        b.queue.clear();
-                        b.interrupt = b.tr.active().is_some() || matches!(b.pending, Some((_, Pending::Start { .. })));
-                    }
                     Incoming::Other => {}
                 },
             },

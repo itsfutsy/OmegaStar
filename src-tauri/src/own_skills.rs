@@ -408,7 +408,6 @@ pub enum ReferenceMatch {
 pub fn match_reference(names: &[String], name: &str) -> ReferenceMatch {
     let mut found: Vec<String> = names.iter().filter(|n| n.eq_ignore_ascii_case(name)).cloned().collect();
     found.sort();
-    found.dedup();
     match found.len() {
         0 => ReferenceMatch::None,
         1 => ReferenceMatch::One(found.remove(0)),

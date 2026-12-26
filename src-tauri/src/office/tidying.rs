@@ -773,8 +773,6 @@ fn last_changed(m: &fs::Metadata) -> Option<Ts> {
     };
     #[cfg(windows)]
     let arrived = m.created().ok().map(Ts::from);
-    #[cfg(not(any(unix, windows)))]
-    let arrived = None;
     modified.max(arrived)
 }
 

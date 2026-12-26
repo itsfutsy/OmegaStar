@@ -614,11 +614,6 @@ pub fn on_disk(path: &Path) -> u64 {
     fs::metadata(path).map_or(0, |m| if m.file_attributes() & ONLINE_ONLY != 0 { 0 } else { m.len() })
 }
 
-#[cfg(not(any(unix, windows)))]
-pub fn on_disk(path: &Path) -> u64 {
-    fs::metadata(path).map_or(0, |m| m.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

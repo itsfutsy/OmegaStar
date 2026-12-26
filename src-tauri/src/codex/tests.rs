@@ -361,15 +361,9 @@ fn a_taken_message_is_echoed_as_a_replay() {
 }
 
 #[test]
-fn the_run_loops_lines_are_read_as_messages_and_stops() {
-    assert_eq!(incoming(&claude::user_line("Go.")), Incoming::User { text: "Go.".into(), uuid: None });
-    match incoming(&claude::steer_line("And this.", "u-2")) {
-        Incoming::User { text, uuid } => assert_eq!((text.as_str(), uuid.as_deref()), ("And this.", Some("u-2"))),
-        other => panic!("{other:?}"),
-    }
-    let blocks = json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }] } });
-    assert_eq!(incoming(&blocks.to_string()), Incoming::User { text: "a\nb".into(), uuid: None });
-    assert_eq!(incoming(r#"{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}"#), Incoming::Interrupt);
+fn the_run_loops_lines_are_read_as_messages() {
+    assert_eq!(incoming(&Harness::Codex.message("Go.", None)), Incoming::User { text: "Go.".into(), uuid: None });
+    assert_eq!(incoming(&Harness::Codex.message("And this.", Some("u-2"))), Incoming::User { text: "And this.".into(), uuid: Some("u-2".into()) });
     assert_eq!(incoming("not json"), Incoming::Other);
 }
 
