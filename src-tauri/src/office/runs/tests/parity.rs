@@ -1,5 +1,4 @@
-// Exercise both providers against the same persisted assignments. These tests
-// use synthetic offices. Only the opt-in acceptance test starts real CLIs.
+// Most of these run against both providers, in synthetic offices. The ones marked #[ignore] start real CLIs.
 use super::*;
 use crate::fixtures::{employee_named, open_office, task, temp_dir};
 
@@ -105,18 +104,8 @@ async fn isolated_live_procedures() {
         let prompt = "Perform a teal audit. Use the office name_thread tool to title the conversation Teal audit. Give a short progress update on the calculation before saving. Report all required codes and the result.";
         let run = Run::new(&e.id, task("Synthetic audit"), prompt.into(), now());
         office.enqueue(run.clone(), run.id.clone()).unwrap();
-        let finished = tokio::time::timeout(Duration::from_secs(180), async {
-            loop {
-                let current = office.run(&run.id).unwrap();
-                if current.state.is_finished() {
-                    break current;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await;
+        let finished = ended(&office, &run.id, 180).await;
         office.shutdown();
-        let finished = finished.expect("timed out");
         assert_eq!(finished.state, RunState::Succeeded, "{harness:?}");
         let transcript = fs::read_to_string(office.transcript_path(&run.id)).unwrap();
         let events = harness::replay(&transcript, &home);
@@ -164,11 +153,12 @@ async fn a_live_correction_is_distilled() {
 }
 
 /// A new office where Ada has the files OMEGASTAR_REWRITE names as her `ada-billing` skill, able to start real runs.
+/// Its folder stays, for you to read what the run wrote.
 async fn live_office(tag: &str) -> (PathBuf, Office, Employee) {
     let bridge = PathBuf::from(std::env::var_os("OMEGASTAR_TEST_BRIDGE").expect("Set OMEGASTAR_TEST_BRIDGE to the built desktop binary"));
     assert!(bridge.is_absolute() && bridge.is_file());
     let from = PathBuf::from(std::env::var_os("OMEGASTAR_REWRITE").expect("Set OMEGASTAR_REWRITE to the folder"));
-    let dir = temp_dir(tag);
+    let dir = std::mem::ManuallyDrop::new(temp_dir(tag)).to_path_buf();
     let office = open_office(&dir).await;
     *lock(&office.0.account) = Some((now(), None));
     let e = Employee { harness: Some(Harness::Claude), ..employee_named("Ada") };
@@ -184,7 +174,7 @@ async fn live_office(tag: &str) -> (PathBuf, Office, Employee) {
     (dir, office, e)
 }
 
-/// The run `id` once it has ended, at most `secs` from now.
+/// The run `id` once it has ended, at most `secs` from now: past that the office is shut down, so no agent stays up.
 async fn ended(office: &Office, id: &str, secs: u64) -> Run {
     tokio::time::timeout(Duration::from_secs(secs), async {
         loop {
@@ -196,7 +186,10 @@ async fn ended(office: &Office, id: &str, secs: u64) -> Run {
         }
     })
     .await
-    .expect("timed out")
+    .unwrap_or_else(|_| {
+        office.shutdown();
+        panic!("timed out");
+    })
 }
 
 /// Optional acceptance test: a real tidy, in a new office, of the skill whose files OMEGASTAR_REWRITE names, an invented

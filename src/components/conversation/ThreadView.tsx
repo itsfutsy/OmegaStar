@@ -130,10 +130,7 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
   // The latest exchange starts at the last turn, or the one before it that finished while a newer one is still
   // going, or earlier still at a turn whose card waits on you. -1 is a report thread's report.
   let start = shown.length - 1;
-  if (start >= 0 && isLive(shown[start].run)) {
-    start--;
-    while (start >= 0 && isLive(shown[start].run)) start--;
-  }
+  while (start >= 0 && isLive(shown[start].run)) start--;
   const asking = shown.findIndex((t) => waiting(t.run));
   if (asking >= 0) start = Math.min(start, asking);
   if (!task && waiting(root)) start = -1;
@@ -235,7 +232,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
     <div className={`turn ${earlier ? "turn-earlier" : ""}`}>
       <div className="msg-emp">
         <WhoLine e={e} run={root} from={from} label={root.state === "queued" ? "up next" : root.endedAt ? `The report · ${relTime(root.endedAt)}` : isLive(root) ? undefined : "The report"} last={isLive(root)} />
-        <div className="msg-body report-body">
+        <div className="msg-body">
           <WorkLine turn={turn} e={e} />
           {items.map((it) => {
             if (it.kind === "visual") return <Visual key={it.key} runId={root.id} id={it.id} title={it.title} from={firstName(e.name)} />;
@@ -261,7 +258,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
 /** A conversation loading: its own shape (your message, a reply, another message), holding still. */
 export function ThreadSkeleton() {
   return (
-    <div className="thread thread-wait" aria-busy="true" aria-label="Loading the conversation">
+    <div className="thread" aria-busy="true" aria-label="Loading the conversation">
       <div className="chat-inner thread-skel">
         <span className="thread-skel-me"><Skeleton h={42} r={6} /></span>
         <div className="stack" style={{ gap: 10 }}>

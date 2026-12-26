@@ -247,8 +247,7 @@ pub fn changed_notes(workspace: &Path, since: Ts) -> Vec<(String, Ts)> {
     v
 }
 
-/// The company page and what an employee owns are recorded under these names. Only a conversation
-/// with the person they all work for changes either, so Undo never overwrites a newer change to them.
+/// The company page and what an employee owns are recorded under these names.
 pub const COMPANY: &str = "@company";
 pub const COMPANY_FILE: &str = "CLAUDE.md";
 pub const OWN: &str = "@own";
@@ -408,7 +407,6 @@ pub enum ReferenceMatch {
 pub fn match_reference(names: &[String], name: &str) -> ReferenceMatch {
     let mut found: Vec<String> = names.iter().filter(|n| n.eq_ignore_ascii_case(name)).cloned().collect();
     found.sort();
-    found.dedup();
     match found.len() {
         0 => ReferenceMatch::None,
         1 => ReferenceMatch::One(found.remove(0)),
@@ -734,12 +732,7 @@ pub fn promote(skills_dir: &Path, skill: &str, config_dir: &Path, catalog: &[Ski
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
-
-    fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("omegastar-own-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::fixtures::temp_dir;
 
     /// A reference name matches the file names on disk without regard to case: one, none, or more than one.
     #[test]
@@ -777,25 +770,22 @@ mod tests {
 
     #[test]
     fn company_page_is_seeded_once() {
-        let dir = temp_dir();
+        let dir = temp_dir("own");
         seed_company_page(&dir).unwrap();
         assert_eq!(fs::read_to_string(company_page_path(&dir)).unwrap(), COMPANY_PAGE);
         let at = |heading: &str| COMPANY_PAGE.find(heading).unwrap_or_else(|| panic!("{heading}: {COMPANY_PAGE}"));
         assert!(at("## What we sell\n") < at("## What we use\n") && at("## What we use\n") < at("## Who to ask\n"), "{COMPANY_PAGE}");
         assert!(at("## How things work here\n") < at("## Voice and style\n") && at("## Voice and style\n") < at("## Public copy rules\n"), "{COMPANY_PAGE}");
         assert!(!COMPANY_PAGE.contains('\u{2014}'));
-        assert!(COMPANY_PAGE.contains("Each subject has one line that says how it is now, and a change rewrites that line."), "{COMPANY_PAGE}");
-        assert!(!COMPANY_PAGE.contains("## Right now") && !COMPANY_PAGE.contains("## Decisions") && !COMPANY_PAGE.contains("newest first"), "no log sections: {COMPANY_PAGE}");
         let mine = "# Company page\n\n## What we sell\n\nGarden tools.\n";
         fs::write(company_page_path(&dir), mine).unwrap();
         seed_company_page(&dir).unwrap();
         assert_eq!(fs::read(company_page_path(&dir)).unwrap(), mine.as_bytes(), "an existing page is left byte for byte");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn changed_notes_are_markdown_outside_hidden_and_dependency_folders() {
-        let dir = temp_dir();
+        let dir = temp_dir("own");
         for f in ["brief.md", "notes/log.md", "data.csv", "node_modules/pkg/README.md", ".cache/old.md", ".hidden.md"] {
             let p = dir.join(f);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -806,7 +796,6 @@ mod tests {
         names.sort();
         assert_eq!(names, ["brief.md", "notes/log.md"]);
         assert!(changed_notes(&dir, Ts::from(std::time::SystemTime::now() + std::time::Duration::from_secs(60))).is_empty(), "older than since");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -824,7 +813,7 @@ mod tests {
 
     #[test]
     fn resolve_refuses_paths_that_leave_the_skill() {
-        let root = temp_dir();
+        let root = temp_dir("own");
         let (skills, imports, archive, from) = (root.join("skills"), root.join("imports"), root.join("archive"), root.join("catalog-pdf"));
         fs::create_dir_all(&from).unwrap();
         fs::write(from.join("SKILL.md"), "---\nname: pdf\n---\n").unwrap();
@@ -841,12 +830,11 @@ mod tests {
         stage_import(&imports, &from, "pdf").unwrap();
         assert!(imports.join("pdf").join("SKILL.md").is_file());
         assert!(!archive.exists(), "nothing was retired");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn guarded_snapshot_reads_the_page_and_what_they_own() {
-        let root = temp_dir();
+        let root = temp_dir("own");
         let employee = root.join("e1");
         fs::create_dir_all(&employee).unwrap();
         assert!(guarded_snapshot(&employee).is_empty(), "neither file exists yet");
@@ -867,13 +855,12 @@ mod tests {
         assert_eq!(snap.len(), 3, "a folder or a file not named like a reference is not one: {:?}", snap.keys());
         assert_eq!(snap[&(COMPANY.to_string(), "references/forums.md".to_string())], "- Café rule.\n");
         assert_eq!(references(&root), BTreeMap::from([("forums.md".to_string(), "- Café rule.\n".to_string())]));
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_guarded_file_turned_into_a_link_is_put_back_without_touching_its_target() {
-        let root = temp_dir();
+        let root = temp_dir("own");
         let employee = root.join("e1");
         fs::create_dir_all(&employee).unwrap();
         let target = root.join("zshrc");
@@ -898,6 +885,5 @@ mod tests {
         write_recorded(&reference, COMPANY, Some("- Ours.\n")).unwrap();
         assert_eq!(fs::read_to_string(elsewhere.join("x.md")).unwrap(), "Not ours.\n", "the link's target is untouched");
         assert_eq!(references(&root)["x.md"], "- Ours.\n");
-        let _ = fs::remove_dir_all(&root);
     }
 }

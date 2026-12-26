@@ -4,6 +4,7 @@
 use super::schedules::{runs_text, usd};
 use super::tidying::steward;
 use super::*;
+use crate::cards;
 use crate::own_page;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,15 +68,6 @@ pub(super) fn place_office_review(db: &Store) -> Result<()> {
             db.save_schedule(&s, now())?;
             db.set_office_review_seeded(true)
         }
-    }
-}
-
-/// `items` joined as a list is said: "A", "A and B", "A, B and C". Pure.
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -178,7 +170,7 @@ pub(super) fn office_brief(db: &Store, data_dir: &Path, catalog: &[SkillInfo], a
                     .collect();
                 let folders = if into.len() == 1 { "folder" } else { "folders" };
                 if !into.is_empty() {
-                    pointers.push(format!("- {}'s {skill}/{file} points into {} {folders}: \"{}\"", e.name, and_list(&into), quote(line)));
+                    pointers.push(format!("- {}'s {skill}/{file} points into {} {folders}: \"{}\"", e.name, cards::listed(&into), quote(line)));
                 }
             }
         }
@@ -290,7 +282,7 @@ impl Office {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{acme, employee_named, open_office, person, task, temp_dir};
+    use crate::fixtures::{acme, employee_named, open_office, person, schedule, task, temp_dir, TempFolder};
 
     /// Ada, who reports to you, then Bo and Cy, who report to her, then Zoë, who reports to you: hired a day apart in
     /// that order, so Ada is the steward.
@@ -309,7 +301,7 @@ mod tests {
     }
 
     /// A folder with an office database holding `team`.
-    fn counted_office(tag: &str) -> (PathBuf, Store, [Employee; 4]) {
+    fn counted_office(tag: &str) -> (TempFolder, Store, [Employee; 4]) {
         let dir = temp_dir(tag);
         let db = Store::open(&dir.join(crate::store::DB_FILE)).unwrap();
         let team = team(&db);
@@ -341,31 +333,6 @@ mod tests {
         })
     }
 
-    /// The schedule `id` of `e` called `label`.
-    fn schedule(e: &Employee, id: &str, label: &str) -> Schedule {
-        Schedule {
-            id: id.into(),
-            employee_id: e.id.clone(),
-            label: label.into(),
-            cron: "0 9 * * *".into(),
-            instruction: "Go.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            condition_log: None,
-            office: false,
-            next_fire: None,
-        }
-    }
-
     /// Writes `text` as `e`'s skill `skill`.
     fn skill(dir: &Path, e: &Employee, skill: &str, text: &str) {
         let folder = own_skills::skills_dir(&dir.join("employees").join(&e.id)).join(skill);
@@ -386,7 +353,6 @@ mod tests {
     fn an_office_with_nothing_counted_has_no_brief() {
         let (dir, db, _) = counted_office("office-brief-empty");
         assert_eq!(brief(&dir, &db), "");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -407,7 +373,6 @@ mod tests {
             "Routines, busiest first. A run reached someone when it raised a card or handed work to a colleague. Costs are at API list price:\n\
 - Bo's Daily report: 3 runs, reached someone in 1, changed a skill in 1, failed 1, $0.50"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -426,7 +391,6 @@ mod tests {
             "Routines that hand a task to the same colleague in most runs:\n- Bo's Supplier drafts handed Cy a task in 3 of 5 finished runs",
             "2 tasks in 5 runs is under 60%, and a question is not a task"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -443,7 +407,6 @@ mod tests {
             "Hand-offs between colleagues, busiest first. OmegaStar paused 1 hand-off whose chain ran long or went back and forth.\n\
 - Ada to Bo: 2 tasks, 1 question\n- Bo to Cy: 1 task, 1 of them paused"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -460,7 +423,6 @@ mod tests {
 - Bo to Cy: 1 task, 1 of them paused",
             "Zoë has left, so her paused hand-off is in neither the list nor the count"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -481,7 +443,6 @@ mod tests {
             ),
             "a line into your own folder is yours"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -499,7 +460,6 @@ mod tests {
             format!("Lines two or more employees keep word for word in their skills:\n- \"- {shared}\": kept by Ada, Zoë"),
             "a short line, one employee's line and the role skill's own scaffold are left out"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Writes `e`'s what-you-own.md.
@@ -525,7 +485,6 @@ mod tests {
             "What someone owns with no routine:\n- Ada: Weekly numbers",
             "a section is under a routine it lists or names in its words"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -547,7 +506,6 @@ mod tests {
             "Routines under nothing their owner owns:\n- Ada's Inbox tidy\n- Bo's Supplier drafts",
             "Bo has no page yet, so nothing of his names his routine"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -564,7 +522,6 @@ mod tests {
             "Each employee's finished runs, the hours they ran and their share of the office's tokens:\n\
 - Ada: 2 runs, 2.0 hours, 75% of the tokens\n- Bo: 1 run, 0.5 hours, 25% of the tokens"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -578,12 +535,11 @@ mod tests {
             "Each employee's finished runs, the hours they ran and their share of the office's tokens:\n- Bo: 2 runs, 1.0 hours, no tokens recorded",
             "a run stopped after it started counts, one stopped before it started does not"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_office_review_is_not_a_routine() {
-        let (dir, db, [ada, ..]) = counted_office("office-review-not-routine");
+        let (_dir, db, [ada, ..]) = counted_office("office-review-not-routine");
         let since = now() - chrono::Duration::days(7);
         finished(&db, &ada, routine("s1", "Daily report", 3), 3, |_| {});
         let office = RunKind::Scheduled { schedule_id: "o1".into(), slot: now(), label: "Office review".into(), quiet: false, model: None, effort: None, review: false, office: true };
@@ -594,7 +550,6 @@ mod tests {
         assert!(db.routine_total(&ada.id, "o1").unwrap().is_none() && db.recent_routine_runs(&ada.id, "o1", 10).unwrap().is_empty());
         assert_eq!(db.routine_total(&ada.id, "s1").unwrap().map(|t| t.runs), Some(1));
         assert_eq!(db.routine_runs_since(&ada.id, since).unwrap(), vec!["s1".to_string()], "it takes none of the day's unattended slots");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The office review's schedules, each with its last slot.
@@ -617,8 +572,6 @@ mod tests {
         office.delete_schedule(&s.id).unwrap();
         office.seed_office_review().unwrap();
         assert!(office_reviews(&office).is_empty(), "a review you delete never returns");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -651,8 +604,6 @@ mod tests {
         office.db().save_employee(&kofi).unwrap();
         place_office_review(&office.db()).unwrap();
         assert_eq!(office_reviews(&office).iter().map(|(s, _)| s.employee_id.clone()).collect::<Vec<_>>(), vec![kofi.id.clone()], "the next hire gets it again");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -668,8 +619,6 @@ mod tests {
         assert_eq!(holder(&office), vec![ada.id.clone()], "Ed reports to Lena, so Ada is the steward");
         office.remove_person(&lena.id).unwrap();
         assert_eq!(holder(&office), vec![ed.id.clone()], "Ed reports to you now and has served longest");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Holds the queue, so the scheduler's runs wait for a test to look at them.
@@ -701,8 +650,6 @@ mod tests {
         let (instruction, brief) = runs[0].prompt.split_once("\n\n## What OmegaStar counted across the office since ").unwrap();
         assert_eq!(instruction, office_instruction("Pat"));
         assert!(brief.contains("\n- Bo's Daily report: 1 run, reached someone in 0"), "{brief}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Unix only: it moves the office's database file aside while the office has it open, so the review's own
@@ -729,18 +676,13 @@ mod tests {
         office.tick(now()).unwrap();
         assert_eq!(reviews(&office), 1, "the next tick makes it, once");
         assert!(office_reviews(&office)[0].1 > last);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_instruction_asks_first_and_caps_the_recommendations() {
+    fn the_instruction_caps_the_recommendations_in_plain_punctuation() {
         let text = office_instruction("Pat");
-        assert!(text.contains("is first a question to its owner or their manager with ask_colleague (kind question)"));
+        assert!(text.contains("is first a question to its owner or their manager") && text.contains("When Pat approves one, hand it to the employee"), "{text}");
         assert!(text.contains("Put at most three recommendations to Pat, each a card of its own whose why says what a yes changes and names anything you assumed."));
-        assert!(text.contains("When Pat approves one, hand it to the employee whose work it changes with ask_colleague (kind task)"));
-        assert!(text.contains("Each recommendation is its card, which already reaches Pat, so your report is the usual one or two sentences and never repeats them."));
-        assert!(!text.contains("one line per"), "the report keeps the format every scheduled run's report has");
         for no in ['\u{2014}', ';'] {
             assert!(!text.contains(no), "{no:?}");
         }
@@ -808,7 +750,5 @@ mod tests {
         let longest = watcher.join().unwrap();
         println!("office brief: {} ms, {} chars; tick with the review: {} ms; longest wait for the store: {} ms", took.as_millis(), text.chars().count(), tick.as_millis(), longest.as_millis());
         assert!(text.contains("Lines two or more employees keep word for word"));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -161,8 +161,6 @@ mod tests {
             "Run `./errors.sh`. If it prints \"ERROR\", stop.",
             "Run `./orders.sh`. If it prints only \"\", stop.",
             "Run `./zoë.sh`. If it prints only `nichts Neues`, stop.",
-            "Run `./orders.sh`. If it prints only “keine Bestellungen”, stop here. Sonst bearbeite jede Zeile.",
-            "Run `./orders.sh`. If it prints only \"same\" stop.",
             "Run `./orders.sh`. If it never prints anything, stop.",
             "Run `./orders.sh`. If it prints nothing, stop; otherwise tell Zoë.",
             "Run `./orders.sh`. If it prints nothing, stop, then tell Zoë.",

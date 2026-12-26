@@ -33,9 +33,6 @@ impl Usage {
     }
 
     pub fn add_to(&self, models: &mut Vec<ModelTokens>, model: &str) {
-        if self.last.is_none() {
-            return;
-        }
         if self.input + self.output > 0 {
             add_tokens(models, &[ModelTokens { model: model.into(), tokens: self.input + self.output }]);
         }

@@ -1666,11 +1666,6 @@ fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     (claude::clip(&added.join("; "), 500), claude::clip(&removed.join("; "), 500))
 }
 
-/// `line` with its spacing made single. Pure.
-fn spaced(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// How deep a Markdown heading `line` is, the number of `#` before a space or the end, or None for a line that is not
 /// a heading. Pure.
 fn heading_level(line: &str) -> Option<usize> {
@@ -1693,9 +1688,9 @@ fn headings_above(lines: &[(&str, String)], at: usize) -> Vec<String> {
 }
 
 /// The lines of a shared reference's body after its front matter, trimmed, without blank lines, each with the form it
-/// is compared in (`spaced`). Pure.
+/// is compared in (`claude::one_line`). Pure.
 fn body_lines(text: &str) -> Vec<(&str, String)> {
-    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, spaced(l))).collect()
+    own_skills::front_matter(text).1.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l, claude::one_line(l))).collect()
 }
 
 /// The most lines taken out times lines put in that `reference_diff` lines up one by one; past it the whole changed
@@ -1835,6 +1830,7 @@ fn added_line(page: &str, section: &str, line: &str) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{self, open_office, temp_path};
+    use crate::office::fixtures::held;
 
     #[tokio::test]
     async fn a_change_to_what_they_own_put_back_comes_to_you_as_a_card_to_use() {
@@ -1843,14 +1839,7 @@ mod tests {
         let mut run = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
         run.state = RunState::Succeeded;
         run.ended_at = Some(now());
-        {
-            fs::create_dir_all(&dir).unwrap();
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(&run, &run.id).unwrap());
-        }
-        let office = open_office(&dir).await;
+        let office = held(&dir, &e, &[&run]).await;
         let own = office.employee_dir(&e.id).join(own_skills::OWN_FILE);
         let (before, theirs) = ("The signups.".to_string(), "The signups and the churn.".to_string());
         fs::create_dir_all(own.parent().unwrap()).unwrap();
@@ -1870,8 +1859,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&own).unwrap(), theirs, "Use it writes their version in");
         assert!(told[0].prompt.ends_with("Used: your update to what you own is in what-you-own.md now."), "{}", told[0].prompt);
         assert_eq!(office.skill_history(&e.id).unwrap()[0].after.as_deref(), Some(theirs.as_str()), "recorded, so it can be undone");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Starts `run` of `e`'s as the office does: at work, with the guarded files noted as it finds them.
@@ -1910,14 +1897,7 @@ mod tests {
         let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
         tidy.state = RunState::Running;
         let manual = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
-        {
-            fs::create_dir_all(dir).unwrap();
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(&tidy, &tidy.id).unwrap() && db.insert_run(&manual, &manual.id).unwrap());
-        }
-        let office = open_office(dir).await;
+        let office = held(dir, &e, &[&tidy, &manual]).await;
         lock(&office.0.active).insert(tidy.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
         (office, e, tidy, manual)
     }
@@ -1939,8 +1919,6 @@ mod tests {
         assert_eq!(office.own_page(&e.id), Some(format!("{before}Stock.\n")), "your line stands, and only the run's is put back");
         let card = card_of(&office, &run, 0);
         assert_eq!((card.message.as_str(), card.why.as_deref()), ("Use Ada's update to what they own?", Some("Adds \"Refunds.\"")));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1968,8 +1946,6 @@ mod tests {
         assert_eq!(card.brief, [BriefRow { label: "Merged".into(), text: "- \"Garden tools (Ada, 5 Nov 2026)\" into \"Garden tools and seeds (Ada, 9 Nov 2026)\"".into(), shows: None }]);
         assert_eq!(fs::read_to_string(card.file.as_deref().unwrap()).unwrap(), format!("{tidied}\n"));
         assert!(!office.0.data_dir.join("employees").join(own_skills::REFERENCES).exists(), "a page with no references makes none");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2007,8 +1983,6 @@ mod tests {
         let mut changed: Vec<String> = office.skill_history(&e.id).unwrap().into_iter().map(|r| format!("{}/{}", r.change.skill, r.change.file)).collect();
         changed.sort();
         assert_eq!(changed, ["@company/CLAUDE.md", "@company/references/forums.md"], "each is a revision, so it can be undone");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2024,8 +1998,6 @@ mod tests {
         assert_eq!(fs::read_to_string(folder.join("a.md")).unwrap(), "- Old ünïcode line.\n", "put back when a later write fails");
         drop(db);
         assert!(office.skill_history(&e.id).unwrap().is_empty(), "and no revision says otherwise");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Ada's tidy, finished so its cards wait for you, and Bo's finished run, in an office at `dir` whose company page
@@ -2083,8 +2055,6 @@ mod tests {
         let told = office.answer_card(&tidy.id, 0, USE).unwrap();
         assert_eq!(office.company_page().unwrap().text, format!("{tidied}- {line}\n"), "the tidy and the line approved since");
         assert!(told[0].prompt.ends_with("Used: your change to the company page is on it now, combined with what changed on it since you proposed it."), "{}", told[0].prompt);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2107,14 +2077,10 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, format!("{tidied}\n## Who to ask\n\n- Café orders: Kofi.\n"));
         assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), "# Forums\n\n- Zoë answers forum questions first.\n- Reply within a day.\n- Never post a price.\n- Forum replies are one line (Ada, 2 Nov 2026)\n");
         assert_eq!(office.skill_history(&e.id).unwrap().len(), 2, "one revision each");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn a_tidy_that_cannot_be_combined_with_a_change_since_changes_nothing() {
-        let dir = temp_path("page-stale-conflict");
-        let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
+    /// Proposes `tidy`'s move of a company page line into forums.md. Returns the references folder, the page and the tidied page.
+    fn forums_proposed(office: &Office, e: &Employee, tidy: &Run) -> (PathBuf, String, String) {
         let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
         let page = format!("# Company page\n\n## How things work here\n\n- Cards stay plain (Ada, 1 Nov 2026)\n- Forum replies are one line (Ada, 2 Nov 2026)\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
         office.save_company_page(&page, None).unwrap();
@@ -2123,7 +2089,15 @@ mod tests {
         let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
         let lines = json!([{ "line": "Forum replies are one line (Ada, 2 Nov 2026)", "moved": "forums.md" }]);
         let forums = "# Forums\n\n- Reply within a day.\n- Forum replies are one line (Ada, 2 Nov 2026)\n";
-        office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        office.propose_company_page_tool(&tidy.id, e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        (folder, page, tidied)
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_cannot_be_combined_with_a_change_since_changes_nothing() {
+        let dir = temp_path("page-stale-conflict");
+        let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
+        let (folder, page, _) = forums_proposed(&office, &e, &tidy);
 
         let theirs = "# Forums\n\n- Reply within a day.\n- Zoë answers forum questions first.\n";
         fs::write(folder.join("forums.md"), theirs).unwrap();
@@ -2133,29 +2107,17 @@ mod tests {
         assert!(office.skill_history(&e.id).unwrap().is_empty());
         let answer = card_of(&office, &tidy, 0).answer.unwrap();
         assert_eq!(answer.text, TOLD_STALE, "Ada hears why, and the card is closed so the next tidy can propose again");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_line_taken_off_since_does_not_come_back_through_a_reference() {
         let dir = temp_path("page-stale-gone");
         let (office, e, tidy, _, _) = finished_tidy(&dir, "").await;
-        let folder = own_skills::references_dir(&office.0.data_dir.join("employees"));
-        let page = format!("# Company page\n\n## How things work here\n\n- Cards stay plain (Ada, 1 Nov 2026)\n- Forum replies are one line (Ada, 2 Nov 2026)\n- Before a forum reply, read `{}/forums.md`.\n", folder.display());
-        office.save_company_page(&page, None).unwrap();
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("forums.md"), "# Forums\n\n- Reply within a day.\n").unwrap();
-        let tidied = page.replace("- Forum replies are one line (Ada, 2 Nov 2026)\n", "");
-        let lines = json!([{ "line": "Forum replies are one line (Ada, 2 Nov 2026)", "moved": "forums.md" }]);
-        let forums = "# Forums\n\n- Reply within a day.\n- Forum replies are one line (Ada, 2 Nov 2026)\n";
-        office.propose_company_page_tool(&tidy.id, &e, &json!({ "text": tidied, "references": { "forums.md": forums }, "lines": lines })).unwrap();
+        let (folder, _, tidied) = forums_proposed(&office, &e, &tidy);
 
         office.save_company_page(&tidied, None).unwrap();
         assert_eq!(office.answer_card(&tidy.id, 0, USE).unwrap_err().message, STALE);
         assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), "# Forums\n\n- Reply within a day.\n", "the line you took off stays off");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Makes `run`'s first card look like one raised before proposals kept their base: no base file, no proposal id.
@@ -2189,8 +2151,6 @@ mod tests {
         old_shape(&office, &again);
         office.answer_card(&again.id, 0, USE).unwrap();
         assert_eq!(office.company_page().unwrap().text, tidied, "every line it drops is one its card says where it went");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2203,8 +2163,6 @@ mod tests {
         office.save_company_page(&edited, None).unwrap();
         assert_eq!(office.answer_card(&tidy.id, 0, USE).unwrap_err().message, STALE);
         assert_eq!(office.company_page().unwrap().text, edited, "the line you took off stays off");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2240,8 +2198,6 @@ mod tests {
         office.answer_card(&tidy.id, 0, USE).unwrap();
         assert_eq!(office.company_page().unwrap().text, tidied);
         assert_eq!(fs::read_to_string(folder.join("forums.md")).unwrap(), forums, "the moved line is in the reference the page points to");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2263,8 +2219,6 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, edited);
         let told = card_of(&office, &week, 0).answer.unwrap().text;
         assert_eq!(told, "Not used, and nothing was changed: the company page changed since your edit to it was put back, in a way your edit cannot be combined with. If a line of it still matters, propose that line with propose_company_line.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The page a run of Ada's wrote over `SELL` in a run nobody was watching, and your edit of that page in You.
@@ -2308,8 +2262,6 @@ mod tests {
             assert_eq!(office.company_page().unwrap().text, mine.replace(RUN_WROTE, ""), "your line, whichever went first, and not the run's");
             let card = card_of(&office, &tidy, 0);
             assert_eq!((card.message.as_str(), card.why.as_deref()), ("Use Ada's change to the company page?", Some("Adds \"- Kofi closes the café.\"")));
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
         }
     }
 
@@ -2348,8 +2300,6 @@ mod tests {
                 assert!(undone && page == SELL, "{page}");
             }
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2383,8 +2333,6 @@ mod tests {
         });
         assert!(undo.is_ok(), "{undo:?}");
         assert_eq!(office.company_page().unwrap().text, SELL);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2417,8 +2365,6 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, "# Café\n\n- Zoë opens.\n", "the half-written page gets its text back");
         assert_eq!(fs::read_to_string(folder.join("a.md")).unwrap(), "- Old ünïcode line.\n");
         assert!(office.skill_history(&e.id).unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2442,8 +2388,6 @@ mod tests {
         assert_eq!(office.company_page().unwrap().text, edited, "no second line on refunds");
         let told = card_of(&office, &bos, 0).answer.unwrap().text;
         assert!(told.starts_with("Not used, and nothing was changed. It replaced \"Refunds: Bo.\", which is no longer on the company page."), "{told}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2466,8 +2410,6 @@ mod tests {
             }
         });
         assert_eq!(office.company_page().unwrap().text, format!("{tidied}- {line}\n"), "whichever went first");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2491,8 +2433,6 @@ mod tests {
             });
         });
         assert_eq!(office.company_page().unwrap().text, format!("{tidied}{line}"), "whichever went first");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2505,8 +2445,6 @@ mod tests {
         let err = office.save_company_page(&mine, Some(SELL)).unwrap_err();
         assert_eq!(err.message, "The company page changed while you were editing it, in the lines you changed, so nothing was saved. Copy your edit, press Cancel, and make it again on the page as it is now.");
         assert_eq!(office.company_page().unwrap().text, tidied, "the approved tidy stands");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2551,8 +2489,6 @@ mod tests {
         assert!(ends(&office, &manual, &e).is_empty());
         assert!(!folder.join("new.md").exists(), "a new reference is taken away until you decide");
         assert_eq!(card_of(&office, &manual, 0).message, "Add Ada's new shared file new.md?");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2690,8 +2626,6 @@ mod tests {
         office.db().set_reference_keeper("forums.md", Some("ada")).unwrap();
         propose("forums.md", "---\nKeeper: Ada\n---\n").unwrap();
         assert!(lock(&office.0.active)[&tidy.id].cards[0].brief.is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

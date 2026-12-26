@@ -19,8 +19,8 @@ pub fn display_event(event: RunEvent, card: Option<&Card>) -> RunEvent {
     }
 }
 
-/// The two legacy audit readers (file changes and delivery receipts) use
-/// content blocks. Never expose a child's actions as the parent's calls.
+/// For the journal's own calls and cards (`audit`) and delivery receipts (`watch::capture`).
+/// Never expose a child's actions as the parent's calls.
 pub fn audit_record(v: Value) -> Value {
     let role = match v["omega_frame"].as_str() {
         Some("calls") => "assistant",

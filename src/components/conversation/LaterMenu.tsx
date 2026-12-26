@@ -1,11 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { whenShort } from "../../lib/format";
 import { snoozePresets } from "../../lib/status";
+import { dayKey } from "../../lib/teamStats";
 import { Icon } from "../Icon";
 import { Popover } from "../ui";
-
-/** A day as a date field holds it, "2026-11-03", in this computer's time zone. */
-const fieldDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** One of `snoozePresets` as a menu row: its name, and the time it brings things back. */
 export function LaterPreset({ preset, onPick }: { preset: { label: string; until: Date }; onPick: () => void }) {
@@ -56,7 +54,7 @@ export function LaterMenu({ timesBack, disabled, onLater }: { timesBack: number;
             <form className="card-later-pick" onSubmit={(ev) => { ev.preventDefault(); pick(); }}>
               <input
                 className="input" type="date" required autoFocus aria-label="The day it comes back" aria-describedby={parks ? note : undefined}
-                min={fieldDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))} value={day} onChange={(ev) => setDay(ev.target.value)}
+                min={dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))} value={day} onChange={(ev) => setDay(ev.target.value)}
               />
               <button type="submit" className="btn btn-primary btn-sm" disabled={!day}>Later</button>
             </form>

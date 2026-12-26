@@ -100,7 +100,7 @@ Setup requires Claude Code installed and signed in (`claude auth status` shows `
    - **macOS:** the `_aarch64.dmg` for Apple Silicon Macs (M1 and later), or the `_x64.dmg` for Intel Macs.
    - **Windows:** the `-setup.exe`. It isn't signed yet, so Edge may say it "isn't commonly downloaded". Point at that download, click the **...** that appears, choose **Keep**, then click the arrow next to **Delete** and choose **Keep anyway**. If "Windows protected your PC" appears instead, click **More info**, then **Run anyway**.
    - **Linux:** the `.AppImage` (tested on Ubuntu 24.04).
-2. **Open your office.** Setup checks Claude Code and asks for your company, name and title. Turn on "Keep OmegaStar running in the background" so it starts at login. Closing the window leaves it in the tray, where schedules keep running.
+2. **Open your office.** Setup checks Claude Code and asks for your company, name and title. Turn on "Start OmegaStar at login". Closing the window leaves it in the tray, where schedules keep running.
 3. **Hire your first employee** from a template, such as Chief of Staff. A new conversation opens with an example task ready to edit and send.
 
 **Tip:** start with one employee and one job, and expect a short training period while you allow the commands and tools they need.

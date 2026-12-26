@@ -126,7 +126,6 @@ mod tests {
         delete(&dir).unwrap();
         delete(&dir).unwrap();
         assert_eq!(load(&dir), None);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -136,7 +135,6 @@ mod tests {
         let dir = temp_dir("remote-store-mode");
         save(&dir, &pairing()).unwrap();
         assert_eq!(fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -157,7 +155,6 @@ mod tests {
         assert!(delete(&dir).is_err());
         assert!(load(&dir).is_some());
         mode(&dir, 0o700);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -167,6 +164,5 @@ mod tests {
         v.as_object_mut().unwrap().remove("pushOn");
         fs::write(dir.join(FILE), v.to_string()).unwrap();
         assert!(load(&dir).unwrap().push_on);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

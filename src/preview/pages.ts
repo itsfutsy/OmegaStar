@@ -51,9 +51,8 @@ function pageUrl(id: string): string {
  *  preview's. `media`: where a card's video or recording at `<run>/<card>/<slot>` plays from, or "" for none. */
 export function installTauriShim(media: (at: string) => string) {
   const w = window as unknown as Record<string, unknown>;
-  if (w.__TAURI_INTERNALS__) return;
   w.__TAURI_INTERNALS__ = {
-    convertFileSrc: (path: string, protocol: string) => (protocol === "omega-visual" ? pageUrl(path.split("/").pop() ?? "") : protocol === "omega-media" ? media(path) : path),
+    convertFileSrc: (path: string, protocol: string) => (protocol === "omega-visual" ? pageUrl(path.split("/").pop() ?? "") : media(path)),
     metadata: { currentWindow: { label: "main" } },
     invoke: () => Promise.resolve(null),
   };

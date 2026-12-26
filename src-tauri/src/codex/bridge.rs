@@ -202,8 +202,6 @@ impl Bridge {
                     self.pending = None;
                 }
                 self.interrupt = false;
-            } else if self.pending.is_none() {
-                self.interrupt = false;
             }
             return Ok(());
         }
@@ -462,10 +460,6 @@ async fn run(c: BridgeConfig) -> i32 {
                 Some(line) if line == CLOSE.trim_end() => stdin_open = false,
                 Some(line) => match incoming(&line) {
                     Incoming::User { text, uuid } => b.queue.push_back(Input { text, uuid }),
-                    Incoming::Interrupt => {
-                        b.queue.clear();
-                        b.interrupt = b.tr.active().is_some() || matches!(b.pending, Some((_, Pending::Start { .. })));
-                    }
                     Incoming::Other => {}
                 },
             },
@@ -489,29 +483,36 @@ mod tests {
         assert!(resumable(&r, "p", &cwd, "one"));
     }
 
+    /// A bridge on `tr` whose server is `cat`, which says back what it is sent, with its threads in `folder`.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn early_notifications_cannot_redirect_steering_or_cancel_another_turn() {
+    fn bridge(tr: Translator, folder: &Path) -> (tokio::process::Child, Bridge) {
         let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
-        let threads = crate::fixtures::temp_dir("bridge");
-        let input = |text: &str| Input { text: text.into(), uuid: None };
-        let mut b = Bridge {
+        let b = Bridge {
             server,
-            tr: Translator::default(),
+            tr,
             thread: "p".into(),
             effort: None,
             pending: None,
-            queue: VecDeque::from([input("go"), input("extra")]),
+            queue: VecDeque::new(),
             session: "s".into(),
             role: None,
             wait_for_end: false,
             interrupt: false,
             deferred: None,
-            threads,
+            threads: folder.to_path_buf(),
             deadline: None,
             giving_up: false,
         };
+        (child, b)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn early_notifications_cannot_redirect_steering_or_cancel_another_turn() {
+        let folder = crate::fixtures::temp_dir("bridge");
+        let (_child, mut b) = bridge(Translator::default(), &folder);
+        b.queue.extend(["go", "extra"].map(|text| Input { text: text.into(), uuid: None }));
         b.pump().await.unwrap();
         b.server.lines.next_line().await.unwrap();
         for id in ["previous", "child"] {
@@ -537,32 +538,15 @@ mod tests {
         let request: Value = serde_json::from_str(&b.server.lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "turn/interrupt");
         assert_eq!(request["params"], json!({"threadId":"p","turnId":"next"}));
-        std::fs::remove_dir_all(b.threads).unwrap();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_long_wait_on_a_limit_interrupts_the_turn_and_a_short_one_does_not() {
-        let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        let server = Server { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
         let mut tr = Translator::default();
         tr.begin("p", "current");
-        let mut b = Bridge {
-            server,
-            tr,
-            thread: "p".into(),
-            effort: None,
-            pending: None,
-            queue: VecDeque::new(),
-            session: "s".into(),
-            role: None,
-            wait_for_end: false,
-            interrupt: false,
-            deferred: None,
-            threads: crate::fixtures::temp_dir("bridge-wait"),
-            deadline: None,
-            giving_up: false,
-        };
+        let folder = crate::fixtures::temp_dir("bridge-wait");
+        let (_child, mut b) = bridge(tr, &folder);
         let retrying = r#"{"method":"error","params":{"threadId":"p","turnId":"current","willRetry":true,"error":{"message":"Reconnecting... 1/5","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":429}}}}}"#;
         let moving = r#"{"method":"item/started","params":{"threadId":"p","turnId":"current","item":{"type":"reasoning","id":"r1"}}}"#;
         b.server_line(retrying).await.unwrap();
@@ -594,6 +578,5 @@ mod tests {
         b.server_line(done).await.unwrap();
         b.time_wait();
         assert!(!b.giving_up && b.deadline.is_none(), "a turn that ended leaves nothing to time");
-        std::fs::remove_dir_all(b.threads).unwrap();
     }
 }

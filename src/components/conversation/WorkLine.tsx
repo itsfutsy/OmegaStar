@@ -47,7 +47,7 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
           <RollLine k={said?.key ?? n.key}>
             {said?.ad ? <SponsorWords words={said.words} /> : <>
               <span className="wl-verb">{said?.words ?? n.verb}</span>
-              {!said && n.object ? <span className={`wl-what ${n.code ? "mono" : ""}`}>{n.object}</span> : null}
+              {!said && n.object ? <span className="wl-what">{n.object}</span> : null}
             </>}
           </RollLine>
         ) : <span className="wl-summary">{summary}</span>}
