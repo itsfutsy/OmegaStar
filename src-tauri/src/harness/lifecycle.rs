@@ -3,6 +3,7 @@ use super::{Helper, Outcome, Update};
 use crate::model::*;
 use std::{
     collections::{HashMap, HashSet},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -213,22 +214,51 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
     events.reverse();
 }
 
-/// Replay a line at a time. A partial final record is ignored by the parser.
-pub fn replay_reader(reader: impl std::io::BufRead, home: &Path) -> std::io::Result<Vec<RunEvent>> {
-    let (mut watch, mut rewrite) = (TaskWatch::default(), Rewrite::default());
-    let mut events = vec![];
-    for line in reader.lines() {
-        let mut record = super::read_record(&line?, home);
-        rewrite.settle(&mut record);
-        events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
+/// A transcript as read so far. Reading on takes in only the lines written since.
+#[derive(Default)]
+pub struct Replay {
+    watch: TaskWatch,
+    rewrite: Rewrite,
+    events: Vec<RunEvent>,
+    /// How many bytes of the transcript `events` covers.
+    read: u64,
+}
+
+impl Replay {
+    /// Reads on in the file at `path`, as `read_on` does.
+    pub fn read_file(&mut self, path: &Path, home: &Path) -> std::io::Result<&[RunEvent]> {
+        self.read_on(std::fs::File::open(path)?, home)
     }
-    coalesce_progress(&mut events);
-    Ok(events)
+
+    /// Reads on to the end of `transcript`, and gives everything in it. One shorter than what was read is another
+    /// file, so it is read from its start. A last line still being written is left for the next read.
+    pub(super) fn read_on(&mut self, mut transcript: impl Read + Seek, home: &Path) -> std::io::Result<&[RunEvent]> {
+        if transcript.seek(SeekFrom::End(0))? < self.read {
+            *self = Self::default();
+        }
+        transcript.seek(SeekFrom::Start(self.read))?;
+        let mut transcript = BufReader::new(transcript);
+        let mut line = vec![];
+        while transcript.read_until(b'\n', &mut line)? > 0 {
+            if !line.ends_with(b"\n") && serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_err() {
+                break;
+            }
+            let text = std::str::from_utf8(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let mut record = super::read_record(text, home);
+            self.rewrite.settle(&mut record);
+            let watch = &mut self.watch;
+            self.events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
+            self.read += line.len() as u64;
+            line.clear();
+        }
+        coalesce_progress(&mut self.events);
+        Ok(&self.events)
+    }
 }
 
 #[cfg(test)]
 pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
-    replay_reader(transcript.as_bytes(), home).unwrap()
+    Replay::default().read_on(std::io::Cursor::new(transcript), home).unwrap().to_vec()
 }
 
 /// One line of at most 200 characters.

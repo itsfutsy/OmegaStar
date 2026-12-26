@@ -208,14 +208,17 @@ impl Office {
     }
 
     pub fn run_detail(&self, run_id: &str) -> Result<RunDetail> {
-        let run = self.run(run_id)?;
-        let events = match File::open(self.transcript_path(run_id)) {
-            Ok(file) => harness::replay_reader(std::io::BufReader::new(file), &self.employee_dir(&run.employee_id))?,
+        let (run, children) = self.read_snapshot(|db| {
+            let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            Ok((run, db.children(run_id)?))
+        })?;
+        let replay = self.0.replays.of(run_id);
+        let events = match lock(&replay).read_file(&self.transcript_path(run_id), &self.employee_dir(&run.employee_id)) {
+            Ok(events) => events.to_vec(),
             // Retention can remove transcripts, and queued runs have no file yet.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e.into()),
         };
-        let children = self.db().children(run_id)?;
         Ok(RunDetail { events, run, children })
     }
 
@@ -1396,6 +1399,7 @@ impl Office {
                 Ok(n) => saved += n,
                 Err(e) => log!("run {id}: could not take the images out of its transcript: {e}"),
             }
+            self.0.replays.forget(&id);
             std::thread::sleep(Duration::from_millis(20));
         }
         saved
@@ -2857,11 +2861,15 @@ mod tests {
             fs::create_dir_all(office.run_dir(&r.id)).unwrap();
             fs::write(transcript(r), &old).unwrap();
         }
+        let before = office.run_detail(&done.id).unwrap().events;
         assert!(office.compact_transcripts() > 3000);
         let now_text = fs::read_to_string(transcript(&done)).unwrap();
         assert!(!now_text.contains(&data) && now_text.ends_with('\n') && now_text.lines().count() == 3, "{now_text}");
         let home = office.employee_dir(&ada.id);
         assert_eq!(harness::replay(&now_text, &home), harness::replay(&old, &home), "the app reads the same");
+        append_line(&Mutex::new(OpenOptions::new().append(true).open(transcript(&done)).unwrap()), said);
+        let after = office.run_detail(&done.id).unwrap().events;
+        assert_eq!((after.len(), &after[..before.len()]), (before.len() + 1, &before[..]), "one opened before reads on after");
         assert_eq!(fs::read_to_string(transcript(&working)).unwrap(), old, "a run still working is left alone");
         assert_eq!(office.compact_transcripts(), 0, "safe to repeat");
         assert!(!office.run_dir(&done.id).join("transcript.jsonl.compacting").exists());

@@ -158,7 +158,7 @@ impl Office {
     }
 
     pub fn thread(&self, run_id: &str) -> Result<Thread> {
-        Self::thread_in(&self.db(), run_id)
+        self.read_snapshot(|db| Self::thread_in(db, run_id))
     }
 
     /// A reply that lands on an archived thread brings it back to the Inbox only when it needs you:
@@ -605,7 +605,7 @@ impl Office {
 
     /// The runs holding a card you parked, newest first: the parked cards in your Later list.
     pub fn parked_runs(&self) -> Result<Vec<Run>> {
-        self.db().parked_runs()
+        self.read_snapshot(Store::parked_runs)
     }
 
     /// Your question about card `index` of a run, sent now as your reply in its thread. The card stays open, and the
