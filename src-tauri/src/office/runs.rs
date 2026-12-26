@@ -3814,25 +3814,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A claude script in which each employee's run runs its own lines, then says it is working by making
-    /// `{dir}/{id}-up` and waits for `{dir}/{id}-go`, so a test can act while both work.
+    /// The transcript line that says a held run is up (`saying_up`).
+    #[cfg(unix)]
+    const UP: &str = r#"{"type":"system","subtype":"up"}"#;
+
+    /// Shell lines that say the run of `e` is up, in its transcript and by making `{dir}/{id}-up`.
+    #[cfg(unix)]
+    fn saying_up(dir: &Path, e: &Employee) -> String {
+        format!("echo '{UP}'\ntouch '{}'\n", dir.join(format!("{}-up", e.id)).display())
+    }
+
+    /// A claude script in which each employee's run runs its own lines, then says it is up (`saying_up`) and
+    /// waits for `{dir}/{id}-go`, so a test can act while both work.
     #[cfg(unix)]
     fn holding(dir: &Path, runs: &[(&Employee, String)]) -> String {
         let mut script = "case \"$PWD\" in\n".to_string();
         for (e, lines) in runs {
-            let (up, go) = (dir.join(format!("{}-up", e.id)), dir.join(format!("{}-go", e.id)));
-            script += &format!("*{}*)\n{lines}touch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n;;\n", e.id, up.display(), go.display());
+            let go = dir.join(format!("{}-go", e.id));
+            script += &format!("*{}*)\n{lines}{}i=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n;;\n", e.id, saying_up(dir, e), go.display());
         }
         script + "esac\n"
     }
 
-    /// Starts `run`, as claimed, and waits until its claude says it is working (`holding`).
+    /// Starts `run`, as claimed, and waits until its claude says it is up and OmegaStar has that in its transcript,
+    /// where a run that starts next reads what this one did so far.
     #[cfg(unix)]
     async fn start_holding(office: &Office, dir: &Path, run: Run) -> tokio::task::JoinHandle<()> {
-        let up = dir.join(format!("{}-up", run.employee_id));
+        let (up, transcript) = (dir.join(format!("{}-up", run.employee_id)), office.transcript_path(&run.id));
         let going = tokio::spawn(office.clone().execute(run));
         for _ in 0..600 {
-            if up.exists() {
+            if up.exists() && attempt_text(&transcript, 0).contains(UP) {
                 return going;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4291,11 +4302,11 @@ mod tests {
             let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 3);
             let (first, then) = ("- Kofi reads the café threads", "- Kofi skips them");
-            // Kofi's run says it is working once its line is in, and rewords it once Bo's run is working too.
-            let up = |e: &Employee| dir.join(format!("{}-up", e.id)).display().to_string();
+            // Kofi's run says it is up once its line is in, and rewords it once Bo's run is up too.
             let kofis = [
                 shell("k0", &format!("echo '{first}' >> '{}'", path.display())),
-                format!("touch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n", up(&kofi), up(&bo)),
+                saying_up(&dir, &kofi),
+                format!("i=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n", dir.join(format!("{}-up", bo.id)).display()),
                 rewording("k1", &path, first, then),
             ];
             let bos = shell("b0", &format!("awk 1 '{}' > /dev/null", path.display()));
