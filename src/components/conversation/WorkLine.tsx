@@ -25,6 +25,7 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
   const rows = useMemo(() => rowsOf(turn, employees ?? [], part), [turn, employees, part]);
   const running = last && turn.run.state === "running";
   const [open, setOpen] = useState(false);
+  const [everOpened, setEverOpened] = useState(false);
   const now = useNow(30_000, running);
   const n = running ? nowOf(rows, turn) : null;
   const said = usePauseLine(turn, e, part?.said ?? turn.run.prompt, n?.pause ?? null);
@@ -39,7 +40,7 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
     <div className={`wl ${running ? "wl-live" : ""}`}>
       <button
         type="button" className="wl-line" aria-expanded={expandable ? open : undefined} disabled={!expandable}
-        onClick={() => setOpen((o) => !o)} data-tip={expandable ? (open ? "Hide the steps" : "Show the steps") : undefined}
+        onClick={() => { setOpen(!open); setEverOpened(true); }} data-tip={expandable ? (open ? "Hide the steps" : "Show the steps") : undefined}
       >
         <span className="wl-mark" aria-hidden>{running ? <span className="wl-dot" /> : <Icon name="chevronRight" size={14} className="wl-chev" />}</span>
         {n ? (
@@ -56,8 +57,8 @@ export function WorkLine({ turn, e, part, last = true }: { turn: LiveRun; e: Emp
         <div className="collapse" data-open={open}>
           <div>
             <div className="wl-rows" inert={!open}>
-              {rows.map((r) => <StepRow key={r.key} row={r} e={e} />)}
-              {diagnostics.length ? (
+              {everOpened ? rows.map((r) => <StepRow key={r.key} row={r} e={e} />) : null}
+              {everOpened && diagnostics.length ? (
                 <details className="wl-diagnostics">
                   <summary>Run diagnostics</summary>
                   {diagnostics.map((line, i) => <div key={i}>{line}</div>)}

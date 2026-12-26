@@ -149,6 +149,48 @@ fn task_progress_and_failed_calls_are_scoped_to_their_own_attempt() {
 }
 
 #[test]
+fn a_transcript_read_as_it_grows_reads_as_the_whole() {
+    let attempt = |number| crate::harness::omega_line(&RunEvent::Attempt { number, harness: Harness::Claude, session: "s".into() });
+    let said = |text: &str| json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}).to_string();
+    let progress = |doing: &str| json!({"type":"system","subtype":"task_progress","task_id":"a","description":doing}).to_string();
+    let log = [
+        attempt(1),
+        json!({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"a"}).to_string(),
+        progress("Reading the café menu"),
+        said("Reading it now."),
+        json!({"type":"user","hook_feedback":{"event":"Stop"}}).to_string(),
+        progress("Counting"),
+        json!({"type":"result","subtype":"success","is_error":false,"result":"","num_turns":1}).to_string(),
+        attempt(2),
+        progress("Never started in this attempt"),
+        said("Done."),
+    ]
+    .join("\n");
+    let home = Path::new(".");
+    let whole = replay(&log, home);
+    let (mut grown, mut read) = (vec![], Replay::default());
+    for byte in log.bytes() {
+        grown.push(byte);
+        read.read_on(std::io::Cursor::new(&grown), home).unwrap();
+    }
+    assert_eq!(read.read_on(std::io::Cursor::new(&grown), home).unwrap(), whole);
+    grown.push(b'\n');
+    assert_eq!(read.read_on(std::io::Cursor::new(&grown), home).unwrap(), whole, "the end of its last line adds nothing");
+    let rewritten = said("Shorter.");
+    assert_eq!(read.read_on(std::io::Cursor::new(&rewritten), home).unwrap(), replay(&rewritten, home), "a shorter file is another one");
+}
+
+#[test]
+fn a_long_transcript_read_in_pieces_on_every_core_keeps_its_order() {
+    // One message is longer than a piece, so a piece also ends inside a letter.
+    let point = |n: usize| if n == 5_000 { "€".repeat(1 << 20) } else { format!("Point {n}") };
+    let said = |n: usize| json!({"type":"assistant","message":{"content":[{"type":"text","text":point(n)}]}}).to_string();
+    let log = (0..20_000).map(said).collect::<Vec<_>>().join("\n");
+    let points = (0..20_000).map(|n| RunEvent::Text { text: point(n) }).collect::<Vec<_>>();
+    assert!(replay(&log, Path::new(".")) == points);
+}
+
+#[test]
 fn only_a_matching_parent_send_can_fulfil_a_pending_request() {
     let request = json!({"type":"omega","event":{"type":"requested","requestId":"question"}});
     let call = json!({"type":"tool_use","name":"mcp__teams__send-chat-message","id":"send"});

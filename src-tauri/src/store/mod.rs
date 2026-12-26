@@ -154,6 +154,14 @@ macro_rules! open_task {
     };
 }
 
+/// A run with a card you put off with Later (`Card::put_off`), as SQL terms.
+macro_rules! put_off {
+    () => {
+        "json_valid(data) AND (instr(json_extract(data, '$.cards'), '\"parked\":true') > 0
+                 OR instr(json_extract(data, '$.cards'), '\"backAt\":\"') > 0)"
+    };
+}
+
 /// The indexes the Inbox reads through, so it opens only the runs it shows however long the office's history is. An
 /// office keeps an index it already has, so one whose terms change needs a new name, and a `DROP` of the old one.
 const INBOX_INDEXES: &str = concat!(
@@ -164,6 +172,9 @@ const INBOX_INDEXES: &str = concat!(
     ";
 CREATE INDEX IF NOT EXISTS runs_open_tasks ON runs(created_at) WHERE ",
     open_task!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_put_off ON runs(created_at) WHERE ",
+    put_off!(),
     ";
 CREATE INDEX IF NOT EXISTS runs_by_answer_to ON runs(json_extract(data, '$.kind.askedRunId')) WHERE json_valid(data);"
 );
