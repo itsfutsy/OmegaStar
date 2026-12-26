@@ -13,6 +13,12 @@ pub(super) fn only_reads(command: &str) -> bool {
     simple_commands(command).is_some_and(|all| all.iter().all(|words| reads(words)))
 }
 
+/// `command` holds a word that names a program which removes or moves files. Pure.
+pub(super) fn removes(command: &str) -> bool {
+    let program = |word: &str| word.rsplit('/').next().is_some_and(|name| ["mv", "rm", "trash", "unlink"].contains(&name));
+    command.split(|c: char| c.is_whitespace() || ";|&()`'\"".contains(c)).any(program)
+}
+
 /// `command` split into its simple commands, each as its words with the quotes taken off. `None` when it holds
 /// something `only_reads` does not follow. Pure.
 fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
@@ -128,6 +134,13 @@ mod tests {
             "echo 'never closed ../CLAUDE.md",
         ] {
             assert!(!only_reads(write), "{write}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_removes_files_is_told_by_the_program_it_names() {
+        for (command, want) in [("rm -f ../references/forums.md", true), ("cd ../references && /bin/mv forums.md old.md", true), ("sh -c 'unlink forums.md'", true), ("echo '- Perform the café form' >> forums.md", false), ("sed -i '' 1d rm.md", false)] {
+            assert_eq!(removes(command), want, "{command}");
         }
     }
 }

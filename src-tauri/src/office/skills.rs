@@ -720,6 +720,11 @@ impl FileCalls {
             })
     }
 
+    /// A shell command among the calls names the file at `path` and removes or moves files.
+    pub(super) fn removes(&self, path: &Path) -> bool {
+        self.writing_commands().any(|c| super::shell::removes(c) && self.names(c, path))
+    }
+
     fn writing_commands(&self) -> impl Iterator<Item = &str> {
         self.calls.iter().filter(|(tool, _)| tool == "Bash").filter_map(|(_, input)| input["command"].as_str()).filter(|c| !super::shell::only_reads(c))
     }
