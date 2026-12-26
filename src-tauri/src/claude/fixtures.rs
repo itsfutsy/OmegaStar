@@ -46,7 +46,6 @@ pub(super) fn every_text() -> Vec<String> {
     let request = |kind: fn(String, String) -> RunKind| kind("q1".into(), "p1".into());
     let kinds = vec![
         RunKind::Manual,
-        RunKind::Chat,
         scheduled("s1", true),
         scheduled("s1", false),
         scheduled("check:c1", true),

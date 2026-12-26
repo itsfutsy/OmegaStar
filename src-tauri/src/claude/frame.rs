@@ -82,9 +82,9 @@ Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for examp
 
 /// Whether the frame opens the first message rather than the system prompt: a resumed session keeps the system
 /// prompt it started with, and Claude Code's auto mode check reads the messages, so a hand-off from another
-/// employee says there whose words follow. An older build's chat never had a frame.
+/// employee says there whose words follow.
 fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
-    s.harness == Harness::Codex || !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
+    s.harness == Harness::Codex || s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. })
 }
 
 /// The frame, for a run to read again once Claude Code has put a summary in the place of the conversation's start: the
@@ -125,11 +125,6 @@ skill. The retrospective is for you: leave it out of the report."
 and after changing a live system you checked that the change took."
     );
     match &run.kind {
-        RunKind::Chat => format!(
-            "You are talking with {ceo}, the {} of {} and the person you work for. What they teach you goes into its home \
-now, before your reply ends, not as a promise (your handbook's \"What carries over\").",
-            s.company.title, s.company.name
-        ),
         RunKind::Scheduled { .. } if run.kind.check_id().is_some() => format!(
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
@@ -143,7 +138,7 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
 each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
             set_by_manager(s, schedule_id)
         ),
-        RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
+        RunKind::Chat | RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
             let m = s.manager.as_ref().map(|m| m.0.as_str()).unwrap_or("your manager");
             format!(
@@ -378,14 +373,13 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
 /// The note is never stored in `run.prompt`, which holds only what the run was asked.
 pub fn first_message(s: &Snapshot, run: &Run) -> String {
     let untagged = |t: &str| t.replace("<omega-star>", "").replace("</omega-star>", "");
-    let body = if run.restarted && s.resume {
+    let mut body = if run.restarted && s.resume {
         RESTART_NOTE.to_string()
     } else if run.limit_retries > 0 && s.resume {
         LIMIT_RETRY_NOTE.to_string()
     } else {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
-    let mut body = body;
     let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
         let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
         // Both providers need acknowledged corrections when local history is unavailable.
