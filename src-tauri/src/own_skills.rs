@@ -451,6 +451,7 @@ pub fn reference_keeper(text: &str) -> Option<String> {
     front.lines().find_map(value).filter(|k| !k.is_empty())
 }
 
+#[derive(Clone)]
 pub struct FileChange {
     pub change: SkillChange,
     pub before: Option<String>,
