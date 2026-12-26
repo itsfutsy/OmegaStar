@@ -391,12 +391,6 @@ pub fn is_codex_model(model: &str) -> bool {
     m.starts_with("gpt") || m.starts_with("codex") || (m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The model and effort a run of `kind` asks Codex for. A reply check or a look takes Codex's default model at low
-/// effort. Pure.
-fn model_effort(kind: &RunKind, e: &Employee) -> (Option<String>, Option<Effort>) {
-    crate::harness::selection(Harness::Codex, kind, e)
-}
-
 /// Render exactly one opening after the app-server has verified the history.
 pub fn opening_message(s: &mut Snapshot, run: &Run, resumed: bool) -> String {
     s.resume = resumed;
@@ -414,7 +408,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let mut instruction_files = vec![handbook_path.clone()];
     // The company page beside the employees' folders, which Claude Code finds by itself.
     instruction_files.extend(s.employee_dir.parent().map(|p| p.join("CLAUDE.md")));
-    let (model, effort) = model_effort(&run.kind, e);
+    let (model, effort) = crate::harness::selection(Harness::Codex, &run.kind, e);
     let autonomous = e.clearance == Clearance::Autonomous;
     let config = BridgeConfig {
         codex: s.program.clone(),

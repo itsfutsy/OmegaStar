@@ -288,10 +288,7 @@ impl Office {
             let lines: Vec<String> = views.iter().map(|v| format!("- {}", claude::work_line(v, &tz))).collect();
             return Ok(json!({ "work": lines.join("\n") }));
         }
-        let work = piece(&db, id)?;
-        if !may_join(&db, &caller.id, &work)? {
-            return Err(AppError::invalid(NOT_YOURS));
-        }
+        let work = joinable(&db, caller, id)?;
         let open = work.state == WorkState::Open;
         let stays = open && db.run(caller_run)?.and_then(|r| r.run.work).is_some_and(|w| w != work.id);
         if open && !stays {

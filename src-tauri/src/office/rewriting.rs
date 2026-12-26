@@ -176,7 +176,7 @@ impl Office {
             let at = f.skill.clone().zip(f.file.clone());
             at.and_then(|at| crate::health::page_limit(&e.slug, &at.0, &at.1, texts.get(&at)?)).is_some()
         };
-        Ok(self.skill_health(&e.id)?.findings.iter().filter(|f| f.kind == HealthKind::TooLong && page(f)).count())
+        Ok(self.skill_health(&e.id)?.iter().filter(|f| f.kind == HealthKind::TooLong && page(f)).count())
     }
 
     /// Tests `draft` against `was` in copies of the skill, at most `TRIES` times a run for one page.

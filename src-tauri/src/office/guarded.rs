@@ -61,13 +61,6 @@ impl Office {
             || (file == own_skills::COMPANY_FILE && self.company_saved_since(run.started_at.unwrap_or(run.created_at)))
     }
 
-    /// Raises a flag on a live run without a desktop notification.
-    fn flag(&self, run_id: &str, message: String) {
-        if let Some(a) = lock(&self.0.active).get_mut(run_id) {
-            a.needs_you.push(message);
-        }
-    }
-
     /// An unattended run may have written this file. A due check or card follow-up can itself be a running
     /// reply, so only a conversation you are actually watching counts as another possible editor.
     pub(super) fn guard_change(&self, run: &Run, e: &Employee, key: &(String, String), mut before: Option<String>, now: Option<&String>) -> Result<()> {
@@ -167,7 +160,9 @@ impl Office {
         } else {
             vec![format!("{name}'s responsibilities changed during a background run. Review them on their profile.")]
         };
-        self.flag(&run.id, parts.join(" "));
+        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+            a.needs_you.push(parts.join(" "));
+        }
         Ok(())
     }
 

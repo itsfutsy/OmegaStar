@@ -103,12 +103,12 @@ impl Office {
     /// responsibility as a section (`own_page::folded`), with a schedule that is gone left out. Then clears both on
     /// the employee, so the page is the one place that says it. Written before it is cleared, and a piece the page
     /// already has is not written again: stopped in between, the next call only clears. A proposal to what they own
-    /// still waiting on you gets the same pieces, so using it later takes nothing folded back out. Whether there was
-    /// anything to fold. The caller tells the app (`org_changed`) once it lets go of `db`.
-    pub(super) fn fold_own(&self, db: &Store, employee_id: &str) -> Result<bool> {
-        let Some(mut e) = db.employee(employee_id)? else { return Ok(false) };
+    /// still waiting on you gets the same pieces, so using it later takes nothing folded back out. The
+    /// caller tells the app (`org_changed`) once it lets go of `db`.
+    pub(super) fn fold_own(&self, db: &Store, employee_id: &str) -> Result<()> {
+        let Some(mut e) = db.employee(employee_id)? else { return Ok(()) };
         if e.objective.is_empty() && e.responsibilities.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         let schedules = db.schedules(&e.id)?;
         for r in &mut e.responsibilities {
@@ -129,8 +129,7 @@ impl Office {
         }
         e.objective.clear();
         e.responsibilities.clear();
-        db.save_employee(&e)?;
-        Ok(true)
+        db.save_employee(&e)
     }
 
     /// Puts one section of `employee_id`'s page from `before` (None: a new one) to `after` (None: taken out), each by
@@ -285,14 +284,13 @@ mod tests {
         let o = office();
         let office = held_office(&o).await;
         let ada = stored(&o);
-        assert!(office.fold_own(&o.db, &ada.id).unwrap());
+        office.fold_own(&o.db, &ada.id).unwrap();
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED), "a schedule that is gone is left out");
         let after = o.db.employee(&ada.id).unwrap().unwrap();
         assert_eq!((after.objective.as_str(), after.responsibilities.len()), ("", 0), "the page is the one place now");
         assert_eq!(kept(&o, &ada.id), vec![(own_skills::OWN.to_string(), own_skills::OWN_FILE.to_string(), None, Some(FOLDED.to_string()))], "one change, yours to undo");
         assert_eq!(o.db.revisions(&ada.id).unwrap()[0].run_id, None);
 
-        assert!(!office.fold_own(&o.db, &ada.id).unwrap(), "nothing left to fold");
         office.fold_owns().unwrap();
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
         assert_eq!(o.db.revisions(&ada.id).unwrap().len(), 1);

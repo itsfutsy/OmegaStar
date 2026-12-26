@@ -387,7 +387,7 @@ pub fn page(text: &str) -> Vec<HealthFinding> {
 }
 
 /// `used` holds when runs last used each skill, as counted since `counted_since`: an older use counts as made then.
-pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, String, Ts)], used: &[(String, Ts)], counted_since: Ts, now: Ts) -> SkillHealth {
+pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, String, Ts)], used: &[(String, Ts)], counted_since: Ts, now: Ts) -> Vec<HealthFinding> {
     let skills = load(skills_dir);
     let notes = load_notes(notes_dir);
     let mut f: Vec<HealthFinding> = vec![];
@@ -542,7 +542,7 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
         add(HealthKind::Churn, Some(skill), Some(file), format!("{file} was edited {n} times in the last day. Repeated rewrites usually mean the rule is not settled."));
     }
 
-    SkillHealth { findings: f }
+    f
 }
 
 #[cfg(test)]
@@ -560,7 +560,7 @@ mod tests {
 
     fn findings(dir: &Path, kind: HealthKind) -> Vec<HealthFinding> {
         let now = chrono::Utc::now();
-        check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], now, now).findings.into_iter().filter(|f| f.kind == kind).collect()
+        check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], now, now).into_iter().filter(|f| f.kind == kind).collect()
     }
 
     #[test]
@@ -573,15 +573,15 @@ mod tests {
         let made = chrono::Utc::now();
         let day = |n: i64| made + chrono::Duration::days(n);
         let unused = |used: &[(String, Ts)], counted_since: Ts, now: Ts| -> Vec<String> {
-            let h = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], used, counted_since, now);
-            h.findings.into_iter().filter(|f| f.kind == HealthKind::Unused).filter_map(|f| f.skill).collect()
+            let found = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], used, counted_since, now);
+            found.into_iter().filter(|f| f.kind == HealthKind::Unused).filter_map(|f| f.skill).collect()
         };
         assert!(unused(&[], made, day(20)).is_empty(), "no skill is unused before a month of counting");
         assert_eq!(unused(&[], made, day(40)), ["ada-invoices", "ada-payroll"], "never the role skill");
         assert_eq!(unused(&[("ada-invoices".into(), day(15))], made, day(40)), ["ada-payroll"]);
         assert!(unused(&[], day(-60), day(10)).is_empty(), "a skill gets its own month");
         assert!(unused(&[("ada-invoices".into(), day(1))], day(20), day(40)).is_empty(), "a use from before counting began counts as made when it began");
-        let f = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], made, day(40)).findings;
+        let f = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], made, day(40));
         let detail = &f.iter().find(|f| f.kind == HealthKind::Unused).unwrap().detail;
         assert!(detail.contains("retire_skill") && !detail.contains('\u{2014}'), "{detail}");
     }

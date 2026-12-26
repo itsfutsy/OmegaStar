@@ -21,17 +21,17 @@ impl Office {
     /// What can be noticed about the employee's skills and notes without a model (see `health`). A skill file a tidy
     /// left getting long, saying why, is measured each time but flagged again only once it grows by more than half
     /// past the size it was left at.
-    pub fn skill_health(&self, employee_id: &str) -> Result<SkillHealth> {
-        let mut h = self.measured_health(employee_id)?;
+    pub fn skill_health(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
+        let mut findings = self.measured_health(employee_id)?;
         let decided = self.db().size_decisions(employee_id)?;
-        h.findings.retain(|f| !decision_on(f, &decided).is_some_and(|d| self.still_holds(employee_id, d)));
-        Ok(h)
+        findings.retain(|f| !decision_on(f, &decided).is_some_and(|d| self.still_holds(employee_id, d)));
+        Ok(findings)
     }
 
     /// The findings a tidy is shown: those of `skill_health`, and each long file an earlier tidy kept as it was, with
     /// the reason it gave, so it is kept for a reason once and not for ever. None of these starts a tidy by itself.
     pub(super) fn findings_for_tidy(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
-        let mut findings = self.measured_health(employee_id)?.findings;
+        let mut findings = self.measured_health(employee_id)?;
         let decided = self.db().size_decisions(employee_id)?;
         findings.retain_mut(|f| match decision_on(f, &decided) {
             Some(d) if d.outcome == SizeOutcome::Kept => {
@@ -50,18 +50,18 @@ impl Office {
     }
 
     /// Everything the health check finds on the employee's skills and notes, long files a tidy decided about included.
-    pub(super) fn measured_health(&self, employee_id: &str) -> Result<SkillHealth> {
+    pub(super) fn measured_health(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
         let e = self.employee(employee_id)?;
         let at = now();
         let (edits, checks, (used, counted_since)) = {
             let db = self.db();
             (db.edits_since(&e.id, at - chrono::Duration::hours(24))?, db.checks(&e.id, Some(CheckState::Open))?, db.skill_use(&e.id)?)
         };
-        let mut h = health::check(&self.skills_dir(&e.id), &self.employee_dir(&e.id).join("workspace"), &e.slug, &edits, &used, counted_since, at);
-        h.findings.extend(health::overdue_checks(&checks, at));
-        h.findings.extend(self.old_files(&e.id, at));
-        h.findings.sort_by(|a, b| (a.kind, &a.skill, &a.file).cmp(&(b.kind, &b.skill, &b.file)));
-        Ok(h)
+        let mut findings = health::check(&self.skills_dir(&e.id), &self.employee_dir(&e.id).join("workspace"), &e.slug, &edits, &used, counted_since, at);
+        findings.extend(health::overdue_checks(&checks, at));
+        findings.extend(self.old_files(&e.id, at));
+        findings.sort_by(|a, b| (a.kind, &a.skill, &a.file).cmp(&(b.kind, &b.skill, &b.file)));
+        Ok(findings)
     }
 
     /// The employee's old-files finding, measured at most once a minute (see `Inner::old_files`).

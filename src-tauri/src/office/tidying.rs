@@ -136,7 +136,7 @@ impl Office {
             return Ok(None);
         }
         let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
-        let mut findings = if approved { self.skill_health(&e.id)?.findings } else { self.findings_for_tidy(&e.id)? };
+        let mut findings = if approved { self.skill_health(&e.id)? } else { self.findings_for_tidy(&e.id)? };
         // An overdue check is work of its own, not something for the tidy to do.
         findings.retain(|f| f.kind != HealthKind::OverdueCheck);
         self.keep_shown_long(&run.id, &findings)?;
@@ -328,7 +328,6 @@ impl Office {
         let dir = self.employee_dir(&run.employee_id);
         let long: Vec<(String, String)> = self
             .measured_health(&run.employee_id)?
-            .findings
             .into_iter()
             .filter(|f| f.kind == HealthKind::TooLong)
             .filter_map(|f| Some((f.skill?, f.file?)))
@@ -474,7 +473,7 @@ impl Office {
     /// What a tidy of `e` looks at: their skill health, and the company page's when they look after it. A page
     /// change already on a card leaves the page's findings out until you answer it, unless `even_if_waiting`.
     fn tidy_findings(&self, e: &Employee, even_if_waiting: bool) -> Result<Vec<HealthFinding>> {
-        let mut findings = self.skill_health(&e.id)?.findings;
+        let mut findings = self.skill_health(&e.id)?;
         if even_if_waiting && self.is_steward(e)? {
             findings.extend(self.company_page()?.findings);
         } else if let Some(page) = self.page_to_tidy(e)? {
@@ -1733,7 +1732,7 @@ mod tests {
         let office = held(&dir, &e, &[]).await;
         role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
         billing(&office, &e, 12_000);
-        let long = || office.skill_health(&e.id).unwrap().findings.iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing"));
+        let long = || office.skill_health(&e.id).unwrap().iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing"));
         assert!(long());
 
         let mut quiet = tidy_from(&office, &e, 0);
@@ -1819,7 +1818,7 @@ mod tests {
         let office = held(&dir, &e, &[]).await;
         role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
         billing(&office, &e, 12_000);
-        let long = || office.skill_health(&e.id).unwrap().findings.iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing"));
+        let long = || office.skill_health(&e.id).unwrap().iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing"));
         let approved = |summary: &str| {
             let mut r = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge `ada-refunds` into `ada-billing`.".into()) }, "Make them.".into(), now());
             assert!(office.db().insert_run(&r, &r.id).unwrap());
@@ -1884,7 +1883,7 @@ mod tests {
         let office = held(&dir, &e, &[]).await;
         role_skill(&office, &e, "- Use `ada-billing` to bill a customer.");
         billing(&office, &e, 12_000);
-        let long = |file: &str| office.skill_health(&e.id).unwrap().findings.iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing") && f.file.as_deref() == Some(file));
+        let long = |file: &str| office.skill_health(&e.id).unwrap().iter().any(|f| f.kind == HealthKind::TooLong && f.skill.as_deref() == Some("ada-billing") && f.file.as_deref() == Some(file));
         let decided = || office.db().size_decisions(&e.id).unwrap().into_iter().map(|d| (d.file, d.outcome, d.run_id)).collect::<Vec<_>>();
 
         let mut merge = tidy_from(&office, &e, 0);
