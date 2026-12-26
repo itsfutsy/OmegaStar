@@ -165,6 +165,25 @@ By default, the office and each employee can run up to three work tasks at once.
 </details>
 
 <details>
+<summary><b>Can I use my own Anthropic API key, Bedrock or Vertex?</b></summary>
+
+Yes, for employees on Claude Code. Set it in Claude Code’s own settings file, `~/.claude/settings.json`:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_API_KEY": "your-key"
+  }
+}
+```
+
+For Bedrock or Vertex, put the variables from Claude Code’s [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock) or [Google Vertex AI](https://code.claude.com/docs/en/google-vertex-ai) guide in the same `env` block. OmegaStar ignores a key or provider set only in your shell.
+
+Those employees then use it instead of your Claude subscription, and usage is billed to that key or cloud account. Your own Claude Code sessions read the same file. Claude in Chrome and claude.ai connectors stop working, even if you stay signed in to Claude.
+
+</details>
+
+<details>
 <summary><b>Will an employee spam my colleagues or pretend to be me?</b></summary>
 
 Employees are told to ask only when stuck and send one clear request, and each request gets one nudge at most. Those are instructions to the model; OmegaStar itself sends nothing. The hard stop is Supervised: a messaging tool you haven't allowed stays blocked until you approve it.
