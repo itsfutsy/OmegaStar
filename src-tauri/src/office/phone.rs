@@ -1,6 +1,7 @@
-//! The reads only the phone uses (`remote::api`): the Inbox rows, the team without its pictures, one picture at a
-//! time, and the images of a card and of a reply. Plus hiring a proposal exactly as proposed, since the phone has no
-//! hire sheet.
+//! What each employee is working on, for the phone's team (`members`) and the Now tab of their page here (`work`). Then
+//! the reads only the phone uses (`remote::api`): the Inbox rows, the team without its pictures, one picture at a time,
+//! and the images of a card and of a reply. Plus hiring a proposal exactly as proposed, since the phone has no hire
+//! sheet.
 
 use super::*;
 use base64::Engine;
@@ -89,7 +90,7 @@ fn project_of(e: &Employee, employees: &[EmployeeView]) -> Option<String> {
     None
 }
 
-/// The longest `what` the phone is sent, so `team` stays small whatever anyone typed.
+/// The longest `what`, so the phone's `team` stays small whatever anyone typed.
 const WHAT_CHARS: usize = 120;
 
 /// The image at `path` as a data URL, if it is small enough for the phone. A link in its place is refused, not followed.
@@ -176,7 +177,7 @@ fn your_answer_on(question: &str) -> String {
 const SAID_KEPT: usize = 30;
 const SAID_CHARS: usize = 2_000;
 
-/// What the phone calls `run`: the name its conversation was given, kept on its first run (`firsts`, by id), else
+/// What `run` is called in `Work`: the name its conversation was given, kept on its first run (`firsts`, by id), else
 /// `what`.
 fn name(run: &Run, firsts: &HashMap<String, Run>) -> String {
     what(firsts.get(run.thread_root()).filter(|first| first.title.is_some()).unwrap_or(run))
@@ -248,8 +249,8 @@ impl Office {
         Ok(ThreadView { thread, live })
     }
 
-    /// Keeps the whole messages among `events` with live run `run_id`, for the phone: the newest `SAID_KEPT`, in
-    /// memory only, so they go when it ends. One held back leaves at once.
+    /// Keeps the whole messages among `events` with live run `run_id`, for `thread_view` and `add_said`: the newest
+    /// `SAID_KEPT`, in memory only, so they go when it ends. One held back leaves at once.
     pub(crate) fn keep_said(&self, run_id: &str, events: &[RunEvent]) {
         if !events.iter().any(RunEvent::changes_what_it_said) {
             return;
@@ -279,13 +280,7 @@ impl Office {
             let work = org.employees.iter().map(|v| Self::work_in(db, v, now, &settings)).collect::<Result<Vec<_>>>()?;
             Ok((org, work))
         })?;
-        {
-            let active = lock(&self.0.active);
-            for job in work.iter_mut().flat_map(|w| &mut w.jobs) {
-                let last = active.get(&job.run_id).and_then(|a| a.said.last());
-                job.said = last.map(|s| cut(s.text.trim(), JOB_SAID_CHARS));
-            }
-        }
+        self.add_said(&mut work);
         let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![], work: Work::default() };
         let projects: Vec<_> = employees.iter().map(|v| project_of(&v.employee, &employees)).collect();
         let employees = employees.into_iter().zip(projects).zip(work).map(|((v, project), work)| {
@@ -297,7 +292,27 @@ impl Office {
         Ok(std::iter::once(you).chain(employees).chain(people).collect())
     }
 
-    /// The work of the employee in `v`, but for what they are saying, which only the live office knows (`members`).
+    /// What employee `employee_id` is working on, what is up next and what they last finished, as `members` has it.
+    pub fn work(&self, employee_id: &str) -> Result<Work> {
+        let mut work = self.read_snapshot(|db| {
+            let e = db.employee(employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+            let (settings, now) = (db.settings()?.unwrap_or_default(), now());
+            Self::work_in(db, &Self::presence(db, &e, now, &settings)?, now, &settings)
+        })?;
+        self.add_said(std::slice::from_mut(&mut work));
+        Ok(work)
+    }
+
+    /// Puts the last thing said in each job of `work` on it, which only the live office knows.
+    fn add_said(&self, work: &mut [Work]) {
+        let active = lock(&self.0.active);
+        for job in work.iter_mut().flat_map(|w| &mut w.jobs) {
+            let last = active.get(&job.run_id).and_then(|a| a.said.last());
+            job.said = last.map(|s| cut(s.text.trim(), JOB_SAID_CHARS));
+        }
+    }
+
+    /// The work of the employee in `v`, but for what they are saying (`add_said`).
     fn work_in(db: &Store, v: &EmployeeView, now: Ts, settings: &AppSettings) -> Result<Work> {
         let working: HashSet<&str> = v.live.iter().map(Run::thread_root).collect();
         let mut done = db.finished_work(&v.employee.id, FINISHED_READ)?;

@@ -666,7 +666,7 @@ pub enum RunEvent {
 }
 
 impl RunEvent {
-    /// Whether it adds to or takes from the whole messages an employee has written, as the phone shows them.
+    /// Whether it adds to or takes from the whole messages an employee has written, as the phone and the Now tab show them.
     pub fn changes_what_it_said(&self) -> bool {
         matches!(self, RunEvent::Text { .. } | RunEvent::HeldBack)
     }

@@ -660,6 +660,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_employees_own_page_reads_the_same_work_as_the_phones_team() {
+        let f = Fixture::new("remote-api-page").await;
+        let (bo, db) = bo(&f);
+        let page = |id: &str| f.office.work(id).map(|w| serde_json::to_value(w).unwrap());
+        assert_eq!(page(&bo.id).unwrap(), json!({ "jobs": [], "next": [], "recent": [] }), "a new hire");
+
+        db.save_schedule(&routine(&bo, "s1", "Sweep", "0 9 * * *"), chrono::Utc::now()).unwrap();
+        saved_run(&db, &bo, task("Order the lids"), "Order the lids.", RunState::Failed, 60, None);
+        saved_run(&db, &bo, RunKind::Manual, "Weigh the jars.", RunState::Queued, 5, None);
+        f.office.working_on(Run::new(&bo.id, RunKind::Manual, "Count the jars.".into(), chrono::Utc::now()), &["Starting now.", "Half way."]);
+
+        let (on_page, on_phone) = (page(&bo.id).unwrap(), member(&f, &bo.id));
+        for part in ["jobs", "next", "recent"] {
+            assert_eq!(on_page[part], on_phone[part], "{part}");
+        }
+        assert_eq!((each(&on_page["jobs"], "what"), &on_page["jobs"][0]["said"]), (json!(["Count the jars", "Weigh the jars"]), &json!("Half way.")));
+        assert_eq!((each(&on_page["next"], "what"), each(&on_page["recent"], "what")), (json!(["Sweep"]), json!(["Order the lids"])));
+
+        assert_eq!(page("nope").unwrap_err().code, crate::error::ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
     async fn a_run_your_answer_to_a_card_started_goes_by_the_cards_question() {
         let f = Fixture::new("remote-api-card-names").await;
         let (bo, db) = bo(&f);
