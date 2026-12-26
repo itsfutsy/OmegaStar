@@ -673,17 +673,24 @@ impl FileCalls {
             })
     }
 
-    /// `text`, a command or a script, names the file at `path`: by its name when it is the employee's own, and else by
-    /// what holds it beside the employees' folders (the shared references' folder, so removing that counts), from
-    /// there, from the employee's folder or in full.
+    /// `text`, a command or a script, names the file at `path`: by its name when it is the employee's own, and else from
+    /// the employee's folder, from the employees' folder or in full. Naming the folder that holds it counts too, since a
+    /// command may remove it or change all in it, but not where only other files in it are named.
     fn names(&self, text: &str, path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let shared = self.employee_dir.parent().filter(|_| path.parent() != Some(&self.employee_dir));
-        let Some((all, top)) = shared.and_then(|all| Some((all, path.strip_prefix(all).ok()?.iter().next()?.to_str()?))) else {
-            return path.file_name().and_then(|n| n.to_str()).is_some_and(|n| text.contains(n));
+        let Some((all, top)) = shared.and_then(|all| Some((all.to_string_lossy(), path.strip_prefix(all).ok()?.iter().next()?.to_str()?))) else {
+            return text.contains(name);
         };
-        let (full, folder) = (all.join(top), all.to_string_lossy());
-        let from_there = || text.contains("cd ..") || text.match_indices(folder.as_ref()).any(|(i, _)| !text[i + folder.len()..].starts_with('/'));
-        text.contains(&format!("../{top}")) || text.contains(full.to_string_lossy().as_ref()) || (text.contains(top) && from_there())
+        let from_there = text.contains("cd ..") || text.match_indices(all.as_ref()).any(|(i, _)| !text[i + all.len()..].starts_with('/'));
+        let another = text.match_indices(".md").any(|(i, _)| text[..i].ends_with(|c: char| c.is_ascii_alphanumeric()));
+        text.match_indices(top).any(|(i, _)| {
+            let (before, after) = (&text[..i], &text[i + top.len()..]);
+            let inside = after.strip_prefix('/').unwrap_or_default();
+            let inside = &inside[..inside.find(|c: char| c.is_whitespace() || "'\"`;|&()<>".contains(c)).unwrap_or(inside.len())];
+            let reaches = top == name || inside == name || inside.contains(['*', '?', '[', '{', '$']) || (inside.is_empty() && (text.contains(name) || !another));
+            reaches && (from_there || before.ends_with("../") || before.strip_suffix('/').is_some_and(|b| b.ends_with(all.as_ref())))
+        })
     }
 
     /// The calls hold the words of `line`: in a shell command that may write, in a file they wrote (which may be a
@@ -1106,6 +1113,9 @@ mod tests {
             vec![bash("cd /office/employees && sed -i '' 's/a/b/' references/forums.md")],
             vec![bash("cd '/office/employees/references' && sed -i '' 's/a/b/' forums.md")],
             vec![write("workspace/fix.sh", "sed -i '' 's/a/b/' ../references/forums.md"), bash("sh workspace/fix.sh")],
+            vec![bash("rm -rf ../references")],
+            vec![bash("for f in ../references/*.md; do sed -i '' 's/a/b/' \"$f\"; done; echo done >> workspace/notes.md")],
+            vec![bash("python3 -c \"import pathlib; p = pathlib.Path('/office/employees/references') / 'forums.md'; p.write_text('')\"")],
             vec![write("../references/forums.md", "# Forums\n")],
             vec![edit(" on Mondays", "")],
             vec![edit("- One (old)\n- Two", "\n- Two")],
@@ -1119,6 +1129,11 @@ mod tests {
             vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One", "new_string": "- Two" }] }))],
             vec![bash("cat ../references/forums.md")],
             vec![bash("python3 check.py skills/notes/references/forums.md")],
+            vec![bash("python3 -c \"print(open('/office/employees/references/voice.md').read())\"")],
+            vec![bash("sed -i '' 's/a/b/' ../references/voice.md")],
+            vec![bash("cd ../references && python3 /tmp/count.py voice.md")],
+            vec![bash("cd .. && python3 /tmp/count.py references/voice.md CLAUDE.md")],
+            vec![write("workspace/count.py", "print(len((Path('../references') / 'voice.md').read_text()))"), bash("python3 workspace/count.py")],
             vec![write("workspace/notes.md", "See ../references/forums.md"), bash("python3 report.py")],
         ] {
             assert!(!calls(&shown).hides(forums), "{shown:?}");
