@@ -68,7 +68,7 @@ export function Parts() {
 
         <Sec title="Chips, tags, keys">
           <Row><button className="chip" aria-pressed>All <span className="n">16</span></button><button className="chip">Decide <span className="n">5</span></button><button className="chip">Approve <span className="n">3</span></button><button className="chip">Do <span className="n">2</span></button></Row>
-          <Row><span className="tag tag-hire">Hire</span><span className="tag">Decide</span><span className="tag">Approve</span><span className="tag">Answer</span><span className="tag tag-attn">Failed</span><span className="tag tag-warn">Not installed</span></Row>
+          <Row><span className="tag">Decide</span><span className="tag">Approve</span><span className="tag">Answer</span><span className="tag tag-attn">Failed</span></Row>
           <Row><span className="kbd">⌘ K</span><span className="kbd">J</span><span className="kbd">K</span><span className="kbd">esc</span></Row>
           <p className="pt-cap">Chips filter and are round; tags label and are square.</p>
         </Sec>
@@ -120,7 +120,7 @@ export function Parts() {
         </Sec>
 
         <Sec title="Motion" note="state changes only; reduced motion crossfades">
-          <Row label="Roll"><button className="btn btn-sm" onClick={() => setCount((c) => c - 1)}>Settle one</button><button className="btn btn-sm" onClick={() => setCount((c) => c + 1)}>Add one</button><span className="side-badge-demo num"><Roll value={count} /></span></Row>
+          <Row label="Roll"><button className="btn btn-sm" onClick={() => setCount((c) => c - 1)}>Settle one</button><button className="btn btn-sm" onClick={() => setCount((c) => c + 1)}>Add one</button><span className="side-badge num"><Roll value={count} /></span></Row>
           <Row label="Amount"><button className="btn btn-sm" onClick={() => setCost((c) => Math.round((c + 0.37) * 100) / 100)}>Add a run</button><span className="num pt-amount"><Roll value={"$" + cost.toFixed(2)} /></span></Row>
           <Row label="Move"><button className="btn btn-sm" onClick={() => setRows((r) => [...r.slice(1), r[0]])}>Reorder</button><button className="btn btn-sm" onClick={() => setOpen((o) => !o)}>{open ? "Close" : "Open"} a row</button></Row>
           <div ref={list} className="pt-list">
@@ -203,12 +203,10 @@ body { overflow: auto; }
 .pt-hover { background: var(--sunken); }
 .pt-pair { display: flex; align-items: flex-start; gap: 24px; }
 .pt-tipdemo { display: inline-flex; align-items: center; gap: 10px; }
-.pt-tipdemo .tip { position: static !important; translate: none; }
 .pt-toasts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .pt-av { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
 .pt-status { display: grid; grid-template-columns: 96px auto auto 1fr; align-items: center; justify-items: start; gap: 12px 24px; font-size: 13px; }
 .pt-amount { font-weight: 650; }
-.side-badge-demo { min-width: 26px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--err-fill); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
 .pt-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .pt-li { display: flex; align-items: center; gap: 10px; height: 36px; border-bottom: 1px solid var(--line); font-weight: 600; background: var(--canvas); }
 .pt-frame { position: relative; height: 380px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); overflow: hidden; background: var(--canvas); }
