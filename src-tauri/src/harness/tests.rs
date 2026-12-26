@@ -181,6 +181,14 @@ fn a_transcript_read_as_it_grows_reads_as_the_whole() {
 }
 
 #[test]
+fn a_long_transcript_read_on_every_core_keeps_its_order() {
+    let said = |n: usize| json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("Point {n}")}]}}).to_string();
+    let log = (0..20_000).map(said).collect::<Vec<_>>().join("\n");
+    let points = (0..20_000).map(|n| RunEvent::Text { text: format!("Point {n}") }).collect::<Vec<_>>();
+    assert_eq!(replay(&log, Path::new(".")), points);
+}
+
+#[test]
 fn only_a_matching_parent_send_can_fulfil_a_pending_request() {
     let request = json!({"type":"omega","event":{"type":"requested","requestId":"question"}});
     let call = json!({"type":"tool_use","name":"mcp__teams__send-chat-message","id":"send"});

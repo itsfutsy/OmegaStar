@@ -3,7 +3,7 @@ use super::{Helper, Outcome, Update};
 use crate::model::*;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -214,6 +214,9 @@ pub fn coalesce_progress(events: &mut Vec<RunEvent>) {
     events.reverse();
 }
 
+/// The bytes from which a text is worth more than one core.
+const LONG: usize = 1 << 20;
+
 /// A transcript as read so far. Reading on takes in only the lines written since.
 #[derive(Default)]
 pub struct Replay {
@@ -237,20 +240,19 @@ impl Replay {
             *self = Self::default();
         }
         transcript.seek(SeekFrom::Start(self.read))?;
-        let mut transcript = BufReader::new(transcript);
-        let mut line = vec![];
-        while transcript.read_until(b'\n', &mut line)? > 0 {
-            if !line.ends_with(b"\n") && serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_err() {
-                break;
-            }
-            let text = std::str::from_utf8(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let mut record = super::read_record(text, home);
+        let mut text = vec![];
+        transcript.read_to_end(&mut text)?;
+        let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&text[whole..]).is_err() {
+            text.truncate(whole);
+        }
+        let text = String::from_utf8(text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        for mut record in read_records(&text, home) {
             self.rewrite.settle(&mut record);
             let watch = &mut self.watch;
             self.events.extend(record.events.into_iter().filter(|e| !matches!(e, RunEvent::TextDelta { .. }) && watch.keep(e)));
-            self.read += line.len() as u64;
-            line.clear();
         }
+        self.read += text.len() as u64;
         coalesce_progress(&mut self.events);
         Ok(&self.events)
     }
@@ -259,6 +261,20 @@ impl Replay {
 #[cfg(test)]
 pub fn replay(transcript: &str, home: &Path) -> Vec<RunEvent> {
     Replay::default().read_on(std::io::Cursor::new(transcript), home).unwrap().to_vec()
+}
+
+/// Every line of `text` read, in order. A long text, such as a big job's whole log, is shared out over the cores.
+fn read_records(text: &str, home: &Path) -> Vec<Update> {
+    let read = |lines: &[&str]| lines.iter().map(|line| super::read_record(line, home)).collect::<Vec<_>>();
+    let lines: Vec<&str> = text.lines().collect();
+    if text.len() < LONG {
+        return read(&lines);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|s| {
+        let shares: Vec<_> = lines.chunks(lines.len().div_ceil(cores)).map(|share| s.spawn(move || read(share))).collect();
+        shares.into_iter().flat_map(|share| share.join().unwrap()).collect()
+    })
 }
 
 /// One line of at most 200 characters.
