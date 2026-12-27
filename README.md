@@ -149,7 +149,7 @@ If you want to approve messages first, put everyone on Supervised with Claude Co
 <details>
 <summary><b>Will it touch my setup or send my data anywhere?</b></summary>
 
-OmegaStar only changes your skills folder if you ask, and what employees read and write goes to Anthropic or OpenAI.
+OmegaStar only changes your skills folder if you ask, and what employees read and write goes to Anthropic or OpenAI, or to your cloud provider if you use Bedrock or Vertex. On Vertex, some Claude models also require sharing it with Anthropic.
 
 There's no OmegaStar account or telemetry. The app checks GitHub for updates.
 
