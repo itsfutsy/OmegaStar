@@ -77,8 +77,7 @@ export function useStatuses() {
     const items = data.threads.flatMap((t) => toItem(t, snap, filed.has(t.root.id), ctx) ?? []);
     return { items, filed };
   }, [data, snap, ctx]);
-  const routines = useMemo(() => data?.routines ?? [], [data]);
-  return { items: read?.items ?? null, filed: read?.filed ?? null, ctx, routines, error, reload: refreshConversations };
+  return { items: read?.items ?? null, filed: read?.filed ?? null, ctx, routines: data?.routines, error, reload: refreshConversations };
 }
 
 /** Forgets the marks of conversations that are no longer open. The shell runs this once. */

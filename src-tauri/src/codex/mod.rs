@@ -96,7 +96,7 @@ fn login_var(name: &str) -> Option<OsString> {
 }
 
 /// A child process as `claude::command` makes one (no console window, the login shell's PATH, no Anthropic
-/// credentials or Claude proxy settings), with the login shell's `CODEX_HOME`.
+/// credentials or Claude proxy settings), with the Codex home (`codex_home`).
 pub(crate) fn command(program: &Path) -> tokio::process::Command {
     let mut c = claude::command(program);
     if let Some(h) = codex_home() {
@@ -143,7 +143,7 @@ pub(crate) fn response_to(v: &Value, id: u64) -> Option<std::result::Result<Valu
 }
 
 /// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed.
-/// The server is stopped when the answers are in. Asked from an empty folder, so no project config loads.
+/// The server is stopped when the answers are in. Asked from the system's temp folder, outside any project.
 async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result::Result<Value, String>>> {
     let mut c = command(program);
     c.args(["app-server"]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
@@ -391,12 +391,6 @@ pub fn is_codex_model(model: &str) -> bool {
     m.starts_with("gpt") || m.starts_with("codex") || (m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The model and effort a run of `kind` asks Codex for. A reply check or a look takes Codex's default model at low
-/// effort. Pure.
-fn model_effort(kind: &RunKind, e: &Employee) -> (Option<String>, Option<Effort>) {
-    crate::harness::selection(Harness::Codex, kind, e)
-}
-
 /// Render exactly one opening after the app-server has verified the history.
 pub fn opening_message(s: &mut Snapshot, run: &Run, resumed: bool) -> String {
     s.resume = resumed;
@@ -414,7 +408,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let mut instruction_files = vec![handbook_path.clone()];
     // The company page beside the employees' folders, which Claude Code finds by itself.
     instruction_files.extend(s.employee_dir.parent().map(|p| p.join("CLAUDE.md")));
-    let (model, effort) = model_effort(&run.kind, e);
+    let (model, effort) = crate::harness::selection(Harness::Codex, &run.kind, e);
     let autonomous = e.clearance == Clearance::Autonomous;
     let config = BridgeConfig {
         codex: s.program.clone(),

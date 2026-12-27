@@ -689,7 +689,6 @@ mod tests {
         assert_eq!(idle.presence, Presence::Idle);
         saved_run(&db, &bo, RunKind::Manual, "go", RunState::Queued, 1, None);
         assert_eq!(Office::presence(&db, &bo, now(), &AppSettings::default()).unwrap().presence, Presence::Queued);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -743,8 +742,6 @@ mod tests {
         }
         assert!(cleanup(&dee).is_empty());
         assert!(office.org().unwrap().people.is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -786,8 +783,6 @@ mod tests {
         office.db().save_run(&ended).unwrap();
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Failed);
         assert_eq!(office.hire_ask("nope").unwrap_err().message, "run not found");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -899,8 +894,6 @@ mod tests {
             let (id, session) = decided(from);
             assert_eq!(session, id, "starts fresh: {:?}", from.map(|r| &r.kind));
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -976,7 +969,6 @@ mod tests {
         let paused = Office::presence(&db, &ada, t, &AppSettings { paused: true, ..Default::default() }).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");
         assert_eq!(paused.status.number.as_deref(), Some("Signups 42 (+3)"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

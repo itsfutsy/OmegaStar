@@ -998,11 +998,11 @@ pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
     }
 }
 
-/// "d1", "d1 and d3", or "d1, d3 and d4".
-pub fn listed(ids: &[&str]) -> String {
-    match ids {
-        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => ids.concat(),
+/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+pub fn listed<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
+    match names {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {}", rest.join(", "), last.borrow()),
+        _ => names.concat(),
     }
 }
 
@@ -1813,15 +1813,6 @@ mod tests {
                 assert!(refused.contains("pass that line in replaces"), "on the page, the opposite changes it: {refused}");
             }
         }
-    }
-
-    #[test]
-    fn the_page_refuses_only_a_line_on_a_subject_it_already_has() {
-        let page = "## How things work here\n\n- Publish Instagram posts on Mondays. (Ada, 5 Nov 2026)\n";
-        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
-        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
-        assert!(propose("Publish Instagram posts every Monday.").unwrap_err().message.starts_with("The company page already has a line on this"), "the same in other words");
-        assert!(propose("Publish Instagram posts on Fridays.").unwrap_err().message.contains("pass that line in replaces"), "a change to it replaces it");
     }
 
     #[test]

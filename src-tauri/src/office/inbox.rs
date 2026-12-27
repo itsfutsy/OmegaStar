@@ -529,6 +529,7 @@ impl Office {
                 a.needs_you.retain(|m| *m != c.message);
                 a.asked |= asks_back(&answer);
                 a.cards[i] = c;
+                self.keep_cards(id, a);
             }
             for (id, event) in submitted {
                 self.sink().run_events(&id, &[event]);
@@ -2480,6 +2481,7 @@ mod tests {
         let office = held_office(&dir, &e, &[&done]).await;
         let (input, _heard) = tokio::sync::mpsc::unbounded_channel();
         let live = chrome_wait(&e, RunState::Running);
+        fs::create_dir_all(office.run_dir(&live.id)).unwrap();
         lock(&office.0.active).insert(
             live.id.clone(),
             Active { token: "t".into(), employee_id: e.id.clone(), needs_you: vec!["Open Chrome.".into(), "Totals look off.".into()], cards: live.cards.clone(), input: Some(input), ..Default::default() },
@@ -2489,6 +2491,7 @@ mod tests {
         let a = &active[&live.id];
         assert!(!a.cards.is_empty() && a.cards.iter().all(|c| !c.is_open()));
         assert_eq!(a.needs_you, vec!["Totals look off.".to_string()], "only the answered chore leaves");
+        assert_eq!(office.kept_cards(&live.id), Some((a.cards.clone(), a.needs_you.clone())), "and stays answered if OmegaStar stops now");
         drop(active);
         drop(office);
         let _ = fs::remove_dir_all(&dir);

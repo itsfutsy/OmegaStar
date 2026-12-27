@@ -3,7 +3,6 @@
 //! player is handed the whole file instead (`Office::card_media_whole`).
 
 use super::*;
-use crate::cards::{self, FileKind};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Most one answer carries; the player asks for the rest as it plays.
@@ -65,15 +64,14 @@ impl Office {
 /// The type a video or recording is served as, by its extension; None for any other file.
 fn media_mime(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
-    match (cards::file_kind(path)?, ext.as_str()) {
-        (FileKind::Text, _) => None,
-        (_, "mp4" | "m4v") => Some("video/mp4"),
-        (_, "mov") => Some("video/quicktime"),
-        (_, "webm") => Some("video/webm"),
-        (_, "mp3") => Some("audio/mpeg"),
-        (_, "m4a") => Some("audio/mp4"),
-        (_, "wav") => Some("audio/wav"),
-        (_, "ogg") => Some("audio/ogg"),
+    match ext.as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
         _ => None,
     }
 }

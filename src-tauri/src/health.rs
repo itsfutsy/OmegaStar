@@ -387,7 +387,7 @@ pub fn page(text: &str) -> Vec<HealthFinding> {
 }
 
 /// `used` holds when runs last used each skill, as counted since `counted_since`: an older use counts as made then.
-pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, String, Ts)], used: &[(String, Ts)], counted_since: Ts, now: Ts) -> SkillHealth {
+pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, String, Ts)], used: &[(String, Ts)], counted_since: Ts, now: Ts) -> Vec<HealthFinding> {
     let skills = load(skills_dir);
     let notes = load_notes(notes_dir);
     let mut f: Vec<HealthFinding> = vec![];
@@ -542,17 +542,16 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
         add(HealthKind::Churn, Some(skill), Some(file), format!("{file} was edited {n} times in the last day. Repeated rewrites usually mean the rule is not settled."));
     }
 
-    SkillHealth { findings: f }
+    f
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A family holding only the role skill `ada`, with `body` under its frontmatter. Returns the
-    /// folder, which the caller removes.
-    fn family(body: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("omegastar-health-{}", uuid::Uuid::new_v4()));
+    /// The folder of a family holding only the role skill `ada`, with `body` under its frontmatter.
+    fn family(body: &str) -> crate::fixtures::TempFolder {
+        let dir = crate::fixtures::temp_path("health");
         fs::create_dir_all(dir.join("skills/ada")).unwrap();
         fs::create_dir_all(dir.join("workspace")).unwrap();
         fs::write(dir.join("skills/ada/SKILL.md"), format!("---\nname: ada\ndescription: Role skill for Ada.\n---\n\n{body}")).unwrap();
@@ -561,7 +560,7 @@ mod tests {
 
     fn findings(dir: &Path, kind: HealthKind) -> Vec<HealthFinding> {
         let now = chrono::Utc::now();
-        check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], now, now).findings.into_iter().filter(|f| f.kind == kind).collect()
+        check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], now, now).into_iter().filter(|f| f.kind == kind).collect()
     }
 
     #[test]
@@ -574,18 +573,17 @@ mod tests {
         let made = chrono::Utc::now();
         let day = |n: i64| made + chrono::Duration::days(n);
         let unused = |used: &[(String, Ts)], counted_since: Ts, now: Ts| -> Vec<String> {
-            let h = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], used, counted_since, now);
-            h.findings.into_iter().filter(|f| f.kind == HealthKind::Unused).filter_map(|f| f.skill).collect()
+            let found = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], used, counted_since, now);
+            found.into_iter().filter(|f| f.kind == HealthKind::Unused).filter_map(|f| f.skill).collect()
         };
         assert!(unused(&[], made, day(20)).is_empty(), "no skill is unused before a month of counting");
         assert_eq!(unused(&[], made, day(40)), ["ada-invoices", "ada-payroll"], "never the role skill");
         assert_eq!(unused(&[("ada-invoices".into(), day(15))], made, day(40)), ["ada-payroll"]);
         assert!(unused(&[], day(-60), day(10)).is_empty(), "a skill gets its own month");
         assert!(unused(&[("ada-invoices".into(), day(1))], day(20), day(40)).is_empty(), "a use from before counting began counts as made when it began");
-        let f = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], made, day(40)).findings;
+        let f = check(&dir.join("skills"), &dir.join("workspace"), "ada", &[], &[], made, day(40));
         let detail = &f.iter().find(|f| f.kind == HealthKind::Unused).unwrap().detail;
         assert!(detail.contains("retire_skill") && !detail.contains('\u{2014}'), "{detail}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -594,7 +592,6 @@ mod tests {
             - Copy the finance lead on invoices (taught 2026-10-01)\n- Use the shared calendar (Taught 2026-10-01)\n";
         let dir = family(taught);
         assert!(findings(&dir, HealthKind::DatedLines).is_empty(), "taught marks are not dates that age");
-        let _ = fs::remove_dir_all(&dir);
 
         assert!(!has_date(&without_marks("- Keep replies short (confirmed by Bo 2026-10-03)")));
         assert!(has_date(&without_marks("Updated 2026-10-01 (checked 2026-10-02)")), "a dated fact still counts once its mark is gone");
@@ -603,7 +600,6 @@ mod tests {
         let found = findings(&dir, HealthKind::DatedLines);
         assert_eq!(found.len(), 1);
         assert!(found[0].detail.starts_with("3 lines carry a date"), "{}", found[0].detail);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -661,7 +657,6 @@ mod tests {
         fs::write(dir.join("skills/ada/examples.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
         fs::write(dir.join("workspace/state.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
         assert!(findings(&dir, HealthKind::History).is_empty(), "facts, examples and notes keep their dates");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Writes `len` bytes at `path` (sparse past the first) that nobody has changed for `days` days.
@@ -688,7 +683,6 @@ mod tests {
         let found = old_files(&ws, chrono::Utc::now());
         let want: BTreeMap<String, u64> = [("builds/site-redesign", 1000), ("downloads/report.zip", 500), ("plan.md", 40)].into_iter().map(|(p, n)| (p.to_string(), n)).collect();
         assert_eq!(found, want, "fresh files, bulk a backup leaves out, and records are not counted");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -723,7 +717,6 @@ downloads/report.zip (640 MB), renders/promo (300 MB). Delete what finished work
         aged(&ws.join("app/node_modules/film.bin"), 1100 * 1024 * 1024, 20);
         aged(&ws.join("tools/.venv/film.bin"), 1100 * 1024 * 1024, 20);
         assert_eq!(found(), None, "bulk a backup leaves out");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -738,7 +731,6 @@ downloads/report.zip (640 MB), renders/promo (300 MB). Delete what finished work
         assert!(found[0].detail.starts_with("1 taught line(s) say nearly the same as one elsewhere") && found[0].detail.contains("in `ada-shipping`"), "{}", found[0].detail);
         fs::write(dir.join("skills/ada-shipping/SKILL.md"), leaf.replace("## Rules", "## Steps").replace(" (taught 2026-11-02)", "")).unwrap();
         assert!(findings(&dir, HealthKind::SaidTwice).is_empty(), "only taught lines are compared");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

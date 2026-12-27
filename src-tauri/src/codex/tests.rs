@@ -1,9 +1,9 @@
-//! Codex as a harness: its app-server notifications as stream-json, the bridge's requests, and the run it prepares.
+//! Codex as a harness: its app-server notifications as OmegaStar's frames, the bridge's requests, and the run it prepares.
 
 use super::translate::*;
 use super::*;
 use crate::claude::test_snapshot;
-use crate::harness::{Frame, read_record as parse_line, Limit, Update as Parsed};
+use crate::harness::{Frame, Limit, Update as Parsed};
 use crate::fixtures;
 use std::path::Path;
 
@@ -13,7 +13,7 @@ fn setup() -> TurnSetup {
     TurnSetup { session: "s1".into(), model: "gpt-test".into(), version: Some("0.177.4".into()), skills: vec!["ada".into()], role: None }
 }
 
-/// Every line `notices` become, each as `parse_line` reads it.
+/// Every frame `notices` become.
 fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Frame> {
     notices.iter().flat_map(|(m, p)| {
         if *m == "turn/started" && p["threadId"] == "thr-1" && p["turn"]["id"] == "turn-1" {
@@ -361,15 +361,9 @@ fn a_taken_message_is_echoed_as_a_replay() {
 }
 
 #[test]
-fn the_run_loops_lines_are_read_as_messages_and_stops() {
-    assert_eq!(incoming(&claude::user_line("Go.")), Incoming::User { text: "Go.".into(), uuid: None });
-    match incoming(&claude::steer_line("And this.", "u-2")) {
-        Incoming::User { text, uuid } => assert_eq!((text.as_str(), uuid.as_deref()), ("And this.", Some("u-2"))),
-        other => panic!("{other:?}"),
-    }
-    let blocks = json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }] } });
-    assert_eq!(incoming(&blocks.to_string()), Incoming::User { text: "a\nb".into(), uuid: None });
-    assert_eq!(incoming(r#"{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}"#), Incoming::Interrupt);
+fn the_run_loops_lines_are_read_as_messages() {
+    assert_eq!(incoming(&Harness::Codex.message("Go.", None)), Incoming::User { text: "Go.".into(), uuid: None });
+    assert_eq!(incoming(&Harness::Codex.message("And this.", Some("u-2"))), Incoming::User { text: "And this.".into(), uuid: Some("u-2".into()) });
     assert_eq!(incoming("not json"), Incoming::Other);
 }
 
@@ -630,26 +624,6 @@ fn a_codex_handbook_checks_for_tab_access_and_lists_its_skills() {
     assert!(claude::system_prompt(&s, &run).contains("Codex lists them as your skills."));
 }
 
-/// A live bridge run's stdout, recorded by hand to the file `CODEX_BRIDGE_LINES` names: every line is one the run loop
-/// reads. Run with `cargo test codex::tests::a_recorded_bridge_run -- --ignored`.
-#[test]
-#[ignore = "reads a recorded live run"]
-fn a_recorded_bridge_run_reads_as_stream_json() {
-    let path = std::env::var("CODEX_BRIDGE_LINES").expect("CODEX_BRIDGE_LINES names the recording");
-    let text = std::fs::read_to_string(path).unwrap();
-    let mut results = 0;
-    for (i, line) in text.lines().enumerate() {
-        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}: {line}", i + 1));
-        if v["type"] == "codex_ready" || v["omega_frame"] == "ready" { continue; }
-        let p = parse_line(line, Path::new(v["cwd"].as_str().unwrap_or("/")));
-        let read = !p.events.is_empty() || p.partial || p.outcome.is_some() || p.context.is_some() || p.usage.is_some() || p.replayed.is_some() || p.limited.is_some() || p.throttled;
-        assert!(read, "line {} means nothing to the run loop: {line}", i + 1);
-        results += usize::from(p.outcome.is_some());
-        println!("{:>3} {:<16} {:?}{}{}", i + 1, v["type"].as_str().unwrap_or(""), p.events, p.replayed.map(|r| format!(" replayed={r}")).unwrap_or_default(), p.outcome.map(|o| format!(" result ok={} text={:?}", o.ok, o.text)).unwrap_or_default());
-    }
-    assert!(results >= 1, "the run ended with a result");
-}
-
 #[test]
 fn regression_only_the_requested_parent_turn_can_finish() {
     let mut tr = Translator::new(setup());
@@ -798,7 +772,8 @@ fn role_delivery_is_bound_to_the_employee_file_and_has_a_full_text_fallback() {
 #[test]
 fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
     let mut s = codex_snapshot(fixtures::employee());
-    s.run_dir = fixtures::temp_dir("recovery");
+    let dir = fixtures::temp_dir("recovery");
+    s.run_dir = dir.clone();
     let mut r = Run::new("e1", fixtures::task("Review"), "Review once.".into(), chrono::Utc::now());
     r.restarted = true;
     let log = [
@@ -825,5 +800,4 @@ fn recovery_separates_heard_instructions_from_unheard_and_assistant_progress() {
         assert_eq!(msg.matches("Do not publish.").count(), 1);
         assert!(msg.contains("Review once.") && msg.contains("Drafted.") && !msg.contains("Use blue."));
     }
-    std::fs::remove_dir_all(s.run_dir).unwrap();
 }

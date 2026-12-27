@@ -2,6 +2,7 @@
 //! paces them; and how their reports are held, brought home and caught up on, with where each hand-off began.
 
 use super::*;
+use crate::cards;
 
 /// The loop guard: once a chain holds PAIR_HANDOFFS asks between the same two employees within PAIR_WINDOW, or
 /// CHAIN_HANDOFFS hand-offs in all, the next hand-off waits PAUSE and goes as a chain of its own. Answers never count,
@@ -227,7 +228,7 @@ impl Office {
             })?;
             to.into_iter().map(|e| e.name).collect()
         };
-        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", and_list(&names));
+        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", cards::listed(&names));
         Ok(json!({ "told": names, "note": note }))
     }
 
@@ -530,14 +531,6 @@ pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
         .or(if by_first.len() == 1 { Some(by_first[0]) } else { None })
         .cloned()
         .ok_or_else(|| AppError::invalid(format!("'{to}' is not a colleague. Call colleagues() for the list.")))
-}
-
-/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
-pub(super) fn and_list(names: &[String]) -> String {
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.join(""),
-    }
 }
 
 /// An employee's name, for a hand-off they may have left since.
@@ -1054,7 +1047,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{open_office, saved_run, task};
-    use crate::office::fixtures::{employee, held_office, office, saved, standup, Office0};
+    use crate::office::fixtures::{employee, held_office, office, saved, standup, wait, Office0};
 
     fn delegated(parent: &Run) -> RunKind {
         RunKind::Delegated { parent_run_id: parent.id.clone() }
@@ -1703,7 +1696,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(chain_up(&o.db, &r.id).unwrap().1, r.id, "what it hands on counts there");
         let note = second["note"].as_str().unwrap();
         assert!(note.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Cy by itself at "), "{note}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1735,7 +1727,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
         let back = office.ask_colleague(&theirs.id, &cy, "Ada", "Can you check the till?", "task", Handoff::default()).unwrap_err();
         assert!(back.message.starts_with("OmegaStar stopped this hand-off: Cy and Ada have passed this back and forth all day."), "{}", back.message);
-        drop(office);
     }
 
     #[test]
@@ -1775,7 +1766,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let held: Vec<Vec<String>> = o.db.active_runs_of(&ada.id).unwrap().into_iter().map(|r| r.reports).collect();
         assert_eq!(held, vec![vec![shelf.id.clone()]], "Ada's next run brings it after all");
         assert_eq!(saved(&o.db, &shelf.id).noted_in, None);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1807,7 +1797,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let talking = saved_run(&o.db, &ada, task("The stock"), "Get Bo on the shelves.", RunState::Running, 5, None);
         let v = office.delegate(&talking.id, &ada, "Bo", "Count shelf 6.", Handoff::default()).unwrap();
         assert!(v["note"].as_str().unwrap().ends_with("as your next turn in this conversation."), "{v}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1822,7 +1811,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(ask.message.starts_with("Bo is already waiting on you further up this chain, so they cannot answer now."), "{}", ask.message);
         let task = office.delegate(&asked_ada.id, &ada, "Bo", "Count the shelf.", Handoff::default()).unwrap_err();
         assert!(task.message.starts_with("Bo is already waiting on you further up this chain, so they cannot take this now."), "{}", task.message);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1850,7 +1838,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         started.state = RunState::Running;
         o.db.save_run(&started).unwrap();
         assert_ne!(run_id(&office.ask_colleague(&later.id, &ada, "Cy", "And the projector?", "question", Handoff::default()).unwrap()), first);
-        drop(office);
     }
 
     /// `key` with `quiet` off.
@@ -1902,7 +1889,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         for t in [&again, &late] {
             assert!(!t["note"].as_str().unwrap().contains('\u{2014}'), "{t}");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1944,7 +1930,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &done).unwrap().is_empty(), "held, not a run");
         assert!(o.db.active_runs_of(&ada.id).unwrap().iter().any(|r| r.reports == vec![first.clone()]), "held for Ada's next run");
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 0);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1961,7 +1946,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(saved(&o.db, &first).prompt, "Écris la fiche.\n\nLater, Ada added:\n\nAjoute les photos.");
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Écris la fiche d'hiver.", keyed("fiche boutique hiver")).unwrap()), first);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1995,7 +1979,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let due = due_answers(&o.db, &plan).unwrap();
         assert_eq!(due.len(), 1, "a run, not a quiet note");
         assert!(due[0].0.prompt.contains("Count the tins in the café."), "{}", due[0].0.prompt);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2022,7 +2005,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(!due_answers(&o.db, &plan).unwrap().iter().any(|(r, _)| r.prompt.contains("Shelf two")), "quiet stays quiet");
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         assert!(caught_up(&o.db, &employees, &next).held.iter().any(|(_, _, text, _)| text == "Shelf two, aisle four."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2068,7 +2050,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(run_id(&office.delegate(&plan.id, &ada, "Bo", "In the window.", hang(&sale)).unwrap()), before, "a task delegated in no piece is joined too");
         assert_eq!(saved(&o.db, &before).work, Some(sale.clone()));
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 3);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2096,7 +2077,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(tasks[0], tasks[1]);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 1);
         lock(&LINE_UP).retain(|(id, _)| *id != plan.id);
-        drop(office);
     }
 
     /// Saves `r` as a quiet hand-off.
@@ -2227,6 +2207,12 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         o.news_seen.iter().map(|(_, who, text)| (who.clone(), text.clone())).collect()
     }
 
+    /// Saves `e`'s check `c1`, set 40 minutes ago to chase the supplier order.
+    fn chase(db: &Store, e: &Employee) {
+        let check = wait(&e.id, "Chase the supplier order", now() - chrono::Duration::minutes(40), 0);
+        db.save_check(&Check { id: "c1".into(), wait: None, due_at: now(), ..check }).unwrap();
+    }
+
     #[test]
     fn a_check_hears_the_news_since_it_was_set_even_when_another_run_read_it() {
         let o = office();
@@ -2236,22 +2222,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ago = |mins: i64| now() - chrono::Duration::minutes(mins);
         sent(&o.db, &ada, &ben, "The supplier now delivers on Tuesdays.", 50);
         // T0: Ben sets a check to chase the supplier order.
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: ago(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         // T1: Ada tells Ben the order is cancelled.
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         // T2: Ben's unrelated task reads both.
@@ -2278,22 +2249,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", None);
         let ben = employee(&o.db, "Ben", None);
         let employees = vec![ada.clone(), ben.clone()];
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: now() - chrono::Duration::minutes(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));

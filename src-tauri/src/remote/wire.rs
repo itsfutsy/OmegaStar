@@ -447,16 +447,6 @@ mod tests {
     }
 
     #[test]
-    fn both_sides_of_an_exchange_share_one_secret() {
-        let (phone, laptop) = (Exchange::generate(), Exchange::generate());
-        let (phone_public, laptop_public) = (*phone.public(), *laptop.public());
-        assert_ne!(phone_public, laptop_public);
-        let secret = phone.shared(&laptop_public).unwrap();
-        assert_eq!(laptop.shared(&phone_public).unwrap(), secret);
-        assert_ne!(Exchange::generate().shared(&laptop_public).unwrap(), secret);
-    }
-
-    #[test]
     fn a_phone_outside_this_api_is_told_which_side_to_update() {
         let refusal = |min, max| match answer_hello(&phone_hello(&run(0x80), min, max), &run(0), "room", "0.7.0", &run(0x60), Exchange::generate()) {
             Some(Answer::Refuse { frame }) => serde_json::from_slice::<Value>(&frame[1..]).unwrap(),

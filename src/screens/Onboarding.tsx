@@ -153,8 +153,7 @@ function leaveAsGhost(main: HTMLElement) {
     reduced ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, translate: "0 0" }, { opacity: 0, translate: "0 -8px" }],
     { duration: reduced ? ms("--d-fade") : ms("--d-swap"), easing: reduced ? "linear" : curve("--ease"), fill: "forwards" },
   );
-  let gone = false;
-  const remove = () => { if (!gone) { gone = true; ghost.remove(); } };
+  const remove = () => ghost.remove();
   void exit.finished.then(remove, remove);
   window.setTimeout(remove, 800);
 }
@@ -241,8 +240,7 @@ function Field({ label, hint, value, onChange, placeholder, error, inputRef, aut
 function ClaudeCode({ status, checking, error, onCheck }: { status: SetupStatus; checking: boolean; error: string | null; onCheck: () => void }) {
   const found = status.claude.found;
   const account = status.account;
-  const signedIn = found && !!account?.loggedIn;
-  const ready = found && signedIn;
+  const ready = found && !!account?.loggedIn;
   // The sign-in row closes as it was when everything turns ready, so a row on its way out never changes its words
   // (only its own state, Signed out to Signed in, which is the news).
   const [rowFound, setRowFound] = useState(found);
@@ -283,9 +281,9 @@ function ClaudeCode({ status, checking, error, onCheck }: { status: SetupStatus;
         <div className="ob-row ob-row-next">
           <div className="ob-row-head">
             <span className={`ob-row-title ${rowFound ? "" : "ob-waiting"}`}><Roll value={rowFound ? "Claude account" : "Next: sign in to Claude Code"} /></span>
-            {rowFound ? <span className={was.found ? "" : "enter-fade"}><State ok={signedIn} word={signedIn ? "Signed in" : "Signed out"} /></span> : null}
+            {rowFound ? <span className={was.found ? "" : "enter-fade"}><State ok={ready} word={ready ? "Signed in" : "Signed out"} /></span> : null}
           </div>
-          <Collapse open={found && !signedIn} className="ob-body">
+          <Collapse open={found && !ready} className="ob-body">
             <div className="ob-body-in">
               <p className="ob-line">Run this in {SHELL} and follow the browser prompt.</p>
               <div className="ob-act"><CopyCommand command={signInCommand(status.claude.path)} />{check}</div>
@@ -427,7 +425,6 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
   useEffect(() => {
     if (!handOff || !landed || handed.current) return;
     const over = () => {
-      if (handed.current) return;
       handed.current = true;
       if (mainRef.current) leaveAsGhost(mainRef.current);
       done.current(handOff);

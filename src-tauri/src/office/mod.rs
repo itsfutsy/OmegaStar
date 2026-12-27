@@ -104,6 +104,9 @@ pub(crate) const RUNNING_MARKER: &str = "omega.running";
 /// In a run's folder while it works: its employee's skills as they were when it started, so a run the
 /// app lost can still have its edits recorded.
 const BEFORE_SNAPSHOT: &str = "before.json";
+/// In a run's folder while it works: its cards and flags as they stand, so a run the app stops under keeps them.
+/// The next attempt starts without it (`claim_runnable`).
+const CARDS: &str = "cards.json";
 /// In a run's folder: its transcript, one JSON event per line.
 const TRANSCRIPT: &str = "transcript.jsonl";
 /// Times a run goes back to the queue after OmegaStar crashed under it before it is lost, so one that keeps
@@ -641,6 +644,21 @@ impl Office {
         self.0.data_dir.join("runs").join(id)
     }
 
+    /// Keeps what a working run has asked you so far, for `recover`. Called while its record is locked, so the newest
+    /// change is the one kept.
+    fn keep_cards(&self, run_id: &str, a: &Active) {
+        let kept = serde_json::to_string(&(&a.cards, &a.needs_you)).map_err(std::io::Error::from);
+        if let Err(e) = kept.and_then(|text| fs::write(self.run_dir(run_id).join(CARDS), text)) {
+            log!("run {run_id}: could not keep its cards in case OmegaStar stops: {e}");
+        }
+    }
+
+    /// The cards and flags `keep_cards` kept of a run's latest attempt; `None` when it changed none.
+    fn kept_cards(&self, run_id: &str) -> Option<(Vec<Card>, Vec<String>)> {
+        let text = fs::read_to_string(self.run_dir(run_id).join(CARDS)).ok()?;
+        serde_json::from_str(&text).inspect_err(|e| log!("run {run_id}: could not read back the cards it had raised: {e}")).ok()
+    }
+
     fn transcript_path(&self, id: &str) -> PathBuf {
         self.run_dir(id).join(TRANSCRIPT)
     }
@@ -710,21 +728,11 @@ impl Office {
                 skills,
             };
             let since = r.started_at.unwrap_or(r.created_at);
+            if let Some(kept) = self.kept_cards(&r.id) {
+                (r.cards, r.needs_you) = kept;
+            }
             let changes = settle(&mut r, left, lost);
             let slug = employee.as_ref().map_or_else(|| r.employee_id.clone(), |e| e.slug.clone());
-            // A card's files and images as notify checks them, so a card read back from the transcript shows them only if they pass.
-            let workspaces = employee.map(|e| e.workspaces).unwrap_or_default();
-            let shown = |f: &str| tools::card_file_path(&home, &workspaces, f).ok().map(|p| p.to_string_lossy().into_owned());
-            for c in &mut r.cards {
-                c.file = c.file.take().and_then(|f| shown(&f));
-                c.files = std::mem::take(&mut c.files).into_iter().filter_map(|f| Some(LabelledFile { path: shown(&f.path)?, ..f })).collect();
-                if let CardAsk::Items { items, .. } = &mut c.ask {
-                    for i in items {
-                        i.file = i.file.take().and_then(|f| shown(&f));
-                    }
-                }
-                c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
-            }
             lines.extend(db.tx(|| {
                 runs::record_changes(&db, &home, &r.employee_id, &r.id, since, changes)?;
                 work_lines::keep(&db, &mut r);
@@ -800,10 +808,6 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.summary = Some(o.text).filter(|t| !t.trim().is_empty());
             run.denials = if left.supervised { o.denials.into_iter().map(|d| d.denial).collect() } else { vec![] };
             let text = |call: &Value, key: &str| call[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
-            // The cards it raised, as `notify` took them: a later card about the same thing replaces an earlier one.
-            let cards = harness::recovered_cards(left.transcript);
-            run.needs_you = cards.iter().filter(|c| c.pending()).map(|c| c.message.clone()).collect();
-            run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
                 // Its last call the tool took: one it refused is not stored.
                 run.score = harness::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
@@ -996,8 +1000,6 @@ mod tests {
         assert_eq!(r.state, RunState::Succeeded);
         assert_eq!(r.summary.as_deref(), Some("Line one.\nLine two.\n\nDone."));
         assert_eq!(r.turns, Some(5));
-        assert_eq!(r.needs_you, vec!["Recheck the totals?".to_string()], "the card notify took, the later one about the same thing");
-        assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
     }

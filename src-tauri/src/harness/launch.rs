@@ -47,14 +47,7 @@ pub(crate) fn locate_cli(name: &str, override_path: Option<&str>) -> Option<Path
     })
 }
 
-pub struct Report {
-    pub name: String,
-    pub slug: String,
-    pub title: String,
-    pub description: String,
-}
-
-/// Another agent in the company, outside your own reports, as the handbook introduces them.
+/// Another agent in the company, one of your own reports or not, as the handbook introduces them.
 pub struct Colleague {
     pub name: String,
     pub slug: String,
@@ -80,7 +73,7 @@ pub struct Snapshot {
     pub manager: Option<(String, String)>,
     /// Name and title of the person you (the user) report to, if anyone.
     pub boss: Option<(String, String)>,
-    pub reports: Vec<Report>,
+    pub reports: Vec<Colleague>,
     /// Every other agent except the employee's direct reports.
     pub colleagues: Vec<Colleague>,
     pub people: Vec<Person>,

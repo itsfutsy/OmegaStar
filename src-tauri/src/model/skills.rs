@@ -291,12 +291,6 @@ pub struct HealthFinding {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillHealth {
-    pub findings: Vec<HealthFinding>,
-}
-
 /// The page every employee reads at the start of every run, with what is worth a look on it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

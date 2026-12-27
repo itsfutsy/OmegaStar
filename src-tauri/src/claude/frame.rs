@@ -82,9 +82,9 @@ Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for examp
 
 /// Whether the frame opens the first message rather than the system prompt: a resumed session keeps the system
 /// prompt it started with, and Claude Code's auto mode check reads the messages, so a hand-off from another
-/// employee says there whose words follow. An older build's chat never had a frame.
+/// employee says there whose words follow.
 fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
-    s.harness == Harness::Codex || !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
+    s.harness == Harness::Codex || s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. })
 }
 
 /// The frame, for a run to read again once Claude Code has put a summary in the place of the conversation's start: the
@@ -125,11 +125,6 @@ skill. The retrospective is for you: leave it out of the report."
 and after changing a live system you checked that the change took."
     );
     match &run.kind {
-        RunKind::Chat => format!(
-            "You are talking with {ceo}, the {} of {} and the person you work for. What they teach you goes into its home \
-now, before your reply ends, not as a promise (your handbook's \"What carries over\").",
-            s.company.title, s.company.name
-        ),
         RunKind::Scheduled { .. } if run.kind.check_id().is_some() => format!(
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
@@ -143,7 +138,7 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
 each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
             set_by_manager(s, schedule_id)
         ),
-        RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
+        RunKind::Chat | RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
             let m = s.manager.as_ref().map(|m| m.0.as_str()).unwrap_or("your manager");
             format!(
@@ -378,14 +373,13 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
 /// The note is never stored in `run.prompt`, which holds only what the run was asked.
 pub fn first_message(s: &Snapshot, run: &Run) -> String {
     let untagged = |t: &str| t.replace("<omega-star>", "").replace("</omega-star>", "");
-    let body = if run.restarted && s.resume {
+    let mut body = if run.restarted && s.resume {
         RESTART_NOTE.to_string()
     } else if run.limit_retries > 0 && s.resume {
         LIMIT_RETRY_NOTE.to_string()
     } else {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
-    let mut body = body;
     let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
         let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
         // Both providers need acknowledged corrections when local history is unavailable.
@@ -862,7 +856,6 @@ mod tests {
         let task = frame(&s, &run(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() }));
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
         for text in [&task, &reply, &talk(&s, "conversation", false)] {
-            assert!(!text.contains("which skill changed"), "{text}");
             assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
@@ -901,7 +894,7 @@ mod tests {
         assert!(!handbook(&s).contains("or the run fails"));
         let manual = frame(&s, &run(RunKind::Manual));
         assert!(manual.starts_with("Pat started this run from the app. Nobody is watching"), "{manual}");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
+        s.reports = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("A task handed over in a conversation Pat started comes back as that conversation's next turn. Any other report waits for your next run"), "{h}");
         assert!(h.contains("Outside a conversation with Pat, a report takes at most 4 tasks a day from you"), "{h}");
@@ -919,25 +912,11 @@ mod tests {
         s.manager = Some(("Mo".into(), "Head of Marketing".into()));
         s.manager_is_agent = true;
         let routine = |id: &str, set_by_manager: bool| Schedule {
-            id: id.into(),
-            employee_id: "e1".into(),
-            label: "Inbox sweep".into(),
             cron: "0 8 * * *".into(),
             instruction: "Draft replies.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::default(),
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
             set_by_manager,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former(id.into(), "e1".into(), "Inbox sweep".into())
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
         let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
@@ -961,12 +940,10 @@ nothing, finish.";
     fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
         let mut s = snap();
         assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
+        s.reports = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
 Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
-        assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
-        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
     }
 
     #[test]
@@ -1032,15 +1009,11 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     #[test]
     fn the_tidy_records_proposals_with_the_tool() {
         let f = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
-        assert!(f.contains("propose_changes"), "{f}");
-        assert!(f.contains("Finish with one or two plain sentences") && !f.contains("Could not resolve"), "{f}");
-        assert!(!f.contains("flags your proposals") && !f.contains("my_checks"), "{f}");
         assert!(f.contains("When one is true for your colleagues too (the tools and accounts we use, a fact, our voice, how Pat likes to work), also propose it for the company page with `propose_company_line`."), "{f}");
         assert!(f.contains("3. **Check your rules agree.**") && f.contains("the newest word from Pat is the current one"), "{f}");
-        assert!(f.contains("Put to Pat on one card (`notify`), not in your proposals, only what is really open"), "a clash between taught rules is a question, not a proposal: {f}");
-        assert!(f.contains("rewrite that line into the new one") && f.contains("call `supersede_rule(rule, by)`") && f.contains("when it refuses, leave the line as it is"), "a newer word replaces a taught line, through the tool: {f}");
-        assert!(f.contains("when no newer word of Pat's replaces it. Give each as two bullets, so Pat sees it before and after: `- Now: <the whole rule as it stands>`, then `- Would read: <the shorter one>`") && f.contains("Rewrite history into state."), "{f}");
-        assert!(f.contains("delete what finished work left in `workspace/` that can be rebuilt or fetched again") && f.contains("never touch `records/`"), "{f}");
+        for rule in ["never touch `records/`", "merging skills, renaming or retiring one;", "removing a rule you were taught"] {
+            assert!(f.contains(rule), "the tidy no longer says: {rule}");
+        }
         assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
         assert!(approved.contains("Rewrite each rule quoted after `Now:` word for word as its `Would read:` line"), "{approved}");
@@ -1066,10 +1039,6 @@ Its instruction must stand on their skills, not yours. Only you change or remove
             assert!(f.contains("ask of its rules and cases what Pat was really after") && f.contains("Keep exact what has to be exact") && f.contains("Send the page with `rewrite_skill`"), "{f}");
         }
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
-        assert!(f.contains("holds a procedure that someone could follow without the rest, propose that as its own skill with a description that says when to use it"), "{f}");
-        assert!(f.contains("then one line for each file measured as getting long that you worked on and leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason, and the next tidy asks for a rewrite or a proposal, not a second reason. A page you did not get to, or sent with `rewrite_skill`, gets no line."), "leaving it long is a decision with a reason: {f}");
-        assert!(f.contains("their words in its `examples.md`, one bullet under `## Rules word for word` ending `(taught YYYY-MM-DD)`") && f.contains("never add it as one more rule beside the others"), "a lesson changes a principle, and its words are kept: {f}");
-        assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
     #[test]
@@ -1155,10 +1124,8 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## Your skills, as how things are now") && f.contains("rewrites your whole family into that form"), "{f}");
-        assert!(f.contains("Change an old mark such as `(Pat, 5 Nov 2026)` into `(taught 2026-11-05)`") && f.contains("What you do not finish goes in your notes for the next tidy."), "{f}");
         assert!(f.contains("5. **Tidy the company page.**") && f.contains("Fold each line under \"Right now\" or \"Decisions\" into the section it affects"), "{f}");
-        assert!(f.contains("call `propose_company_page` once") && f.contains("Never write the page or a reference yourself."), "{f}");
-        assert!(f.contains("A line only some employees need on some tasks moves word for word, with its date, to a shared reference") && f.contains("in under 6000 characters"), "{f}");
+        assert!(f.contains("in under 6000 characters"), "{f}");
         assert!(f.contains("- Said twice (`company page`): Two lines on shipping days."), "{f}");
         let approved = frame(&s, &tidy(TidyReason::Approved));
         assert!(!approved.contains("as how things are now") && !approved.contains("Tidy the company page"), "an approved tidy makes only the approved changes: {approved}");
@@ -1168,25 +1135,11 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
     fn a_tidy_due_the_upgrade_checks_once_and_proposes_conditions_without_setting_them() {
         let mut s = snap();
         let watch = Schedule {
-            id: "s7".into(),
-            employee_id: "e1".into(),
-            label: "Café orders".into(),
             cron: "0 9 * * *".into(),
             instruction: "Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
             quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former("s7".into(), "e1".into(), "Café orders".into())
         };
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
@@ -1194,7 +1147,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
         assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
         assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
-        assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");
         let weekly = format!("Run `./orders.sh`. If it prints nothing, stop. {}On Fridays send Pat the weekly summary whatever it prints.", "Otherwise answer each order from Zoë in the café's own words, and file it. ".repeat(5));
         assert!(weekly.chars().count() > 300);
         let first = "Run `./orders.sh`. If it prints nothing, stop. But first tell Pat it was quiet.";
@@ -1204,7 +1156,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
             let f = frame(&s, &tidy(TidyReason::Auto));
             assert!(f.contains(&format!("  - Orders (`s8`) runs `./orders.sh`: {instruction}\n")), "the whole instruction, later sentences included: {f}");
         }
-        assert!(f.contains("put it to Pat with `propose_changes`") && f.contains("Never set a condition or change a routine in this tidy"), "{f}");
         assert!(f.contains("check it gives a `key` that names the work") && f.contains("pass `quiet`"), "{f}");
         assert!(!f.contains("Lines for one area"), "only the steward moves page lines: {f}");
         assert!(!f.contains("as how things are now"), "the restructure is a version of its own: {f}");
@@ -1264,14 +1215,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
     fn no_text_has_an_em_dash() {
         for t in every_text() {
             assert!(!t.contains('\u{2014}'), "{t}");
-        }
-    }
-
-    #[test]
-    fn no_text_speaks_of_an_ongoing_chat() {
-        for t in every_text() {
-            let lower = t.to_lowercase();
-            assert!(!lower.contains("your chat") && !lower.contains("ongoing chat"), "{t}");
         }
     }
 

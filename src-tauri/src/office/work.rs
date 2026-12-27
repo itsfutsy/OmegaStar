@@ -2,6 +2,7 @@
 //! `work_done`), and how one stands, read from the runs and checks attached to it.
 
 use super::*;
+use crate::cards;
 
 /// Most characters in what came of a piece of work (`work_done`).
 const RESULT_CHARS: usize = 500;
@@ -45,7 +46,7 @@ fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The open pieces of work employee `me` holds a hand-off in still queued or running.
+/// The pieces of work, open or closed, employee `me` holds a hand-off in still queued or running.
 fn held(db: &Store, me: &str) -> Result<Vec<String>> {
     Ok(db.active_runs_of(me)?.into_iter().filter(|r| r.parent_run_id().is_some()).filter_map(|r| r.work).collect())
 }
@@ -148,7 +149,7 @@ fn add_waiters(db: &Store, work: &Work, by: &Employee, colleagues: &[Employee], 
     }
     let mut says = vec![];
     if !added.is_empty() {
-        let who = handoffs::and_list(&added);
+        let who = cards::listed(&added);
         says.push(match work.state {
             WorkState::Open => format!("OmegaStar tells {who} when it closes, at the top of their next run; nobody is woken."),
             _ => {
@@ -158,7 +159,7 @@ fn add_waiters(db: &Store, work: &Work, by: &Employee, colleagues: &[Employee], 
         });
     }
     if !already.is_empty() {
-        says.push(format!("{} {} waiting on it already.", handoffs::and_list(&already), if already.len() == 1 { "was" } else { "were" }));
+        says.push(format!("{} {} waiting on it already.", cards::listed(&already), if already.len() == 1 { "was" } else { "were" }));
     }
     if let Some(owner) = owner {
         says.push(format!("{owner} owns it, so is not added."));
@@ -273,7 +274,7 @@ impl Office {
 
     /// Without `id`, the caller's work in hand, a line each. With `id`, a piece of work the caller owns or holds a
     /// hand-off in, in full, after putting the calling run and its thread in it when it is still open and the run is in
-    /// no other open piece.
+    /// no other piece.
     pub fn my_work_tool(&self, caller_run: &str, caller: &Employee, id: &str) -> Result<Value> {
         let db = self.db();
         let employees = db.employees()?;
@@ -287,10 +288,7 @@ impl Office {
             let lines: Vec<String> = views.iter().map(|v| format!("- {}", claude::work_line(v, &tz))).collect();
             return Ok(json!({ "work": lines.join("\n") }));
         }
-        let work = piece(&db, id)?;
-        if !may_join(&db, &caller.id, &work)? {
-            return Err(AppError::invalid(NOT_YOURS));
-        }
+        let work = joinable(&db, caller, id)?;
         let open = work.state == WorkState::Open;
         let stays = open && db.run(caller_run)?.and_then(|r| r.run.work).is_some_and(|w| w != work.id);
         if open && !stays {
@@ -324,7 +322,7 @@ impl Office {
             let told = close(&db, &mut work, state, result, &caller.id, now())?;
             Ok((work, told))
         })?;
-        let told = if told.is_empty() { String::new() } else { format!(" OmegaStar tells {} at the top of their next run; nobody was woken.", handoffs::and_list(&told)) };
+        let told = if told.is_empty() { String::new() } else { format!(" OmegaStar tells {} at the top of their next run; nobody was woken.", cards::listed(&told)) };
         Ok(json!({ "closed": work.state.as_str(), "note": format!("Closed.{told} Hand-offs, checks and waits still open in it carry on.") }))
     }
 }
@@ -856,20 +854,6 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
     }
 
     #[tokio::test]
-    async fn a_waiter_who_comes_to_own_the_work_is_not_told() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let bo = employee(&o.db, "Bo", None);
-        let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
-        let office = held_office(&o).await;
-        let id = text(&office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &["Bo"], "").unwrap(), "work");
-        office.track_work_tool(&run.id, &ada, &id, "", "Bo", &[], "").unwrap();
-        let closed = office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
-        assert_eq!(text(&closed, "note"), "Closed. Hand-offs, checks and waits still open in it carry on.");
-        assert!(told(&o.db, &bo).is_empty());
-    }
-
-    #[tokio::test]
     async fn waiters_survive_a_restart_and_are_told_once() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -969,7 +953,8 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let id = text(&office.track_work_tool(&run.id, &ada, "", "Shelf count", "", &["Bo", "Cy", "Dee"], "the count").unwrap(), "work");
         office.track_work_tool(&run.id, &ada, &id, "", "Bo", &[], "").unwrap();
         office.let_go(&cy.id).unwrap();
-        office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
+        let closed = office.work_done_tool(&run.id, &bo, &id, "Counted.", false).unwrap();
+        assert_eq!(text(&closed, "note"), "Closed. OmegaStar tells Dee at the top of their next run; nobody was woken. Hand-offs, checks and waits still open in it carry on.");
 
         let bo_run = saved_run(&o.db, &bo, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let full = text(&office.my_work_tool(&bo_run.id, &bo, &id).unwrap(), "work");

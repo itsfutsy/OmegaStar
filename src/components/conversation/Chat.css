@@ -46,7 +46,7 @@
 .who-name:focus-visible { outline: none; box-shadow: var(--focus); }
 .msg-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 /* Conversation prose at reading size. Cards and files keep their own. */
-.msg-body > .md, .chat-inner .report-body > .md { font-size: var(--t-md); line-height: 1.6; }
+.msg-body > .md { font-size: var(--t-md); line-height: 1.6; }
 .msg-body > .md h1 { font-size: 20px; } .msg-body > .md h2 { font-size: 17px; } .msg-body > .md h3, .msg-body > .md h4 { font-size: var(--t-md); }
 .msg-body > .md + .md { margin-top: -2px; }
 /* Turns before the latest step back to the secondary ink, so the latest exchange leads. */
@@ -139,11 +139,10 @@
   border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--d-ui) var(--ease), background var(--d-ui) var(--ease);
 }
-.composer:focus-within { box-shadow: inset 0 0 0 1px var(--muted); }
 /* The composer, with the card it answers on its top edge: one surface, one border. */
 .composer-stack { border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); transition: box-shadow var(--d-ui) var(--ease); }
 .composer-stack:focus-within { box-shadow: inset 0 0 0 1px var(--muted); }
-.composer-stack > .composer, .composer-stack > .composer:focus-within { box-shadow: none; background: transparent; }
+.composer-stack > .composer { box-shadow: none; background: transparent; }
 .composer-stack > .composer-busy { background: var(--raised); }
 .composer-aim { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .composer-aim > svg { flex: none; color: var(--muted); }
@@ -192,11 +191,9 @@
 .flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .flags li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--t-md); font-weight: 650; line-height: 1.45; color: var(--ink); }
 .flags svg { flex: none; margin-top: 4px; color: var(--err); }
-.report-body { display: flex; flex-direction: column; gap: 12px; }
 .thread-skel { flex: 1; }
 .thread-skel-me { align-self: flex-end; width: 46%; }
 .thread-skel-composer { height: 86px; }
-.thread-wait { display: flex; flex-direction: column; }
 .thread-error { display: flex; justify-content: center; padding: 48px 28px; }
 .thread-error > .error-note { width: 100%; max-width: 560px; }
 
@@ -245,7 +242,6 @@
 .wk-go { margin: 12px 0 0 -10px; }
 /* A narrow pane: the name over what it counts, and the open lines stacked label over text. */
 @container (max-width: 520px) {
-  .wk-head { row-gap: 2px; }
   .wk-who { grid-column: 1 / 3; }
   .wk-metric { grid-column: 1 / 3; grid-row: 2; }
   .wk-sub { grid-column: 1 / -1; grid-row: 3; }

@@ -702,12 +702,6 @@ mod tests {
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
         assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
 
-        let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
-        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);
-        assert!(!inv.stdin.contains("You are talking with Pat"));
-        assert!(!file(&inv, "system-prompt.md").contains("You are talking with Pat"));
-        assert!(inv.stdin.ends_with("Where are we on the launch?"));
-
         let mut retried = reply.clone();
         retried.limit_retries = 1;
         let inv = prepare(&snapshot(None, true), &retried);

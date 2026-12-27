@@ -721,7 +721,6 @@ mod tests {
         let quoted = |id: &str| Office::origin_session(&db, Some(id), "fresh").unwrap();
         assert_eq!(quoted(&turn.id), ("fresh".to_string(), Some("Ask the supplier for a date.".to_string())));
         assert_eq!(quoted(&answered.id), ("fresh".to_string(), None));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn question(employee: &str, sent: Ts) -> HumanRequest {

@@ -5,7 +5,7 @@ import { channelLabel } from "../lib/channels";
 import { firstName, relTime, whenInline } from "../lib/format";
 import { refreshOrg, useNow, useQuery } from "../lib/hooks";
 import { toast, type Toast } from "../lib/toasts";
-import { openChat, openMember, openRun } from "../lib/router";
+import { openChat, openRun } from "../lib/router";
 import { Icon } from "./Icon";
 import { Avatar, ErrorNote, MenuButton, type MenuItem } from "./ui";
 import "./RequestCard.css";
@@ -96,18 +96,17 @@ function watchNote(action: WatchAction, before: HumanRequest, after: HumanReques
   }
 }
 
-/** Who asked whom, in words: "Hazel asked Robert", "Felix gave Grace a task", "Leo told Grace". */
-function Who({ r, emp, person, employee, showPerson }: { r: HumanRequest; emp: string; person: PersonView | undefined; employee: EmployeeView | undefined; showPerson: boolean }) {
+/** What they asked, in words, on the page of the person it went to: "Hazel asked them", "Felix gave them a task". */
+function Who({ r, emp, employee }: { r: HumanRequest; emp: string; employee: EmployeeView | undefined }) {
   const name = <button className="req-name" onClick={() => employee && openChat(employee.id)}>{emp}</button>;
-  const them = showPerson && person ? <button className="req-name" onClick={() => openMember(person.id)}>{firstName(person.name)}</button> : null;
-  if (r.kind === "task") return them ? <>{name} <span className="muted">gave</span> {them} <span className="muted">a task</span></> : <>{name} <span className="muted">gave them a task</span></>;
-  if (r.kind === "info") return <>{name} <span className="muted">told</span> {them ?? <span className="muted">them</span>}</>;
-  return <>{name} <span className="muted">asked</span> {them ?? <span className="muted">them</span>}</>;
+  if (r.kind === "task") return <>{name} <span className="muted">gave them a task</span></>;
+  if (r.kind === "info") return <>{name} <span className="muted">told</span> <span className="muted">them</span></>;
+  return <>{name} <span className="muted">asked</span> <span className="muted">them</span></>;
 }
 
 /** A request an employee sent a real person. Open: the one action you'd take, the rest in a menu. Settled: the outcome. */
-export function RequestCard({ r, employee, person, showPerson = false, onChanged }: {
-  r: HumanRequest; employee: EmployeeView | undefined; person: PersonView | undefined; showPerson?: boolean; onChanged: () => void;
+export function RequestCard({ r, employee, person, onChanged }: {
+  r: HumanRequest; employee: EmployeeView | undefined; person: PersonView | undefined; onChanged: () => void;
 }) {
   const [mode, setMode] = useState<"idle" | "reply">("idle");
   const [text, setText] = useState("");
@@ -171,7 +170,7 @@ export function RequestCard({ r, employee, person, showPerson = false, onChanged
       <header className="req-head">
         {employee ? <Avatar name={employee.name} hue={employee.hue} image={employee.image} size={20} /> : null}
         <span className="req-who">
-          <Who r={r} emp={empName} person={person} employee={employee} showPerson={showPerson} />
+          <Who r={r} emp={empName} employee={employee} />
           <span className="faint"> · {relTime(r.createdAt)}</span>
         </span>
         {r.dueAt && open ? <span className={`req-due req-due-${tone}`}>{tone === "late" ? "Overdue since" : "Due"} {whenInline(r.dueAt)}</span> : null}

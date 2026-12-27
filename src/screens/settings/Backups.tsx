@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { AppSettings, BackupFrequency, BackupSettings, BackupStatus } from "../../api/types";
 import type { Query } from "../../lib/hooks";
@@ -41,7 +41,7 @@ function keptFor(days: number): string {
 export function backupSummary(s: AppSettings, st: BackupStatus | undefined): string {
   const f = s.backup.frequency;
   const often = f === "off" ? "Backs up only by hand" : `Backs up ${FREQUENCIES.find((x) => x.value === f)?.label.toLowerCase() ?? f}`;
-  const last = !st ? null : st.lastError ? "last attempt failed" : st.lastAt ? `last ${whenAt(st.lastAt, true)}` : "no backups yet";
+  const last = !st ? null : st.lastError ? "last attempt failed" : st.lastAt ? `last ${whenAt(st.lastAt)}` : "no backups yet";
   return dots(often, last, `transcripts kept ${s.transcriptDays == null ? "forever" : keptFor(s.transcriptDays)}`);
 }
 
@@ -49,10 +49,10 @@ export function backupSummary(s: AppSettings, st: BackupStatus | undefined): str
  *  and change in place when it finishes, so the row never collapses and regrows. */
 function LastBackup({ st, frequency, hideFailure }: { st: BackupStatus; frequency: BackupFrequency; hideFailure: boolean }) {
   const failed = !!st.lastError && !hideFailure; // cleared by the next success
-  const next = frequency !== "off" && st.nextAt ? ` Next backup ${Date.parse(st.nextAt) <= Date.now() ? "within a minute" : whenAt(st.nextAt, true)}.` : null;
+  const next = frequency !== "off" && st.nextAt ? ` Next backup ${Date.parse(st.nextAt) <= Date.now() ? "within a minute" : whenAt(st.nextAt)}.` : null;
   return (
     <>
-      <span className="set-note">{st.lastAt ? <>Last backup {whenAt(st.lastAt, true)}{st.lastBytes != null ? `, ${size(st.lastBytes)}` : null}.</> : "No backups yet."}{next}</span>
+      <span className="set-note">{st.lastAt ? <>Last backup {whenAt(st.lastAt)}{st.lastBytes != null ? `, ${size(st.lastBytes)}` : null}.</> : "No backups yet."}{next}</span>
       {st.skipped > 0 ? <span className="set-note">{plural(st.skipped, "file")} couldn't be read and {st.skipped === 1 ? "was" : "were"} left out.</span> : null}
       {st.lastAt && st.checkedAt && Date.parse(st.checkedAt) > Date.parse(st.lastAt) ? <span className="set-note">Nothing has changed since. Checked {relTime(st.checkedAt)}.</span> : null}
       {failed ? <span className="set-note set-err">Last attempt {relTime(st.lastAttemptAt)} failed: {sentence(st.lastError ?? "")}</span> : null}
@@ -77,7 +77,6 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
   // button and its "Saved" change together once the status says it has finished.
   const [phase, setPhase] = useState<"idle" | "asking" | "waiting">("idle");
   const nowSave = useRowSave(NOW);
-  const failId = useId();
   const b = s.backup;
   const setBackup = (row: string, next: Partial<BackupSettings>) => change(row, (x) => ({ ...x, backup: { ...x.backup, ...next } }));
 
@@ -135,7 +134,7 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
           <>
             <span className="set-note">Everything your team needs to start again: their setup, instructions, routines, notes, files and skills.</span>
             <Swap on={lastKey}>{st ? <LastBackup st={st} frequency={b.frequency} hideFailure={nowSave?.state === "failed"} /> : status.error ? <span className="set-note set-err">{sentence(status.error)}</span> : <span className="set-note">Checking…</span>}</Swap>
-            <FailLine id={failId} save={nowSave} />
+            <FailLine save={nowSave} />
           </>
         }
       >

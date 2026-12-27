@@ -4,7 +4,7 @@
 //! has its alert. Held for an hour, so nothing it queues starts.
 
 use super::api::{self, Kind, Ops, Request};
-use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir};
+use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir, TempFolder};
 use crate::model::*;
 use crate::office::Office;
 use crate::store::Store;
@@ -46,13 +46,8 @@ pub struct Fixture {
     /// Ada's open proposals: Cy's and Dee's hires, Eve's, which offers giving Ada a new responsibility instead, and
     /// Fay's, which offers widening the one Ada has.
     pub proposals: [String; 4],
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-        let _ = fs::remove_dir_all(&self.backups);
-    }
+    /// Removes `dir` and `backups` once the office has closed.
+    _folders: [TempFolder; 2],
 }
 
 /// A finished run of `e`'s, in `state`.
@@ -177,8 +172,8 @@ impl Fixture {
 
     /// The invented office in a new folder named after `tag`.
     pub async fn new(tag: &str) -> Fixture {
-        let dir = fs::canonicalize(temp_dir(tag)).unwrap();
-        let backups = fs::canonicalize(temp_dir(&format!("{tag}-backups"))).unwrap();
+        let folders = [temp_dir(tag), temp_dir(&format!("{tag}-backups"))];
+        let [dir, backups] = folders.each_ref().map(|f| fs::canonicalize(f).unwrap());
         let png = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap();
         let image = format!("data:image/png;base64,{PNG}");
         fs::write(dir.join("parts.png"), &png).unwrap();
@@ -274,6 +269,7 @@ impl Fixture {
             shelves,
             review: review.id,
             proposals: proposals.map(|p| p.id),
+            _folders: folders,
         }
     }
 }

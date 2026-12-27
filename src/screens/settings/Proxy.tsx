@@ -114,7 +114,7 @@ export function ProxyRows({ confirmed, setup, onClose, onEdit, onSave }: {
           {/* A failed save opens the same line, with Try again, as on every other row. */}
           <div className="set-row set-foot">
             <div className="set-words">
-              <FailLine id={`${ids}save`} save={save} />
+              <FailLine save={save} />
             </div>
             <div className="set-control">
               {on ? null : <button type="button" className="btn btn-ghost" onClick={cancel}>Cancel</button>}

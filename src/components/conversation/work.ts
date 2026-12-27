@@ -11,10 +11,10 @@ import { saidElsewhere, skillWords, stepWords, type StepState } from "../Transcr
 import { toItems, type Part, type ToolItem, type TranscriptItem } from "../../lib/transcript";
 
 /** A step: the verb, what it acted on, and how it ended. `detail` opens under it. `runId` is the run it belongs to, or
- *  for a colleague asked, their run (with `child`); a skill written carries the change it opens (`skill`). */
+ *  for a colleague asked, their run; a skill written carries the change it opens (`skill`). */
 export type WorkRow = {
   key: string; icon: IconName; verb: string; object: string; code: boolean; state: StepState; runId: string;
-  tag?: string; meta?: string; detail?: string; avatar?: { name: string; hue: number; image?: string | null }; child?: Run;
+  tag?: string; meta?: string; detail?: string; avatar?: { name: string; hue: number; image?: string | null };
   skill?: { skill: string; file: string };
 };
 
@@ -89,7 +89,7 @@ export function rowsOf(turn: LiveRun, employees: EmployeeView[], part?: Part): W
         const e = employees.find((x) => x.id === it.employeeId);
         out.push({
           key: keys.delegate(it.childRunId), icon: it.asked ? "ask" : "branch", verb: delegateVerb(it.asked, it.handoff, e ? firstName(e.name) : "a colleague"),
-          object: it.task, code: false, state: childState(child), avatar: e ? { name: e.name, hue: e.hue, image: e.image } : undefined, runId: it.childRunId, child,
+          object: it.task, code: false, state: childState(child), avatar: e ? { name: e.name, hue: e.hue, image: e.image } : undefined, runId: it.childRunId,
         });
         break;
       }
@@ -152,18 +152,18 @@ export const pauseWord = (runId: string, i: number) => THINKING[(seedOf(runId) +
 /** What a reply is doing now, for its line while it runs: a colleague it waits on, else the newest work still going (a
  *  sub-agent, the step in hand), else writing its answer, else thinking. `key` changes with each, so the line rolls.
  *  `pause`: between steps, with nothing real to say; the pause's number in the reply. */
-export function nowOf(rows: WorkRow[], turn: LiveRun): { key: string; verb: string; object: string; code: boolean; pause?: number } {
+export function nowOf(rows: WorkRow[], turn: LiveRun): { key: string; verb: string; object: string; pause?: number } {
   const newest = [...rows].reverse();
   const r = newest.find((x) => working(x) && x.key.startsWith("d:")) ?? newest.find(working);
-  if (r?.key.startsWith("d:")) return { key: r.key, verb: `Waiting on ${r.avatar ? firstName(r.avatar.name) : "a colleague"}`, object: firstLine(r.object), code: false };
+  if (r?.key.startsWith("d:")) return { key: r.key, verb: `Waiting on ${r.avatar ? firstName(r.avatar.name) : "a colleague"}`, object: firstLine(r.object) };
   if (r) {
     const verb = r.key.startsWith("a:") ? "Waiting on a sub-agent" : r.icon === "teach" ? "Checking instructions" : r.icon === "tool" ? "Working" : r.verb;
-    return { key: r.key, verb, object: "", code: false };
+    return { key: r.key, verb, object: "" };
   }
-  if (turn.live.trim()) return { key: "writing", verb: "Writing", object: "", code: false };
-  if (!rows.length) return { key: "starting", verb: pauseWord(turn.run.id, 0), object: "", code: false };
+  if (turn.live.trim()) return { key: "writing", verb: "Writing", object: "" };
+  if (!rows.length) return { key: "starting", verb: pauseWord(turn.run.id, 0), object: "" };
   // Rows only grow when a step starts, so their count names the pause
-  return { key: `pause:${rows.length}`, verb: pauseWord(turn.run.id, rows.length), object: "", code: false, pause: rows.length };
+  return { key: `pause:${rows.length}`, verb: pauseWord(turn.run.id, rows.length), object: "", pause: rows.length };
 }
 
 /** A finished stretch in a few words: "Worked for 3 min, with Otto · wrote a skill". `ms` is how long the reply took,

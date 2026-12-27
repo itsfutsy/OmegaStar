@@ -136,7 +136,6 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
   const showOpen = settled === "open" || both;
   const shown = member ?? shownMember.current;
   const hire = (from: HTMLElement) => shell.hire(null, from);
-  const addPerson = (from: HTMLElement) => shell.addPerson(from);
 
   return (
     <div className={cls} ref={root} data-folding={both || undefined}>
@@ -146,7 +145,7 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
           {!empty && hasPeople ? <Views view={view} setView={setView} /> : null}
           <div className="org-canvas">
             {empty ? (
-              <EmptyOrg company={snap.company} onHire={(t, from) => shell.hire(t, from)} onAddPerson={addPerson} />
+              <EmptyOrg company={snap.company} onHire={(t, from) => shell.hire(t, from)} onAddPerson={shell.addPerson} />
             ) : (
               <OrgChart
                 ref={chart} company={snap.company} employees={snap.employees} people={snap.people} view={view} compact={compact}
@@ -154,7 +153,7 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
               />
             )}
           </div>
-          {empty ? null : <OrgFoot icons={false} onHire={hire} onAddPerson={addPerson} tool={moved ? <ChartFit onFit={() => chart.current?.fit()} /> : null} />}
+          {empty ? null : <OrgFoot icons={false} onHire={hire} onAddPerson={shell.addPerson} tool={moved ? <ChartFit onFit={() => chart.current?.fit()} /> : null} />}
         </section>
       ) : null}
       {showOpen && shown ? (
@@ -166,7 +165,7 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
               selectedId={route.memberId ?? openId.current} onOpen={(id) => openMember(id, id === route.memberId ? route.tab : null)}
             />
             <OrgFoot
-              icons={compact} onHire={hire} onAddPerson={addPerson}
+              icons={compact} onHire={hire} onAddPerson={shell.addPerson}
               tool={<button className="btn btn-ghost btn-icon btn-sm" data-pair="tool" aria-label="Show the whole chart" data-tip="Show the whole chart" onClick={close}><Icon name="expand" size={15} /></button>}
             />
           </nav>

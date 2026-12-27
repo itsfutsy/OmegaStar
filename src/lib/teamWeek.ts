@@ -54,7 +54,7 @@ export function asksWhat(card: Card, askerId: string, routine: Routine | null): 
 
 const COUNTS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 /** A count at the start of a sentence: "Two", and "12" past nine. */
-const count = (n: number) => COUNTS[n] ?? String(n);
+export const count = (n: number) => COUNTS[n] ?? String(n);
 
 /** Where the week's asks are, as the item showing decision `d` says them, counted by decision: what waits on a yes
  *  here (`d`'s card, and every run whose card joined it because it asks the same) and each other decision in the week

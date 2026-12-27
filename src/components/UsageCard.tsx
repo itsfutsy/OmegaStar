@@ -162,7 +162,7 @@ function AccountIssue({ message, signedInAs }: { message: string; signedInAs: st
     call("use_signed_in_account").catch((e) => toast(errorMessage(e), "err")).finally(() => setBusy(false));
   };
   return (
-    <div className="usage-note usage-note-warn">
+    <div className="usage-note">
       <span>{message}</span>
       {signedInAs ? <button className="btn btn-sm" onClick={use} disabled={busy}>Use {signedInAs} for the office</button> : null}
     </div>
@@ -173,11 +173,11 @@ function ClaudeIssues({ usage, now }: { usage: UsageLimits; now: number }) {
   const held = usage.heldUntil && Date.parse(usage.heldUntil) > now ? new Date(usage.heldUntil) : null;
   const day = held && held.toDateString() !== new Date(now).toDateString() ? held.toLocaleDateString(undefined, { weekday: "short" }) + " " : "";
   return <>
-    {held && <div className="usage-note usage-note-warn">
+    {held && <div className="usage-note">
       {usage.heldForRateLimit ? "Claude is limiting requests." : "Claude reached its usage limit."} Work on Claude can retry {day}at {clockHM(held.getHours(), held.getMinutes())}.
     </div>}
     {usage.accountIssue && <AccountIssue {...usage.accountIssue} />}
-    {usage.proxyIssue && <div className="usage-note usage-note-warn">{usage.proxyIssue}</div>}
+    {usage.proxyIssue && <div className="usage-note">{usage.proxyIssue}</div>}
   </>;
 }
 

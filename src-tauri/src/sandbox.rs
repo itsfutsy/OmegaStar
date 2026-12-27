@@ -59,7 +59,6 @@ mod tests {
             assert!(check_office(BuildChannel::Dev, &dir, Some(&release)).is_ok(), "{}", dir.display());
         }
         assert!(check_office(BuildChannel::Dev, &release, None).is_ok(), "no data folder on this system, nothing to guard");
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]
@@ -72,7 +71,6 @@ mod tests {
         std::os::unix::fs::symlink(&release, &link).unwrap();
         assert!(check_office(BuildChannel::Dev, &link, Some(&release)).is_err());
         assert!(check_office(BuildChannel::Dev, &link.join("runs"), Some(&release)).is_err());
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[cfg(target_os = "macos")]
@@ -82,6 +80,5 @@ mod tests {
         let release = home.join("OmegaStar");
         fs::create_dir_all(&release).unwrap();
         assert!(check_office(BuildChannel::Dev, &home.join("omegastar"), Some(&release)).is_err());
-        let _ = fs::remove_dir_all(&home);
     }
 }

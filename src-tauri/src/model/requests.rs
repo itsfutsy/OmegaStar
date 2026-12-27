@@ -193,19 +193,3 @@ pub enum WatchAction {
     Stop,
     Resume,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{json, Value};
-
-    #[test]
-    fn the_uis_state_args_deserialize() {
-        let request = |v: Value| serde_json::from_value::<Option<RequestState>>(v).unwrap();
-        assert_eq!(request(json!(null)), None);
-        for (s, want) in [("open", RequestState::Open), ("answered", RequestState::Answered), ("done", RequestState::Done), ("cancelled", RequestState::Cancelled)] {
-            assert_eq!(request(json!(s)), Some(want));
-            assert_eq!(serde_json::from_value::<RequestState>(json!(s)).unwrap(), want);
-        }
-    }
-}

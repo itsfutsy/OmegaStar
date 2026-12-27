@@ -7,13 +7,13 @@ import { splitFrontmatter } from "../../lib/frontmatter";
 import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
 import { dateLong, firstName, MOD, relTime } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
-import { textFile } from "../../lib/reader";
+import { openInApp, textFile } from "../../lib/reader";
 import { isLive, isOpen } from "../../lib/threads";
 import { Diff } from "../Diff";
 import { Icon } from "../Icon";
 import { ID_PATTERN, Markdown } from "../Markdown";
 import { CardImages } from "./CardImages";
-import { CardMedia, mediaKind, openInApp } from "./CardMedia";
+import { CardMedia, mediaKind } from "./CardMedia";
 import { CardLink, openWeb, webUrl } from "./CardLink";
 import "./Cards.css";
 
@@ -173,7 +173,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     <button className={`btn btn-sm ${primary ? "btn-primary" : ""}`} title={url.href} onClick={() => openWeb(url)}><Icon name="external" size={12} /> {label}{primary ? enter : null}</button>
   ) : null;
   const did = (title: string, primary = !url) => (
-    <button className={`btn btn-sm ${primary ? "btn-primary" : ""}`} title={title} disabled={busy} data-card-recommended onClick={() => void send({ type: "done" })}>
+    <button className={`btn btn-sm ${primary ? "btn-primary" : ""}`} title={title} disabled={busy} onClick={() => void send({ type: "done" })}>
       Done{primary ? enter : null}
     </button>
   );
@@ -249,7 +249,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
           {ask.choices.map((c, i) => (
             <button
               key={i} className={`btn btn-sm ${i === ask.recommended ? "card-pick" : ""}`} disabled={busy}
-              data-card-choice={i} data-card-recommended={i === ask.recommended || undefined} onClick={() => void send({ type: "choice", index: i })}
+              data-card-choice={i} onClick={() => void send({ type: "choice", index: i })}
             >
               {c}{i === ask.recommended && !resume ? <span className="card-rec">{name}'s pick</span> : null}
             </button>
@@ -275,7 +275,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
       // In a thread its composer is right there for a follow-up, so news keeps only a quiet Got it.
       case "news": return (
         <div className="card-choices">
-          <button className={`btn btn-sm ${aimer ? "" : "btn-primary"}`} disabled={busy} data-card-recommended onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it{enter}</button>
+          <button className={`btn btn-sm ${aimer ? "" : "btn-primary"}`} disabled={busy} onClick={() => void send({ type: "seen" })}><Icon name="check" size={13} /> Got it{enter}</button>
           {aimer ? null : inWords}
         </div>
       );
@@ -697,7 +697,7 @@ function ItemsCard({ runId, index, verb, items: asked, name, editable, sending, 
       {(() => {
         const foot = (
           <div className="card-items-foot">
-            <button className="btn btn-primary btn-sm" disabled={!ready} data-card-recommended onClick={go}>
+            <button className="btn btn-primary btn-sm" disabled={!ready} onClick={go}>
               {ticked ? `${verb} ${ticked}` : noted ? "Send notes" : verb}{slot ? <span className="kc">↵</span> : <span className="card-kbd">{MOD} ↵</span>}
             </button>
             {decline}

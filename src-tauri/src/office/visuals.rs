@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn a_missing_path_with_encoded_spaces_is_found_decoded() {
-        let dir = std::env::temp_dir().join(format!("omegastar-paths-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("paths");
         fs::create_dir_all(dir.join("Application Support")).unwrap();
         let shot = dir.join("Application Support").join("before after.png");
         fs::write(&shot, b"png").unwrap();
@@ -220,7 +220,6 @@ mod tests {
         assert_eq!(report_path(&missing).unwrap(), PathBuf::from(&missing), "nothing there either way, so as written");
         assert_eq!(percent_decoded("a%2"), Some("a%2".into()));
         assert_eq!(percent_decoded("%ff"), None, "not text");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

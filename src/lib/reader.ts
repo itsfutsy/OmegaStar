@@ -1,8 +1,9 @@
 // The notes file open beside a conversation: one at a time, in one conversation. A click on its path in a reply opens
 // it, and so does an employee's `open` (the `reader:open` event), even while that conversation is not on screen.
 import { createContext } from "react";
-import { subscribe } from "../api/client";
+import { call, errorMessage, subscribe } from "../api/client";
 import { createStore, useStore } from "./store";
+import { toast } from "./toasts";
 
 const reader = createStore<{ rootId: string; path: string } | null>(null);
 
@@ -11,6 +12,9 @@ export const textFile = (path: string): "md" | "txt" | null => {
   const ext = /\.(md|txt)$/i.exec(path)?.[1].toLowerCase();
   return ext === "md" || ext === "txt" ? ext : null;
 };
+
+/** Opens a file in its own app. */
+export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
 
 /** Opens `path` beside the conversation whose first run is `rootId`, in place of any file open anywhere. */
 export function openReader(rootId: string, path: string) {

@@ -247,7 +247,7 @@ function EmployeeCard({ e, employees, people, compact, onOpen }: { e: EmployeeVi
   // Someone who needs you leads the chart: their card takes the coral surface, their state the name's weight.
   const needs = s.tone === "attn" || s.tone === "fail";
   return (
-    <button type="button" className={`mcard ${needs ? "mcard-needs" : ""}`} onClick={onOpen} data-member={e.id} aria-label={`${e.name}, ${e.title}. ${s.word}${s.about ? `: ${s.about}` : glance ? `: ${glance}` : ""}`}>
+    <button type="button" className={`mcard ${needs ? "mcard-needs" : ""}`} onClick={onOpen} data-member={e.id} aria-label={`${e.name}, ${e.title}. ${s.word}${s.about ? `: ${s.about}` : ""}`}>
       <span className="mcard-av" data-part="av"><Avatar name={e.name} hue={e.hue} image={e.image} size={compact ? 28 : 32} /></span>
       <span className="mcard-text">
         <span className="mcard-name" data-part="name"><NameParts name={e.name} /></span>
@@ -269,7 +269,7 @@ function PersonCard({ p, compact, onOpen }: { p: PersonView; compact: boolean; o
   const line = personLine(p);
   // Waiting on them is the person's only state: said in words, without a dot (amber beside a coral dot reads as one hue).
   const waitLine = (
-    <span className="mcard-line mcard-state mcard-state-wait-on" data-part="state">
+    <span className="mcard-line mcard-state" data-part="state">
       <span className="mcard-trunc">{line.text}</span>
     </span>
   );

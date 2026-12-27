@@ -469,7 +469,7 @@ impl Translator {
         }
     }
 
-    /// The `result` line that ends a turn, after a refusal's `rate_limit_event` when Codex ran out of usage.
+    /// The `Finished` frame that ends a turn, after the refusal's `Quota` when Codex ran out of usage.
     fn result(&mut self, turn: &Value) -> Vec<Frame> {
         let status = turn["status"].as_str().unwrap_or("unknown");
         let error = if turn["error"].is_object() { turn["error"].clone() } else { self.error.take().unwrap_or(Value::Null) };
@@ -573,8 +573,6 @@ fn text_input(text: &str) -> Value {
 pub enum Incoming {
     /// A message for the employee, with the id to echo once it is taken.
     User { text: String, uuid: Option<String> },
-    /// Stop the turn running now.
-    Interrupt,
     /// Anything else (a helper's stop, which Codex has no helpers for).
     Other,
 }
@@ -584,15 +582,6 @@ pub fn incoming(line: &str) -> Incoming {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return Incoming::Other };
     match v["type"].as_str() {
         Some("message") => Incoming::User { text: v["text"].as_str().unwrap_or_default().into(), uuid: v["id"].as_str().map(String::from) },
-        Some("user") => {
-            let content = &v["message"]["content"];
-            let text = match content {
-                Value::String(s) => s.clone(),
-                _ => content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-            };
-            Incoming::User { text, uuid: v["uuid"].as_str().filter(|u| !u.is_empty()).map(String::from) }
-        }
-        Some("control_request") if v["request"]["subtype"] == "interrupt" => Incoming::Interrupt,
         _ => Incoming::Other,
     }
 }

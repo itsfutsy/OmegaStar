@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn synced_skills_come_from_the_signed_in_bucket_only() {
-        let dir = std::env::temp_dir().join(format!("omegastar-catalog-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("catalog");
         let config = dir.join("config");
         let synced = config.join("skills").join("synced");
         skill(&synced.join("a_x"), "old-org-skill");
@@ -400,7 +400,5 @@ mod tests {
 
         fs::write(&claude_json, r#"{"numStartups":3}"#).unwrap();
         assert!(names(&claude_json).is_empty(), "signed out: no synced skills");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

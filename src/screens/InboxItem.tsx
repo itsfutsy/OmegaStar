@@ -12,7 +12,7 @@ import { navigate, openChat, openMember } from "../lib/router";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
 import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, reviewResponsibilities, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
-import { asksWhat, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
+import { asksWhat, count, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
 import { BlockedCard } from "../components/BlockedCard";
 import { Icon, LogoMark, type IconName } from "../components/Icon";
@@ -89,9 +89,6 @@ const weekNames = (week: Thread, employees: EmployeeView[]) => names(rowThreads(
 
 /** OmegaStar's own offer to finish what a run's stopped helpers left: no employee picked it, and its No dismisses it. */
 const resume = (c: Card) => c.proposal?.type === "resume";
-const NUMS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
-/** A count at the start of a sentence: "Two", and "12" past nine. */
-const Count = (n: number) => NUMS[n] ?? String(n);
 
 /** An alert's row id: one per kind, since each kind shows once at most. */
 export const alertId = (a: Alert) => `alert:${a.kind}`;
@@ -139,7 +136,7 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
         why: lines(r.error)[0] ?? null,
       };
     }
-    case "failures": return { title: `${Count(d.failures.length)} runs didn't finish`, why: lines(r.error)[0] ?? null };
+    case "failures": return { title: `${count(d.failures.length)} runs didn't finish`, why: lines(r.error)[0] ?? null };
     case "answered": return { title: firstLine(r), why: null };
   }
 }
@@ -187,7 +184,7 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
     const cards = row.run.cards.filter((c) => c.parked);
     const at = row.run.endedAt ?? row.run.createdAt;
     return {
-      title: cards.length === 1 ? cards[0].message : `${Count(cards.length)} parked questions`,
+      title: cards.length === 1 ? cards[0].message : `${count(cards.length)} parked questions`,
       meta: e ? firstName(e.name) : "Former employee",
       avatar: e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={28} /> : <span className="irow-noav" />,
       tag: "Parked", side: shortAge(at), sideTip: dateLong(at), unread: false,
@@ -826,7 +823,7 @@ function GroupMore({ d, group, who, act }: { d: CardDecision<Item>; group: Group
   const about = group.about.replace(/[-_]+/g, " ");
   return (
     <section className="d-sec" aria-label={`${others.length} more from ${who} about ${about}`}>
-      <h3 className="d-sec-h">{Count(others.length)} more from {who} about {about}</h3>
+      <h3 className="d-sec-h">{count(others.length)} more from {who} about {about}</h3>
       <ul className="d-also-list">
         {others.map((x) => (
           <li key={x.id} className="d-also-row d-also-still">
@@ -902,7 +899,7 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
   return (
     <>
       {brief ? work : null}
-      <Title text={one ? one.card.message : `${Count(cards.length)} parked questions`} />
+      <Title text={one ? one.card.message : `${count(cards.length)} parked questions`} />
       {one?.card.why && !brief ? <p className="d-why">{one.card.why}</p> : null}
       {brief ? null : work}
       {one && brief ? <Brief card={one.card} /> : null}

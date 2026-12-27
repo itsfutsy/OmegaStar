@@ -66,8 +66,6 @@
   --err-fill: #d23c17;      /* coral behind white text (the Inbox count), 4.8:1 */
 
   --scrim: rgb(10 12 18 / 0.24);
-  --line-card: var(--line);
-  --shadow-card: none;      /* cards are 1px rules, never lifted */
   --shadow-float: 0 1px 2px rgb(10 12 18 / 0.08), 0 16px 36px -14px rgb(10 12 18 / 0.22); /* menus, palette, sheets, toasts */
   --float: var(--surface);  /* a menu or popover's own surface: one step up from the page in dark */
   --focus: 0 0 0 2px var(--canvas), 0 0 0 4px var(--live);
@@ -128,14 +126,12 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --side: #0e2470;          /* night ultramarine */
-  --side-ink: #ffffff;
   --side-muted: #abbcf0;
   --side-line: #22398c;
   --side-fill: #1a3285;
   --side-fill-muted: #abbcf0;
   --side-on: #2d4bb0;       /* a lighter step of the sidebar, not a white block */
   --side-on-ink: #ffffff;
-  --side-attn: #ffd3c7;
   --side-fill-attn: #ffd3c7;
   --canvas: #0b0c10;
   --surface: #111319;
@@ -158,8 +154,6 @@
   --sel-ink: #f3f5f9;
   --sel-muted: #a3aab8;
   --sel-ring: #7f8797;      /* in dark a chosen chip keeps a light edge, so it stands out from the rest */
-  --sel-live: #9ab8ff;
-  --sel-attn: #ff9a80;
   --me: #232835;
   --me-ink: #f3f5f9;
   --live: #6b93ff;
@@ -173,10 +167,7 @@
   --err: #ff7452;
   --err-text: #ff9a80;
   --err-soft: #2d1610;
-  --err-fill: #d23c17;
   --scrim: rgb(0 0 0 / 0.6);
-  --line-card: var(--line);
-  --shadow-card: none;
   --shadow-float: 0 0 0 1px #2e3441, 0 16px 36px -14px rgb(0 0 0 / 0.8);
   --float: #161a21;
   --av-bg-l: 0.32;
@@ -189,14 +180,12 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --side: #0e2470;
-    --side-ink: #ffffff;
     --side-muted: #abbcf0;
     --side-line: #22398c;
     --side-fill: #1a3285;
     --side-fill-muted: #abbcf0;
     --side-on: #2d4bb0;
     --side-on-ink: #ffffff;
-    --side-attn: #ffd3c7;
     --side-fill-attn: #ffd3c7;
     --canvas: #0b0c10;
     --surface: #111319;
@@ -219,8 +208,6 @@
     --sel-ink: #f3f5f9;
     --sel-muted: #a3aab8;
     --sel-ring: #7f8797;
-    --sel-live: #9ab8ff;
-    --sel-attn: #ff9a80;
     --me: #232835;
     --me-ink: #f3f5f9;
     --live: #6b93ff;
@@ -234,10 +221,7 @@
     --err: #ff7452;
     --err-text: #ff9a80;
     --err-soft: #2d1610;
-    --err-fill: #d23c17;
     --scrim: rgb(0 0 0 / 0.6);
-    --line-card: var(--line);
-    --shadow-card: none;
     --shadow-float: 0 0 0 1px #2e3441, 0 16px 36px -14px rgb(0 0 0 / 0.8);
   --float: #161a21;
     --av-bg-l: 0.32;

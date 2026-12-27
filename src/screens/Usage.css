@@ -96,7 +96,6 @@
 
 /* The lines the list ends on: what it covered, under a rule. */
 .use-foot { display: flex; flex-direction: column; gap: 4px; padding-top: 14px; border-top: 1px solid var(--line); font-size: var(--t-sm); line-height: 1.5; color: var(--muted); }
-.use-foot p { display: block; }
 .use-waiting { color: var(--err-text); }
 
 /* Something couldn't load. */

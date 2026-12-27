@@ -103,12 +103,12 @@ impl Office {
     /// responsibility as a section (`own_page::folded`), with a schedule that is gone left out. Then clears both on
     /// the employee, so the page is the one place that says it. Written before it is cleared, and a piece the page
     /// already has is not written again: stopped in between, the next call only clears. A proposal to what they own
-    /// still waiting on you gets the same pieces, so using it later takes nothing folded back out. Whether there was
-    /// anything to fold. The caller tells the app (`org_changed`) once it lets go of `db`.
-    pub(super) fn fold_own(&self, db: &Store, employee_id: &str) -> Result<bool> {
-        let Some(mut e) = db.employee(employee_id)? else { return Ok(false) };
+    /// still waiting on you gets the same pieces, so using it later takes nothing folded back out. The
+    /// caller tells the app (`org_changed`) once it lets go of `db`.
+    pub(super) fn fold_own(&self, db: &Store, employee_id: &str) -> Result<()> {
+        let Some(mut e) = db.employee(employee_id)? else { return Ok(()) };
         if e.objective.is_empty() && e.responsibilities.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         let schedules = db.schedules(&e.id)?;
         for r in &mut e.responsibilities {
@@ -129,8 +129,7 @@ impl Office {
         }
         e.objective.clear();
         e.responsibilities.clear();
-        db.save_employee(&e)?;
-        Ok(true)
+        db.save_employee(&e)
     }
 
     /// Puts one section of `employee_id`'s page from `before` (None: a new one) to `after` (None: taken out), each by
@@ -285,19 +284,17 @@ mod tests {
         let o = office();
         let office = held_office(&o).await;
         let ada = stored(&o);
-        assert!(office.fold_own(&o.db, &ada.id).unwrap());
+        office.fold_own(&o.db, &ada.id).unwrap();
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED), "a schedule that is gone is left out");
         let after = o.db.employee(&ada.id).unwrap().unwrap();
         assert_eq!((after.objective.as_str(), after.responsibilities.len()), ("", 0), "the page is the one place now");
         assert_eq!(kept(&o, &ada.id), vec![(own_skills::OWN.to_string(), own_skills::OWN_FILE.to_string(), None, Some(FOLDED.to_string()))], "one change, yours to undo");
         assert_eq!(o.db.revisions(&ada.id).unwrap()[0].run_id, None);
 
-        assert!(!office.fold_own(&o.db, &ada.id).unwrap(), "nothing left to fold");
         office.fold_owns().unwrap();
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
         assert_eq!(o.db.revisions(&ada.id).unwrap().len(), 1);
         assert_eq!(office.owns_names(&ada.id), ["Payroll", "Receipts"], "what `team` and `colleagues` list for her");
-        drop(office);
     }
 
     #[tokio::test]
@@ -307,7 +304,6 @@ mod tests {
         let office = held_office(&o).await;
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(FOLDED));
         assert!(o.db.employee(&ada.id).unwrap().unwrap().responsibilities.is_empty());
-        drop(office);
     }
 
     #[tokio::test]
@@ -324,7 +320,6 @@ mod tests {
         assert_eq!(office.own_page(&ada.id).as_deref(), Some(edited.as_str()), "not a word written twice");
         assert_eq!(o.db.revisions(&ada.id).unwrap().len(), 1);
         assert!(o.db.employee(&ada.id).unwrap().unwrap().responsibilities.is_empty());
-        drop(office);
     }
 
     #[tokio::test]
@@ -352,7 +347,6 @@ mod tests {
         // Using it writes her version, with everything folded still there.
         assert!(matches!(office.carry_out(&o.db, &run, &card).unwrap(), guarded::Carried::AsShown));
         assert_eq!(office.own_page(&ada.id).unwrap(), proposed);
-        drop(office);
     }
 
     #[tokio::test]
@@ -383,7 +377,6 @@ mod tests {
 
         office.put_own_section(&o.db, &ada.id, Some(&wider), None).unwrap();
         assert_eq!(office.own_page(&ada.id).unwrap(), FOLDED);
-        drop(office);
     }
 
     #[tokio::test]
@@ -402,7 +395,6 @@ mod tests {
         assert_eq!(objective_was("## Objective\n\nNow: not set\n\nProposed: Close by the 5th.\n", "", "Close by the 5th.").as_deref(), Some("not set"));
         assert_eq!(objective_was(shown, plain, "Close by the 6th."), None, "edited since");
         assert_eq!(objective_was(shown, "## Title\n\nNow: Lead\n\nProposed: Lead\n", "Close by the 5th."), None, "the title changed under it");
-        drop(office);
     }
 
     #[tokio::test]
@@ -435,7 +427,6 @@ mod tests {
         let now = o.db.employee(&ada.id).unwrap().unwrap();
         assert_eq!((now.title.as_str(), now.objective.as_str()), ("Lead", ""), "no objective is kept beside the page");
         assert_eq!(office.own_page(&ada.id).unwrap(), page.replace("Keep the books right.", "Close the books by the 5th."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -460,6 +451,5 @@ mod tests {
         assert_eq!(o.db.revisions(&noor.id).unwrap().len(), 1);
         let plain = office.hire(EmployeeDraft { name: "Cy".into(), objective: String::new(), ..draft }).unwrap();
         assert_eq!(office.own_page(&plain.id), None, "nothing written for them yet: their first review proposes it");
-        drop(office);
     }
 }

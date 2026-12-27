@@ -22,7 +22,6 @@ type Item = {
 type Index = { schedules: Schedule[]; skills: { employeeId: string; skills: OwnSkill[] }[]; runs: Run[]; requests: HumanRequest[] };
 
 function score(q: string, text: string): number {
-  if (!q) return 1;
   const t = text.toLowerCase();
   const i = t.indexOf(q);
   if (i === 0) return 100;

@@ -19,8 +19,8 @@ pub fn display_event(event: RunEvent, card: Option<&Card>) -> RunEvent {
     }
 }
 
-/// The two legacy audit readers (file changes and delivery receipts) use
-/// content blocks. Never expose a child's actions as the parent's calls.
+/// For the journal's own calls (`own_calls`) and delivery receipts (`watch::capture`).
+/// Never expose a child's actions as the parent's calls.
 pub fn audit_record(v: Value) -> Value {
     let role = match v["omega_frame"].as_str() {
         Some("calls") => "assistant",
@@ -46,62 +46,20 @@ pub fn office_calls(transcript: &str, tool: &str) -> Vec<Value> {
 
 /// The tool and input of every top-level call that did not come back as an error, in order.
 pub fn own_calls(transcript: &str) -> Vec<(String, Value)> {
-    audit(transcript)
-        .filter_map(|entry| match entry {
-            Entry::Call(name, args) => Some((name, args)),
-            Entry::Answer(_) => None,
-        })
-        .collect()
-}
-
-enum Entry {
-    Call(String, Value),
-    Answer(Box<Card>),
-}
-
-/// Replay answers in sequence. A new question on the same topic after a
-/// decision must remain open, even if the question text is identical.
-pub fn recovered_cards(transcript: &str) -> Vec<Card> {
-    let mut cards = vec![];
-    for entry in audit(transcript) {
-        match entry {
-            Entry::Call(name, args) if name == "mcp__omega__notify" => {
-                let Ok(card) = crate::cards::card(&args) else { continue };
-                cards.retain(|c: &Card| c.topic().is_none() || c.topic() != card.topic());
-                cards.push(card);
-            }
-            Entry::Answer(answered) => {
-                if let Some(card) = cards.iter_mut().find(|c| c.topic() == answered.topic() && c.message == answered.message) {
-                    *card = *answered;
-                }
-            }
-            _ => {}
-        }
-    }
-    cards
-}
-
-fn audit(transcript: &str) -> impl Iterator<Item = Entry> {
     let mut calls = vec![];
     let mut failed = HashSet::new();
     let mut attempt = 0;
-    for v in json_lines(transcript).filter(|v| !is_nested(v)).map(crate::harness::audit_record) {
+    for v in json_lines(transcript).filter(|v| !is_nested(v)).map(audit_record) {
         if v["type"] == "omega" {
-            if v["event"]["type"] == "attempt" {
-                attempt += 1;
-            } else if let Some(card) = v.get("answered_card").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-                calls.push((None, Entry::Answer(card)));
-            }
+            attempt += u32::from(v["event"]["type"] == "attempt");
             continue;
         }
         let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
         match v["type"].as_str() {
             Some("assistant") => {
                 for b in blocks.into_iter().filter(|b| b["type"] == "tool_use") {
-                    calls.push((
-                        Some((attempt, b["id"].as_str().unwrap_or("").to_string())),
-                        Entry::Call(b["name"].as_str().unwrap_or("").to_string(), b["input"].clone()),
-                    ));
+                    let call = (b["name"].as_str().unwrap_or("").to_string(), b["input"].clone());
+                    calls.push(((attempt, b["id"].as_str().unwrap_or("").to_string()), call));
                 }
             }
             Some("user") => {
@@ -112,7 +70,7 @@ fn audit(transcript: &str) -> impl Iterator<Item = Entry> {
             _ => {}
         }
     }
-    calls.into_iter().filter(move |(id, _)| id.as_ref().is_none_or(|id| !failed.contains(id))).map(|(_, call)| call)
+    calls.into_iter().filter(|(id, _)| !failed.contains(id)).map(|(_, call)| call).collect()
 }
 
 /// Your messages steered into the run while it worked, in order.

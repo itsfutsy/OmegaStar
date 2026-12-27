@@ -291,7 +291,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   return (
     <div className="chat">
     <div
-      className={`chat-talk ${dragging ? "chat-dragging" : ""}`}
+      className="chat-talk"
       onDragOver={(ev) => {
         if (!ev.dataTransfer.types.includes("Files") || sending) return;
         ev.preventDefault();

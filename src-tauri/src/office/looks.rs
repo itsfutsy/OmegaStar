@@ -106,10 +106,10 @@ impl Office {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{acme, employee_named, open_office, saved_run, temp_dir};
+    use crate::fixtures::{acme, employee_named, open_office, saved_run, temp_dir, TempFolder};
+    use crate::office::fixtures::{wait, HOW};
 
     const SUPPLIER: &str = "Reply from the supplier Northwind to our quote request of 3 March, to the support inbox";
-    const HOW: &str = "Search the support inbox for Northwind; if nothing came, email them again";
     const FOUND: &str = "Northwind replied on 4 March, subject 'Re: Quote request', message id <q-7@northwind.example>: they can ship in two weeks.";
 
     /// `hour` o'clock UTC on Monday 1 March 2027, `days` later.
@@ -118,7 +118,7 @@ mod tests {
     }
 
     /// An office on UTC holding `employees`, where nothing starts, and its folder. `sandbox`: a test copy.
-    async fn office_with(employees: &[&Employee], sandbox: bool) -> (Office, PathBuf) {
+    async fn office_with(employees: &[&Employee], sandbox: bool) -> (TempFolder, Office) {
         let dir = temp_dir("looks");
         {
             let db = Store::open(&dir.join("office.db")).unwrap();
@@ -132,26 +132,8 @@ mod tests {
         if sandbox {
             fs::write(dir.join(crate::sandbox::MARKER), "").unwrap();
         }
-        (open_office(&dir).await, dir)
-    }
-
-    /// An open wait of `employee_id`'s for `what`, set at `set` and due `days` later, as `wait_for` saves it.
-    fn wait(employee_id: &str, what: &str, set: Ts, days: i64) -> Check {
-        Check {
-            id: uuid::Uuid::new_v4().to_string(),
-            employee_id: employee_id.into(),
-            what: what.into(),
-            how: HOW.into(),
-            due_at: set + chrono::Duration::days(days),
-            state: CheckState::Open,
-            created_at: set,
-            run_id: None,
-            closed_at: None,
-            result: None,
-            pr: None,
-            wait: Some(Wait::default()),
-            work: None,
-        }
+        let office = open_office(&dir).await;
+        (dir, office)
     }
 
     /// Saves each of `checks`.
@@ -180,7 +162,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_starts_in_working_hours_once_its_time_comes_and_one_at_a_time() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (_dir, office) = office_with(&[&ada], false).await;
         let w = wait(&ada.id, SUPPLIER, monday(0, 9), 14);
         save(&office, &[&w]);
 
@@ -204,15 +186,12 @@ mod tests {
         assert!(looks(&office, &ada).is_empty(), "a week in, the next look is eight hours on, kept to working hours");
         office.watch_tick(monday(8, 9)).await.unwrap();
         assert_eq!(looks(&office, &ada).len(), 1);
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn no_look_starts_while_paused_near_the_usage_limits_or_in_a_sandbox() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (_dir, office) = office_with(&[&ada], false).await;
         save(&office, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
         let due = monday(0, 11);
 
@@ -235,20 +214,16 @@ mod tests {
         office.watch_tick(due).await.unwrap();
         assert_eq!(looks(&office, &ada).len(), 1, "and once there is room");
 
-        let (sandbox, sandbox_dir) = office_with(&[&ada], true).await;
+        let (_sandbox_dir, sandbox) = office_with(&[&ada], true).await;
         save(&sandbox, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
         sandbox.watch_tick(due).await.unwrap();
         assert!(looks(&sandbox, &ada).is_empty(), "a sandbox");
-
-        drop((office, sandbox));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&sandbox_dir);
     }
 
     #[tokio::test]
     async fn only_a_wait_still_open_with_looks_on_before_its_date_is_looked_for_and_never_while_its_owner_works() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (office, dir) = office_with(&[&ada, &bo], false).await;
+        let (_dir, office) = office_with(&[&ada, &bo], false).await;
         let set = monday(0, 9);
         let open = wait(&ada.id, SUPPLIER, set, 14);
         let arrival = Arrival { at: set, by: "Bo".into(), found: FOUND.into() };
@@ -268,15 +243,12 @@ mod tests {
         set_state(&office, &task, RunState::Succeeded);
         office.watch_tick(monday(0, 11)).await.unwrap();
         assert_eq!(looked(&bo), vec![RunKind::WaitLook { check_id: bos.id.clone() }]);
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_look_that_finds_it_hands_the_wait_to_its_owner_in_exactly_one_run() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (_dir, office) = office_with(&[&ada], false).await;
         let w = wait(&ada.id, SUPPLIER, monday(0, 9), 14);
         save(&office, &[&w]);
         office.watch_tick(monday(0, 10)).await.unwrap();
@@ -304,15 +276,12 @@ mod tests {
         assert!(runs[0].prompt.contains(&format!("What they found: {FOUND}\n")), "{}", runs[0].prompt);
         office.watch_tick(monday(1, 12)).await.unwrap();
         assert!(looks(&office, &ada).is_empty(), "nothing more to look for");
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_failed_verdict_can_be_retried_once() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (dir, office) = office_with(&[&ada], false).await;
         save(&office, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
         office.watch_tick(monday(0, 10)).await.unwrap();
         let look = looks(&office, &ada).remove(0);
@@ -332,7 +301,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_that_finds_nothing_yet_changes_nothing_but_when_the_next_look_comes() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (_dir, office) = office_with(&[&ada], false).await;
         save(&office, &[&wait(&ada.id, SUPPLIER, monday(0, 9), 14)]);
         office.watch_tick(monday(0, 10)).await.unwrap();
         let look = looks(&office, &ada).remove(0);
@@ -354,15 +323,12 @@ mod tests {
         assert!(looks(&office, &ada).is_empty());
         office.watch_tick(monday(0, 11)).await.unwrap();
         assert_eq!(looks(&office, &ada).len(), 1, "an hour on, as if no look had failed");
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_queued_look_is_dropped_once_its_wait_turns_up_or_its_looks_are_turned_off() {
         let (ada, bo) = (employee_named("Ada"), employee_named("Bo"));
-        let (office, dir) = office_with(&[&ada, &bo], false).await;
+        let (_dir, office) = office_with(&[&ada, &bo], false).await;
         let (supplier, listing) = (wait(&ada.id, SUPPLIER, monday(0, 9), 14), wait(&ada.id, "Did the directory listing go live?", monday(0, 9), 14));
         save(&office, &[&supplier, &listing]);
         office.watch_tick(monday(0, 10)).await.unwrap();
@@ -376,15 +342,12 @@ mod tests {
             let dropped = office.run(&look.id).unwrap();
             assert_eq!((dropped.state, dropped.error.as_deref()), (RunState::Cancelled, Some("No longer needed: the wait turned up, closed or reached its date.")));
         }
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn look_result_is_refused_outside_a_look_of_its_own_and_once_it_is_over() {
         let ada = employee_named("Ada");
-        let (office, dir) = office_with(&[&ada], false).await;
+        let (_dir, office) = office_with(&[&ada], false).await;
         let w = wait(&ada.id, SUPPLIER, monday(0, 9), 14);
         save(&office, &[&w]);
         let task = saved_run(&office.db(), &ada, RunKind::Manual, "Count the stock.", RunState::Running, 0, None);
@@ -411,8 +374,5 @@ mod tests {
         assert!(office.refuse_in_look(&look.id, "my_checks").is_ok());
         assert_eq!(office.db().check(&w.id).unwrap().unwrap(), queued, "nothing recorded");
         assert!(office.look_result_tool(&look.id, &json!({ "verdict": "notYet" })).is_ok(), "a mistake does not use up its one result");
-
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 }
