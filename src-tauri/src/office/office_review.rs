@@ -58,6 +58,7 @@ pub(super) fn place_office_review(db: &Store) -> Result<()> {
                 effort: None,
                 review: false,
                 active_hours: false,
+                urgent: false,
                 condition: None,
                 set_by_manager: false,
                 unattended: false,

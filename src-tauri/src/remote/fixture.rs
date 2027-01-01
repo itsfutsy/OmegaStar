@@ -150,6 +150,7 @@ pub fn routine(e: &Employee, id: &str, label: &str, cron: &str) -> Schedule {
         review: false,
         office: false,
         active_hours: false,
+        urgent: false,
         condition: None,
         set_by_manager: false,
         unattended: false,

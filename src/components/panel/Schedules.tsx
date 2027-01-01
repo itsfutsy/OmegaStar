@@ -89,6 +89,7 @@ export function Schedules({ e, focus }: { e: EmployeeView; focus: string | null 
                     describeCron(s.cron, office?.city) ?? `On the timer ${s.cron}`,
                     !next && office && `Times are ${office.city}'s`,
                     s.activeHours && "Business hours only",
+                    s.urgent && "Urgent, so it can start when the office is full",
                     s.quiet && "Reports only when needed",
                     s.setByManager && "Set by their manager",
                     runsOn(s, harness) && `Runs on ${runsOn(s, harness)}`,

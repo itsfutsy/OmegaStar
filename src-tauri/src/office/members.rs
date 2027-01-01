@@ -921,6 +921,7 @@ mod tests {
             effort: None,
             review,
             active_hours: false,
+            urgent: false,
             condition: None,
             set_by_manager: false,
             unattended: false,

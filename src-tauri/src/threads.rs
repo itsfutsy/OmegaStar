@@ -630,6 +630,7 @@ mod tests {
             review: false,
             office: false,
             active_hours: false,
+            urgent: false,
             condition: None,
             set_by_manager: false,
             unattended: false,

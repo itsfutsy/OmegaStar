@@ -2361,6 +2361,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
             model: None,
             effort: None,
             active_hours: false,
+            urgent: false,
             condition: None,
         };
         let s = office.save_schedule(draft.clone()).unwrap();

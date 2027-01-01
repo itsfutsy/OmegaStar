@@ -170,6 +170,7 @@ export type Schedule = {
   model: string | null; effort: Effort | null;   // null: the employee's own
   review?: boolean;          // the weekly review OmegaStar seeds for every employee
   activeHours: boolean;      // only during business hours (watch.hours): a time outside them is skipped
+  urgent?: boolean;          // its run starts even at the limit on runs at once, one such run at a time
   condition?: string;        // a command OmegaStar runs at each slot; the run starts only when it prints something or fails
   setByManager?: boolean;    // the employee's manager set it; saving keeps it as it was
   unattended?: boolean;      // the manager set or last changed it with nobody watching; saving keeps it as it was
@@ -304,6 +305,7 @@ export type Run = {
   chatPlan?: ChatPlan;
   id: string; employeeId: string; kind: RunKind; prompt: string;
   omegaWrote: boolean;         // OmegaStar wrote the prompt (an approval, a returned report), not you
+  urgentAtStart?: boolean;    // the routine was urgent when this attempt started
   state: RunState;
   createdAt: string; startedAt: string | null; endedAt: string | null;
   turns: number | null; durationMs: number | null;

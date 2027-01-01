@@ -27,6 +27,8 @@ pub struct ScheduleDraft {
     pub effort: Option<Effort>,
     /// Only during business hours: a slot outside them is skipped.
     pub active_hours: bool,
+    /// Its runs may start past the limit on runs at once (`Schedule::urgent`).
+    pub urgent: bool,
     /// A command OmegaStar runs before each run (`Schedule::condition`); empty or `None` removes it.
     pub condition: Option<String>,
 }
@@ -58,6 +60,9 @@ pub struct Schedule {
     /// Runs only during business hours (`WatchSettings::hours`): a slot outside them is skipped, not caught up.
     #[serde(default)]
     pub active_hours: bool,
+    /// Its run starts even when the office is at its limit on runs at once, one such run at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
     /// A command OmegaStar runs itself at each due slot of an autonomous employee's routine: the run starts only when it
     /// prints something or fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +158,7 @@ impl Schedule {
             review: false,
             office: false,
             active_hours: false,
+            urgent: false,
             condition: None,
             set_by_manager: false,
             unattended: false,
@@ -174,6 +180,7 @@ impl Schedule {
             model: self.model.clone(),
             effort: self.effort,
             active_hours: self.active_hours,
+            urgent: self.urgent,
             condition: self.condition.clone(),
         }
     }

@@ -305,6 +305,9 @@ pub struct Run {
     /// returned report, a card answer); it is not your own words, except where it quotes them.
     #[serde(default)]
     pub omega_wrote: bool,
+    /// Urgency when this attempt started. Editing or removing the routine cannot free its place while it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent_at_start: bool,
     pub state: RunState,
     pub created_at: Ts,
     pub started_at: Option<Ts>,
@@ -454,6 +457,7 @@ impl Run {
             kind,
             prompt,
             omega_wrote: false,
+            urgent_at_start: false,
             state: RunState::Queued,
             created_at: now,
             started_at: None,

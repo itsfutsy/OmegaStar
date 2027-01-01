@@ -9,6 +9,10 @@ use tokio::io::AsyncRead;
 const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 /// Characters of a condition's output a run is given.
 pub(super) const OUTPUT_CAP: usize = 16_000;
+/// Starts each later output of the condition in the prompt of a run still waiting to start (`with_later`).
+pub(super) const AGAIN: &str = "OmegaStar ran the condition again while this run waited, at ";
+/// Ends the first output once some later ones were left out to keep the prompt short (`with_later`).
+pub(super) const LEFT_OUT: &str = "\n\n[The condition also printed more in between, left out here to keep this short.]";
 /// Characters of why a condition failed that its routine's record keeps (`ConditionLog::last_failure`).
 const FAILURE_CAP: usize = 200;
 /// What a failed condition's run is told to do.
@@ -90,25 +94,23 @@ impl Office {
         }
     }
 
-    /// Queues the held run with what its condition came to, unless it printed nothing, Quit has begun, the condition
-    /// changed, or the routine was turned off or deleted meanwhile. Then frees the routine for its next slot.
+    /// Queues the held run with what its condition came to, or adds that to the routine's run still waiting to start,
+    /// unless it printed nothing, Quit has begun, the condition changed, or the routine was turned off or deleted
+    /// meanwhile. Then frees the routine for its next slot.
     /// Records a slot saved or a run queued, without keeping the command's output.
     fn settle(&self, h: Held, polled: Polled) {
+        let ran = format!("OmegaStar ran this routine's condition `{}` first, and ", h.condition);
+        // How the run is told of it, and what a run already waiting is told of it again.
         let (outcome, failure, note) = match polled {
             Polled::Nothing => (ConditionOutcome::Nothing, None, None),
             Polled::Printed(out) => (
                 ConditionOutcome::Started,
                 None,
-                Some(format!(
-                    "OmegaStar ran this routine's condition `{}` first, and it printed something, so there is no need to run \
-it again. {out}",
-                    h.condition
-                )),
+                Some((format!("{ran}it printed something, so there is no need to run it again. "), out)),
             ),
             Polled::Failed { why, printed } => {
                 let printed = printed.map(|p| format!(" {p}")).unwrap_or_default();
-                let note = format!("OmegaStar ran this routine's condition `{}` first, and {why}.{AFTER_FAILURE}{printed}", h.condition);
-                (ConditionOutcome::Failed, Some(claude::clip(&why, FAILURE_CAP)), Some(note))
+                (ConditionOutcome::Failed, Some(claude::clip(&why, FAILURE_CAP)), Some((ran, format!("{why}.{AFTER_FAILURE}{printed}"))))
             }
         };
         let result = {
@@ -121,14 +123,22 @@ it again. {out}",
                 if !s.enabled || s.employee_id != h.run.employee_id || s.condition.as_ref() != Some(&h.condition) {
                     return Ok(None);
                 }
-                let queued = if let Some(note) = note {
+                let queued = if let Some((lead, note)) = note {
                     if self.0.closing.load(Ordering::SeqCst) {
                         return Ok(None);
                     }
                     let mut run = h.run;
-                    run.prompt = format!("{}\n\n{note}", run.prompt);
-                    if !db.insert_run(&run, &run.id)? {
-                        return Ok(None);
+                    let waiting = if s.urgent { db.unstarted_run_of(&run)? } else { None };
+                    if let Some(mut waiting) = waiting {
+                        let at = now().with_timezone(&db.settings()?.unwrap_or_default().zone()).format("%-I:%M %P on %-d %B").to_string();
+                        waiting.prompt = with_later(&waiting.prompt, &waiting.id, &at, &note.replace(&run.id, &waiting.id));
+                        db.save_run(&waiting)?;
+                        run = waiting;
+                    } else {
+                        run.prompt = format!("{}\n\n{lead}{note}", run.prompt);
+                        if !db.insert_run(&run, &run.id)? {
+                            return Ok(None);
+                        }
                     }
                     Some(run)
                 } else {
@@ -161,6 +171,30 @@ it again. {out}",
         }
         panic!("a routine's condition is still running");
     }
+}
+
+/// `prompt`, of the waiting run `id`, with what its condition came to again at `at` (`note`) added at the end. The same
+/// as the first adds nothing, and the same as the last later one only moves its time on. Past `OUTPUT_CAP` characters of
+/// later outputs the oldest of them go, so the first and the newest always stay. Pure.
+fn with_later(prompt: &str, id: &str, at: &str, note: &str) -> String {
+    let mark = format!("\n\n----- {id}: {AGAIN}");
+    let mut parts = prompt.split(&mark);
+    let mut first = parts.next().unwrap_or_default().to_string();
+    let mut later: Vec<String> = parts.map(String::from).collect();
+    if later.is_empty() && first.ends_with(note) {
+        return first;
+    }
+    if later.last().and_then(|l| l.split_once(" -----\n")).is_some_and(|(_, last)| last == note) {
+        later.pop();
+    }
+    later.push(format!("{at} -----\n{note}"));
+    while later.len() > 1 && later.iter().map(|l| l.chars().count()).sum::<usize>() > OUTPUT_CAP {
+        later.remove(0);
+        if !first.ends_with(LEFT_OUT) {
+            first.push_str(LEFT_OUT);
+        }
+    }
+    later.iter().fold(first, |all, l| all + &mark + l)
 }
 
 /// What a condition printed, as its run reads it: between two `fence` lines the command could not have known, so

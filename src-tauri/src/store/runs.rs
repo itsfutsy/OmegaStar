@@ -250,6 +250,23 @@ impl Store {
             .is_some())
     }
 
+    /// Only add alerts to a run that has never started and belongs to the same piece of work as this slot.
+    /// A routine can move to another piece while its previous run is still queued.
+    pub fn unstarted_run_of(&self, slot: &Run) -> Result<Option<Run>> {
+        let RunKind::Scheduled { schedule_id, .. } = &slot.kind else { return Ok(None) };
+        let waiting = self.runs_where(
+            "WHERE schedule_id = ? AND state = 'queued'
+               AND NOT EXISTS (SELECT 1 FROM run_execution WHERE run_id = runs.id)
+             ORDER BY created_at, rowid",
+            &[schedule_id],
+        )?;
+        if waiting.is_empty() {
+            return Ok(None);
+        }
+        let work = self.inherited_work(slot)?;
+        Ok(waiting.into_iter().find(|r| r.work == work))
+    }
+
     /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
     /// the office review, due checks and the runs you stopped are left out.
     pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
